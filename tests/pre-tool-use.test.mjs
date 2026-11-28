@@ -585,10 +585,10 @@ for (const [command, decision, reason] of ROWS) {
 const WINDOWS = process.platform === "win32";
 const FAKE_HOME = WINDOWS ? "C:\\Users\\fakeuser" : "/home/fakeuser";
 
-function withFakeHome(run) {
+function withFakeHome(home, run) {
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-  process.env.HOME = FAKE_HOME;
-  process.env.USERPROFILE = FAKE_HOME;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
   try {
     return run();
   } finally {
@@ -640,7 +640,7 @@ if (WINDOWS) {
 
 for (const [command, decision] of ABSOLUTE_HOME_ROWS) {
   test(`evaluateCommand with the absolute home ${JSON.stringify(command)} is ${decision}`, () => {
-    const result = withFakeHome(() => evaluateCommand(command));
+    const result = withFakeHome(FAKE_HOME, () => evaluateCommand(command));
     if (decision === null) {
       assert.equal(result, null);
       return;
@@ -652,17 +652,7 @@ for (const [command, decision] of ABSOLUTE_HOME_ROWS) {
 }
 
 test("evaluateCommand does not treat an empty home as a deletion target", () => {
-  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-  process.env.HOME = "";
-  process.env.USERPROFILE = "";
-  try {
-    assert.equal(evaluateCommand("rm -rf build"), null);
-  } finally {
-    for (const [name, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
+  assert.equal(withFakeHome("", () => evaluateCommand("rm -rf build")), null);
 });
 
 for (const [label, input] of [["undefined", undefined], ["null", null], ["a number", 42], ["an object", {}], ["an array", []]]) {
