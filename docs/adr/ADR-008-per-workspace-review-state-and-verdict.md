@@ -52,6 +52,10 @@ The runner's prompt asks the reviewer to end with exactly one line, `Status: PAS
 - **Negative / Risks:**
   - After each commit the runner must run again, even if the external backend is down.
   - A recorded `fallback` allows native review for every call inside its window.
+  - The state is bound to `HEAD`, not to the working tree. Staged, unstaged or untracked edits made after a review, inside the 10-minute window, do not void it.
+    - After `fallback`, the native reviewer reads the live `git diff`, so it sees those edits.
+    - After `reviewed` or `empty`, the gate denies native review. Its message tells the agent to run the runner again if files changed, and gives the command.
+    - A fingerprint of the reviewed diff would close this gap, but the gate does not record one. It would have to recompute the diff inside the 5-second hook timeout, and an oversized diff, which the runner records as `fallback`, would then always be denied. This is tracked as AGYSWM-70.
   - The verdict contract checks form, not content: a reply that ends in a well-formed `Status:` line counts as reviewed.
 
 ## Verification & Links
