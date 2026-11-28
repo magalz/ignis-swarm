@@ -93,7 +93,7 @@ function satisfies(record, currentSha, nowMs) {
 export function reviewGateDecision(dataDir, dirs, { nowMs = Date.now(), env } = {}) {
   const supplied = (Array.isArray(dirs) ? dirs : []).filter((dir) => typeof dir === "string" && dir !== "");
   if (supplied.length === 0) {
-    return { allow: false, missing: [], errors: [{ dir: null, message: "no workspace supplied" }], gitRoots: 0 };
+    return { allow: false, missing: [], errors: [{ dir: null, message: "no workspace supplied" }], roots: [] };
   }
   const errors = [];
   const missing = [];
@@ -124,5 +124,5 @@ export function reviewGateDecision(dataDir, dirs, { nowMs = Date.now(), env } = 
       fallback = true;
     }
   }
-  return { allow: errors.length === 0 && missing.length === 0 && fallback, missing, errors, gitRoots: roots.size };
+  return { allow: errors.length === 0 && missing.length === 0 && fallback, missing, errors, roots: [...roots.values()] };
 }

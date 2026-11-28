@@ -49,10 +49,10 @@ export function evaluateSubagent(payload) {
   try {
     decision = reviewGateDecision(dataDir, dirs, { env });
   } catch (err) {
-    decision = { allow: false, missing: [], errors: [{ dir: null, message: `review state check failed: ${err.message}` }], gitRoots: 0 };
+    decision = { allow: false, missing: [], errors: [{ dir: null, message: `review state check failed: ${err.message}` }], roots: [] };
   }
   if (decision.allow) return null;
-  const { missing, errors, gitRoots } = decision;
+  const { missing, errors, roots } = decision;
   const backend = routing.headlessBackend || "unconfigured";
   const model =
     routing.headlessModel ||
@@ -60,9 +60,8 @@ export function evaluateSubagent(payload) {
   const header = `Blocked by ignis-swarm: reviewRouting.strategy is "headless_always" (backend=${backend}, model=${model})`;
   const runnerPath = path.resolve(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
   if (missing.length === 0 && errors.length === 0) {
-    if (gitRoots === 0) return null;
-    const commands = [...new Set(dirs)].map((dir) => runnerLine(runnerPath, dir));
-    return deny([`${header}: ${ALREADY_COMPLETED}`, ...commands, NATIVE_RULE].join("\n"));
+    if (roots.length === 0) return null;
+    return deny([`${header}: ${ALREADY_COMPLETED}`, ...roots.map((root) => runnerLine(runnerPath, root)), NATIVE_RULE].join("\n"));
   }
   const lines = [`${header}.`];
   if (missing.length > 0) {
