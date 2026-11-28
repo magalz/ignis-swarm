@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-orange" alt="Release v1.1.0" /></a>
+  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-orange" alt="Release v1.2.0" /></a>
   <a href="https://codecov.io/gh/magalz/ignis-swarm"><img src="https://codecov.io/gh/magalz/ignis-swarm/graph/badge.svg" alt="Codecov Coverage" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
   <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" />
@@ -25,8 +25,9 @@
 
 Most multi-agent setups rely on verbose personas and hope the model remembers every rule across long sessions. **`ignis-swarm`** enforces engineering rigor through **structural mechanisms** instead:
 
-- **Frozen contracts before parallel fan-out** — `/plan` locks shared types, signatures, and exclusive file ownership before `/swarm` spawns parallel workers.
-- **Outer-loop BDD + inner-loop TDD** — Every nuclear task starts with observable `Given / When / Then` criteria, proves a failing test first (Red → Green → Refactor), and forbids over-mocking and narrative inline comments.
+- **Adaptive `/plan` with silent triage & early mode selection** — `/plan` silently classifies work into 5 goal archetypes (`Bootstrap`, `Build / Change` with `+Fix`/`+Refactor`/`+Epic`/`+Replan`, `Investigate`, `Deep Review`, `Split Gate`), chooses the right execution mode early (`Solo`, `/swarm`, `/boost (Paid plan)`, `/teamwork (Paid plan)`, or `Sequential Mixed`), locks frozen contracts before parallel fan-out, and supports an opt-in 1-pass pre-proposal plan review via `scripts/run-plan-review.mjs`.
+- **Ephemeral `.ignis-swarm/` workspace state (`scripts/ignis-workspace.mjs`)** — Post-approval Phase 0.5 writes self-ignored `.ignis-swarm/active/` artifacts (`manifest.json`, `plan.md`, `handoff.md`, and for `/swarm` only, pre-baked `briefs/<task-id>.md`), enabling slim pointer-based `/compact` handoffs, automatic `SessionStart` resume detection, and clean archival on completion.
+- **Outer-loop BDD + inner-loop TDD & cache-preserving escalation** — Every nuclear task starts with observable `Given / When / Then` criteria, proves a failing test first (Red → Green → Refactor), and forbids over-mocking and narrative inline comments. Routine `/swarm` coordination runs at Balanced / `medium` effort when briefs are pre-baked, delegating `attack-the-premise` escalations (2× failure) to a fresh-context high-reasoning subagent (`Model: "pro"` / fresh worker, never `fork: "coordinator"`) to preserve the Coordinator's prompt cache.
 - **Auditable decision trails** — Technical choices (`docs/adr/ADR-NNN-*.md`) and business rules (`docs/bdr/BDR-NNN-*.md`) live in 1 file per decision with a lean `INDEX.md`, enforced by a deterministic `Stop` hook.
 - **Unbiased 3-lens final audit** — A `blind-edge-hunter` subagent (and optional headless Claude Opus / Codex CLI runners) reviews the change **from the diff alone**, without being given plans or trackers, paired with an independent `@acceptance-auditor`. The native subagent has only `grep_search`, `find_by_name` and a `run_command` limited to `git diff` over the given range and paths, and no file viewer. The headless runner is stricter: the diff arrives on stdin and Claude runs with `--tools ""`, `--setting-sources ""` and `--disable-slash-commands` (no tools, no user or project settings, no slash commands); the Codex invocation's flags (`--sandbox read-only`) have not been verified against every Codex release. The diff covers committed, staged, unstaged and untracked non-ignored changes (`collectChanges`); the native subagent's `git diff` does not show untracked files, so name them in its scope.
 - **Resilient local MCP broker (`ignis-swarm_broker`)** — Supervises `stdio` and Streamable HTTP MCP servers behind 4 compact meta-tools with auto-reconnect, per-workspace pooling, local-first/global-fallback config, and spill-to-file output truncation.
@@ -55,7 +56,7 @@ agy plugin install ./ignis-swarm
 agy plugin list
 ```
 
-You should see `ignis-swarm (enabled, 1.1.0)` with **10 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
+You should see `ignis-swarm (enabled, 1.2.0)` with **10 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
 
 ---
 
@@ -63,15 +64,17 @@ You should see `ignis-swarm (enabled, 1.1.0)` with **10 skills, 4 agents, 1 rule
 
 On your first interactive session in a project workspace, `ignis-swarm` prompts you to run **`/ignis-onboarding`** (you can also run it any time to reconfigure). Subagents and `/swarm` workers never receive onboarding prompts.
 
-The wizard probes your environment (with secrets redacted) and configures 4 areas saved to `~/.ignis-broker/onboarding.json`:
+The wizard probes your environment (with secrets redacted), briefs you neutrally before every question (no default labels), and configures 6 areas across Batch 1 (Q1–Q6) + conditional Batch 2 (Q7–Q8), saved to `~/.ignis-broker/onboarding.json`:
 
-1. **Managed MCP Servers** — Selectively register discovered MCP servers into `ignis-broker` without modifying your existing `~/.gemini/config/mcp_config.json`.
-2. **Opt-In Issue Trackers** — Choose `None` (local repo only), **Linear**, **ItsAPlan**, and/or **GitHub Issues** for Phase 0 discovery and Phase 3 ADR/BDR mirroring.
-3. **Opt-In Memtrace** — Optionally enable Memtrace code-intelligence health checks and broker integration (disabled by default).
-4. **Phase 4 Blind Review Routing (`reviewRouting`)** — Before every question the wizard briefs you neutrally (what it is, what it does, why/trade-offs; no default labels). Q4 asks whether to use another model family (Claude Code CLI or Codex CLI) as blind reviewer; "No" saves `antigravity_gemini_only`. If "Yes", Q5 picks routing priority and Q6 picks the CLI backend (`claude` Opus / `codex` Sol) with an optional smoke test:
+1. **Managed MCP Servers (Q1)** — Selectively register discovered MCP servers into `ignis-broker` without modifying your existing `~/.gemini/config/mcp_config.json`.
+2. **Opt-In Issue Trackers (Q2)** — Choose `None` (local repo only), **Linear**, **ItsAPlan**, and/or **GitHub Issues** for Phase 0 discovery and Phase 3 ADR/BDR mirroring.
+3. **Opt-In Memtrace (Q3)** — Optionally enable Memtrace code-intelligence health checks and broker integration (disabled by default).
+4. **Phase 4 Blind Review Routing (`reviewRouting`, Q4 + Q7–Q8)** — Q4 asks whether to use another model family (Claude Code CLI or Codex CLI) as blind reviewer; "No" saves `antigravity_gemini_only`. If "Yes", Batch 2 Q7 picks routing priority and Q8 picks the CLI backend (`claude` Opus / `codex` Sol) with an optional smoke test:
    - `antigravity_gemini_only` — Uses only the bundled Antigravity `blind-edge-hunter` subagent (zero external CLIs required).
    - `antigravity_first` — Uses `blind-edge-hunter` (Gemini Pro, not Claude Opus) first, falling back to a headless external CLI (`claude` Opus or `codex` Sol) if native quota runs out.
    - `headless_always` — Runs `scripts/run-blind-review.mjs` directly, falling back to native only if the external CLI fails (`fallbackToNative: true`). `PreToolUse` (`run_command|invoke_subagent`) blocks premature native `blind-edge-hunter` calls, and `SessionStart` injects `[ignis-swarm][Phase 4 Review Routing]` with the resolved script path.
+5. **Antigravity Plan Tier (`executionModes.paidPlan`, Q5)** — Choose whether `/plan` mode selection offers Paid-plan modes (`/boost`, `/teamwork`), standard modes only (`Solo`, `/swarm`), or decides per session (`null`).
+6. **Opt-In Phase 0 Plan Review (`planReview`, Q6 + Q8)** — Configure optional 1-pass pre-proposal plan review via `scripts/run-plan-review.mjs` (`disabled`, `native_subagent`, `native_first`, or `headless_always`; default `effort: "medium"`).
 
 > Deep dive into `onboarding.json` schema, CLI probing, and smoke tests: **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)**.
 
@@ -85,12 +88,12 @@ The wizard probes your environment (with secrets redacted) and configures 4 area
 
 | Step | Command you type | What happens |
 | :--- | :--- | :--- |
-| **1. Plan** | `/plan <feature or slice goal>` | Loads `ignis-plan` (Phase 0): targeted discovery, YAGNI gate, frozen contracts, atomic waves, BDD criteria, and `[ADR]`/`[BDR]` flags. |
-| **2. Compact** | Run `/compact` via the slash menu with the pre-filled `Preserve: ...` payload *(from Phase 0)* | Compacts the conversation cleanly while keeping exact wave tasks, contracts, and file ownership. |
-| **3. Execute** | Run `/swarm` via the slash menu with payload `Execute the approved plan starting at Wave 0/1 using ignis-swarm.` | Activates Antigravity's native Swarm runtime and loads `ignis-swarm` to dispatch waves, verify each task, write ADRs/BDRs, and run the 3-lens final audit. |
+| **1. Plan** | `/plan <feature or slice goal>` | Loads `ignis-plan` (Phase 0): silent 5-archetype triage, early mode selection (`Solo`, `/swarm`, `/boost`, `/teamwork`, `Mixed`), YAGNI gate, frozen contracts, optional 1-pass `run-plan-review.mjs`, and post-approval Phase 0.5 `.ignis-swarm/active/` prep via `ignis-workspace.mjs`. |
+| **2. Compact** | Run `/compact` via the slash menu with the slim `Preserve: ...` pointer payload *(from Phase 0)* | Compacts the conversation cleanly while pointing to `.ignis-swarm/active/manifest.json`, real branch, `baseSha`, and tracker IDs. |
+| **3. Execute** | Run `/swarm` *(or `/boost`, `/teamwork`, or continue in `Solo`)* via the slash menu with the payload-only launch block | Executes the approved plan natively in the chosen mode. For `/swarm`, loads `ignis-swarm` to read pre-baked briefs from `.ignis-swarm/active/`, dispatch waves, verify each task, write ADRs/BDRs, run the 3-lens final audit, and archive `.ignis-swarm/active/`. |
 
 > [!IMPORTANT]
-> **Handoffs are payload-only:** pasting text that starts with `/compact` or `/swarm` sends plain text and does not trigger the command; pick the command from the slash menu and paste only the payload.
+> **Handoffs are payload-only:** pasting text that starts with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort` sends plain text and does not trigger the command; pick the command from the slash menu and paste only the payload.
 >
 > **Always use native `/swarm` (not `/ignis-swarm` alone) to run a swarm.**
 > Antigravity only activates the native Swarm message board and `swarm` tool when you invoke `/swarm` explicitly. Once `/swarm` starts, `rules/AGENTS.md` automatically loads the `ignis-swarm` coordinator playbook.
@@ -126,21 +129,21 @@ These skills trigger automatically during `/plan` and `/swarm`, and also work st
 
 ```mermaid
 flowchart LR
-    P0["Phase 0: /plan\nDiscovery · YAGNI\nFrozen Contracts · Waves"]
-    HO["2-Step Handoff\n/compact + payload\n/swarm + payload"]
-    P12["Phases 1-2: /swarm Waves\n5-Field Nuclear Briefs\nBDD+TDD · @verifier"]
+    P0["Phase 0: /plan\n5 Archetypes · Mode Select\nYAGNI · Optional Plan Review\nPhase 0.5 .ignis-swarm/active/"]
+    HO["Pointer Handoff\nSlim /compact + payload\nMode Launch + payload"]
+    P12["Phases 1-2: /swarm Waves\nPre-Baked 5-Field Briefs\nBDD+TDD · @verifier · Escalation"]
     P3["Phase 3: @doc-auditor\n1-File ADRs/BDRs\nINDEX.md · Opt-In Sync"]
     P4["Phase 4: 3-Lens Audit\nblind-edge-hunter (diff-only)\n@acceptance-auditor"]
-    P5["Phase 5: Closure\nSummary & Final /compact"]
+    P5["Phase 5: Closure\nArchive .ignis-swarm/active/\nSummary & Final /compact"]
 
     P0 --> HO --> P12 --> P3 --> P4 --> P5
 ```
 
-1. **Phase 0 (`/plan`):** Maps callers/callees and `docs/{adr,bdr}/INDEX.md`, cuts dead weight (`subtract-before-you-add`) and speculative work (YAGNI), freezes shared contracts (Wave 0), and splits work into non-colliding waves with exclusive file ownership.
-2. **Phases 1–2 (`/swarm` Coordinator + Workers):** Dispatches 1 named worker per nuclear task using a strict 5-field brief and capability-tier model routing; pairs waves with `@verifier` (Red → Green proof, scope check, anti-mock check, factual coverage) and pauses for `/compact` at wave boundaries when context pressure rises.
+1. **Phase 0 (`/plan` + Post-Approval Phase 0.5):** Silently classifies the request into 1 of 5 archetypes (`Bootstrap`, `Build / Change` + modifiers, `Investigate`, `Deep Review`, `Split Gate`), selects the execution mode early (`Solo`, `/swarm`, `/boost`, `/teamwork`, or `Mixed`), maps callers/callees and `docs/{adr,bdr}/INDEX.md`, enforces `subtract-before-you-add` and YAGNI, freezes shared contracts (Wave 0), and optionally runs a 1-pass pre-proposal review via `scripts/run-plan-review.mjs`. After explicit user approval, Phase 0.5 initializes ephemeral `.ignis-swarm/active/` (`manifest.json`, `plan.md`, `handoff.md`, and `/swarm` worker briefs) via `scripts/ignis-workspace.mjs`.
+2. **Phases 1–2 (`/swarm` Coordinator + Workers):** Marks the active plan `in_progress` (`ignis-workspace.mjs set-status`), reads pre-baked briefs and posts them verbatim onto the `/swarm` board (since linked git worktrees don't inherit git-ignored `.ignis-swarm/`), runs at Balanced / `medium` effort when briefs are pre-baked, pairs waves with `@verifier` (Red → Green proof, scope check, anti-mock check, factual coverage), delegates 2× gate failures (`attack-the-premise`) to a fresh-context high-reasoning escalation subagent (never `fork: "coordinator"`), and pauses for `/compact` at wave boundaries when context pressure rises.
 3. **Phase 3 (`@doc-auditor`):** Writes 1 file per `[ADR]`/`[BDR]` decision, updates `INDEX.md`, and optionally mirrors links/comments into your connected issue tracker.
 4. **Phase 4 (3-Lens Final Audit):** Combines **`blind-edge-hunter`** (reviews the diff only: `grep_search`, `find_by_name` and `run_command` limited to `git diff`, no file viewer, `inheritMcp: false`, `model: pro`; or headless Claude/Codex via `scripts/run-blind-review.mjs`, which reads the committed, staged, unstaged and untracked non-ignored diff from stdin) with **`@acceptance-auditor`** (full access to plan, tracker, and ADRs/BDRs).
-5. **Phase 5 (Closure):** Fixes proven `HIGH`/`MEDIUM` findings, reports observed coverage and audit verdicts, and emits a pre-filled post-slice `/compact` checkpoint.
+5. **Phase 5 (Closure):** Fixes proven `HIGH`/`MEDIUM` findings, archives `.ignis-swarm/active/` from the main checkout via `scripts/ignis-workspace.mjs archive --reason completed`, reports observed coverage and audit verdicts, and emits a pre-filled post-slice `/compact` checkpoint.
 
 > Detailed walkthrough, brief templates, model routing, and compaction checkpoints: **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)**.
 
@@ -168,7 +171,7 @@ How the broker behaves:
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |
 | :--- | :--- |
-| **`SessionStart`** | Prompts first-run onboarding and injects `[ignis-swarm][Phase 4 Review Routing]` notice for `headless_always` / `antigravity_first` (main session only), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, and checks opt-in Memtrace health. |
+| **`SessionStart`** | Prompts first-run onboarding and injects `[ignis-swarm][Phase 4 Review Routing]` notice for `headless_always` / `antigravity_first` (main session only), surfaces active `.ignis-swarm/active/manifest.json` state (`[ignis-swarm][Active Plan]`), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, and checks opt-in Memtrace health. |
 | **`PreToolUse`** (`run_command\|invoke_subagent`) | Enforces Phase 4 routing (blocks premature `blind-edge-hunter` under `headless_always`). Also blocks `--no-verify`, plain force-push to `main`/`master`, `git reset --hard`, and destructive root deletions; asks confirmation before other force pushes or `git clean -f`. |
 | **`PostToolUse`** | Logs lightweight per-conversation JSONL audit entries (`~/.ignis-broker/audit/<id>.jsonl`) and tags test executions. |
 | **`PostInvocation`** | Deterministic `compaction-watch.mjs` monitors active transcript size (default `550 KB`) and prompts a pre-filled `/compact` checkpoint. |
@@ -183,7 +186,7 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 | Wiki Page | What you'll find |
 | :--- | :--- |
 | **[Home](https://github.com/magalz/ignis-swarm/wiki)** | Documentation map by role and task |
-| **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)** | Install methods, Q1–Q4 + Q5–Q6 wizard walkthrough, `onboarding.json` schema, CLI management |
+| **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)** | Install methods, Q1–Q6 + Q7–Q8 wizard walkthrough, `onboarding.json` schema, CLI management |
 | **[Commands & Skills Reference](https://github.com/magalz/ignis-swarm/wiki/Commands-and-Skills-Reference)** | All 10 skills, native `/plan` & `/swarm` rules, triggers, and standalone examples |
 | **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)** | Wave anatomy, 5-field nuclear brief, model routing tiers, compaction checkpoints |
 | **[TDD/BDD & Audit Documentation](https://github.com/magalz/ignis-swarm/wiki/TDD-BDD-and-Audit-Documentation)** | BDD+TDD loop, anti-Goodhart rules, mutation testing, ADR/BDR templates, tracker profiles |
@@ -200,7 +203,7 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 # Strict Antigravity plugin validation
 agy plugin validate --strict .
 
-# Full automated test suite (hooks, broker unit/supervisor/E2E, onboarding, blind-review runner)
+# Full automated test suite (hooks, broker, onboarding, workspace state, plan/blind review runners, doc contracts)
 node --test --test-timeout=180000 tests/*.test.mjs
 ```
 

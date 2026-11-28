@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ignis-swarm",
   "displayName": "Ignis Swarm",
-  "version": "1.1.0",
-  "description": "Contract-driven /swarm workflow with atomic wave planning, BDD+TDD verification, ADR/BDR audit trails, blind diff review, and a resilient MCP broker.",
+  "version": "1.2.0",
+  "description": "Adaptive /plan and contract-driven /swarm workflow with atomic waves, ephemeral workspace state, BDD+TDD verification, ADR/BDR audit trails, blind diff review, and a resilient MCP broker.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/plan Plan the next feature slice using ignis-plan (YAGNI gate, frozen contracts, atomic waves, BDD criteria, and ADR/BDR flags)",
