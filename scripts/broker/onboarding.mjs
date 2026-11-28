@@ -15,6 +15,14 @@ const VALID_REVIEW_STRATEGIES = new Set([
 ]);
 
 const VALID_HEADLESS_BACKENDS = new Set(["claude", "codex"]);
+export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
+  "disabled",
+  "native_subagent",
+  "native_first",
+  "headless_always",
+]);
+export const VALID_PLAN_REVIEW_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+export const MODEL_SLUG_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const STATE_KEYS = new Set([
   "version",
   "completed",
@@ -26,6 +34,8 @@ const STATE_KEYS = new Set([
   "memtrace",
   "reviewRouting",
   "compaction",
+  "planReview",
+  "executionModes",
 ]);
 
 export function onboardingPath(dataDir) {
@@ -49,6 +59,15 @@ export function defaultOnboardingState() {
       effort: "high",
     },
     compaction: { transcriptThresholdKb: 550 },
+    planReview: {
+      strategy: "disabled",
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    },
+    executionModes: {
+      paidPlan: null,
+    },
   };
 }
 
@@ -99,6 +118,11 @@ function normalizeState(raw) {
     throw new Error(`invalid reviewRouting.strategy: ${strategy}`);
   }
 
+  const planReviewStrategy = raw.planReview?.strategy ?? base.planReview.strategy;
+  if (!VALID_PLAN_REVIEW_STRATEGIES.has(planReviewStrategy)) {
+    throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);
+  }
+
   return {
     version: typeof raw.version === "number" ? raw.version : 1,
     completed: Boolean(raw.completed),
@@ -132,6 +156,30 @@ function normalizeState(raw) {
         typeof raw.compaction?.transcriptThresholdKb === "number"
           ? raw.compaction.transcriptThresholdKb
           : base.compaction.transcriptThresholdKb,
+    },
+    planReview: {
+      strategy: planReviewStrategy,
+      headlessBackend:
+        typeof raw.planReview?.headlessBackend === "string" &&
+        VALID_HEADLESS_BACKENDS.has(raw.planReview.headlessBackend)
+          ? raw.planReview.headlessBackend
+          : null,
+      headlessModel:
+        typeof raw.planReview?.headlessModel === "string" &&
+        MODEL_SLUG_RE.test(raw.planReview.headlessModel)
+          ? raw.planReview.headlessModel
+          : null,
+      effort:
+        typeof raw.planReview?.effort === "string" &&
+        VALID_PLAN_REVIEW_EFFORTS.has(raw.planReview.effort)
+          ? raw.planReview.effort
+          : base.planReview.effort,
+    },
+    executionModes: {
+      paidPlan:
+        typeof raw.executionModes?.paidPlan === "boolean"
+          ? raw.executionModes.paidPlan
+          : null,
     },
   };
 }
@@ -180,6 +228,16 @@ export function saveOnboardingState(dataDir, patch = {}) {
       ...current.compaction,
       ...(patch.compaction && typeof patch.compaction === "object" ? patch.compaction : {}),
     },
+    planReview: {
+      ...current.planReview,
+      ...(patch.planReview && typeof patch.planReview === "object" ? patch.planReview : {}),
+    },
+    executionModes: {
+      ...current.executionModes,
+      ...(patch.executionModes && typeof patch.executionModes === "object"
+        ? patch.executionModes
+        : {}),
+    },
   };
 
   if (merged.completed) {
@@ -211,9 +269,17 @@ function validateTracker(entry, where) {
   return null;
 }
 
-function validateSection(value, where, checks) {
+function validateSection(value, where, checks, strict = false) {
   if (value === undefined) return null;
   if (!isPlainObject(value)) return `${where} must be an object`;
+  if (strict) {
+    const allowed = new Set(checks.map(([key]) => key));
+    for (const key of Object.keys(value)) {
+      if (!allowed.has(key)) {
+        return `unknown key ${where}.${key} (known keys: ${[...allowed].join(", ")})`;
+      }
+    }
+  }
   for (const [key, ok, expected] of checks) {
     if (value[key] !== undefined && !ok(value[key])) return `${where}.${key} must be ${expected}`;
   }
@@ -262,7 +328,32 @@ function firstInputError(input) {
       ["headlessModel", isStringOrNull, "a string or null"],
       ["effort", isString, "a string"],
     ]) ||
-    validateSection(input.compaction, "compaction", [["transcriptThresholdKb", isNumber, "a number"]])
+    validateSection(input.compaction, "compaction", [["transcriptThresholdKb", isNumber, "a number"]]) ||
+    validateSection(
+      input.planReview,
+      "planReview",
+      [
+        ["strategy", (v) => VALID_PLAN_REVIEW_STRATEGIES.has(v), oneOf(VALID_PLAN_REVIEW_STRATEGIES)],
+        [
+          "headlessBackend",
+          (v) => v === null || VALID_HEADLESS_BACKENDS.has(v),
+          `null or ${oneOf(VALID_HEADLESS_BACKENDS)}`,
+        ],
+        [
+          "headlessModel",
+          (v) => v === null || (isString(v) && MODEL_SLUG_RE.test(v)),
+          "null or a valid model slug",
+        ],
+        ["effort", (v) => VALID_PLAN_REVIEW_EFFORTS.has(v), oneOf(VALID_PLAN_REVIEW_EFFORTS)],
+      ],
+      true
+    ) ||
+    validateSection(
+      input.executionModes,
+      "executionModes",
+      [["paidPlan", (v) => v === null || isBoolean(v), "a boolean or null"]],
+      true
+    )
   );
 }
 

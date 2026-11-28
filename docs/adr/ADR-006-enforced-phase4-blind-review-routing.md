@@ -10,7 +10,7 @@ scope: [hooks, scripts/broker/review-state.mjs, scripts/run-blind-review.mjs, sk
 
 # ADR-006: Enforced Phase 4 Blind Review Routing, 2-Stage Onboarding QOL & Payload-Only Slash Handoffs
 
-**Refines ADR-004 and ADR-005.** This text describes v1.1.0. The v1.0.1 text described a single marker file with a lockfile; that design was replaced by per-workspace state files bound to the reviewed commit (decision 2).
+**Refines ADR-004 and ADR-005.** This text describes v1.1.0. The v1.0.1 text described a single marker file with a lockfile; that design was replaced by per-workspace state files bound to the reviewed commit (decision 2). See also **ADR-010** (`SessionStart` `[Active Plan]` hint and `.ignis-swarm/` ephemeral state) and **ADR-011** (Phase 0 `run-plan-review.mjs` isolation from Phase 4 `review-state.mjs`, `SessionStart` `[Phase 0 Plan Review]` notice, `onboarding.json` `planReview`/`executionModes` additions, and extended payload-only slash-command handoffs).
 
 ## Context
 - In session `eeed8181-e56a-48a0-89db-566e29030e94`, `blind-edge-hunter` ran on native Gemini Pro instead of external Claude Opus. Phase 4 routing relied on prose instructions, not hooks, so nothing enforced the configured `headless_always` strategy.

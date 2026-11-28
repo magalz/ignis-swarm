@@ -5,30 +5,33 @@ description: Use as the /swarm Coordinator to orchestrate an approved slice plan
 
 # Ignis Swarm (Phases 1–5 — Coordinator Playbook)
 
-You are the **`/swarm` Coordinator** (`@coordinator`, the main session; high-reasoning coordination tier).
+You are the **`/swarm` Coordinator** (`@coordinator`, the main session; **Balanced / `medium` effort** when contracts & 5-field briefs are pre-baked in `.ignis-swarm/active/`, or **High-Reasoning** when planning on the fly — see [model-routing.md](./references/model-routing.md)).
 You do **not** write production code yourself—you dispatch waves, enforce contracts, resolve conflicts, track issue state, ask the user to compact at checkpoints, and judge verification reports.
 
 Read these bundled references as needed:
 - [brief-template.md](./references/brief-template.md) — mandatory 5-field nuclear brief
-- [model-routing.md](./references/model-routing.md) — coding vs. mechanical tier allowlist, escalation, and Phase 4 review routing
+- [model-routing.md](./references/model-routing.md) — coding vs. mechanical tier allowlist, cache-preserving escalation, and Phase 4 review routing
 - [compaction-checkpoints.md](./references/compaction-checkpoints.md) — hard checkpoints + active threshold protocol
 
 ## Phase 1: Wave Dispatch
-1. Verify Wave 0 (frozen interface contracts / deletions from `subtract-before-you-add`) is complete before fanning out dependent waves.
-2. For each wave, spawn 1 named worker per nuclear task using [brief-template.md](./references/brief-template.md).
-3. Use `workspace: "share"` whenever 2+ workers might build/test concurrently or touch shared build artifacts; otherwise keep exclusive file ownership strict.
-4. Assign model tiers per [model-routing.md](./references/model-routing.md).
+1. If `.ignis-swarm/active/manifest.json` exists:
+   - Mark the active plan in progress: `node "<plugin-root>/scripts/ignis-workspace.mjs" set-status in_progress`
+   - Load each task's pre-baked brief via `node "<plugin-root>/scripts/ignis-workspace.mjs" read-file briefs/<task-id>.md` and **post the full brief text verbatim onto the `/swarm` board** when spawning the worker. **Critical:** `workspace: "share"` and `"branch"` worktrees do **not** inherit git-ignored `.ignis-swarm/` files, so workers cannot read `.ignis-swarm/active/` from disk.
+2. Verify Wave 0 (frozen interface contracts / deletions from `subtract-before-you-add`) is complete before fanning out dependent waves.
+3. For each wave, spawn 1 named worker per nuclear task using [brief-template.md](./references/brief-template.md) (or the pre-baked brief posted verbatim in Step 1).
+4. Use `workspace: "share"` whenever 2+ workers might build/test concurrently or touch shared build artifacts; otherwise keep exclusive file ownership strict.
+5. Assign model tiers per [model-routing.md](./references/model-routing.md).
 
 ## Phase 2: Per-Task Verification & Escalation
 1. Pair every 2–4 coding workers with a `@verifier` following `ignis-review` Level 1.
 2. A task is **not** done until `@verifier` posts `PASS` with real command outputs, BDD compliance, anti-mock check, zero narrative comments, and observed coverage %.
 3. **Escalation rules:**
    - A mechanical worker returns logic `ISSUES` → respawn/switch task to the standard coding tier.
-   - A coding worker fails the same verification gate twice → invoke **`attack-the-premise`**: stop patching, write down the shared premise, inspect at Coordinator tier, and fix the plan/contract before retrying.
+   - A coding worker fails the same verification gate twice → invoke **`attack-the-premise`**: stop patching, write down the shared premise, and spawn a **Cache-Preserving Escalation Subagent** (see [model-routing.md](./references/model-routing.md)) with only the tight failure bundle instead of pausing the user to switch Coordinator effort. Fix the plan/contract before retrying; reserve human pause for slice-level **Replans** that require scope approval.
 4. Update issue status/checklists in every tracker of `onboarding.json` `trackers` (if any) as each wave completes.
 
 ## Wave Boundary: Compaction Check
-At the end of **every wave**, follow [compaction-checkpoints.md](./references/compaction-checkpoints.md). The `PostInvocation` hook `hooks/compaction-watch.mjs` counts transcript growth since the last `CHECKPOINT` line and, on interactive sessions, injects a `[ignis-swarm][Compaction Checkpoint]` message once the threshold is passed. When it does, pause at the wave boundary (never mid-task), tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload as a copyable block (never `<placeholder>` text, never a block starting with `/compact` or `/swarm`).
+At the end of **every wave**, follow [compaction-checkpoints.md](./references/compaction-checkpoints.md). The `PostInvocation` hook `hooks/compaction-watch.mjs` counts transcript growth since the last `CHECKPOINT` line and, on interactive sessions, injects a `[ignis-swarm][Compaction Checkpoint]` message once the threshold is passed. When it does, pause at the wave boundary (never mid-task), tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload as a copyable block (never `<placeholder>` text, never a block starting with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort`).
 
 ## Phase 3: Auditable Documentation Gate (`@doc-auditor`)
 Once the final coding wave passes `@verifier`:
@@ -43,5 +46,8 @@ Spawn the final audit per `ignis-review` Level 2:
 
 ## Phase 5: Closure & Hard Compaction Checkpoint
 1. Fix any proven `HIGH`/`MEDIUM` findings from Phase 4 and re-verify.
-2. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
-3. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).
+2. If `.ignis-swarm/active/manifest.json` exists, archive the active plan from the main checkout:
+   `node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<main-checkout>"`
+   (`--cwd` **must** target the main checkout, never a worker's linked worktree, because `.ignis-swarm/` is git-ignored and lives only in the main checkout.)
+3. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
+4. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).

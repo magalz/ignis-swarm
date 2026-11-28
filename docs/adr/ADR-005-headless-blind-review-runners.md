@@ -10,7 +10,7 @@ scope: [scripts/run-blind-review.mjs, scripts/broker/onboarding.mjs, scripts/bro
 
 # ADR-005: Cross-Platform Headless Blind Review Runners
 
-Refined by ADR-006, which enforces the routing and records the review state. The sections below describe the runner at v1.1.0.
+Refined by ADR-006 (which enforces the routing and records the review state) and ADR-011 (which extracts the shared headless CLI transport into `scripts/lib/headless-cli.mjs` and adds the opt-in Phase 0 plan review runner `scripts/run-plan-review.mjs`; see also ADR-010 for `.ignis-swarm/` invisibility to `collectChanges()`). The sections below describe the runner at v1.1.0.
 
 ## Context
 Phase 4 blind diff auditing benefits from model diversity: Claude Code Opus or Codex CLI alongside Antigravity's bundled `blind-edge-hunter` (native Gemini Pro). Invoking external reviewers through OS-specific shell scripts with hardcoded model identifiers or harness flags broke across Windows, macOS and Linux, and could expose host MCP servers to a review that should see only a diff.

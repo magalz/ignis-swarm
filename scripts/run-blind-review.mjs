@@ -1,22 +1,29 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { resolvePlatformCommand } from "./broker/adapters.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
-import { defaultOnboardingState, detectCli, loadOnboardingState } from "./broker/onboarding.mjs";
+import { defaultOnboardingState, loadOnboardingState } from "./broker/onboarding.mjs";
 import { recordReviewState, reviewStatePath } from "./broker/review-state.mjs";
 import { isMainModule } from "./lib/common.mjs";
 import { collectChanges, gitEnv, gitToplevel, headSha } from "./lib/git-changes.mjs";
+import {
+  DEFAULT_SMOKE_TIMEOUT_MS,
+  DEFAULT_TIMEOUT_MS,
+  VALID_BACKENDS,
+  buildClaudeArgs,
+  buildCodexArgs,
+  invokeBackend,
+  noVerdictReason,
+  parseVerdict,
+  runSmokeTest,
+} from "./lib/headless-cli.mjs";
 
-const DEFAULT_TIMEOUT_MS = 180_000;
-const DEFAULT_SMOKE_TIMEOUT_MS = 45_000;
+export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
+
 const DEFAULT_MAX_DIFF_BYTES = 20 * 1024 * 1024;
 const MERGE_BASE_TIMEOUT_MS = 10_000;
 const DIFF_TIMEOUT_MS = 30_000;
-const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
-const SMOKE_PROMPT = "Reply with the exact word: OK";
 const BLIND_REVIEW_PROMPT = [
   "You are an independent blind code reviewer.",
   "Review ONLY the unified git diff provided on stdin.",
@@ -26,12 +33,6 @@ const BLIND_REVIEW_PROMPT = [
   "End your answer with exactly one final line, either Status: PASS or Status: ISSUES.",
   "Use Status: PASS when you found no HIGH or MEDIUM issues, otherwise use Status: ISSUES.",
 ].join(" ");
-const VERDICT_LINE =
-  /^[ \t]*(?:>[ \t]*|[-*+][ \t]+)*[*_`]*[ \t]*Status[ \t]*[*_`]*[ \t]*:[ \t*_`]*(PASS|ISSUES)(?![A-Za-z0-9])(.*)$/i;
-const VERDICT_TEMPLATE_TAIL = /^[\s*_`]*[|/]|\b(?:PASS|ISSUES)\b/;
-const NO_VERDICT_DETAIL_CHARS = 200;
-
-const VALID_BACKENDS = new Set(["auto", "native", "claude", "codex"]);
 
 const VALUE_FLAG_MAP = {
   "--base": "base",
@@ -84,117 +85,9 @@ export function parseArgs(argv) {
   return opts;
 }
 
-export function buildClaudeArgs(prompt, model, effort, mcpConfigPath) {
-  return [
-    "-p",
-    prompt,
-    "--model",
-    model || "opus",
-    "--effort",
-    effort || "high",
-    "--permission-mode",
-    "dontAsk",
-    "--tools",
-    "",
-    "--setting-sources",
-    "",
-    "--disable-slash-commands",
-    "--strict-mcp-config",
-    "--mcp-config",
-    mcpConfigPath,
-    "--no-session-persistence",
-  ];
-}
-
-export function buildCodexArgs(model) {
-  return [
-    "exec",
-    ...(model ? ["-m", model] : []),
-    "--sandbox",
-    "read-only",
-    "-c",
-    "approval_policy=never",
-    "-",
-  ];
-}
-
 function maxDiffBytes() {
   const configured = Number(process.env.IGNIS_REVIEW_MAX_DIFF_BYTES);
   return Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_MAX_DIFF_BYTES;
-}
-
-function resolveCommand(backend) {
-  if (backend === "claude") {
-    const override = (process.env.IGNIS_CLAUDE_CMD || "").trim();
-    return override || "claude";
-  }
-  if (backend === "codex") {
-    const override = (process.env.IGNIS_CODEX_CMD || "").trim();
-    return override || "codex";
-  }
-  throw new Error(`unsupported backend: ${backend}`);
-}
-
-function invokeCli(cmd, args, { cwd, input, timeoutMs }) {
-  const isNodeScript = /\.(mjs|cjs|js)$/i.test(cmd);
-  if (isNodeScript) {
-    return spawnSync(process.execPath, [cmd, ...args], {
-      cwd,
-      input,
-      encoding: "utf8",
-      timeout: timeoutMs,
-      windowsHide: true,
-    });
-  }
-
-  const hasPathSep = cmd.includes("/") || cmd.includes("\\");
-  let resolvedCmd = cmd;
-  if (!hasPathSep) {
-    const detected = detectCli(cmd);
-    if (!detected.available) {
-      const err = new Error(`CLI binary not found: ${cmd}`);
-      err.code = "ENOENT";
-      return { error: err, status: null, stdout: "", stderr: "" };
-    }
-    resolvedCmd = detected.path || cmd;
-  }
-
-  let resolved;
-  try {
-    resolved = resolvePlatformCommand(resolvedCmd, args, process.env);
-  } catch (err) {
-    return { error: err, status: null, stdout: "", stderr: "" };
-  }
-  return spawnSync(resolved.command, resolved.args, {
-    cwd,
-    input,
-    encoding: "utf8",
-    timeout: timeoutMs,
-    windowsHide: true,
-    ...resolved.options,
-  });
-}
-
-function invokeBackend(backend, prompt, model, effort, invokeOptions) {
-  const cmd = resolveCommand(backend);
-  if (backend === "codex") {
-    return invokeCli(cmd, buildCodexArgs(model), invokeOptions);
-  }
-  let configDir = null;
-  try {
-    configDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-mcp-"));
-    const configPath = path.join(configDir, "mcp-config.json");
-    fs.writeFileSync(configPath, EMPTY_MCP_CONFIG, "utf8");
-    return invokeCli(cmd, buildClaudeArgs(prompt, model, effort, configPath), invokeOptions);
-  } catch (err) {
-    return { error: err, status: null, stdout: "", stderr: "" };
-  } finally {
-    if (configDir) {
-      try {
-        fs.rmSync(configDir, { recursive: true, force: true });
-      } catch {}
-    }
-  }
 }
 
 function isDirectory(dir) {
@@ -272,57 +165,6 @@ function extractGitDiff(base, cwd) {
     return { failure: `${changes.error.code}: ${detail}`, snapshot };
   }
   return { diff: changes.diff, bytes: changes.bytes, snapshot };
-}
-
-function runSmokeTest(opts) {
-  if (opts.backend !== "claude" && opts.backend !== "codex") {
-    throw new Error("--smoke-test requires --backend claude|codex");
-  }
-  const effectiveModel = opts.backend === "claude" ? opts.model || "opus" : opts.model || null;
-  const input = opts.backend === "codex" ? SMOKE_PROMPT : "";
-
-  const res = invokeBackend(opts.backend, SMOKE_PROMPT, effectiveModel, opts.effort || "high", {
-    cwd: opts.cwd,
-    input,
-    timeoutMs: opts.timeoutMs,
-  });
-
-  if (res.error) {
-    return {
-      ok: false,
-      backend: opts.backend,
-      model: effectiveModel,
-      output: "",
-      stderr: res.error.message,
-    };
-  }
-
-  const output = (res.stdout || "").trim();
-  const stderr = (res.stderr || "").trim();
-  const ok = res.status === 0 && /\bOK\b/i.test(output);
-
-  return {
-    ok,
-    backend: opts.backend,
-    model: effectiveModel,
-    output,
-    stderr,
-  };
-}
-
-export function parseVerdict(output) {
-  let verdict = null;
-  for (const line of output.split(/\r?\n/)) {
-    const match = VERDICT_LINE.exec(line);
-    if (match && !VERDICT_TEMPLATE_TAIL.test(match[2])) verdict = match[1].toUpperCase();
-  }
-  return verdict;
-}
-
-export function noVerdictReason(output) {
-  const snippet = output.replace(/\s+/g, " ").trim().slice(0, NO_VERDICT_DETAIL_CHARS);
-  const detail = snippet ? `no Status line): ${snippet}` : "empty output)";
-  return `headless reviewer returned no verdict (${detail}`;
 }
 
 function reviewStatus(result) {
