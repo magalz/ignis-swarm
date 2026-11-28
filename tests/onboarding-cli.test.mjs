@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveConfig, BROKER_VERSION } from "../scripts/broker/config.mjs";
-import { probeEnvironment } from "../scripts/broker/onboarding.mjs";
+import {
+  MODEL_SLUG_RE,
+  VALID_PLAN_REVIEW_EFFORTS,
+  VALID_PLAN_REVIEW_STRATEGIES,
+  loadOnboardingState,
+  parseOnboardingInput,
+  probeEnvironment,
+} from "../scripts/broker/onboarding.mjs";
 import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const T = { timeoutMs: 30_000 };
@@ -247,6 +254,13 @@ test("onboarding --get on a fresh install returns the defaults", () => {
     assert.equal(initial.tracker.kind, "none");
     assert.equal(initial.reviewRouting.strategy, "antigravity_gemini_only");
     assert.equal(initial.compaction.transcriptThresholdKb, 550);
+    assert.deepEqual(initial.planReview, {
+      strategy: "disabled",
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.deepEqual(initial.executionModes, { paidPlan: null });
   });
 });
 
@@ -354,8 +368,9 @@ test("detectCli on Windows ignores an extensionless POSIX shim alone on PATH", {
   });
 });
 
-test("BROKER_VERSION is 1.1.0", () => {
-  assert.equal(BROKER_VERSION, "1.1.0");
+test("BROKER_VERSION matches plugin.json", () => {
+  const plugin = JSON.parse(fs.readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
+  assert.equal(BROKER_VERSION, plugin.version);
 });
 
 const SAMPLE_STATE = {
@@ -472,6 +487,17 @@ const REJECTED = [
   ["completed not a boolean", { completed: "true" }, /completed.*boolean/],
   ["compaction.transcriptThresholdKb not a number", { compaction: { transcriptThresholdKb: "big" } }, /transcriptThresholdKb.*number/],
   ["unknown top-level key", { completd: true }, /unknown key.*completd/],
+  ["planReview not an object", { planReview: true }, /planReview.*object/],
+  ["planReview.strategy not a known strategy", { planReview: { strategy: "sometimes" } }, /planReview\.strategy.*one of/],
+  ["planReview.headlessBackend not a known backend", { planReview: { headlessBackend: "gemini" } }, /planReview\.headlessBackend.*one of/],
+  ["planReview.effort not a known effort", { planReview: { effort: "turbo" } }, /planReview\.effort.*one of/],
+  ["planReview.headlessModel unsafe shell characters", { planReview: { headlessModel: "opus; rm -rf" } }, /planReview\.headlessModel/],
+  ["planReview.headlessModel empty string", { planReview: { headlessModel: "" } }, /planReview\.headlessModel/],
+  ["planReview.headlessModel over 64 chars", { planReview: { headlessModel: "a".repeat(65) } }, /planReview\.headlessModel/],
+  ["planReview unknown nested key", { planReview: { enabled: true } }, /unknown key.*planReview\.enabled/],
+  ["executionModes not an object", { executionModes: "paid" }, /executionModes.*object/],
+  ["executionModes.paidPlan not a boolean or null", { executionModes: { paidPlan: "yes" } }, /executionModes\.paidPlan/],
+  ["executionModes unknown nested key", { executionModes: { foo: 1 } }, /unknown key.*executionModes\.foo/],
 ];
 
 for (const [label, bad, pattern] of REJECTED) {
@@ -641,4 +667,184 @@ test("probeEnvironment without a cwd reports localBrokerConfig null and does not
     const probed = probeEnvironment(iso.dirs.brokerHome, iso.dirs.brokerData, path.join(iso.dirs.root, "none.json"), iso.dirs.codexHome);
     assert.equal(probed.localBrokerConfig, null);
   });
+});
+
+test("onboarding schema exports frozen planReview constants and model slug regex", () => {
+  assert.deepEqual(
+    [...VALID_PLAN_REVIEW_STRATEGIES],
+    ["disabled", "native_subagent", "native_first", "headless_always"]
+  );
+  assert.deepEqual(
+    [...VALID_PLAN_REVIEW_EFFORTS],
+    ["low", "medium", "high", "xhigh", "max"]
+  );
+  assert.equal(MODEL_SLUG_RE.test("claude-opus-4.6:2026/01_a"), true);
+  assert.equal(MODEL_SLUG_RE.test("opus; rm -rf"), false);
+});
+
+test("loadOnboardingState populates exact planReview and executionModes defaults for v1.1.0 files", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        completed: true,
+        skipped: false,
+        completedAt: "2026-01-01T00:00:00.000Z",
+        brokerManagedServers: ["linear"],
+        tracker: { kind: "linear", mcpServer: "linear" },
+        trackers: [{ kind: "linear", mcpServer: "linear" }],
+        memtrace: { enabled: true },
+        reviewRouting: {
+          strategy: "antigravity_first",
+          headlessBackend: "codex",
+          headlessModel: "gpt-6.2-sol",
+          effort: "high",
+        },
+        compaction: { transcriptThresholdKb: 550 },
+      })
+    );
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.planReview, {
+      strategy: "disabled",
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.deepEqual(state.executionModes, {
+      paidPlan: null,
+    });
+  });
+});
+
+test("loadOnboardingState drops unknown nested keys and normalizes invalid planReview and executionModes fields", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        planReview: {
+          strategy: "native_first",
+          headlessBackend: "gemini",
+          headlessModel: "opus; rm -rf",
+          effort: "turbo",
+          enabled: true,
+        },
+        executionModes: {
+          paidPlan: "yes",
+          extraFlag: 1,
+        },
+      })
+    );
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.planReview, {
+      strategy: "native_first",
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.deepEqual(state.executionModes, {
+      paidPlan: null,
+    });
+  });
+});
+
+test("loadOnboardingState throws when stored planReview.strategy is invalid", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        planReview: { strategy: "unsupported_mode" },
+      })
+    );
+    assert.throws(() => loadOnboardingState(iso.dirs.brokerData), /invalid planReview\.strategy/);
+  });
+});
+
+test("onboarding --save-file and --stdin persist planReview and executionModes and preserve untouched fields on partial patch", () => {
+  withIso((iso) => {
+    const initialInput = path.join(iso.dirs.root, "plan-review.json");
+    fs.writeFileSync(
+      initialInput,
+      JSON.stringify({
+        planReview: {
+          strategy: "native_first",
+          headlessBackend: "claude",
+          headlessModel: "claude-opus-4-6",
+          effort: "xhigh",
+        },
+        executionModes: {
+          paidPlan: true,
+        },
+      })
+    );
+    const saved = onbJson(iso, ["--save-file", initialInput]);
+    assert.deepEqual(saved.planReview, {
+      strategy: "native_first",
+      headlessBackend: "claude",
+      headlessModel: "claude-opus-4-6",
+      effort: "xhigh",
+    });
+    assert.deepEqual(saved.executionModes, { paidPlan: true });
+
+    const patched = onbJson(iso, ["--stdin"], {
+      input: JSON.stringify({
+        planReview: { effort: "max" },
+      }),
+    });
+    assert.deepEqual(patched.planReview, {
+      strategy: "native_first",
+      headlessBackend: "claude",
+      headlessModel: "claude-opus-4-6",
+      effort: "max",
+    });
+    assert.deepEqual(patched.executionModes, { paidPlan: true });
+
+    const reloaded = onbJson(iso, ["--get"]);
+    assert.deepEqual(reloaded.planReview, patched.planReview);
+    assert.deepEqual(reloaded.executionModes, { paidPlan: true });
+  });
+});
+
+test("parseOnboardingInput accepts valid planReview and executionModes and rejects unknown nested keys or invalid values", () => {
+  const valid = parseOnboardingInput(
+    JSON.stringify({
+      planReview: {
+        strategy: "headless_always",
+        headlessBackend: "codex",
+        headlessModel: "gpt-5.4",
+        effort: "low",
+      },
+      executionModes: { paidPlan: false },
+    })
+  );
+  assert.equal(valid.planReview.strategy, "headless_always");
+  assert.equal(valid.executionModes.paidPlan, false);
+
+  const nullable = parseOnboardingInput(
+    JSON.stringify({
+      planReview: {
+        strategy: "native_subagent",
+        headlessBackend: null,
+        headlessModel: null,
+        effort: "medium",
+      },
+      executionModes: { paidPlan: null },
+    })
+  );
+  assert.equal(nullable.planReview.headlessBackend, null);
+  assert.equal(nullable.executionModes.paidPlan, null);
+
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ planReview: { enabled: true } })),
+    /unknown key.*planReview\.enabled/
+  );
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ executionModes: { foo: 1 } })),
+    /unknown key.*executionModes\.foo/
+  );
 });
