@@ -246,6 +246,27 @@ test("the headless-review-complete denial lists a deduplicated runner command pe
   );
 });
 
+const commandLines = (reason) => reason.split("\n").filter((line) => line.includes("--cwd"));
+
+test("the headless-review-complete denial lists no command for a workspace path outside any git repository", (t) => {
+  const { mark, gate, repo, other, plain, rootOf } = setup(t);
+  mark(repo, "reviewed");
+  mark(other, "empty");
+  const denied = gate({ cwd: repo, workspacePaths: [repo, plain, other] });
+  assert.ok(denied.reason.includes(ALREADY_COMPLETED), denied.reason);
+  assert.ok(!denied.reason.includes(plain), denied.reason);
+  assert.deepEqual(commandLines(denied.reason), [runnerLine(rootOf(repo)), runnerLine(rootOf(other))], denied.reason);
+});
+
+test("the headless-review-complete denial lists one command for a subdirectory and its repository top level", (t) => {
+  const { mark, gate, repo, sub, rootOf } = setup(t);
+  mark(repo, "reviewed");
+  const denied = gate({ cwd: sub, workspacePaths: [repo] });
+  assert.ok(denied.reason.includes(ALREADY_COMPLETED), denied.reason);
+  assert.deepEqual(commandLines(denied.reason), [runnerLine(rootOf(repo))], denied.reason);
+  assert.ok(!denied.reason.includes(sub), denied.reason);
+});
+
 test("the headless-review-complete denial also applies to a single reviewed workspace", (t) => {
   const { mark, gate, repo } = setup(t);
   mark(repo, "reviewed");

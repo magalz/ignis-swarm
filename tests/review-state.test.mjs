@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { headSha } from "../scripts/lib/git-changes.mjs";
+import { gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
 import {
   REVIEW_STATE_TTL_MS,
   normalizeWorkspaceKey,
@@ -43,6 +43,7 @@ function setup(t) {
     },
     gate: (dirs, extra = {}) => reviewGateDecision(dataDir, dirs, { nowMs: NOW, env, ...extra }),
     keys: (roots) => roots.map(normalizeWorkspaceKey),
+    rootOf: (dir) => gitToplevel(dir, { env }).root,
     stateFiles: () => (fs.existsSync(stateDir) ? fs.readdirSync(stateDir) : []),
   };
   return fixture;
@@ -145,7 +146,7 @@ test("a headSha mismatch leaves the root missing", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
   s.record(repo, "fallback");
-  assert.deepEqual(s.gate([repo]), { allow: true, missing: [], errors: [], gitRoots: 1 });
+  assert.deepEqual(s.gate([repo]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
 
   runGit(repo, ["commit", "--allow-empty", "-m", "second commit"], { env: s.env });
   const decision = s.gate([repo]);
@@ -160,7 +161,7 @@ test("an unborn repository is satisfied by a record with headSha 'unborn'", (t) 
   assert.equal(headSha(repo, { env: s.env }), "unborn");
   assert.equal(s.gate([repo]).allow, false);
   recordReviewState(s.dataDir, repo, { status: "fallback", headSha: "unborn", nowMs: NOW });
-  assert.deepEqual(s.gate([repo]), { allow: true, missing: [], errors: [], gitRoots: 1 });
+  assert.deepEqual(s.gate([repo]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
 });
 
 test("a record whose stored key differs from the workspace is treated as missing", (t) => {
@@ -243,18 +244,18 @@ test("a directory that is not a git repository is skipped", (t) => {
   const a = s.repo("a");
   const plain = s.plain("plain");
   s.record(a, "fallback");
-  assert.deepEqual(s.gate([plain, a]), { allow: true, missing: [], errors: [], gitRoots: 1 });
-  assert.deepEqual(s.gate([a, plain]), { allow: true, missing: [], errors: [], gitRoots: 1 });
+  assert.deepEqual(s.gate([plain, a]), { allow: true, missing: [], errors: [], roots: [s.rootOf(a)] });
+  assert.deepEqual(s.gate([a, plain]), { allow: true, missing: [], errors: [], roots: [s.rootOf(a)] });
 });
 
 test("when every directory is outside git there is no fallback and the gate does not allow", (t) => {
   const s = setup(t);
-  assert.deepEqual(s.gate([s.plain("p1"), s.plain("p2")]), { allow: false, missing: [], errors: [], gitRoots: 0 });
+  assert.deepEqual(s.gate([s.plain("p1"), s.plain("p2")]), { allow: false, missing: [], errors: [], roots: [] });
 });
 
 test("no usable directory is an error", (t) => {
   const s = setup(t);
-  const expected = { allow: false, missing: [], errors: [{ dir: null, message: "no workspace supplied" }], gitRoots: 0 };
+  const expected = { allow: false, missing: [], errors: [{ dir: null, message: "no workspace supplied" }], roots: [] };
   assert.deepEqual(s.gate([]), expected);
   assert.deepEqual(s.gate(["", null, undefined, 7, {}]), expected);
 });
@@ -264,19 +265,21 @@ test("allow needs every root satisfied and at least one fallback", (t) => {
   const a = s.repo("a");
   const b = s.repo("b");
 
+  const roots = [s.rootOf(a), s.rootOf(b)];
+
   s.record(a, "fallback");
   s.record(b, "empty");
-  assert.deepEqual(s.gate([a, b]), { allow: true, missing: [], errors: [], gitRoots: 2 });
+  assert.deepEqual(s.gate([a, b]), { allow: true, missing: [], errors: [], roots });
 
   s.record(b, "reviewed");
-  assert.deepEqual(s.gate([a, b]), { allow: true, missing: [], errors: [], gitRoots: 2 });
+  assert.deepEqual(s.gate([a, b]), { allow: true, missing: [], errors: [], roots });
 
   s.record(a, "reviewed");
-  assert.deepEqual(s.gate([a, b]), { allow: false, missing: [], errors: [], gitRoots: 2 });
+  assert.deepEqual(s.gate([a, b]), { allow: false, missing: [], errors: [], roots });
 
   s.record(a, "empty");
   s.record(b, "empty");
-  assert.deepEqual(s.gate([a, b]), { allow: false, missing: [], errors: [], gitRoots: 2 });
+  assert.deepEqual(s.gate([a, b]), { allow: false, missing: [], errors: [], roots });
 
   fs.rmSync(reviewStatePath(s.dataDir, b));
   s.record(a, "fallback");
@@ -324,8 +327,20 @@ test("two directories inside one repository count as one root", (t) => {
   assert.equal(unrecorded.missing.length, 1);
   assert.deepEqual(unrecorded.errors, []);
   s.record(repo, "fallback");
-  assert.deepEqual(s.gate([repo, sub]), { allow: true, missing: [], errors: [], gitRoots: 1 });
-  assert.deepEqual(s.gate([sub]), { allow: true, missing: [], errors: [], gitRoots: 1 });
+  assert.deepEqual(s.gate([repo, sub]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
+  assert.deepEqual(s.gate([sub]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
+});
+
+test("roots lists each distinct git root once, in the order its first directory was supplied", (t) => {
+  const s = setup(t);
+  const a = s.repo("a", { files: { "src/x.txt": "x\n" } });
+  const b = s.repo("b");
+  const plain = s.plain("plain");
+  const subOfA = path.join(a, "src");
+  const expected = [s.rootOf(b), s.rootOf(a)];
+  assert.deepEqual(s.gate([b, plain, subOfA, a, b]).roots, expected);
+  assert.deepEqual(s.gate([plain, subOfA, b]).roots, [s.rootOf(a), s.rootOf(b)]);
+  assert.deepEqual(s.keys(s.gate([b, a]).roots), [normalizeWorkspaceKey(b), normalizeWorkspaceKey(a)]);
 });
 
 test("an invalid status or headSha throws TypeError and writes nothing", (t) => {
