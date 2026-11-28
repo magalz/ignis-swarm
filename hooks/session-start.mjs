@@ -7,9 +7,13 @@ import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/conf
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { loadOnboardingState, probeEnvironment } from "../scripts/broker/onboarding.mjs";
 import { isMainModule } from "../scripts/lib/common.mjs";
+import { readActiveManifest, resolveWorkspaceRoot } from "../scripts/lib/workspace-state.mjs";
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ACTIVE_PLAN_ALERT =
+  "[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable.";
+const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 export const CHECKS_DEADLINE_MS = 3500;
 const MEMTRACE_TIMEOUT_MS = 3000;
@@ -21,7 +25,29 @@ const runningChildren = new Set();
 function isProjectWorkspace(dir) {
   if (!dir || !fs.existsSync(dir)) return false;
   const markers = [".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "docs"];
-  return markers.some((m) => fs.existsSync(path.join(dir, m)));
+  if (markers.some((m) => fs.existsSync(path.join(dir, m)))) return true;
+  const root = resolveWorkspaceRoot(dir);
+  return root !== path.resolve(dir) && fs.existsSync(path.join(root, ".git"));
+}
+
+function findActivePlanHint(cwd) {
+  let active;
+  try {
+    active = readActiveManifest(cwd);
+  } catch {
+    return ACTIVE_PLAN_ALERT;
+  }
+  if (!active) return null;
+  if (active.error || !active.manifest) return ACTIVE_PLAN_ALERT;
+  const { manifest } = active;
+  if (manifest.status !== "prepared" && manifest.status !== "in_progress") return null;
+  const shortBase =
+    manifest.baseSha === "unborn"
+      ? "unborn"
+      : typeof manifest.baseSha === "string" && HEX_SHA_RE.test(manifest.baseSha)
+        ? manifest.baseSha.slice(0, 7)
+        : "none";
+  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}). Read .ignis-swarm/active/manifest.json to resume or execute.`;
 }
 
 function findDecisionIndexHint(cwd) {
@@ -184,6 +210,27 @@ function buildOnboardingNotice(home, dataDir) {
   );
 }
 
+function buildPlanReviewNotice(planReview) {
+  const strategy = planReview?.strategy;
+  if (strategy !== "headless_always" && strategy !== "native_first") return null;
+  const rawBackend = planReview.headlessBackend;
+  const backend = rawBackend === "claude" || rawBackend === "codex" ? rawBackend : null;
+  const effort = planReview.effort || "medium";
+  const runnerPath = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
+  if (strategy === "headless_always") {
+    if (!backend) {
+      return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=${effort}). Re-run /ignis-onboarding to configure a backend.`;
+    }
+    const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
+    return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path> --backend auto\`.`;
+  }
+  if (!backend) {
+    return `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=unconfigured).`;
+  }
+  const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
+  return `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=${backend}/${model}, effort=${effort}). Fallback runner: \`node "${runnerPath}" --plan <plan-path> --backend auto --fallback\`.`;
+}
+
 function buildReviewRoutingNotice(routing) {
   const strategy = routing?.strategy;
   if (strategy !== "headless_always" && strategy !== "antigravity_first") return null;
@@ -286,14 +333,24 @@ async function main() {
       onboardingNotice = buildOnboardingNotice(home, dataDir);
     } catch {}
   }
+  const planReviewNotice = interactive ? buildPlanReviewNotice(onboarding?.planReview) : null;
   const routingNotice = interactive ? buildReviewRoutingNotice(onboarding?.reviewRouting) : null;
+  const activePlanHint = interactive ? findActivePlanHint(cwd) : null;
   const indexHint = findDecisionIndexHint(cwd);
 
   await settleBefore(checks, deadlineAt);
   const { memtrace, broker } = results;
   killRunningChildren();
 
-  const messages = [onboardingNotice, memtrace, routingNotice, indexHint, broker].filter(Boolean);
+  const messages = [
+    onboardingNotice,
+    memtrace,
+    planReviewNotice,
+    routingNotice,
+    activePlanHint,
+    indexHint,
+    broker,
+  ].filter(Boolean);
   if (messages.length === 0) {
     emit({});
     return;
