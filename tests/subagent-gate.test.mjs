@@ -13,8 +13,9 @@ const HOOK = path.join(PLUGIN_ROOT, "hooks", "pre-tool-use.mjs");
 const RUNNER = path.join(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
 const HOOK_TIMEOUT_MS = 60_000;
 const HUNTER = { TypeName: "blind-edge-hunter" };
-const ALREADY_COMPLETED =
-  "the headless reviewer already completed for every workspace root; use its output instead of the native blind-edge-hunter.";
+const HEADER = 'Blocked by ignis-swarm: reviewRouting.strategy is "headless_always" (backend=claude, model=opus)';
+const ALREADY_COMPLETED = "the headless reviewer already completed for every workspace root at the current HEAD.";
+const runnerLine = (dir) => `- node "${RUNNER}" --base <base-sha> --backend auto --cwd "${dir}"`;
 const UNREADABLE_TYPE = "could not read the subagent type; refusing native review under headless_always";
 
 function routing(strategy) {
@@ -223,12 +224,26 @@ test("when every root already has a reviewed or empty record the denial says the
   assert.ok(denied.reason.includes(ALREADY_COMPLETED), denied.reason);
 });
 
-test("the headless-review-complete denial offers no runner command", (t) => {
+test("the headless-review-complete denial says the review is for the current HEAD and must be re-run when files changed", (t) => {
+  const { mark, gate, repo } = setup(t);
+  mark(repo, "reviewed");
+  const reason = gate({ cwd: repo }).reason;
+  assert.ok(reason.startsWith(HEADER), reason);
+  assert.ok(reason.includes("at the current HEAD"), reason);
+  assert.ok(reason.includes("If files changed since that review"), reason);
+});
+
+test("the headless-review-complete denial lists a deduplicated runner command per supplied directory", (t) => {
   const { mark, gate, repo, other } = setup(t);
   mark(repo, "reviewed");
   mark(other, "empty");
   const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
-  assert.ok(!denied.reason.includes("--cwd"), denied.reason);
+  const lines = denied.reason.split("\n").filter((line) => line.includes("--cwd"));
+  assert.deepEqual(lines, [runnerLine(repo), runnerLine(other)], denied.reason);
+  assert.ok(
+    denied.reason.endsWith("Invoke native `blind-edge-hunter` ONLY if every command returns `fallbackToNative: true`."),
+    denied.reason,
+  );
 });
 
 test("the headless-review-complete denial also applies to a single reviewed workspace", (t) => {
@@ -308,4 +323,24 @@ for (const args of UNREADABLE_ARGS) {
 
 test("a readable non-hunter payload with extra fields is allowed under headless_always", (t) => {
   assert.equal(setup(t).gate({ args: { TypeName: "research", Prompt: "x", Role: "y" } }).decision, "allow");
+});
+
+const BLANK_ARGS = [{ TypeName: "" }, { TypeName: "   " }, { TypeName: "", typeName: "  " }];
+
+for (const args of BLANK_ARGS) {
+  test(`a blank subagent type ${JSON.stringify(args)} is denied as unreadable under headless_always`, (t) => {
+    const denied = setup(t).gate({ args });
+    assert.equal(denied.decision, "deny");
+    assert.ok(denied.reason.includes(UNREADABLE_TYPE), denied.reason);
+  });
+
+  for (const strategy of ["antigravity_first", "antigravity_gemini_only"]) {
+    test(`a blank subagent type ${JSON.stringify(args)} is ignored under ${strategy}`, (t) => {
+      assert.equal(setup(t).gate({ args, strategy }).decision, "allow");
+    });
+  }
+}
+
+test("a blank subagent type next to another real agent name is not gated under headless_always", (t) => {
+  assert.equal(setup(t).gate({ args: { TypeName: "", typeName: "research" } }).decision, "allow");
 });
