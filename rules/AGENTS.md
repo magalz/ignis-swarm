@@ -20,13 +20,14 @@
   - Technical decisions → `docs/adr/ADR-NNN-slug.md` + `docs/adr/INDEX.md`
   - Business rules → `docs/bdr/BDR-NNN-slug.md` + `docs/bdr/INDEX.md`
 - Mirror/link decisions in every tracker listed in `trackers` of `onboarding.json` (see `skills/ignis-audit-docs/references/tracker-profiles.md`).
+- `.ignis-swarm/active/` is strictly ephemeral workspace scratchpad state (self-ignored); it never replaces committed `docs/adr/`, `docs/bdr/`, or `AGENTS.md`.
 
 ## 4. Model Routing (Antigravity Capability Tiers)
 - `@coordinator` is the main session: the agent the user talks to, which runs `/plan` and `/swarm`, dispatches workers and subagents, and judges their reports. It does not write production code during a swarm.
-- `/plan` & `/swarm` Coordinator: High-reasoning tier
+- `/plan` & `/swarm` Coordinator: High-reasoning tier by default; can run at `medium` effort when `.ignis-swarm/active/` contracts & briefs are pre-baked, delegating `attack-the-premise` escalations to a fresh-context high-reasoning subagent (`Model: "pro"` / fresh `swarm` worker).
 - Coding Workers (default): Fast/low-effort coding tier; Mechanical Workers (allowlist only): Lightweight tier
 - Per-Task `@verifier` & `@doc-auditor`: Balanced verification tier
-- Final `@acceptance-auditor`: Independent Pro / high-reasoning review tier; `@blind-edge-hunter`: routed per `reviewRouting.strategy` (see the "Phase 4 Review Routing" section of `skills/ignis-review/SKILL.md` and `skills/ignis-swarm/references/model-routing.md`)
+- Final `@acceptance-auditor`: Independent Pro / high-reasoning review tier; `@blind-edge-hunter`: routed per `reviewRouting.strategy` (see `skills/ignis-review/SKILL.md` and `skills/ignis-swarm/references/model-routing.md`)
 
 ## 5. Triggers → On-Demand Skills
 - First-run setup / reconfiguring MCP broker or opt-in integrations → read `ignis-onboarding`
@@ -40,7 +41,7 @@
 - Parallel read-only investigation → read `ignis-investigate`
 - Performance measurement or speedup claim → read `ignis-benchmark`
 
-> **Plan → Swarm Handoff:** After an approved `/plan`, tell the user in prose to run `/compact` manually via the slash menu, with a pre-filled `Preserve: ...` payload as a copyable block, then to run `/swarm` the same way with `Execute the approved plan...`. Fenced blocks hold the payload only — never start a block with `/compact` or `/swarm` (pasted, it is plain text and does not trigger the command). Agents cannot launch native `/swarm` or `/compact` themselves.
+> **Plan → Execute Handoff:** After an approved `/plan`, tell the user in prose to run `/compact` and the chosen execution mode (`/swarm`, `/boost`, or `/teamwork`) manually via the slash menu, with copyable fenced blocks holding the payload only (`Preserve: ...` / `Execute the approved plan...`). Never put slash commands inside fenced blocks (pasted, they are plain text and do not trigger). Agents cannot launch slash commands or `/effort` themselves.
 
 ## 6. Board Report Contract
 Every worker/verifier report on `/swarm` must end with:
