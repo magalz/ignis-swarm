@@ -37,7 +37,9 @@ function createEchoShim(dir, name = "echo-shim") {
     dir,
     `${name}.mjs`,
     `import fs from "node:fs";
-const stdin = fs.readFileSync(0, "utf8");
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const stdin = Buffer.concat(chunks).toString("utf8");
 const argv = process.argv.slice(2);
 const at = argv.indexOf("--mcp-config");
 const configPath = at === -1 ? null : argv[at + 1];
