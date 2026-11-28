@@ -15,6 +15,15 @@ import {
 } from "./lib/workspace-state.mjs";
 
 const BOOLEAN_FLAGS = new Set(["json", "stdin", "auto-git", "replace", "help"]);
+const VALUE_FLAGS = new Set(["cwd", "file", "reason"]);
+const COMMAND_FLAGS = {
+  init: new Set(["cwd", "json", "help"]),
+  "write-manifest": new Set(["file", "stdin", "cwd", "auto-git", "replace", "json", "help"]),
+  "set-status": new Set(["cwd", "json", "help"]),
+  "read-file": new Set(["cwd", "help"]),
+  status: new Set(["cwd", "json", "help"]),
+  archive: new Set(["reason", "cwd", "json", "help"]),
+};
 
 const USAGE = [
   "usage: ignis-workspace <command> [options]",
@@ -41,6 +50,9 @@ function parseFlags(argv) {
       if (eq !== -1) {
         const key = arg.slice(2, eq);
         const val = arg.slice(eq + 1);
+        if (!BOOLEAN_FLAGS.has(key) && !VALUE_FLAGS.has(key)) {
+          throw new Error(`Unknown flag: --${key}`);
+        }
         flags[key] = BOOLEAN_FLAGS.has(key) ? val !== "false" && val !== "0" : val;
         continue;
       }
@@ -49,18 +61,31 @@ function parseFlags(argv) {
         flags[key] = true;
         continue;
       }
+      if (!VALUE_FLAGS.has(key)) {
+        throw new Error(`Unknown flag: --${key}`);
+      }
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith("--")) {
         flags[key] = next;
         i += 1;
       } else {
-        flags[key] = true;
+        throw new Error(`Flag --${key} requires a value`);
       }
     } else {
       positional.push(arg);
     }
   }
   return { positional, flags };
+}
+
+function assertAllowedFlags(command, flags) {
+  const allowed = COMMAND_FLAGS[command];
+  if (!allowed) return;
+  for (const key of Object.keys(flags)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown flag: --${key}`);
+    }
+  }
 }
 
 function probeGit(cwd) {
@@ -237,6 +262,9 @@ export function main(argv = process.argv.slice(2)) {
     return command ? 0 : 2;
   }
   const rest = positional.slice(1);
+  if (command in COMMAND_FLAGS) {
+    assertAllowedFlags(command, flags);
+  }
   if (command === "init") return cmdInit(flags);
   if (command === "write-manifest") return cmdWriteManifest(flags);
   if (command === "set-status") return cmdSetStatus(rest, flags);

@@ -6,7 +6,7 @@ Keeping the Coordinator's active context lean yields higher-quality summaries, l
 
 ## 1. Hard Checkpoints (Always Compact Regardless of Token Count)
 Ask the user to run a clean `/compact` at every natural phase boundary:
-1. **Post-`/plan` (Mandatory 2-Step Handoff):** Right after plan approval, `.ignis-swarm/active/manifest.json` + brief write-out, and opt-in issue sync, before launching execution. Agents cannot launch `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort`, and a pasted fenced block starting with any slash command is sent as plain text (ADR-006). Always instruct in prose ("Run `/compact` (via the slash menu) with the following text in the same message:") and keep **every** fenced block strictly payload-only:
+1. **Post-`/plan` (Hard Checkpoint for `/swarm`, `/teamwork`, and Large Plans; Optional for Tiny Solo Plans):** Right after plan approval, `.ignis-swarm/active/manifest.json` + plan/brief write-out, and opt-in issue sync, before launching execution. Agents cannot launch `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort`, and a pasted fenced block starting with any slash command is sent as plain text (ADR-006). Always instruct in prose ("Run `/compact` (via the slash menu) with the following text in the same message:") and keep **every** fenced block strictly payload-only:
    - **Step 1:** a slim, pointer-based `Preserve: ...` payload referencing `.ignis-swarm/active/manifest.json` (plus real issue IDs, branch, and `baseSha`) instead of repeating full briefs inline.
    - **Optional effort tip (prose only, when contracts & briefs are pre-baked):** in CLI, run `/effort medium` via the slash menu; in the App, switch to Balanced / `medium` via the model picker.
    - **Step 2 (Mode Launch):** launch the chosen execution mode (`/swarm`, `/boost`, `/teamwork`, or Solo) using a payload-only block.
@@ -36,17 +36,17 @@ At **every** checkpoint (Post-`/plan`, Wave boundary alert, Pre-Phase 4, Post-Sl
     ```text
     Execute the approved plan from .ignis-swarm/active/manifest.json starting at Wave 0/1 using ignis-swarm.
     ```
-  - **`/boost`:** Run `/boost` (via the slash menu) with the following text in the same message:
+  - **`/boost` *(Paid plan)*:** Run `/boost` (via the slash menu) with the following text in the same message:
     ```text
-    Execute the approved plan from .ignis-swarm/active/manifest.json starting at Wave 0/1.
+    Solve the focused spec in .ignis-swarm/active/plan.md (branch: [real branch], baseSha: [real baseSha]). Follow TDD + verify the rubric, then archive the active plan by running: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed
     ```
-  - **`/teamwork`:** Run `/teamwork` (via the slash menu) with the following text in the same message:
+  - **`/teamwork` *(Paid plan)*:** Run `/teamwork` (via the slash menu) with the following text in the same message:
     ```text
-    Execute the approved plan from .ignis-swarm/active/manifest.json starting at Wave 0/1.
+    Deliver the objectives and verification rubric in .ignis-swarm/active/plan.md (workspace: [real repo root], branch: [real branch], baseSha: [real baseSha], integrity mode: [real integrity mode]). When all rubric checks pass, archive the active plan by running: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed
     ```
-  - **Solo (no slash command needed):** Send the following message directly:
+  - **Solo (no slash command needed):** Send the following message directly (or continue in-session for tiny Solo plans):
     ```text
-    Execute the approved plan from .ignis-swarm/active/manifest.json sequentially starting at Wave 0/1.
+    Execute .ignis-swarm/active/plan.md on branch [real branch] (baseSha: [real baseSha]) following TDD and YAGNI. When verified, archive the active plan by running: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed
     ```
 
 #### Between Waves (Wave N → Wave N+1)

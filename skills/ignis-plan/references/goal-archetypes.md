@@ -8,7 +8,7 @@ Phase 0 classifies every `/plan` request into one of **5 consolidated archetypes
 | :--- | :--- | :--- | :--- |
 | New repo/project setup or adding repo governance/docs | **Bootstrap** | `bootstrap` | Full Steps 1–6 |
 | Feature, bug fix, refactor, multi-slice epic, or mid-flight pivot | **Build / Change** (`+Fix` / `+Refactor` / `+Epic` / `+Replan`) | `build` (+ `modifiers`) | Full Steps 1–6 |
-| Root-cause forensics, "why does X happen?", read-only architecture Q&A | **Investigate** | `investigate` *(optional)* | Delegate to `ignis-investigate`, skip Step 4 |
+| Root-cause forensics, "why does X happen?", read-only architecture Q&A | **Investigate** | `investigate` *(no manifest required)* | Delegate to `ignis-investigate` (read-only), skip Steps 2–5; offer follow-up `/plan` |
 | Whole-repo or large-PR/subsystem read-only multi-lens audit | **Deep Review** | `deep-review` | Full Steps 1–6 (read-only backlog output) |
 | Mixed unrelated goals or overloaded multi-domain prompt | **Split Gate** | **None (never writes manifest)** | Propose split & stop until slice chosen |
 
@@ -25,12 +25,12 @@ Phase 0 classifies every `/plan` request into one of **5 consolidated archetypes
   - **`+Fix` (`fix`):** Bug or regression fix. Require a failing reproduction test (Red) before production edits, root-cause tracing, and `attack-the-premise` on 2× failure (cross-reference `ignis-bug-fix`).
   - **`+Refactor` (`refactor`):** Behavior-preserving restructuring. Require characterization/regression coverage before moving code and an explicit Subtract-First deletion list.
   - **`+Epic` (`epic`):** Multi-wave or multi-slice delivery. Freeze cross-module contracts upfront, decompose into vertical slices/waves, and sync epics/tasks to opt-in trackers (`ignis-audit-docs/references/tracker-profiles.md`).
-  - **`+Replan` (`replan`):** Mid-flight scope or architecture pivot after a blocker or invalidated premise. Preserve completed SHAs/learnings and pass `--replace` to `ignis-workspace.mjs write-manifest` so the prior active plan archives cleanly as `superseded`.
+  - **`+Replan` (`replan`):** Mid-flight scope or architecture pivot after a blocker or invalidated premise. Preserve completed SHAs/learnings and follow the safe write order: (1) run `ignis-workspace.mjs init`, (2) run `ignis-workspace.mjs write-manifest --file <manifest-json-path> --auto-git --replace` **before** writing the new `.ignis-swarm/active/plan.md`, `handoff.md`, or `briefs/<task-id>.md` (because `--replace` archives the entire prior `.ignis-swarm/active/` directory as `superseded` and recreates a fresh `active/` + `active/briefs/`), then (3) write the new `.ignis-swarm/active/plan.md`, `handoff.md`, and (for `/swarm` ONLY) `briefs/<task-id>.md`.
 
 ## 3. Investigate
 - **When:** Read-only root-cause forensics, incident analysis, performance/architecture questions, or pre-planning deep dives where no code should be edited yet.
-- **Execution:** Delegate directly to `ignis-investigate` (targeted symbol search, optional parallel read-only tracks, strict **Observed / Inferred / Unknown** evidence labeling with `file:line` citations).
-- **Plan Review & Follow-up:** Skip Step 4 Plan Review. End the investigation by offering a follow-up `/plan` (`Build / Change` or `Build +Fix`) once root cause and scope are confirmed.
+- **Execution:** Delegate to `ignis-investigate` (read-only), skip Steps 2–5, no manifest required (targeted symbol search, optional parallel read-only tracks, strict **Observed / Inferred / Unknown** evidence labeling with `file:line` citations).
+- **Follow-up:** Offer a follow-up `/plan` (`Build / Change` or `Build +Fix`) once root cause and scope are confirmed.
 
 ## 4. Deep Review
 - **When:** Whole-repo audit, large-implementation review, or subsystem health check across multiple lenses (architecture, correctness/edge cases, security, test quality, and ADR/BDR alignment).

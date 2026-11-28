@@ -314,6 +314,12 @@ export function readActiveManifest(cwd) {
 
 export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}) {
   const candidate = validateManifest({ version: 1, ...manifestInput });
+  if (!UPDATABLE_STATUSES.has(candidate.status)) {
+    throw new Error(`active manifest status must be one of: ${[...UPDATABLE_STATUSES].join(", ")}`);
+  }
+  if (candidate.archivedAt !== undefined || candidate.archiveReason !== undefined) {
+    throw new Error("active manifest must not include archivedAt or archiveReason");
+  }
   let dirs = ensureWorkspaceStateDir(cwd);
   let manifestPath = path.join(dirs.activeDir, MANIFEST_FILE);
   let preservedCreatedAt = null;

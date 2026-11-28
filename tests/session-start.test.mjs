@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
-import { writeActiveManifest } from "../scripts/lib/workspace-state.mjs";
+import { ensureWorkspaceStateDir, MANIFEST_FILE, writeActiveManifest } from "../scripts/lib/workspace-state.mjs";
 import { BROKER_ENTRY as BROKER_CLI, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -599,7 +599,24 @@ for (const status of ["completed", "archived"]) {
     withIso((iso) => {
       writeOnboardingState(iso.dirs.brokerData);
       const dir = projectDir(iso, { markers: [".git"] });
-      writeManifestFixture(dir, { status });
+      if (status === "archived") {
+        const { activeDir } = ensureWorkspaceStateDir(dir);
+        fs.writeFileSync(
+          path.join(activeDir, MANIFEST_FILE),
+          JSON.stringify({
+            version: 1,
+            sliceId: "agyswm-77",
+            title: TITLE_SENTINEL,
+            goalArchetype: "build",
+            executionMode: "swarm",
+            status: "archived",
+            baseSha: "1234567890abcdef1234567890abcdef12345678",
+            planPath: "plan.md",
+          })
+        );
+      } else {
+        writeManifestFixture(dir, { status });
+      }
       assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: "hello" }), {});
     });
   });

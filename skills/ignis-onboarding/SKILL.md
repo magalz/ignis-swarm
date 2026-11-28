@@ -81,7 +81,7 @@ Ask in 2 stages. Batch 1 = Q1–Q6. Batch 2 = Q7–Q8, only if Q4 = Yes or Q6 se
    - Question: *"Should `/plan` mode selection offer Antigravity Paid-plan execution modes (`/boost` and `/teamwork`)?"*
    - Options:
      - `"Yes — offer Paid-plan modes (/boost, /teamwork) alongside standard modes"` → `executionModes.paidPlan: true`
-     - `"No — offer only standard modes (/compact, /swarm)"` → `executionModes.paidPlan: false`
+     - `"No — offer only standard modes (Solo, /swarm)"` → `executionModes.paidPlan: false`
      - `"Decide per session — do not pre-filter execution modes"` → `executionModes.paidPlan: null`
 
 6. **Q6 — Phase 0 Plan Review (`is_multi_select: false`)**

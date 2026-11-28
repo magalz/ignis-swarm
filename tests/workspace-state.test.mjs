@@ -199,6 +199,9 @@ test("writeActiveManifest enforces replace guard, preserves createdAt on same sl
 
   const first = writeActiveManifest(dir, sampleManifest({ sliceId: "a" }));
   assert.equal(first.archivedPrevious, null);
+  const activeDir = path.join(dir, WORKSPACE_STATE_DIR, ACTIVE_DIR);
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Plan A\n");
+  fs.writeFileSync(path.join(activeDir, BRIEFS_DIR, "w0.md"), "# Brief A\n");
 
   const same = writeActiveManifest(dir, sampleManifest({ sliceId: "a", title: "Updated A" }));
   assert.equal(same.manifest.createdAt, first.manifest.createdAt);
@@ -214,6 +217,28 @@ test("writeActiveManifest enforces replace guard, preserves createdAt on same sl
   assert.equal(replaced.archivedPrevious?.manifest.status, "archived");
   assert.equal(replaced.archivedPrevious?.manifest.archiveReason, "superseded");
   assert.ok(fs.existsSync(path.join(replaced.archivedPrevious.archiveDir, MANIFEST_FILE)));
+  assert.equal(fs.readFileSync(path.join(replaced.archivedPrevious.archiveDir, "plan.md"), "utf8"), "# Plan A\n");
+  assert.equal(fs.existsSync(path.join(activeDir, "plan.md")), false);
+  assert.equal(fs.existsSync(path.join(activeDir, BRIEFS_DIR)), true);
+  assert.equal(fs.existsSync(path.join(activeDir, BRIEFS_DIR, "w0.md")), false);
+});
+
+test("writeActiveManifest rejects status 'archived' and caller-supplied archivedAt or archiveReason", (t) => {
+  const dir = mkTemp("ignis-ws-active-guard-");
+  t.after(() => removeTree(dir));
+
+  assert.throws(
+    () => writeActiveManifest(dir, sampleManifest({ status: "archived" })),
+    /status/i
+  );
+  assert.throws(
+    () => writeActiveManifest(dir, sampleManifest({ archivedAt: "2026-01-01T00:00:00.000Z" })),
+    /archivedAt|archiveReason/i
+  );
+  assert.throws(
+    () => writeActiveManifest(dir, sampleManifest({ archiveReason: "manual" })),
+    /archivedAt|archiveReason/i
+  );
 });
 
 test("lifecycle transitions prepared -> in_progress -> completed -> archived and readActiveFile work end to end", (t) => {
@@ -393,4 +418,12 @@ test("CLI supports init, write-manifest (--stdin/--file/--auto-git/--replace), s
   const gfJson = JSON.parse(gfInit.stdout);
   assert.equal(gfJson.baseSha, null);
   assert.equal(gfJson.branch, null);
+
+  const badTypo = runCli(["write-manifest", "--file", manifestFile, "--cwd", repo, "--replcae"]);
+  assert.equal(badTypo.status, 1);
+  assert.match(badTypo.stderr, /Unknown flag: --replcae/);
+
+  const wrongCmdFlag = runCli(["init", "--cwd", repo, "--replace"]);
+  assert.equal(wrongCmdFlag.status, 1);
+  assert.match(wrongCmdFlag.stderr, /Unknown flag: --replace/);
 });

@@ -11,7 +11,7 @@ Run during `/plan` (recommended: high-reasoning planning tier) before execution.
 1. **Silent archetype detection:** Classify the request silently into one of the 5 archetypes in `references/goal-archetypes.md`: **Bootstrap**, **Build / Change** (with composable modifiers `+Fix`, `+Refactor`, `+Epic`, `+Replan`), **Investigate**, **Deep Review**, or **Split Gate**.
    - Read `references/goal-archetypes.md` whenever classification is non-obvious or involves `Bootstrap`, `Investigate`, `Deep Review`, or `Split Gate`.
    - Prompt the user **only** when intent is genuinely ambiguous or when `Split Gate` triggers (mixed/overloaded goals). On `Split Gate`, propose the split and stop—**never write a manifest**.
-   - On `Investigate`, delegate to `ignis-investigate` (read-only), skip Steps 2–5, and offer a follow-up `/plan` once root cause is confirmed.
+   - On `Investigate`, delegate to `ignis-investigate` (read-only), skip Steps 2–5, no manifest required; offer follow-up `/plan` once root cause is confirmed.
 2. **Targeted codebase map:** Use targeted symbol search, caller/callee tracing, and connected code-intelligence MCPs (if available) to map dependencies and blast radius before broad file reads.
 3. **Existing decisions:** Read `docs/adr/INDEX.md` and `docs/bdr/INDEX.md` (if present). Open **only** the individual ADR/BDR files whose scope touches this slice.
 4. **Opt-in Memtrace & trackers:** Read `~/.ignis-broker/onboarding.json` (if present):
@@ -54,21 +54,21 @@ Execute Phase 0.5 **only after explicit user approval**, while still at high rea
 1. **Opt-in tracker sync:** If `onboarding.json` `trackers` is non-empty (`ignis-audit-docs/references/tracker-profiles.md`), create/update the epic, tasks, and checklists in every listed tracker.
 2. **Safe preflight & branch creation:** Create or switch to the approved feature branch (if part of the plan) so `branch` and `baseSha` capture the clean base commit.
 3. **Phase 0.5 boundary (strict):** Production code scaffolding stays in **Wave 0** under TDD + `@verifier`. Only non-code `.ignis-swarm/` workspace state and explicitly approved `Bootstrap` structural files (`AGENTS.md`, `docs/adr/INDEX.md`, `docs/bdr/INDEX.md`) may be written here.
-4. **Initialize `.ignis-swarm/active/`:** Run:
-   ```bash
-   node "<plugin-root>/scripts/ignis-workspace.mjs" init
-   ```
-   - Write `.ignis-swarm/active/plan.md` and `.ignis-swarm/active/handoff.md`.
-   - **For `/swarm` ONLY** (and `/swarm` stages of `Mixed`): pre-bake 5-field worker briefs (`ignis-swarm/references/brief-template.md`) into `.ignis-swarm/active/briefs/<task-id>.md`.
-   - Write `.ignis-swarm/active/manifest.json` (`goalArchetype` ∈ `bootstrap | build | investigate | deep-review`; `modifiers` ∈ `fix | refactor | epic | replan`; `executionMode` ∈ `solo | swarm | boost | teamwork | mixed`; `status: "prepared"`) via:
-     ```bash
-     node "<plugin-root>/scripts/ignis-workspace.mjs" write-manifest --file <manifest-json-path> --auto-git
-     ```
-     Pass `--replace` when superseding an existing active plan (e.g., `+Replan`).
+4. **Initialize `.ignis-swarm/active/` in strict order:**
+   1. Run:
+      ```bash
+      node "<plugin-root>/scripts/ignis-workspace.mjs" init
+      ```
+   2. Write `.ignis-swarm/active/manifest.json` (`goalArchetype` ∈ `bootstrap | build | investigate | deep-review`; `modifiers` ∈ `fix | refactor | epic | replan`; `executionMode` ∈ `solo | swarm | boost | teamwork | mixed`; `status: "prepared"`) **BEFORE** writing `.ignis-swarm/active/plan.md`, `handoff.md`, or `briefs/<task-id>.md` (because `--replace` archives the entire prior `.ignis-swarm/active/` directory and recreates a fresh `active/` + `active/briefs/`):
+      ```bash
+      node "<plugin-root>/scripts/ignis-workspace.mjs" write-manifest --file <manifest-json-path> --auto-git
+      ```
+      Pass `--replace` when superseding an existing active plan (e.g., `+Replan`).
+   3. Then write `.ignis-swarm/active/plan.md`, `.ignis-swarm/active/handoff.md`, and (**for `/swarm` ONLY**, or `/swarm` stages of `Mixed`) pre-bake 5-field worker briefs (`ignis-swarm/references/brief-template.md`) into `.ignis-swarm/active/briefs/<task-id>.md`.
 
 ## Step 6 — Tailored Payload-Only Handoff
 Per **ADR-006**, agents cannot invoke slash commands or change effort, and a fenced code block starting with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort` pastes as plain text. **Never put slash commands inside fenced blocks.** Instruct in prose and emit **payload-only** blocks pre-filled with real live state (never `<placeholder>` text):
 1. **Optional slim `/compact` (when context is heavy or switching modes):** Tell the user in prose to run `/compact` (via the slash menu) with a slim pointer payload referencing `.ignis-swarm/active/manifest.json` plus real slice ID, tracker IDs, branch, `baseSha`, and next action.
 2. **Optional surface-accurate effort tip (prose only):** Note that since contracts/artifacts are pre-baked, routine execution can run at medium/balanced effort—**CLI:** type `/effort medium` yourself; **App:** select the balanced model/effort in the model picker.
-3. **Mode-specific launch prompt:** Emit the tailored payload-only launch block from `references/mode-adaptation.md`. For every non-Swarm mode (`Solo`, `/boost`, `/teamwork`, `Mixed`), end the handoff payload with:
+3. **Mode-specific launch prompt:** Emit the tailored payload-only launch block from `references/mode-adaptation.md`. For every non-Swarm mode (`Solo`, `/boost`, `/teamwork`, and `Mixed` flows not ending in `/swarm` Phase 5), end the handoff payload with:
    `node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed`
