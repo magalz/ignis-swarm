@@ -5,7 +5,7 @@
 <h1 align="center">Ignis Swarm (<code>ignis-swarm</code>)</h1>
 
 <p align="center">
-  <strong>Contract-driven, auditable <code>/swarm</code> engineering workflow for Google Antigravity.</strong><br/>
+  <strong>Adaptive, contract-driven engineering workflow for Google Antigravity (<code>/plan</code>, <code>/swarm</code>, <code>/boost</code>, <code>/teamwork</code>, Solo).</strong><br/>
   Zero external dependencies · Tested in CI on Linux, Windows and macOS · Node.js &ge; 22
 </p>
 
@@ -74,7 +74,7 @@ The wizard probes your environment (with secrets redacted), briefs you neutrally
    - `antigravity_first` — Uses `blind-edge-hunter` (Gemini Pro, not Claude Opus) first, falling back to a headless external CLI (`claude` Opus or `codex` Sol) if native quota runs out.
    - `headless_always` — Runs `scripts/run-blind-review.mjs` directly, falling back to native only if the external CLI fails (`fallbackToNative: true`). `PreToolUse` (`run_command|invoke_subagent`) blocks premature native `blind-edge-hunter` calls, and `SessionStart` injects `[ignis-swarm][Phase 4 Review Routing]` with the resolved script path.
 5. **Antigravity Plan Tier (`executionModes.paidPlan`, Q5)** — Choose whether `/plan` mode selection offers Paid-plan modes (`/boost`, `/teamwork`), standard modes only (`Solo`, `/swarm`), or decides per session (`null`).
-6. **Opt-In Phase 0 Plan Review (`planReview`, Q6 + Q8)** — Configure optional 1-pass pre-proposal plan review via `scripts/run-plan-review.mjs` (`disabled`, `native_subagent`, `native_first`, or `headless_always`; default `effort: "medium"`).
+6. **Opt-In Phase 0 Plan Review (`planReview`, Q6 + Q8)** — Configure optional 1-pass pre-proposal plan review via `scripts/run-plan-review.mjs` (`disabled`, `native_subagent`, `native_first`, or `headless_always`; default `effort: "medium"`, bounded 512 KiB plan input, Claude `--tools ""` / Codex isolated empty temp `cwd`).
 
 > Deep dive into `onboarding.json` schema, CLI probing, and smoke tests: **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)**.
 
@@ -171,11 +171,11 @@ How the broker behaves:
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |
 | :--- | :--- |
-| **`SessionStart`** | Prompts first-run onboarding and injects `[ignis-swarm][Phase 4 Review Routing]` notice for `headless_always` / `antigravity_first` (main session only), surfaces active `.ignis-swarm/active/manifest.json` state (`[ignis-swarm][Active Plan]`), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, and checks opt-in Memtrace health. |
+| **`SessionStart`** | Prompts first-run onboarding and injects `[ignis-swarm][Phase 4 Review Routing]` and `[ignis-swarm][Phase 0 Plan Review]` notices (main session only), surfaces active `.ignis-swarm/active/manifest.json` state (`[ignis-swarm][Active Plan]`, including greenfield dirs containing only `.ignis-swarm/`), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, and checks opt-in Memtrace health. |
 | **`PreToolUse`** (`run_command\|invoke_subagent`) | Enforces Phase 4 routing (blocks premature `blind-edge-hunter` under `headless_always`). Also blocks `--no-verify`, plain force-push to `main`/`master`, `git reset --hard`, and destructive root deletions; asks confirmation before other force pushes or `git clean -f`. |
 | **`PostToolUse`** | Logs lightweight per-conversation JSONL audit entries (`~/.ignis-broker/audit/<id>.jsonl`) and tags test executions. |
 | **`PostInvocation`** | Deterministic `compaction-watch.mjs` monitors active transcript size (default `550 KB`) and prompts a pre-filled `/compact` checkpoint. |
-| **`Stop`** | Blocks finishing if any `ADR-NNN`/`BDR-NNN` file is missing from `INDEX.md` or if added git diff lines contain `.only`, `.skip`, `#[ignore]`, `t.Skip`, `@ts-ignore`, `eslint-disable`, bare `// nolint`, or new `TODO`/`FIXME`. |
+| **`Stop`** | Blocks finishing if any `ADR-NNN`/`BDR-NNN` file is missing from `INDEX.md` or if added git diff lines contain `.only`, `.skip`, `#[ignore]`, `t.Skip`, `@ts-ignore`, `eslint-disable`, bare `// nolint`, or new `TODO`/`FIXME` (with `stop-gate.test.*` exemption and `executionNum > 1` repeat-continuation guard). |
 
 ---
 
@@ -188,10 +188,10 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 | **[Home](https://github.com/magalz/ignis-swarm/wiki)** | Documentation map by role and task |
 | **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)** | Install methods, Q1–Q6 + Q7–Q8 wizard walkthrough, `onboarding.json` schema, CLI management |
 | **[Commands & Skills Reference](https://github.com/magalz/ignis-swarm/wiki/Commands-and-Skills-Reference)** | All 10 skills, native `/plan` & `/swarm` rules, triggers, and standalone examples |
-| **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)** | Wave anatomy, 5-field nuclear brief, model routing tiers, compaction checkpoints |
+| **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)** | Adaptive `/plan` (5 archetypes, mode selection, Phase 0.5 `.ignis-swarm/`), 5-field nuclear briefs, cache-preserving escalation, compaction checkpoints |
 | **[TDD/BDD & Audit Documentation](https://github.com/magalz/ignis-swarm/wiki/TDD-BDD-and-Audit-Documentation)** | BDD+TDD loop, anti-Goodhart rules, mutation testing, ADR/BDR templates, tracker profiles |
-| **[Blind Review & Final Audit](https://github.com/magalz/ignis-swarm/wiki/Blind-Review-and-Final-Audit)** | `@verifier`, `blind-edge-hunter`, `run-blind-review.mjs` (Claude Opus & Codex Sol), `@acceptance-auditor` |
-| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, all 14 CLI commands, config precedence, `.env` secrets, spill-to-file |
+| **[Blind Review & Final Audit](https://github.com/magalz/ignis-swarm/wiki/Blind-Review-and-Final-Audit)** | `@verifier`, `blind-edge-hunter`, `run-blind-review.mjs` & `run-plan-review.mjs` (Claude Opus & Codex), `@acceptance-auditor` |
+| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, all 15 CLI commands, config precedence, `.env` secrets, spill-to-file |
 | **[Lifecycle Hooks & Guardrails](https://github.com/magalz/ignis-swarm/wiki/Lifecycle-Hooks-and-Guardrails)** | Exact rules for all 5 hooks, audit logs, and all environment variables |
 | **[Architecture, Troubleshooting & FAQ](https://github.com/magalz/ignis-swarm/wiki/Architecture-Troubleshooting-and-FAQ)** | 8 engineering principles, ADR index, common issues & fixes, FAQ |
 
