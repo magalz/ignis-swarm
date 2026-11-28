@@ -10,7 +10,7 @@ scope: [hooks/compaction-watch.mjs, hooks/session-start.mjs, scripts/broker/onbo
 
 # ADR-004: Opt-In Onboarding and Deterministic Compaction Checkpoints
 
-**Refined by ADR-006.** ADR-006 decision 7 changed the onboarding question flow (a binary cross-family gate before any routing question). ADR-006 decision 8 replaced the pre-filled `/compact` handoff with a payload-only handoff. Where this ADR and ADR-006 differ, ADR-006 wins; the affected points are marked below.
+**Refined by ADR-006 and ADR-011.** ADR-006 decision 7 changed the onboarding question flow (a binary cross-family gate before any routing question). ADR-006 decision 8 replaced the pre-filled `/compact` handoff with a payload-only handoff. ADR-011 extended `onboarding.json` (`version: 1`) with additive `planReview` and `executionModes.paidPlan` fields and extended payload-only handoffs to `/boost`, `/teamwork`, and `/effort` (see also ADR-010 for `.ignis-swarm/` compaction persistence). Where this ADR differs from ADR-006 or ADR-011, the later ADR wins; the affected points are marked below.
 
 ## Context
 In Google Antigravity, slash commands such as `/compact` and `/swarm` are user-initiated UI controls that plugins and hooks cannot invoke programmatically. Relying on model memory alone to remember when to compact leads to silent context rot in long planning or multi-wave sessions. Assuming that external tools (issue trackers such as Linear, ItsAPlan or GitHub, Memtrace, third-party CLIs) are installed or wanted breaks portability and surprises new users.

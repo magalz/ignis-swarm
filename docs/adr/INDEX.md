@@ -11,3 +11,5 @@
 | ADR-007 | Trust Gate for Repository-Local Broker Configs | Accepted | [ADR-007-local-config-trust.md](ADR-007-local-config-trust.md) | 2026-11-27 |
 | ADR-008 | Per-Workspace Review State and Explicit Verdict Contract | Accepted | [ADR-008-per-workspace-review-state-and-verdict.md](ADR-008-per-workspace-review-state-and-verdict.md) | 2026-11-27 |
 | ADR-009 | Node.js 22 Minimum and the CI Matrix | Accepted | [ADR-009-node-22-minimum.md](ADR-009-node-22-minimum.md) | 2026-11-27 |
+| ADR-010 | Ephemeral Self-Ignored Workspace State (.ignis-swarm/) | Accepted | [ADR-010-ephemeral-workspace-state.md](ADR-010-ephemeral-workspace-state.md) | 2026-11-28 |
+| ADR-011 | Adaptive Planning, Phase 0 Plan Review, and Mode Handoffs | Accepted | [ADR-011-adaptive-planning-plan-review-and-mode-handoffs.md](ADR-011-adaptive-planning-plan-review-and-mode-handoffs.md) | 2026-11-28 |
