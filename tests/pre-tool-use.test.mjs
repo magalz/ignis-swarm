@@ -582,6 +582,89 @@ for (const [command, decision, reason] of ROWS) {
   });
 }
 
+const WINDOWS = process.platform === "win32";
+const FAKE_HOME = WINDOWS ? "C:\\Users\\fakeuser" : "/home/fakeuser";
+
+function withFakeHome(run) {
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = FAKE_HOME;
+  process.env.USERPROFILE = FAKE_HOME;
+  try {
+    return run();
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+const ABSOLUTE_HOME_ROWS = [
+  [`rm -rf ${FAKE_HOME}`, "deny"],
+  [`rm -rf "${FAKE_HOME}"`, "deny"],
+  [`rm -rf '${FAKE_HOME}'`, "deny"],
+  [`rm -rf ${FAKE_HOME}/`, "deny"],
+  [`rm -rf ${FAKE_HOME}/*`, "deny"],
+  [`rm -rf ${FAKE_HOME}/project/build`, null],
+  [`rm -rf ${FAKE_HOME}/.cache`, null],
+  [`rm -rf ${FAKE_HOME}-backup`, null],
+  [`rm -rf ${FAKE_HOME}2`, null],
+  [`rm ${FAKE_HOME}`, null],
+  [`Remove-Item -Recurse -Force ${FAKE_HOME}`, "deny"],
+  [`Remove-Item -Recurse -Force -Path "${FAKE_HOME}"`, "deny"],
+  [`Remove-Item -LiteralPath '${FAKE_HOME}' -Recurse`, "deny"],
+  [`Remove-Item -Recurse -Force ${FAKE_HOME}/*`, "deny"],
+  [`Remove-Item -Force ${FAKE_HOME}`, null],
+  [`Remove-Item -Recurse -Force ${FAKE_HOME}/project/build`, null],
+  [`Remove-Item -Recurse -Force ${FAKE_HOME}-backup`, null],
+  [`rmdir /s /q ${FAKE_HOME}`, "deny"],
+  [`rd /s /q "${FAKE_HOME}"`, "deny"],
+  [`del /s /q ${FAKE_HOME}\\*`, "deny"],
+  [`rmdir /s /q ${FAKE_HOME}\\.cache`, null],
+  [`rmdir ${FAKE_HOME}`, null],
+  [`rmdir /s /q ${FAKE_HOME}2`, null],
+];
+
+if (WINDOWS) {
+  ABSOLUTE_HOME_ROWS.push(
+    ["rm -rf C:\\Users\\fakeuser", "deny"],
+    ["rm -rf C:\\Users\\fakeuser\\", "deny"],
+    ["rm -rf C:\\Users\\fakeuser\\*", "deny"],
+    ["rm -rf c:\\users\\FAKEUSER", "deny"],
+    ["Remove-Item -Recurse -Force c:/users/fakeuser/", "deny"],
+    ["rmdir /s /q c:\\users\\fakeuser\\", "deny"],
+    ["rmdir /s /q C:\\Users\\fakeuser\\.cache", null],
+    ["rmdir /s /q C:\\Users\\fakeuser2", null],
+  );
+}
+
+for (const [command, decision] of ABSOLUTE_HOME_ROWS) {
+  test(`evaluateCommand with the absolute home ${JSON.stringify(command)} is ${decision}`, () => {
+    const result = withFakeHome(() => evaluateCommand(command));
+    if (decision === null) {
+      assert.equal(result, null);
+      return;
+    }
+    assert.ok(result, `expected ${decision}, got null`);
+    assert.equal(result.decision, decision);
+    assert.ok(result.reason.includes(DELETE_ROOT));
+  });
+}
+
+test("evaluateCommand does not treat an empty home as a deletion target", () => {
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = "";
+  process.env.USERPROFILE = "";
+  try {
+    assert.equal(evaluateCommand("rm -rf build"), null);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 for (const [label, input] of [["undefined", undefined], ["null", null], ["a number", 42], ["an object", {}], ["an array", []]]) {
   test(`evaluateCommand ignores ${label} as input`, () => {
     assert.equal(evaluateCommand(input), null);
