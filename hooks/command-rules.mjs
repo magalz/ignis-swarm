@@ -1,3 +1,5 @@
+import os from "node:os";
+
 const NO_VERIFY_REASON = "Blocked by ignis-swarm: `--no-verify` bypasses deterministic git hooks and audit gates.";
 const HOOKS_PATH_REASON = "Blocked by ignis-swarm: overriding core.hooksPath bypasses deterministic git hooks and audit gates.";
 const FORCE_MAIN_REASON = "Blocked by ignis-swarm: force-pushing to main/master is forbidden.";
@@ -499,15 +501,33 @@ function evaluateGit(args, depth) {
   return null;
 }
 
+function comparablePath(path) {
+  const trimmed = path.replace(/[\\/]+\*$/, "").replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+}
+
+function currentHome() {
+  try {
+    return comparablePath(os.homedir());
+  } catch {
+    return "";
+  }
+}
+
+function isHomeDirectory(target) {
+  const home = currentHome();
+  return home !== "" && !ROOT_TARGET.test(home) && comparablePath(target) === home;
+}
+
 function deletesTarget(target, recursive) {
-  return ROOT_TARGET.test(target) || (recursive && (target === "*" || HOME_TARGET.test(target)));
+  return ROOT_TARGET.test(target) || (recursive && (target === "*" || HOME_TARGET.test(target) || isHomeDirectory(target)));
 }
 
 function posixRm(args) {
   const { longs, clusters, positionals } = parseOptions(args, NO_VALUE_LETTERS);
   const recursive =
     hasLongOption(longs, "--recursive", 3) || clusters.some((cluster) => RM_CLUSTER.test(cluster) && /[rR]/.test(cluster));
-  return recursive && positionals.some((target) => deletesTarget(target, true));
+  return recursive && (positionals.some((target) => deletesTarget(target, true)) || args.some(({ text }) => isHomeDirectory(text)));
 }
 
 function powershellRemove(args) {
@@ -545,7 +565,7 @@ function powershellRemove(args) {
 function cmdDelete(args) {
   const isSwitch = ({ text }) => CMD_SWITCHES.test(text);
   const recursive = args.some((word) => isSwitch(word) && /\/s/i.test(word.text));
-  return recursive && args.some((word) => !isSwitch(word) && CMD_TARGET.test(word.text));
+  return recursive && args.some((word) => !isSwitch(word) && (CMD_TARGET.test(word.text) || isHomeDirectory(word.text)));
 }
 
 function deletesRoot(names, args) {
