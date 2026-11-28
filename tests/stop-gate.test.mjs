@@ -232,3 +232,47 @@ test("stop-gate asks for a manual review when the working diff exceeds 64 MB", (
   });
   assert.deepEqual(runStopGate(box, repo, { continuationActive: true }).out, {});
 });
+
+test("stop-gate exempts fixture patterns in tests/stop-gate.test.mjs and tests/hooks.test.mjs", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, "tests", "stop-gate.test.mjs"),
+    "it.only('fixture', () => {});\ntest.skip('fixture', () => {});\n"
+  );
+  fs.writeFileSync(
+    path.join(repo, "tests", "hooks.test.mjs"),
+    "it.only('fixture', () => {});\ntest.skip('fixture', () => {});\n"
+  );
+
+  assert.deepEqual(runStopGate(box, repo).out, {});
+});
+
+test("stop-gate still flags shortcuts in other test files like tests/other.test.mjs", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "tests", "other.test.mjs"), "it.only('focused', () => {});\n");
+
+  const { out } = runStopGate(box, repo);
+  assert.equal(out.decision, "continue");
+  assert.match(out.reason, /tests\/other\.test\.mjs: detected focused test/);
+});
+
+test("stop-gate stays silent on repeat continuations when executionNum > 1", (t) => {
+  const { box, repoDir } = repoWithUnindexedAdr(t);
+  assert.deepEqual(runStopGate(box, repoDir, { executionNum: 2 }).out, {});
+  assert.deepEqual(runStopGate(box, repoDir, { executionNum: 2, continuationActive: false }).out, {});
+});
+
+test("stop-gate still flags issues when executionNum is 0 or 1 without active continuation", (t) => {
+  const { box, repoDir } = repoWithUnindexedAdr(t);
+  const out0 = runStopGate(box, repoDir, { executionNum: 0 }).out;
+  assert.equal(out0.decision, "continue");
+  assert.match(out0.reason, /ADR-001-cache\.md/);
+
+  const out1 = runStopGate(box, repoDir, { executionNum: 1, continuationActive: false }).out;
+  assert.equal(out1.decision, "continue");
+  assert.match(out1.reason, /ADR-001-cache\.md/);
+});

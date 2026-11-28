@@ -85,7 +85,7 @@ function scanDiff(diffText) {
       continue;
     }
     if (!line.startsWith("+")) continue;
-    if (/\.(md|markdown|txt)$/i.test(currentFile) || /(^|\/)hooks\.test\./i.test(currentFile)) continue;
+    if (/\.(md|markdown|txt)$/i.test(currentFile) || /(^|\/)(?:hooks|stop-gate)\.test\./i.test(currentFile)) continue;
 
     const added = line.slice(1);
     for (const rule of BANNED_DIFF_PATTERNS) {
@@ -102,7 +102,7 @@ function scanDiff(diffText) {
 function main() {
   const payload = readStdin();
 
-  if (payload.continuationActive === true) {
+  if (payload.continuationActive === true || (Number.isInteger(payload.executionNum) && payload.executionNum > 1)) {
     process.stdout.write(JSON.stringify({}));
     return;
   }
