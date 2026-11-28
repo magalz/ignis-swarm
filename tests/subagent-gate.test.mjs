@@ -233,13 +233,13 @@ test("the headless-review-complete denial says the review is for the current HEA
   assert.ok(reason.includes("If files changed since that review"), reason);
 });
 
-test("the headless-review-complete denial lists a deduplicated runner command per supplied directory", (t) => {
-  const { mark, gate, repo, other } = setup(t);
+test("the headless-review-complete denial lists a runner command per distinct git root", (t) => {
+  const { mark, gate, repo, other, rootOf } = setup(t);
   mark(repo, "reviewed");
   mark(other, "empty");
   const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
   const lines = denied.reason.split("\n").filter((line) => line.includes("--cwd"));
-  assert.deepEqual(lines, [runnerLine(repo), runnerLine(other)], denied.reason);
+  assert.deepEqual(lines, [runnerLine(rootOf(repo)), runnerLine(rootOf(other))], denied.reason);
   assert.ok(
     denied.reason.endsWith("Invoke native `blind-edge-hunter` ONLY if every command returns `fallbackToNative: true`."),
     denied.reason,
