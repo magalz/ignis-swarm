@@ -1,0 +1,448 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { isPlainObject, renameWithRetry, writePrivateFileAtomic } from "./common.mjs";
+
+export const WORKSPACE_STATE_DIR = ".ignis-swarm";
+export const ACTIVE_DIR = "active";
+export const ARCHIVE_DIR = "archive";
+export const BRIEFS_DIR = "briefs";
+export const MANIFEST_FILE = "manifest.json";
+export const SELF_IGNORE_CONTENT = "*\n";
+
+export const VALID_GOAL_ARCHETYPES = new Set(["bootstrap", "build", "investigate", "deep-review"]);
+export const VALID_MODIFIERS = new Set(["fix", "refactor", "epic", "replan"]);
+export const VALID_EXECUTION_MODES = new Set(["solo", "swarm", "boost", "teamwork", "mixed"]);
+export const VALID_PLAN_STATUSES = new Set(["prepared", "in_progress", "completed", "archived"]);
+export const VALID_PLAN_REVIEW_VERDICTS = new Set(["PASS", "ISSUES", "SKIPPED"]);
+
+const UPDATABLE_STATUSES = new Set(["prepared", "in_progress", "completed"]);
+const SLICE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function fold(p) {
+  return process.platform === "win32" ? p.toLowerCase() : p;
+}
+
+function sameDir(a, b) {
+  return fold(a) === fold(b);
+}
+
+function lstatOrNull(target) {
+  try {
+    return fs.lstatSync(target);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function assertContainedEntry(parentDir, childName, kind, label) {
+  const childPath = path.join(parentDir, childName);
+  const stat = lstatOrNull(childPath);
+  if (!stat) return null;
+  if (stat.isSymbolicLink()) {
+    throw new Error(`refusing symlinked ${label}: ${childPath}`);
+  }
+  if (kind === "dir" && !stat.isDirectory()) {
+    throw new Error(`expected directory for ${label}: ${childPath}`);
+  }
+  if (kind === "file" && !stat.isFile()) {
+    throw new Error(`expected regular file for ${label}: ${childPath}`);
+  }
+  const realParent = fs.realpathSync.native(parentDir);
+  const realChild = fs.realpathSync.native(childPath);
+  const expected = path.join(realParent, childName);
+  if (fold(realChild) !== fold(expected)) {
+    throw new Error(`refusing uncontained ${label}: ${childPath} resolves to ${realChild}`);
+  }
+  return stat;
+}
+
+function ensureContainedDir(parentDir, childName, label) {
+  const childPath = path.join(parentDir, childName);
+  const existing = assertContainedEntry(parentDir, childName, "dir", label);
+  if (!existing) {
+    fs.mkdirSync(childPath, { recursive: true, mode: 0o700 });
+    assertContainedEntry(parentDir, childName, "dir", label);
+  }
+  return childPath;
+}
+
+function validateRelativeActivePath(value, fieldName, { requireBriefsPrefix = false } = {}) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`${fieldName} must be a non-empty POSIX relative path`);
+  }
+  if (value.includes("\0") || CONTROL_CHARS_RE.test(value)) {
+    throw new Error(`${fieldName} must not contain control or NUL characters`);
+  }
+  if (value.includes("\\") || value.includes(":")) {
+    throw new Error(`${fieldName} must be a POSIX relative path without backslashes or colons`);
+  }
+  if (value.startsWith("/") || value.endsWith("/")) {
+    throw new Error(`${fieldName} must not start or end with '/'`);
+  }
+  const segments = value.split("/");
+  for (const segment of segments) {
+    if (segment.length === 0 || segment === "." || segment === "..") {
+      throw new Error(`${fieldName} contains invalid path segment`);
+    }
+  }
+  if (requireBriefsPrefix && !value.startsWith(`${BRIEFS_DIR}/`)) {
+    throw new Error(`${fieldName} entries must start with "${BRIEFS_DIR}/"`);
+  }
+  return value;
+}
+
+function formatUtcStamp(date) {
+  return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+}
+
+function nextArchiveDir(archiveRoot, stamp, sliceId) {
+  const baseName = `${stamp}-${sliceId}`;
+  const first = path.join(archiveRoot, baseName);
+  if (!fs.existsSync(first)) return first;
+  for (let i = 1; ; i += 1) {
+    const candidate = path.join(archiveRoot, `${baseName}-${i}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+}
+
+export function resolveWorkspaceRoot(cwd) {
+  const home = path.resolve(os.homedir());
+  let start = path.resolve(cwd ?? process.cwd());
+  try {
+    if (fs.existsSync(start) && fs.statSync(start).isFile()) {
+      start = path.dirname(start);
+    }
+  } catch {
+    return start;
+  }
+
+  for (let current = start; ; ) {
+    if (sameDir(current, home)) return start;
+    if (fs.existsSync(path.join(current, ".git"))) return current;
+    const parent = path.dirname(current);
+    if (parent === current) return start;
+    current = parent;
+  }
+}
+
+export function ensureWorkspaceStateDir(cwd) {
+  const root = resolveWorkspaceRoot(cwd);
+  const stateDir = ensureContainedDir(root, WORKSPACE_STATE_DIR, WORKSPACE_STATE_DIR);
+  const gitignorePath = path.join(stateDir, ".gitignore");
+  assertContainedEntry(stateDir, ".gitignore", "file", ".ignis-swarm/.gitignore");
+  writePrivateFileAtomic(gitignorePath, SELF_IGNORE_CONTENT);
+  const activeDir = ensureContainedDir(stateDir, ACTIVE_DIR, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
+  const briefsDir = ensureContainedDir(activeDir, BRIEFS_DIR, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${BRIEFS_DIR}`);
+  return { root, stateDir, activeDir, briefsDir, gitignorePath };
+}
+
+export function validateManifest(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error("manifest must be a plain JSON object");
+  }
+
+  const version = raw.version === undefined ? 1 : raw.version;
+  if (version !== 1) {
+    throw new Error("version must be 1");
+  }
+
+  if (typeof raw.sliceId !== "string" || !SLICE_ID_RE.test(raw.sliceId) || raw.sliceId.endsWith(".") || WINDOWS_RESERVED_RE.test(raw.sliceId)) {
+    throw new Error("sliceId must match /^[a-z0-9][a-z0-9._-]{0,63}$/, not end with '.', and not be a Windows reserved name");
+  }
+
+  if (typeof raw.title !== "string") {
+    throw new Error("title must be a string");
+  }
+  if (CONTROL_CHARS_RE.test(raw.title)) {
+    throw new Error("title must not contain ASCII control characters");
+  }
+  const title = raw.title.trim();
+  if (title.length === 0 || title.length > 160) {
+    throw new Error("title must be a non-empty string of at most 160 characters");
+  }
+
+  if (typeof raw.goalArchetype !== "string" || !VALID_GOAL_ARCHETYPES.has(raw.goalArchetype)) {
+    throw new Error(`goalArchetype must be one of: ${[...VALID_GOAL_ARCHETYPES].join(", ")}`);
+  }
+
+  if (typeof raw.executionMode !== "string" || !VALID_EXECUTION_MODES.has(raw.executionMode)) {
+    throw new Error(`executionMode must be one of: ${[...VALID_EXECUTION_MODES].join(", ")}`);
+  }
+
+  if (typeof raw.status !== "string" || !VALID_PLAN_STATUSES.has(raw.status)) {
+    throw new Error(`status must be one of: ${[...VALID_PLAN_STATUSES].join(", ")}`);
+  }
+
+  let modifiers = [];
+  if (raw.modifiers !== undefined) {
+    if (!Array.isArray(raw.modifiers)) {
+      throw new Error("modifiers must be an array");
+    }
+    const seen = new Set();
+    for (const mod of raw.modifiers) {
+      if (typeof mod !== "string" || !VALID_MODIFIERS.has(mod)) {
+        throw new Error(`unknown modifier: ${String(mod)}`);
+      }
+      if (seen.has(mod)) {
+        throw new Error(`duplicate modifier: ${mod}`);
+      }
+      seen.add(mod);
+    }
+    modifiers = [...raw.modifiers];
+  }
+
+  let baseSha = null;
+  if (raw.baseSha !== undefined && raw.baseSha !== null) {
+    if (typeof raw.baseSha !== "string" || (raw.baseSha !== "unborn" && !HEX_SHA_RE.test(raw.baseSha))) {
+      throw new Error("baseSha must be null, 'unborn', or a 7-40 char hex SHA");
+    }
+    baseSha = raw.baseSha;
+  }
+
+  let branch = null;
+  if (raw.branch !== undefined && raw.branch !== null) {
+    if (typeof raw.branch !== "string" || raw.branch.length === 0 || raw.branch.length > 255 || CONTROL_CHARS_RE.test(raw.branch)) {
+      throw new Error("branch must be null or a non-empty string of at most 255 characters without control characters");
+    }
+    branch = raw.branch;
+  }
+
+  let trackerIds = [];
+  if (raw.trackerIds !== undefined) {
+    if (!Array.isArray(raw.trackerIds)) {
+      throw new Error("trackerIds must be an array of strings");
+    }
+    for (const id of raw.trackerIds) {
+      if (typeof id !== "string" || id.trim().length === 0 || CONTROL_CHARS_RE.test(id)) {
+        throw new Error("trackerIds entries must be non-empty strings without control characters");
+      }
+    }
+    trackerIds = [...raw.trackerIds];
+  }
+
+  let planReviewVerdict = null;
+  if (raw.planReviewVerdict !== undefined && raw.planReviewVerdict !== null) {
+    if (typeof raw.planReviewVerdict !== "string" || !VALID_PLAN_REVIEW_VERDICTS.has(raw.planReviewVerdict)) {
+      throw new Error(`planReviewVerdict must be null or one of: ${[...VALID_PLAN_REVIEW_VERDICTS].join(", ")}`);
+    }
+    planReviewVerdict = raw.planReviewVerdict;
+  }
+
+  const planPath = validateRelativeActivePath(raw.planPath, "planPath");
+
+  let handoffPath = null;
+  if (raw.handoffPath !== undefined && raw.handoffPath !== null) {
+    handoffPath = validateRelativeActivePath(raw.handoffPath, "handoffPath");
+  }
+
+  let briefPaths = [];
+  if (raw.briefPaths !== undefined) {
+    if (!Array.isArray(raw.briefPaths)) {
+      throw new Error("briefPaths must be an array");
+    }
+    briefPaths = raw.briefPaths.map((p) => validateRelativeActivePath(p, "briefPaths", { requireBriefsPrefix: true }));
+  }
+
+  const manifest = {
+    version,
+    sliceId: raw.sliceId,
+    title,
+    goalArchetype: raw.goalArchetype,
+    executionMode: raw.executionMode,
+    status: raw.status,
+    modifiers,
+    baseSha,
+    branch,
+    trackerIds,
+    planReviewVerdict,
+    planPath,
+    handoffPath,
+    briefPaths,
+  };
+
+  if (raw.createdAt !== undefined) {
+    if (typeof raw.createdAt !== "string") throw new Error("createdAt must be a string");
+    manifest.createdAt = raw.createdAt;
+  }
+  if (raw.updatedAt !== undefined) {
+    if (typeof raw.updatedAt !== "string") throw new Error("updatedAt must be a string");
+    manifest.updatedAt = raw.updatedAt;
+  }
+  if (raw.archivedAt !== undefined) {
+    if (typeof raw.archivedAt !== "string") throw new Error("archivedAt must be a string");
+    manifest.archivedAt = raw.archivedAt;
+  }
+  if (raw.archiveReason !== undefined) {
+    if (typeof raw.archiveReason !== "string") throw new Error("archiveReason must be a string");
+    manifest.archiveReason = raw.archiveReason;
+  }
+
+  return manifest;
+}
+
+export function readActiveManifest(cwd) {
+  const root = resolveWorkspaceRoot(cwd);
+  const stateDir = path.join(root, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const manifestPath = path.join(activeDir, MANIFEST_FILE);
+
+  try {
+    const stateStat = assertContainedEntry(root, WORKSPACE_STATE_DIR, "dir", WORKSPACE_STATE_DIR);
+    if (!stateStat) return null;
+    const activeStat = assertContainedEntry(stateDir, ACTIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
+    if (!activeStat) return null;
+    const fileStat = assertContainedEntry(activeDir, MANIFEST_FILE, "file", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
+    if (!fileStat) return null;
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err), path: manifestPath };
+  }
+
+  try {
+    const rawText = fs.readFileSync(manifestPath, "utf8");
+    const parsed = JSON.parse(rawText);
+    const manifest = validateManifest(parsed);
+    return { manifest, path: manifestPath, stateDir };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err), path: manifestPath };
+  }
+}
+
+export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}) {
+  const candidate = validateManifest({ version: 1, ...manifestInput });
+  let dirs = ensureWorkspaceStateDir(cwd);
+  let manifestPath = path.join(dirs.activeDir, MANIFEST_FILE);
+  let preservedCreatedAt = null;
+  let archivedPrevious = null;
+
+  const existing = readActiveManifest(cwd);
+  if (existing) {
+    if (existing.error) {
+      throw new Error(`cannot overwrite invalid active manifest: ${existing.error}`);
+    }
+    if (existing.manifest.sliceId !== candidate.sliceId) {
+      if (!replace) {
+        throw new Error(`active plan "${existing.manifest.sliceId}" already exists; pass replace: true to supersede it`);
+      }
+      const archived = archiveActivePlan(cwd, { reason: "superseded" });
+      if (!archived.archived) {
+        throw new Error(`failed to archive prior active plan: ${archived.error ?? "unknown error"}`);
+      }
+      archivedPrevious = archived;
+      dirs = ensureWorkspaceStateDir(cwd);
+      manifestPath = path.join(dirs.activeDir, MANIFEST_FILE);
+    } else if (typeof existing.manifest.createdAt === "string") {
+      preservedCreatedAt = existing.manifest.createdAt;
+    }
+  }
+
+  const now = new Date().toISOString();
+  const manifest = validateManifest({
+    ...candidate,
+    version: 1,
+    createdAt: preservedCreatedAt ?? now,
+    updatedAt: now,
+  });
+
+  assertContainedEntry(dirs.activeDir, MANIFEST_FILE, "file", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
+  writePrivateFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return { manifest, path: manifestPath, stateDir: dirs.stateDir, archivedPrevious };
+}
+
+export function updateActiveStatus(cwd, nextStatus) {
+  if (typeof nextStatus !== "string" || !UPDATABLE_STATUSES.has(nextStatus)) {
+    throw new Error(`status must be one of: ${[...UPDATABLE_STATUSES].join(", ")}`);
+  }
+  const current = readActiveManifest(cwd);
+  if (!current) {
+    throw new Error("no active plan manifest found");
+  }
+  if (current.error) {
+    throw new Error(`invalid active manifest: ${current.error}`);
+  }
+  const updated = validateManifest({
+    ...current.manifest,
+    status: nextStatus,
+    updatedAt: new Date().toISOString(),
+  });
+  writePrivateFileAtomic(current.path, `${JSON.stringify(updated, null, 2)}\n`);
+  return { manifest: updated, path: current.path, stateDir: current.stateDir };
+}
+
+export function readActiveFile(cwd, relativePath) {
+  const cleanRel = validateRelativeActivePath(relativePath, "relativePath");
+  const root = resolveWorkspaceRoot(cwd);
+  const stateDir = path.join(root, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+
+  const stateStat = assertContainedEntry(root, WORKSPACE_STATE_DIR, "dir", WORKSPACE_STATE_DIR);
+  if (!stateStat) throw new Error(`workspace state directory not found: ${stateDir}`);
+  const activeStat = assertContainedEntry(stateDir, ACTIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
+  if (!activeStat) throw new Error(`active plan directory not found: ${activeDir}`);
+
+  const segments = cleanRel.split("/");
+  let currentDir = activeDir;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    const isLast = i === segments.length - 1;
+    const stat = assertContainedEntry(currentDir, seg, isLast ? "file" : "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${segments.slice(0, i + 1).join("/")}`);
+    if (!stat) {
+      throw new Error(`active file not found: ${cleanRel}`);
+    }
+    currentDir = path.join(currentDir, seg);
+  }
+
+  const realActive = fs.realpathSync.native(activeDir);
+  const realTarget = fs.realpathSync.native(currentDir);
+  if (!fold(realTarget).startsWith(fold(realActive + path.sep))) {
+    throw new Error(`refusing uncontained active file: ${cleanRel}`);
+  }
+
+  return fs.readFileSync(currentDir, "utf8");
+}
+
+export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
+  const root = resolveWorkspaceRoot(cwd);
+  const stateDir = path.join(root, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
+  const manifestPath = path.join(activeDir, MANIFEST_FILE);
+
+  const stateStat = assertContainedEntry(root, WORKSPACE_STATE_DIR, "dir", WORKSPACE_STATE_DIR);
+  if (!stateStat) return { archived: false };
+  const activeStat = assertContainedEntry(stateDir, ACTIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
+  if (!activeStat) return { archived: false };
+  const fileStat = assertContainedEntry(activeDir, MANIFEST_FILE, "file", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
+  if (!fileStat) return { archived: false };
+
+  const archiveStat = assertContainedEntry(stateDir, ARCHIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
+  if (!archiveStat) {
+    fs.mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
+    assertContainedEntry(stateDir, ARCHIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
+  }
+
+  const current = validateManifest(JSON.parse(fs.readFileSync(manifestPath, "utf8")));
+  const now = new Date();
+  const stamp = formatUtcStamp(now);
+  const archiveDir = nextArchiveDir(archiveRoot, stamp, current.sliceId);
+
+  try {
+    renameWithRetry(activeDir, archiveDir);
+  } catch (err) {
+    return { archived: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  const archivedManifest = validateManifest({
+    ...current,
+    status: "archived",
+    archiveReason: String(reason),
+    archivedAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  });
+  writePrivateFileAtomic(path.join(archiveDir, MANIFEST_FILE), `${JSON.stringify(archivedManifest, null, 2)}\n`);
+  return { archived: true, archiveDir, manifest: archivedManifest };
+}
