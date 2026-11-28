@@ -38,10 +38,11 @@ export function buildClaudeArgs(prompt, model, effort, mcpConfigPath) {
   ];
 }
 
-export function buildCodexArgs(model) {
+export function buildCodexArgs(model, { skipGitRepoCheck = false } = {}) {
   return [
     "exec",
     ...(model ? ["-m", model] : []),
+    ...(skipGitRepoCheck ? ["--skip-git-repo-check"] : []),
     "--sandbox",
     "read-only",
     "-c",
@@ -105,7 +106,25 @@ export function invokeCli(cmd, args, { cwd, input, timeoutMs } = {}) {
 export function invokeBackend(backend, prompt, model, effort, invokeOptions) {
   const cmd = resolveCommand(backend);
   if (backend === "codex") {
-    return invokeCli(cmd, buildCodexArgs(model), invokeOptions);
+    if (!invokeOptions?.isolateCwd) {
+      return invokeCli(cmd, buildCodexArgs(model), invokeOptions);
+    }
+    let isolatedDir = null;
+    try {
+      isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-codex-"));
+      return invokeCli(cmd, buildCodexArgs(model, { skipGitRepoCheck: true }), {
+        ...invokeOptions,
+        cwd: isolatedDir,
+      });
+    } catch (err) {
+      return { error: err, status: null, stdout: "", stderr: "" };
+    } finally {
+      if (isolatedDir) {
+        try {
+          fs.rmSync(isolatedDir, { recursive: true, force: true });
+        } catch {}
+      }
+    }
   }
   let configDir = null;
   try {

@@ -49,7 +49,7 @@ const mcpConfig =
         exists: fs.existsSync(configPath),
         content: fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : null,
       };
-process.stdout.write(JSON.stringify({ argv, stdin, mcpConfig }) + "\\nStatus: PASS\\n");
+process.stdout.write(JSON.stringify({ argv, stdin, mcpConfig, cwd: process.cwd(), entries: fs.readdirSync(process.cwd()) }) + "\\nStatus: PASS\\n");
 `
   );
 }
@@ -293,6 +293,22 @@ describe("plan-review runner: validation-first order (even when strategy=disable
       { planReview: DISABLED }
     );
   });
+
+  it("exits 1 on multi-chunk oversized --stdin input via bounded read", async () => {
+    await withFixture(
+      async ({ run }) => {
+        const res = run(
+          ["--stdin", "--backend", "auto", "--json"],
+          { IGNIS_PLAN_REVIEW_MAX_BYTES: "40000" },
+          { input: "z".repeat(80000) }
+        );
+        assert.equal(res.status, 1);
+        assert.equal(res.stdout, "");
+        assert.match(res.stderr, /40000/);
+      },
+      { planReview: DISABLED }
+    );
+  });
 });
 
 describe("plan-review runner: routing matrix", () => {
@@ -458,6 +474,10 @@ describe("plan-review runner: routing matrix", () => {
         assert.equal(out.verdict, "PASS");
         const seen = captured(out.output);
         assert.equal(seen.stdin, `${PLAN_REVIEW_PROMPT}\n\n${planText}`);
+        assert.ok(seen.argv.includes("--skip-git-repo-check"));
+        assert.notEqual(path.resolve(seen.cwd), path.resolve(path.dirname(planPath)));
+        assert.deepEqual(seen.entries, []);
+        assert.equal(fs.existsSync(seen.cwd), false);
       },
       { planReview: planReviewConfig({ strategy: "disabled", headlessBackend: null }) }
     );

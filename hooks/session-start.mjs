@@ -24,7 +24,7 @@ const runningChildren = new Set();
 
 function isProjectWorkspace(dir) {
   if (!dir || !fs.existsSync(dir)) return false;
-  const markers = [".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "docs"];
+  const markers = [".git", ".ignis-swarm", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "docs"];
   if (markers.some((m) => fs.existsSync(path.join(dir, m)))) return true;
   const root = resolveWorkspaceRoot(dir);
   return root !== path.resolve(dir) && fs.existsSync(path.join(root, ".git"));

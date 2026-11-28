@@ -549,6 +549,27 @@ test("session-start emits Active Plan hint for in_progress manifest with unborn 
   });
 });
 
+test("session-start resolves Active Plan hint in a greenfield directory containing only .ignis-swarm", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = path.join(iso.dirs.root, "greenfield-only-state");
+    fs.mkdirSync(dir, { recursive: true });
+    writeManifestFixture(dir, {
+      sliceId: "greenfield-1",
+      goalArchetype: "bootstrap",
+      executionMode: "solo",
+      status: "prepared",
+      baseSha: null,
+    });
+    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
+    assert.equal(
+      msg,
+      "[ignis-swarm][Active Plan] greenfield-1 (goal=bootstrap, mode=solo, status=prepared, base=none). Read .ignis-swarm/active/manifest.json to resume or execute."
+    );
+    assert.equal(msg.includes(TITLE_SENTINEL), false);
+  });
+});
+
 test("session-start emits base=none when active manifest has null baseSha", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);

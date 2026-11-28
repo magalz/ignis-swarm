@@ -127,21 +127,64 @@ export function parseArgs(argv) {
   return validateOptions(opts);
 }
 
+function readFdBounded(fd, limit) {
+  const chunkSize = Math.min(16384, limit + 1);
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const remaining = limit + 1 - total;
+    const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
+    let n;
+    try {
+      n = fs.readSync(fd, buf, 0, buf.length, null);
+    } catch (err) {
+      if (err && err.code === "EAGAIN") continue;
+      if (err && err.code === "EOF") break;
+      throw err;
+    }
+    if (n === 0) break;
+    chunks.push(n === buf.length ? buf : buf.subarray(0, n));
+    total += n;
+    if (total > limit) {
+      throw new Error(`plan input exceeds maximum size of ${limit} bytes`);
+    }
+  }
+  return {
+    planText: Buffer.concat(chunks, total).toString("utf8"),
+    planBytes: total,
+  };
+}
+
 function readAndValidatePlan(opts) {
-  const planText = opts.stdin
-    ? typeof opts.stdinText === "string"
-      ? opts.stdinText
-      : fs.readFileSync(0, "utf8")
-    : fs.readFileSync(opts.plan, "utf8");
+  const limit = maxPlanBytes();
+  let planText;
+  let planBytes;
+
+  if (opts.stdin) {
+    if (typeof opts.stdinText === "string") {
+      planText = opts.stdinText;
+      planBytes = Buffer.byteLength(planText, "utf8");
+      if (planBytes > limit) {
+        throw new Error(`plan input exceeds maximum size of ${limit} bytes (got ${planBytes} bytes)`);
+      }
+    } else {
+      ({ planText, planBytes } = readFdBounded(0, limit));
+    }
+  } else {
+    const stat = fs.statSync(opts.plan);
+    if (stat.isFile() && stat.size > limit) {
+      throw new Error(`plan input exceeds maximum size of ${limit} bytes (got ${stat.size} bytes)`);
+    }
+    const fd = fs.openSync(opts.plan, "r");
+    try {
+      ({ planText, planBytes } = readFdBounded(fd, limit));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
 
   if (typeof planText !== "string" || planText.trim().length === 0) {
     throw new Error("plan input is empty");
-  }
-
-  const planBytes = Buffer.byteLength(planText, "utf8");
-  const limit = maxPlanBytes();
-  if (planBytes > limit) {
-    throw new Error(`plan input exceeds maximum size of ${limit} bytes (got ${planBytes} bytes)`);
   }
 
   return { planText, planBytes };
@@ -220,6 +263,7 @@ export function runPlanReview(rawOpts) {
     cwd: opts.cwd,
     input: stdinPayload,
     timeoutMs: opts.timeoutMs,
+    isolateCwd: targetBackend === "codex",
   });
 
   if (res.error) {

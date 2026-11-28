@@ -427,3 +427,32 @@ test("CLI supports init, write-manifest (--stdin/--file/--auto-git/--replace), s
   assert.equal(wrongCmdFlag.status, 1);
   assert.match(wrongCmdFlag.stderr, /Unknown flag: --replace/);
 });
+
+test("archiveActivePlan rolls back active/ when archived manifest write fails", (t) => {
+  if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) {
+    t.skip("requires non-root POSIX directory permissions");
+    return;
+  }
+  const base = mkTemp("ignis-ws-arch-rb-");
+  const activeDir = path.join(base, WORKSPACE_STATE_DIR, ACTIVE_DIR);
+  t.after(() => {
+    try {
+      fs.chmodSync(activeDir, 0o700);
+    } catch {}
+    removeTree(base);
+  });
+
+  writeActiveManifest(base, sampleManifest({ sliceId: "rb-slice" }));
+  fs.chmodSync(activeDir, 0o500);
+
+  const res = archiveActivePlan(base, { reason: "completed" });
+  fs.chmodSync(activeDir, 0o700);
+
+  assert.equal(res.archived, false);
+  assert.ok(typeof res.error === "string" && res.error.length > 0);
+  const restored = readActiveManifest(base);
+  assert.equal(restored?.manifest?.sliceId, "rb-slice");
+  assert.equal(restored?.manifest?.status, "prepared");
+  const archiveEntries = fs.readdirSync(path.join(base, WORKSPACE_STATE_DIR, ARCHIVE_DIR));
+  assert.deepEqual(archiveEntries, []);
+});

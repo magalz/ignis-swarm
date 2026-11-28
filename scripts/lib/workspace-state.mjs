@@ -435,13 +435,6 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
   const now = new Date();
   const stamp = formatUtcStamp(now);
   const archiveDir = nextArchiveDir(archiveRoot, stamp, current.sliceId);
-
-  try {
-    renameWithRetry(activeDir, archiveDir);
-  } catch (err) {
-    return { archived: false, error: err instanceof Error ? err.message : String(err) };
-  }
-
   const archivedManifest = validateManifest({
     ...current,
     status: "archived",
@@ -449,6 +442,25 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
     archivedAt: now.toISOString(),
     updatedAt: now.toISOString(),
   });
-  writePrivateFileAtomic(path.join(archiveDir, MANIFEST_FILE), `${JSON.stringify(archivedManifest, null, 2)}\n`);
+
+  try {
+    renameWithRetry(activeDir, archiveDir);
+  } catch (err) {
+    return { archived: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  try {
+    writePrivateFileAtomic(path.join(archiveDir, MANIFEST_FILE), `${JSON.stringify(archivedManifest, null, 2)}\n`);
+  } catch (err) {
+    const writeErr = err instanceof Error ? err.message : String(err);
+    try {
+      renameWithRetry(archiveDir, activeDir);
+    } catch (rollbackErr) {
+      const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+      return { archived: false, error: `${writeErr} (rollback failed: ${rbMsg})` };
+    }
+    return { archived: false, error: writeErr };
+  }
+
   return { archived: true, archiveDir, manifest: archivedManifest };
 }
