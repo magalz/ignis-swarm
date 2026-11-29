@@ -196,6 +196,8 @@ export function loadOnboardingState(dataDir) {
   return normalizeState(parsed, { tolerantPlanReviewStrategy: true });
 }
 
+export function storedLegacyPlanReviewStrategy() { return null; }
+
 export function saveOnboardingState(dataDir, patch = {}) {
   const current = loadOnboardingState(dataDir);
   const patchHasTrackers = Array.isArray(patch.trackers);

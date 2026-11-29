@@ -11,6 +11,7 @@ import {
   parseOnboardingInput,
   probeEnvironment,
   saveOnboardingState,
+  storedLegacyPlanReviewStrategy,
 } from "../scripts/broker/onboarding.mjs";
 import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
@@ -908,6 +909,58 @@ test("a partial save over a stored native_first repairs it to native_subagent an
     const onDisk = JSON.parse(fs.readFileSync(stateFile(iso), "utf8"));
     assert.deepEqual(onDisk.planReview, saved.planReview);
     assert.equal(onDisk.compaction.transcriptThresholdKb, 600);
+  });
+});
+
+test("storedLegacyPlanReviewStrategy reports only an exact stored native_first", () => {
+  withIso((iso) => {
+    assert.equal(storedLegacyPlanReviewStrategy(iso.dirs.brokerData), null);
+
+    const writeRaw = (content) => {
+      fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+      fs.writeFileSync(stateFile(iso), content);
+    };
+
+    writeRaw(
+      JSON.stringify({
+        version: 1,
+        planReview: {
+          strategy: "native_first",
+          headlessBackend: "claude",
+          headlessModel: "claude-opus-4-6",
+          effort: "xhigh",
+        },
+      })
+    );
+    assert.equal(storedLegacyPlanReviewStrategy(iso.dirs.brokerData), "native_first");
+    const loaded = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(loaded.planReview, {
+      strategy: "native_subagent",
+      headlessBackend: "claude",
+      headlessModel: "claude-opus-4-6",
+      effort: "xhigh",
+    });
+    assert.deepEqual(Object.keys(loaded.planReview).sort(), [
+      "effort",
+      "headlessBackend",
+      "headlessModel",
+      "strategy",
+    ]);
+
+    writeRaw("{ not json");
+    assert.equal(storedLegacyPlanReviewStrategy(iso.dirs.brokerData), null);
+
+    writeRaw("[]");
+    assert.equal(storedLegacyPlanReviewStrategy(iso.dirs.brokerData), null);
+
+    writeRaw(JSON.stringify({ version: 1 }));
+    assert.equal(storedLegacyPlanReviewStrategy(iso.dirs.brokerData), null);
+
+    writeRaw(JSON.stringify({ planReview: { strategy: "native_subagent" } }));
+    assert.equal(storedLegacyPlanReviewStrategy(iso.dirs.brokerData), null);
+
+    writeRaw(JSON.stringify({ planReview: { strategy: 42 } }));
+    assert.equal(storedLegacyPlanReviewStrategy(iso.dirs.brokerData), null);
   });
 });
 
