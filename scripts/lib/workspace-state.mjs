@@ -329,6 +329,14 @@ export function readActiveManifest(cwd) {
   }
 }
 
+function archiveSupersededOrThrow(cwd) {
+  const archived = archiveActivePlan(cwd, { reason: "superseded" });
+  if (!archived.archived) {
+    throw new Error(`failed to archive prior active plan: ${archived.error ?? "unknown error"}`);
+  }
+  return archived;
+}
+
 export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}) {
   const candidate = validateManifest({ version: 1, ...manifestInput });
   if (!UPDATABLE_STATUSES.has(candidate.status)) {
@@ -344,11 +352,7 @@ export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}
 
   const existing = readActiveManifest(cwd);
   if (existing && replace) {
-    const archived = archiveActivePlan(cwd, { reason: "superseded" });
-    if (!archived.archived) {
-      throw new Error(`failed to archive prior active plan: ${archived.error ?? "unknown error"}`);
-    }
-    archivedPrevious = archived;
+    archivedPrevious = archiveSupersededOrThrow(cwd);
     dirs = ensureWorkspaceStateDir(cwd);
     manifestPath = path.join(dirs.activeDir, MANIFEST_FILE);
   } else if (existing) {
@@ -386,11 +390,7 @@ function archiveExistingActive(cwd, stateDir) {
 
   const manifestStat = assertContainedEntry(activeDir, MANIFEST_FILE, "file", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
   if (manifestStat) {
-    const archived = archiveActivePlan(cwd, { reason: "superseded" });
-    if (!archived.archived) {
-      throw new Error(`failed to archive prior active plan: ${archived.error ?? "unknown error"}`);
-    }
-    return archived;
+    return archiveSupersededOrThrow(cwd);
   }
 
   const entries = fs.readdirSync(activeDir);
@@ -406,12 +406,7 @@ function archiveExistingActive(cwd, stateDir) {
     return null;
   }
 
-  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
-  const archiveStat = assertContainedEntry(stateDir, ARCHIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
-  if (!archiveStat) {
-    fs.mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
-    assertContainedEntry(stateDir, ARCHIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
-  }
+  const archiveRoot = ensureContainedDir(stateDir, ARCHIVE_DIR, `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
   const archiveDir = nextArchiveDir(archiveRoot, formatUtcStamp(new Date()), "invalid");
   renameWithRetry(activeDir, archiveDir);
   return { archived: true, archiveDir, manifest: null, invalid: true };
@@ -453,20 +448,16 @@ export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {})
   if (status !== "prepared") {
     throw new Error('status must be "prepared"');
   }
+  if (manifest.archivedAt !== undefined || manifest.archiveReason !== undefined) {
+    throw new Error("active manifest must not include archivedAt or archiveReason");
+  }
 
   const briefPaths = briefEntries.map(({ taskId }) => `${BRIEFS_DIR}/${taskId}.md`);
-  const candidate = validateManifest({
+  const now = new Date().toISOString();
+  const finalManifest = validateManifest({
     ...manifest,
     version: 1,
     status,
-    planPath: "plan.md",
-    briefPaths,
-  });
-
-  const now = new Date().toISOString();
-  const finalManifest = validateManifest({
-    ...candidate,
-    version: 1,
     planPath: "plan.md",
     briefPaths,
     createdAt: now,
@@ -475,9 +466,9 @@ export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {})
 
   const { stateDir } = ensureStateDir(cwd);
   const stagingDir = path.join(stateDir, `.staging-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+  fs.mkdirSync(stagingDir, { mode: 0o700 });
   let archivedPrevious = null;
   try {
-    fs.mkdirSync(stagingDir, { mode: 0o700 });
     writePrivateFileAtomic(path.join(stagingDir, MANIFEST_FILE), `${JSON.stringify(finalManifest, null, 2)}\n`);
     writePrivateFileAtomic(path.join(stagingDir, "plan.md"), planText);
     fs.mkdirSync(path.join(stagingDir, BRIEFS_DIR), { mode: 0o700 });
@@ -564,7 +555,6 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
   const root = resolveWorkspaceRoot(cwd);
   const stateDir = path.join(root, WORKSPACE_STATE_DIR);
   const activeDir = path.join(stateDir, ACTIVE_DIR);
-  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
   const manifestPath = path.join(activeDir, MANIFEST_FILE);
 
   const stateStat = assertContainedEntry(root, WORKSPACE_STATE_DIR, "dir", WORKSPACE_STATE_DIR);
@@ -574,11 +564,7 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
   const fileStat = assertContainedEntry(activeDir, MANIFEST_FILE, "file", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
   if (!fileStat) return { archived: false };
 
-  const archiveStat = assertContainedEntry(stateDir, ARCHIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
-  if (!archiveStat) {
-    fs.mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
-    assertContainedEntry(stateDir, ARCHIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
-  }
+  const archiveRoot = ensureContainedDir(stateDir, ARCHIVE_DIR, `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
 
   let rawText;
   try {

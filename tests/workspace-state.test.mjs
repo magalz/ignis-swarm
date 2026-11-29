@@ -531,13 +531,15 @@ test("prepareActivePlan validation failures leave the active plan and disk untou
   const priorEntries = fs.readdirSync(stateDir).sort();
 
   const cases = [
-    ["empty planText", { manifest: sampleManifest(), planText: "" }],
+    ["empty planText", /planText/, { manifest: sampleManifest(), planText: "" }],
     [
       "unsafe brief taskId",
+      /taskId/,
       { manifest: sampleManifest(), planText: "# Plan\n", briefs: [{ taskId: "../x", text: "# Brief\n" }] },
     ],
     [
       "case-insensitive duplicate brief ids",
+      /duplicate brief taskId/,
       {
         manifest: sampleManifest(),
         planText: "# Plan\n",
@@ -547,12 +549,25 @@ test("prepareActivePlan validation failures leave the active plan and disk untou
         ],
       },
     ],
-    ["input status in_progress", { manifest: sampleManifest({ status: "in_progress" }), planText: "# Plan\n" }],
-    ["input mode mixed", { manifest: sampleManifest({ executionMode: "mixed" }), planText: "# Plan\n" }],
+    [
+      "input status in_progress",
+      /status must be "prepared"/,
+      { manifest: sampleManifest({ status: "in_progress" }), planText: "# Plan\n" },
+    ],
+    [
+      "input mode mixed",
+      /executionMode must be one of/,
+      { manifest: sampleManifest({ executionMode: "mixed" }), planText: "# Plan\n" },
+    ],
+    [
+      "input archivedAt",
+      /must not include archivedAt or archiveReason/,
+      { manifest: sampleManifest({ archivedAt: "2026-01-01T00:00:00.000Z" }), planText: "# Plan\n" },
+    ],
   ];
 
-  for (const [name, args] of cases) {
-    assert.throws(() => prepareActivePlan(dir, args), Error, name);
+  for (const [name, pattern, args] of cases) {
+    assert.throws(() => prepareActivePlan(dir, args), pattern, name);
     assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), priorManifest, name);
     assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), priorPlan, name);
     assert.deepEqual(fs.readdirSync(stateDir).sort(), priorEntries, name);
