@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACTIVE_DIR, MANIFEST_FILE, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
-import { initGitRepo, mkTemp, runGit } from "./helpers.mjs";
+import { initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
 
 const CLI_ENTRY = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -15,13 +14,7 @@ const CLI_ENTRY = path.resolve(
 );
 
 function runCli(args, { cwd, input } = {}) {
-  return spawnSync(process.execPath, [CLI_ENTRY, ...args], {
-    cwd,
-    input,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 15_000,
-  });
+  return runNode(CLI_ENTRY, args, { cwd, input });
 }
 
 function sampleManifest(overrides = {}) {
@@ -40,6 +33,43 @@ function sampleManifest(overrides = {}) {
     briefPaths: ["briefs/w0.md"],
     ...overrides,
   };
+}
+
+function prepareManifest(overrides = {}) {
+  return {
+    sliceId: "agyswm-97",
+    title: "Prepare workspace plan",
+    goalArchetype: "build",
+    executionMode: "swarm",
+    status: "prepared",
+    modifiers: [],
+    trackerIds: ["AGYSWM-97"],
+    planReviewVerdict: "PASS",
+    ...overrides,
+  };
+}
+
+function writePrepareInputs(dir, { manifestText, planText = "# Plan\n", briefs } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  const manifestFile = path.join(dir, "manifest.json");
+  fs.writeFileSync(manifestFile, manifestText ?? JSON.stringify(prepareManifest()));
+  const planFile = path.join(dir, "plan.md");
+  fs.writeFileSync(planFile, planText);
+  let briefsDir = null;
+  if (briefs) {
+    briefsDir = path.join(dir, "briefs");
+    fs.mkdirSync(briefsDir, { recursive: true });
+    for (const [name, text] of Object.entries(briefs)) {
+      fs.writeFileSync(path.join(briefsDir, name), text);
+    }
+  }
+  return { manifestFile, planFile, briefsDir };
+}
+
+function prepareCommand(inputs, cwd, extra = []) {
+  const args = ["prepare", "--manifest", inputs.manifestFile, "--plan", inputs.planFile, "--cwd", cwd];
+  if (inputs.briefsDir) args.push("--briefs-dir", inputs.briefsDir);
+  return args.concat(extra);
 }
 
 function removeTree(target) {
@@ -247,4 +277,267 @@ test("init refuses --allow-missing", (t) => {
   const res = runCli(["init", "--allow-missing"], { cwd: base });
   assert.equal(res.status, 1);
   assert.match(res.stderr, /Unknown flag: --allow-missing/);
+});
+
+test("prepare creates the plan, briefs and auto-git fields in one step", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-");
+  t.after(() => removeTree(base));
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const head = runGit(repo, ["rev-parse", "HEAD"]);
+  const inputs = writePrepareInputs(path.join(base, "inputs"), {
+    planText: "# Prepared plan\n",
+    briefs: { "T1.md": "brief one\n", "T0.md": "brief zero\n" },
+  });
+
+  const res = runCli(prepareCommand(inputs, repo, ["--auto-git", "--json"]));
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.manifest.status, "prepared");
+  assert.equal(parsed.manifest.planPath, "plan.md");
+  assert.deepEqual(parsed.manifest.briefPaths, ["briefs/T0.md", "briefs/T1.md"]);
+  assert.equal(parsed.manifest.baseSha, head);
+  assert.equal(parsed.manifest.branch, "main");
+
+  const activeDir = path.join(repo, WORKSPACE_STATE_DIR, ACTIVE_DIR);
+  assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Prepared plan\n");
+  assert.equal(fs.readFileSync(path.join(activeDir, "briefs", "T0.md"), "utf8"), "brief zero\n");
+  assert.equal(fs.readFileSync(path.join(activeDir, "briefs", "T1.md"), "utf8"), "brief one\n");
+});
+
+test("prepare without --briefs-dir creates an empty briefs folder", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-no-briefs-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const inputs = writePrepareInputs(path.join(base, "inputs"), { planText: "# No briefs\n" });
+
+  const res = runCli(prepareCommand(inputs, root, ["--json"]));
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.deepEqual(parsed.manifest.briefPaths, []);
+  const briefsDir = path.join(root, WORKSPACE_STATE_DIR, ACTIVE_DIR, "briefs");
+  assert.ok(fs.statSync(briefsDir).isDirectory());
+  assert.deepEqual(fs.readdirSync(briefsDir), []);
+});
+
+test("prepare archives the previous plan before activating the new one", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-archive-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const firstInputs = writePrepareInputs(path.join(base, "first"), { planText: "old plan\n" });
+  const first = runCli(prepareCommand(firstInputs, root, ["--json"]));
+  assert.equal(first.status, 0, first.stderr);
+  const secondInputs = writePrepareInputs(path.join(base, "second"), { planText: "new plan\n" });
+
+  const second = runCli(prepareCommand(secondInputs, root, ["--json"]));
+  assert.equal(second.status, 0, second.stderr);
+  const parsed = JSON.parse(second.stdout);
+  assert.equal(parsed.archivedPrevious.archived, true);
+  assert.equal(fs.readFileSync(path.join(root, WORKSPACE_STATE_DIR, ACTIVE_DIR, "plan.md"), "utf8"), "new plan\n");
+  assert.equal(fs.readFileSync(path.join(parsed.archivedPrevious.archiveDir, "plan.md"), "utf8"), "old plan\n");
+});
+
+test("prepare plain output reports the brief count and the archived previous plan", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-plain-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const inputs = writePrepareInputs(path.join(base, "inputs"), {
+    planText: "# Plan\n",
+    briefs: { "T0.md": "zero\n", "T1.md": "one\n" },
+  });
+
+  const first = runCli(prepareCommand(inputs, root));
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /^briefs: 2$/m);
+  assert.doesNotMatch(first.stdout, /^archivedPrevious: /m);
+
+  const second = runCli(prepareCommand(inputs, root));
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /^briefs: 2$/m);
+  assert.match(second.stdout, /^archivedPrevious: /m);
+});
+
+test("prepare rejects invalid inputs before touching the workspace state", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-errors-");
+  t.after(() => removeTree(base));
+
+  const failures = [
+    {
+      name: "missing --manifest",
+      run: (root, inputs) => runCli(["prepare", "--plan", inputs.planFile, "--cwd", root]),
+      message: /manifest/i,
+    },
+    {
+      name: "missing --plan",
+      run: (root, inputs) => runCli(["prepare", "--manifest", inputs.manifestFile, "--cwd", root]),
+      message: /plan/i,
+    },
+    {
+      name: "manifest path missing",
+      run: (root, inputs) => runCli([
+        "prepare",
+        "--manifest",
+        path.join(path.dirname(inputs.manifestFile), "missing-manifest.json"),
+        "--plan",
+        inputs.planFile,
+        "--cwd",
+        root,
+      ]),
+      message: /missing-manifest\.json/,
+    },
+    {
+      name: "empty plan file",
+      inputs: { planText: "" },
+      run: (root, inputs) => runCli(prepareCommand(inputs, root)),
+      message: /plan file is empty/,
+    },
+    {
+      name: "broken manifest JSON",
+      inputs: { manifestText: "{not-json" },
+      run: (root, inputs) => runCli(prepareCommand(inputs, root)),
+      message: /invalid manifest JSON/,
+    },
+    {
+      name: "manifest null",
+      inputs: { manifestText: "null" },
+      run: (root, inputs) => runCli(prepareCommand(inputs, root)),
+      message: /manifest input must be a JSON object/,
+    },
+    {
+      name: "briefs folder holds notes.txt",
+      inputs: { briefs: { "notes.txt": "notes\n" } },
+      run: (root, inputs) => runCli(prepareCommand(inputs, root)),
+      message: /notes\.txt/,
+    },
+    {
+      name: "briefs folder holds a sub-folder",
+      inputs: {
+        briefs: { "T1.md": "one\n" },
+        after: (inputs) => fs.mkdirSync(path.join(inputs.briefsDir, "extra-folder")),
+      },
+      run: (root, inputs) => runCli(prepareCommand(inputs, root)),
+      message: /extra-folder/,
+    },
+    {
+      name: "manifest executionMode mixed",
+      inputs: { manifestText: JSON.stringify(prepareManifest({ executionMode: "mixed" })) },
+      run: (root, inputs) => runCli(prepareCommand(inputs, root)),
+      message: /executionMode/,
+    },
+    {
+      name: "manifest handoffPath",
+      inputs: { manifestText: JSON.stringify(prepareManifest({ handoffPath: "handoff.md" })) },
+      run: (root, inputs) => runCli(prepareCommand(inputs, root)),
+      message: /handoffPath/,
+    },
+  ];
+
+  for (const [index, failure] of failures.entries()) {
+    const dir = path.join(base, `case-${index}`);
+    const root = path.join(dir, "root");
+    fs.mkdirSync(root, { recursive: true });
+    const inputs = writePrepareInputs(path.join(dir, "inputs"), failure.inputs ?? {});
+    failure.inputs?.after?.(inputs);
+    const res = failure.run(root, inputs);
+    assert.equal(res.status, 1, `${failure.name}: ${res.stderr}`);
+    assert.match(res.stderr, failure.message, failure.name);
+    assert.equal(fs.existsSync(path.join(root, WORKSPACE_STATE_DIR)), false, failure.name);
+  }
+
+  const seedDir = path.join(base, "prior-plan");
+  const priorRoot = path.join(seedDir, "root");
+  fs.mkdirSync(priorRoot, { recursive: true });
+  const priorManifest = path.join(seedDir, "manifest.json");
+  fs.writeFileSync(priorManifest, JSON.stringify(sampleManifest()));
+  const seeded = runCli(["write-manifest", "--file", priorManifest, "--cwd", priorRoot, "--json"]);
+  assert.equal(seeded.status, 0, seeded.stderr);
+  const activeDir = path.join(priorRoot, WORKSPACE_STATE_DIR, ACTIVE_DIR);
+  const planBefore = "existing plan\n";
+  fs.writeFileSync(path.join(activeDir, "plan.md"), planBefore);
+  const manifestBefore = fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8");
+
+  const badInputs = writePrepareInputs(path.join(seedDir, "inputs"), { planText: "   \n" });
+  const refused = runCli(prepareCommand(badInputs, priorRoot));
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /plan file is empty/);
+  assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), manifestBefore);
+  assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), planBefore);
+  assert.equal(fs.existsSync(path.join(priorRoot, WORKSPACE_STATE_DIR, "archive")), false);
+  const stateEntries = fs.readdirSync(path.join(priorRoot, WORKSPACE_STATE_DIR));
+  assert.equal(stateEntries.some((entry) => entry.startsWith(".staging-")), false);
+});
+
+test("prepare accepts a manifest with a UTF-8 BOM", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-bom-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const inputs = writePrepareInputs(path.join(base, "inputs"), {
+    manifestText: `\uFEFF${JSON.stringify(prepareManifest())}`,
+  });
+
+  const res = runCli(prepareCommand(inputs, root, ["--json"]));
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).manifest.sliceId, "agyswm-97");
+});
+
+test("status plain output shows the plan review verdict", (t) => {
+  const base = mkTemp("ignis-ws-cli-verdict-");
+  t.after(() => removeTree(base));
+
+  const passRoot = path.join(base, "pass");
+  fs.mkdirSync(passRoot, { recursive: true });
+  const passInputs = writePrepareInputs(path.join(base, "pass-inputs"), { planText: "# Plan\n" });
+  const preparedPass = runCli(prepareCommand(passInputs, passRoot, ["--json"]));
+  assert.equal(preparedPass.status, 0, preparedPass.stderr);
+  const pass = runCli(["status", "--cwd", passRoot]);
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.match(pass.stdout, /^planReviewVerdict: PASS$/m);
+
+  const noneRoot = path.join(base, "none");
+  fs.mkdirSync(noneRoot, { recursive: true });
+  const noneInputs = writePrepareInputs(path.join(base, "none-inputs"), {
+    manifestText: JSON.stringify(prepareManifest({ planReviewVerdict: undefined })),
+  });
+  const preparedNone = runCli(prepareCommand(noneInputs, noneRoot, ["--json"]));
+  assert.equal(preparedNone.status, 0, preparedNone.stderr);
+  const none = runCli(["status", "--cwd", noneRoot]);
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /^planReviewVerdict: none$/m);
+});
+
+test("set-status rejects completed and the usage lists only prepared and in_progress", (t) => {
+  const base = mkTemp("ignis-ws-cli-set-status-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const manifestFile = path.join(base, "manifest.json");
+  fs.writeFileSync(manifestFile, JSON.stringify(sampleManifest()));
+  const seeded = runCli(["write-manifest", "--file", manifestFile, "--cwd", root, "--json"]);
+  assert.equal(seeded.status, 0, seeded.stderr);
+
+  const completed = runCli(["set-status", "completed", "--cwd", root]);
+  assert.equal(completed.status, 1);
+
+  const missing = runCli(["set-status", "--cwd", root]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /prepared\s*\|\s*in_progress/);
+  assert.doesNotMatch(missing.stderr, /completed/);
+
+  const usage = runCli(["--help"], { cwd: base });
+  assert.equal(usage.status, 0, usage.stderr);
+  assert.match(usage.stdout, /set-status <prepared\s*\|\s*in_progress>/);
+  assert.doesNotMatch(usage.stdout, /completed/);
+});
+
+test("init refuses prepare-only flags", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-flag-");
+  t.after(() => removeTree(base));
+
+  const res = runCli(["init", "--manifest", "x"], { cwd: base });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Unknown flag: --manifest/);
 });
