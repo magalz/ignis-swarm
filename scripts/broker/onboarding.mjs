@@ -85,7 +85,7 @@ function normalizeTrackerEntry(entry) {
   };
 }
 
-function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
+function normalizeState(raw) {
   const base = defaultOnboardingState();
   if (!raw || typeof raw !== "object") return base;
 
@@ -118,12 +118,9 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     throw new Error(`invalid reviewRouting.strategy: ${strategy}`);
   }
 
-  let planReviewStrategy = raw.planReview?.strategy ?? base.planReview.strategy;
+  const planReviewStrategy = raw.planReview?.strategy ?? base.planReview.strategy;
   if (!VALID_PLAN_REVIEW_STRATEGIES.has(planReviewStrategy)) {
-    if (!tolerantPlanReviewStrategy) {
-      throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);
-    }
-    planReviewStrategy = base.planReview.strategy;
+    throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);
   }
 
   return {
@@ -191,7 +188,7 @@ export function loadOnboardingState(dataDir) {
   const filePath = onboardingPath(dataDir);
   if (!fs.existsSync(filePath)) return defaultOnboardingState();
   const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  return normalizeState(parsed, { tolerantPlanReviewStrategy: true });
+  return normalizeState(parsed);
 }
 
 export function saveOnboardingState(dataDir, patch = {}) {

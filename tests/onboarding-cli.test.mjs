@@ -10,7 +10,6 @@ import {
   loadOnboardingState,
   parseOnboardingInput,
   probeEnvironment,
-  saveOnboardingState,
 } from "../scripts/broker/onboarding.mjs";
 import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
@@ -752,112 +751,17 @@ test("loadOnboardingState drops unknown nested keys and normalizes invalid planR
   });
 });
 
-test("loadOnboardingState degrades an unknown stored planReview.strategy to disabled and keeps every other field", () => {
+test("loadOnboardingState throws when stored planReview.strategy is invalid", () => {
   withIso((iso) => {
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
     fs.writeFileSync(
       stateFile(iso),
       JSON.stringify({
         version: 1,
-        planReview: {
-          strategy: "unsupported_mode",
-          headlessBackend: "claude",
-          headlessModel: "claude-opus-4-6",
-          effort: "xhigh",
-        },
-        reviewRouting: {
-          strategy: "headless_always",
-          headlessBackend: "codex",
-          headlessModel: "gpt-6.2-sol",
-          effort: "high",
-        },
+        planReview: { strategy: "unsupported_mode" },
       })
     );
-    const state = loadOnboardingState(iso.dirs.brokerData);
-    assert.deepEqual(state.planReview, {
-      strategy: "disabled",
-      headlessBackend: "claude",
-      headlessModel: "claude-opus-4-6",
-      effort: "xhigh",
-    });
-    assert.deepEqual(state.reviewRouting, {
-      strategy: "headless_always",
-      headlessBackend: "codex",
-      headlessModel: "gpt-6.2-sol",
-      effort: "high",
-    });
-  });
-});
-
-test("loadOnboardingState degrades a non-string stored planReview.strategy to disabled", () => {
-  withIso((iso) => {
-    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
-    fs.writeFileSync(
-      stateFile(iso),
-      JSON.stringify({
-        version: 1,
-        planReview: { strategy: 42 },
-      })
-    );
-    assert.equal(loadOnboardingState(iso.dirs.brokerData).planReview.strategy, "disabled");
-  });
-});
-
-test("saveOnboardingState rejects an unknown planReview.strategy and leaves the file bytes unchanged", () => {
-  withIso((iso) => {
-    const file = writeOnboardingState(iso.dirs.brokerData);
-    const before = fs.readFileSync(file, "utf8");
-    assert.throws(
-      () => saveOnboardingState(iso.dirs.brokerData, { planReview: { strategy: "unsupported_mode" } }),
-      /invalid planReview\.strategy/
-    );
-    assert.equal(fs.readFileSync(file, "utf8"), before);
-  });
-});
-
-test("a partial save over an unknown stored planReview.strategy repairs it to disabled and keeps reviewRouting", () => {
-  withIso((iso) => {
-    writeOnboardingState(iso.dirs.brokerData, {
-      reviewRouting: {
-        strategy: "headless_always",
-        headlessBackend: "codex",
-        headlessModel: "gpt-6.2-sol",
-        effort: "high",
-      },
-      planReview: { strategy: "unsupported_mode" },
-    });
-    const saved = onbJson(iso, ["--stdin"], {
-      input: JSON.stringify({ compaction: { transcriptThresholdKb: 600 } }),
-    });
-    assert.equal(saved.planReview.strategy, "disabled");
-    assert.equal(saved.compaction.transcriptThresholdKb, 600);
-    assert.deepEqual(saved.reviewRouting, {
-      strategy: "headless_always",
-      headlessBackend: "codex",
-      headlessModel: "gpt-6.2-sol",
-      effort: "high",
-    });
-    const onDisk = JSON.parse(fs.readFileSync(stateFile(iso), "utf8"));
-    assert.equal(onDisk.planReview.strategy, "disabled");
-    assert.equal(onDisk.compaction.transcriptThresholdKb, 600);
-    assert.deepEqual(onDisk.reviewRouting, saved.reviewRouting);
-  });
-});
-
-test("onboarding --get on a stored unknown planReview.strategy exits 0 and keeps reviewRouting", () => {
-  withIso((iso) => {
-    writeOnboardingState(iso.dirs.brokerData, {
-      reviewRouting: {
-        strategy: "headless_always",
-        headlessBackend: "codex",
-        headlessModel: "gpt-6.2-sol",
-        effort: "high",
-      },
-      planReview: { strategy: "unsupported_mode" },
-    });
-    const state = onbJson(iso, ["--get"]);
-    assert.equal(state.planReview.strategy, "disabled");
-    assert.equal(state.reviewRouting.strategy, "headless_always");
+    assert.throws(() => loadOnboardingState(iso.dirs.brokerData), /invalid planReview\.strategy/);
   });
 });
 

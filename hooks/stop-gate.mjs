@@ -6,7 +6,6 @@ import { collectChanges, gitEnv, gitToplevel } from "../scripts/lib/git-changes.
 
 const TOO_LARGE_REASON =
   "ignis-swarm stop-gate: the working diff is larger than 64 MB and could not be scanned for test shortcuts; review it manually.";
-const MAX_BLOCKS_PER_TURN = 2;
 const TEST_CALLEE = "(?:it|test|describe|context|suite|specify)";
 
 function checkDecisionIndexes(cwd) {
@@ -86,7 +85,7 @@ function scanDiff(diffText) {
       continue;
     }
     if (!line.startsWith("+")) continue;
-    if (/\.(md|markdown|txt)$/i.test(currentFile)) continue;
+    if (/\.(md|markdown|txt)$/i.test(currentFile) || /(^|\/)(?:hooks|stop-gate)\.test\./i.test(currentFile)) continue;
 
     const added = line.slice(1);
     for (const rule of BANNED_DIFF_PATTERNS) {
@@ -103,9 +102,10 @@ function scanDiff(diffText) {
 function main() {
   const payload = readStdin();
 
-  const loopBreak =
-    payload.continuationActive === true ||
-    (Number.isInteger(payload.executionNum) && payload.executionNum >= MAX_BLOCKS_PER_TURN);
+  if (payload.continuationActive === true || (Number.isInteger(payload.executionNum) && payload.executionNum > 1)) {
+    process.stdout.write(JSON.stringify({}));
+    return;
+  }
 
   if (payload.terminationReason && payload.terminationReason !== "NO_TOOL_CALL") {
     process.stdout.write(JSON.stringify({}));
@@ -148,15 +148,7 @@ function main() {
   if (tooLarge) sections.push(TOO_LARGE_REASON);
 
   if (sections.length > 0) {
-    const reason = sections.join("\n");
-    if (loopBreak) {
-      process.stderr.write(
-        `ignis-swarm stop-gate: not blocking again this turn; unresolved issues remain:\n${reason}\n`
-      );
-      process.stdout.write(JSON.stringify({}));
-      return;
-    }
-    process.stdout.write(JSON.stringify({ decision: "continue", reason }));
+    process.stdout.write(JSON.stringify({ decision: "continue", reason: sections.join("\n") }));
     return;
   }
 

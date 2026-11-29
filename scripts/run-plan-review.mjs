@@ -127,36 +127,21 @@ export function parseArgs(argv) {
   return validateOptions(opts);
 }
 
-export function readFdBounded(fd, limit, options = {}) {
-  const readSync = options.readSync || fs.readSync;
-  const sleep =
-    options.sleep || ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
-  const now = options.now || Date.now;
-  const retryDelayMs = options.retryDelayMs ?? 20;
-  const deadlineMs = options.deadlineMs ?? 10000;
+function readFdBounded(fd, limit) {
   const chunkSize = Math.min(16384, limit + 1);
   const chunks = [];
   let total = 0;
-  let eagainSince = null;
   while (true) {
     const remaining = limit + 1 - total;
     const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
     let n;
     try {
-      n = readSync(fd, buf, 0, buf.length, null);
+      n = fs.readSync(fd, buf, 0, buf.length, null);
     } catch (err) {
-      if (err && err.code === "EAGAIN") {
-        if (eagainSince === null) eagainSince = now();
-        if (now() - eagainSince >= deadlineMs) {
-          throw new Error(`plan input read timed out after ${deadlineMs} ms without data`);
-        }
-        sleep(retryDelayMs);
-        continue;
-      }
+      if (err && err.code === "EAGAIN") continue;
       if (err && err.code === "EOF") break;
       throw err;
     }
-    eagainSince = null;
     if (n === 0) break;
     chunks.push(n === buf.length ? buf : buf.subarray(0, n));
     total += n;
@@ -210,11 +195,9 @@ export function runPlanReview(rawOpts) {
   const { planText, planBytes } = readAndValidatePlan(opts);
 
   let onboarding;
-  let onboardingLoadError = null;
   try {
     onboarding = loadOnboardingState(brokerDataDir(brokerHome()));
-  } catch (err) {
-    onboardingLoadError = err?.message || String(err);
+  } catch {
     onboarding = defaultOnboardingState();
   }
   const planReview = onboarding.planReview || defaultOnboardingState().planReview;
@@ -237,9 +220,7 @@ export function runPlanReview(rawOpts) {
         useNative: false,
         skipped: true,
         fallbackToNative: false,
-        reason: onboardingLoadError
-          ? `strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
-          : "strategy=disabled",
+        reason: "strategy=disabled",
       };
     }
     if (strategy === "native_subagent") {
@@ -273,9 +254,7 @@ export function runPlanReview(rawOpts) {
   }
 
   const resolvedModel =
-    opts.model ||
-    (targetBackend === planReview.headlessBackend ? planReview.headlessModel : null) ||
-    (targetBackend === "claude" ? "opus" : null);
+    opts.model || planReview.headlessModel || (targetBackend === "claude" ? "opus" : null);
   const effectiveEffort = opts.effort || planReview.effort || "medium";
   const stdinPayload =
     targetBackend === "claude" ? planText : `${PLAN_REVIEW_PROMPT}\n\n${planText}`;
@@ -326,7 +305,7 @@ export function runPlanReview(rawOpts) {
     fallbackToNative: false,
     backend: targetBackend,
     model: resolvedModel,
-    ...(targetBackend === "claude" ? { effort: effectiveEffort } : {}),
+    effort: effectiveEffort,
     planBytes,
     verdict,
     output,

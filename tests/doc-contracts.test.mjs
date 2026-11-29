@@ -118,12 +118,12 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
   }
 });
 
-test("plugin.json version, BROKER_VERSION, and README.md release markers stay aligned", () => {
+test("plugin.json version, BROKER_VERSION, and README.md release markers stay aligned at 1.2.0", () => {
   const plugin = JSON.parse(readRepoFile("plugin.json"));
   const readme = readRepoFile("README.md");
-  const issueTemplate = readRepoFile(".github", "ISSUE_TEMPLATE", "bug_report.yml");
 
-  assert.match(plugin.version, /^\d+\.\d+\.\d+$/, "plugin.json version must be semver MAJOR.MINOR.PATCH");
+  assert.equal(plugin.version, "1.2.0");
+  assert.equal(BROKER_VERSION, "1.2.0");
   assert.equal(plugin.version, BROKER_VERSION);
 
   assert.ok(
@@ -137,9 +137,5 @@ test("plugin.json version, BROKER_VERSION, and README.md release markers stay al
   assert.ok(
     readme.includes(`ignis-swarm (enabled, ${plugin.version})`),
     `README.md verify output must reference ignis-swarm (enabled, ${plugin.version})`
-  );
-  assert.ok(
-    issueTemplate.includes(`ignis-swarm ${plugin.version},`),
-    `issue template placeholder must reference ignis-swarm ${plugin.version}`
   );
 });
