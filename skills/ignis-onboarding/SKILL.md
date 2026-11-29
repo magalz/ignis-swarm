@@ -46,7 +46,7 @@ Follow these strict rules for **every** `ask_question` call in this wizard:
 
 - **Mandatory pre-question briefing (QOL):** BEFORE EVERY `ask_question` call, in the same turn's visible response and in the user's language, briefly explain each question and every option: (1) **what it is**, (2) **what it does**, (3) **why / advantages & trade-offs**. Stay strictly neutral: never nudge toward any option or default.
 
-Ask in 2 stages. Batch 1 = Q1–Q6. Batch 2 = Q7–Q8, only if Q4 = Yes or Q6 selects an external CLI strategy (`native_first` or `headless_always`).
+Ask in 2 stages. Batch 1 = Q1–Q6. Batch 2 = Q7–Q8, only if Q4 = Yes or Q6 is `headless_always`.
 
 ### Batch 1 (Q1–Q6)
 
@@ -78,21 +78,20 @@ Ask in 2 stages. Batch 1 = Q1–Q6. Batch 2 = Q7–Q8, only if Q4 = Yes or Q6 se
      - `"No — Antigravity native Gemini only"` → save `reviewRouting.strategy: "antigravity_gemini_only"`, `headlessBackend: null`, `headlessModel: null`
 
 5. **Q5 — Antigravity Plan Tier (`is_multi_select: false`)**
-   - Question: *"Should `/plan` mode selection offer Antigravity Paid-plan execution modes (`/boost` and `/teamwork`)?"*
+   - Question: *"Does your Antigravity plan include the paid execution modes `/boost` and `/teamwork`?"*
    - Options:
-     - `"Yes — offer Paid-plan modes (/boost, /teamwork) alongside standard modes"` → `executionModes.paidPlan: true`
-     - `"No — offer only standard modes (Solo, /swarm)"` → `executionModes.paidPlan: false`
-     - `"Decide per session — do not pre-filter execution modes"` → `executionModes.paidPlan: null`
+     - `"Yes — my plan includes /boost and /teamwork"` → `executionModes.paidPlan: true`: `/plan` includes `/boost` and `/teamwork` whenever they fit the task
+     - `"No — my plan does not include /boost and /teamwork"` → `executionModes.paidPlan: false`: `/plan` lists them as not available on your plan and never recommends them
+     - `"Not sure / skip"` → `executionModes.paidPlan: null`: `/plan` includes them tagged `(Paid plan)`, says the plan tier is not recorded, and offers to record it
 
 6. **Q6 — Phase 0 Plan Review (`is_multi_select: false`)**
    - Question: *"Enable opt-in Phase 0 pre-proposal plan review before presenting a `/plan` for approval?"* (neutrally explain that Phase 0 plan review uses `planReview.effort: "medium"` for balanced pre-proposal checks, compared to Phase 4's `reviewRouting.effort: "high"` for final diff audits, and accepts `low`, `medium`, `high`, `xhigh`, or `max`)
    - Options:
      - `"Disabled — skip automated Phase 0 plan review"` → `planReview.strategy: "disabled"`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
      - `"Native subagent only — fresh-context Antigravity plan reviewer"` → `planReview.strategy: "native_subagent"`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
-     - `"Native subagent first, external CLI when native quota runs out"` → `planReview.strategy: "native_first"` (uses Batch 2 Q8 CLI backend/model)
      - `"Always run the external CLI directly"` → `planReview.strategy: "headless_always"` (uses Batch 2 Q8 CLI backend/model)
 
-### Batch 2 (Q7–Q8 — ONLY if Q4 = Yes or Q6 is `native_first` / `headless_always`)
+### Batch 2 (Q7–Q8 — ONLY if Q4 = Yes or Q6 is `headless_always`)
 
 7. **Q7 — Phase 4 Routing Priority (`is_multi_select: false` — ONLY if Q4 = Yes)**
    - Question: *"How should Phase 4 route between the external CLI and Antigravity native review?"*
@@ -100,9 +99,9 @@ Ask in 2 stages. Batch 1 = Q1–Q6. Batch 2 = Q7–Q8, only if Q4 = Yes or Q6 se
      - `"Always run the external CLI directly"` → `headless_always`: runs `scripts/run-blind-review.mjs` in Phase 4 (the `PreToolUse` hook enforces this; native Gemini Pro is only permitted as fallback if the CLI fails and returns `fallbackToNative: true`).
      - `"Antigravity native first, external CLI when native quota runs out"` → `antigravity_first`: runs the native `blind-edge-hunter` subagent (**Gemini Pro**, `model: pro` — not native Claude Opus) first, and the external CLI only when native quota is exhausted.
 
-8. **Q8 — External CLI Backend (`is_multi_select: false` — whenever Q4 = Yes or Q6 is `native_first` / `headless_always`)**
+8. **Q8 — External CLI Backend (`is_multi_select: false` — whenever Q4 = Yes or Q6 is `headless_always`)**
    - Question: *"Which external CLI should run headless reviews?"* Options: `claude` (Claude Code CLI — Opus, `effort: "high"` for Phase 4 / `effort: "medium"` for Phase 0) vs `codex` (Codex CLI — Sol / config default), noting which CLIs `--probe` detected.
-   - Reuse the chosen backend (and model) for whichever of `reviewRouting` (when Q4 = Yes) and `planReview` (when Q6 is `native_first` or `headless_always`) uses an external CLI.
+   - Reuse the chosen backend (and model) for whichever of `reviewRouting` (when Q4 = Yes) and `planReview` (when Q6 is `headless_always`) uses an external CLI.
    - If `codex` is chosen, follow with a dynamic model question (`is_multi_select: false`): the probed `codex.solModels` **plus** `"Use Codex config default (omit -m)"` (showing `configDefaultModel` if detected).
    - Offer a smoke test to verify auth and entitlement immediately:
      ```bash
@@ -186,7 +185,7 @@ Execute the setup commands on the user's behalf based on their answers.
    ```
    - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. `completedAt` is filled in when `null`.
    - Unknown top-level keys are rejected, and unknown nested keys inside `planReview` or `executionModes` are strictly rejected on save.
-   - Accepted field constraints: tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase); `reviewRouting.strategy` is `antigravity_gemini_only`, `antigravity_first`, or `headless_always`; `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`; `reviewRouting.headlessModel` is a string or `null`; `reviewRouting.effort` is a string; `memtrace.enabled` is a boolean; `compaction.transcriptThresholdKb` is a number; `planReview.strategy` is `disabled`, `native_subagent`, `native_first`, or `headless_always`; `planReview.headlessBackend` is `null`, `claude`, or `codex`; `planReview.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9._:/-]{1,64}$/`); `planReview.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `executionModes.paidPlan` is `true`, `false`, or `null`.
+   - Accepted field constraints: tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase); `reviewRouting.strategy` is `antigravity_gemini_only`, `antigravity_first`, or `headless_always`; `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`; `reviewRouting.headlessModel` is a string or `null`; `reviewRouting.effort` is a string; `memtrace.enabled` is a boolean; `compaction.transcriptThresholdKb` is a number; `planReview.strategy` is `disabled`, `native_subagent`, or `headless_always`; `planReview.headlessBackend` is `null`, `claude`, or `codex`; `planReview.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9._:/-]{1,64}$/`); `planReview.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `executionModes.paidPlan` is `true`, `false`, or `null`.
    - Invalid JSON reports only a line and column, not the text; fix the file and save again.
    - If the user chose to skip onboarding entirely:
      ```bash
