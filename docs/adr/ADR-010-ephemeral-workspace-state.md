@@ -54,7 +54,7 @@ Because `.ignis-swarm/` is untracked and local to a checkout, git worktrees do n
 
 ## Refined in v1.2.1
 - **`replace` always archives:** `writeActiveManifest(..., { replace: true })` archives the prior active plan with `reason: "superseded"` even when the new manifest reuses the same `sliceId`, and the CLI reports it through `archivedPrevious`.
-- **Invalid manifests no longer block:** `archive` and `--replace` move a bad-JSON or schema-invalid active plan to `.ignis-swarm/archive/<stamp>-invalid`. A plain rewrite is refused with a message naming `node scripts/ignis-workspace.mjs archive` and `--replace` as the recovery commands.
+- **Invalid manifests no longer block:** `archive` and `--replace` move a bad-JSON or schema-invalid active plan to `.ignis-swarm/archive/<stamp>-invalid`. A plain rewrite is refused with a message naming `node <plugin-root>/scripts/ignis-workspace.mjs archive` and `--replace` as the recovery commands.
 - **Missing plans are reported:** when nothing was archived, `archive` exits 1 and prints the resolved root; `--allow-missing` turns that into exit 0 with the same message, and `--json` returns `{ archived: false, root }`.
 - **Stable stored base:** `write-manifest --auto-git` keeps the stored `baseSha` and `branch` of the same `sliceId` when the input omits them, so rewriting a manifest does not move the slice's review diff base.
 - **Help succeeds:** `--help` and `-h` print the usage and exit 0 with or without a command; a missing command without a help flag still exits 2.
