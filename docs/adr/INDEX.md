@@ -14,3 +14,7 @@
 | ADR-010 | Ephemeral Self-Ignored Workspace State (.ignis-swarm/) | Accepted | [ADR-010-ephemeral-workspace-state.md](ADR-010-ephemeral-workspace-state.md) | 2026-11-28 |
 | ADR-011 | Adaptive Planning, Phase 0 Plan Review, and Mode Handoffs | Accepted | [ADR-011-adaptive-planning-plan-review-and-mode-handoffs.md](ADR-011-adaptive-planning-plan-review-and-mode-handoffs.md) | 2026-11-28 |
 | ADR-012 | Stop-Gate Loop-Breaker by Observed Host Payloads and No File-Name Exemption | Accepted | [ADR-012-stop-gate-loop-breaker.md](ADR-012-stop-gate-loop-breaker.md) | 2026-11-29 |
+| ADR-013 | Remove Mixed, Deep Review, Completed Status and Handoff Files, with Read-Accept and Write-Refuse | Accepted | [ADR-013-removed-planning-surface-read-accept-write-refuse.md](ADR-013-removed-planning-surface-read-accept-write-refuse.md) | 2026-11-29 |
+| ADR-014 | Three Plan-Review Strategies and an Inert `--fallback` Flag | Accepted | [ADR-014-three-plan-review-strategies.md](ADR-014-three-plan-review-strategies.md) | 2026-11-29 |
+| ADR-015 | Atomic Active-Plan Creation with `prepare` | Accepted | [ADR-015-atomic-plan-creation-with-prepare.md](ADR-015-atomic-plan-creation-with-prepare.md) | 2026-11-29 |
+| ADR-016 | One Closure Step for Every Execution Mode and Single-Source Launch Payloads | Accepted | [ADR-016-one-closure-all-execution-modes.md](ADR-016-one-closure-all-execution-modes.md) | 2026-11-29 |

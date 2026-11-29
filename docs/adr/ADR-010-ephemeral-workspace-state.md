@@ -10,6 +10,8 @@ scope: [scripts/lib/workspace-state.mjs, scripts/ignis-workspace.mjs, hooks/sess
 
 # ADR-010: Ephemeral Self-Ignored Workspace State (`.ignis-swarm/`)
 
+**Refined by ADR-013 and ADR-015.** ADR-013 removes `Mixed`, `Deep Review`, the `completed` status, `handoffPath`, and the `handoff.md` file while keeping v1.2.0 manifests readable. ADR-015 adds `prepare`, which creates the active plan atomically. Where this ADR differs from those, the later ADR wins.
+
 ## Context
 Long-running `/plan` and `/swarm` sessions previously kept active plans, worker briefs, and handoff context only in chat history or ad-hoc temporary files. After `/compact` or across sessions, agents lost track of the active slice, base SHA, and pre-baked briefs. Storing active state in tracked files pollutes diffs and `git status`, while writing into `.gitignore` or `.git/info/exclude` mutates user-managed repository configuration.
 
@@ -37,18 +39,25 @@ Long-running `/plan` and `/swarm` sessions previously kept active plans, worker 
 `[ignis-swarm][Active Plan] <sliceId> (goal=<goalArchetype>, mode=<executionMode>, status=<status>, base=<shortBase>). Read .ignis-swarm/active/manifest.json to resume or execute.`
 Only schema-validated identifiers, enums, and a 7-char hex SHA (or `unborn`/`none`) are interpolated — **never** free-text fields such as `manifest.title` or `branch`. Any read, symlink, or schema validation failure emits the static message `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable.` without echoing untrusted file contents.
 
+> **Refined in v1.3.0.** The hint now shows the plan's age and tells the agent to ask before resuming; both the hint and the alert give the recovery `archive` command. Current texts from `hooks/session-start.mjs`:
+>
+> - Active plan: `[ignis-swarm][Active Plan] <sliceId> (goal=<goalArchetype>, mode=<executionMode>, status=<status>, base=<shortBase>, age=<N>d). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason abandoned --cwd "<repository root>"`
+> - Invalid or unreadable: `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --cwd "<repository root>"`
+
 ### 5. Git worktree isolation caveat
 Because `.ignis-swarm/` is untracked and local to a checkout, git worktrees do not share `.ignis-swarm/active/`. In `/swarm` or worktree-based workflows, the Coordinator must post the full pre-baked brief text verbatim into each worker's board dispatch rather than passing only a relative file path, and archival at slice completion must target the main checkout explicitly via `--cwd <main-checkout>`.
 
 ### 6. Ephemeral-only boundary
 `.ignis-swarm/` holds strictly transient execution artifacts (`manifest.json`, `plan.md`, `handoff.md`, `briefs/`). It never replaces committed decision records (`docs/adr/`, `docs/bdr/`), playbooks (`docs/playbooks/`), or repository rules (`AGENTS.md`).
 
+> **Refined by ADR-013 (v1.3.0).** `handoff.md` is no longer written, so it is not part of this list in v1.3.0.
+
 ## Consequences
 - **Positive:** Active plans and pre-baked briefs survive `/compact` and session restarts with zero git noise, zero `SessionStart` subprocess overhead, strong symlink/path-traversal containment, and prompt-injection-safe startup notices.
 - **Negative / Risks:** Worktree workers cannot read `.ignis-swarm/active/briefs/*` directly from the main checkout; archival must pass `--cwd` if invoked from a worktree. Because `.ignis-swarm/` is ignored, deleting a checkout also removes its archived plans unless already captured in committed ADRs/BDRs or a tracker.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/lib/workspace-state.mjs` (`resolveWorkspaceRoot`, `ensureWorkspaceStateDir`, `validateManifest`, `readActiveManifest`, `writeActiveManifest`, `updateActiveStatus`, `readActiveFile`, `archiveActivePlan`), `scripts/ignis-workspace.mjs`, `hooks/session-start.mjs` (`findActivePlanHint`)
+- **Code / Contracts:** `scripts/lib/workspace-state.mjs` (`resolveWorkspaceRoot`, `ensureWorkspaceStateDir`, `validateManifest`, `readActiveManifest`, `writeActiveManifest`, `prepareActivePlan`, `updateActiveStatus`, `readActiveFile`, `archiveActivePlan`), `scripts/ignis-workspace.mjs`, `hooks/session-start.mjs` (`findActivePlanHint`)
 - **Tests:** `tests/workspace-state.test.mjs`, `tests/session-start.test.mjs`
 - **Tracker:** AGYSWM-72
 
