@@ -145,8 +145,19 @@ test("skills/ignis-plan reviewer checklist matches PLAN_REVIEW_PROMPT", () => {
 
 test("skills/ignis-investigate covers read-only audits", () => {
   const content = readRepoFile("skills", "ignis-investigate", "SKILL.md");
-  for (const anchor of ["read-only", "file:line", "Critical", "Low"]) {
-    assert.ok(content.includes(anchor), `skills/ignis-investigate/SKILL.md missing audit anchor: ${anchor}`);
+  const auditStart = content.indexOf("## Audit Mode");
+  assert.notEqual(
+    auditStart,
+    -1,
+    "skills/ignis-investigate/SKILL.md must contain the ## Audit Mode heading"
+  );
+  const nextHeading = content.indexOf("\n## ", auditStart + 1);
+  const auditSection = content.slice(auditStart, nextHeading === -1 ? content.length : nextHeading);
+  for (const anchor of ["read-only", "remediation backlog", "file:line", "Critical", "High", "Medium", "Low"]) {
+    assert.ok(
+      auditSection.includes(anchor),
+      `skills/ignis-investigate/SKILL.md Audit Mode missing audit anchor: ${anchor}`
+    );
   }
 });
 
@@ -310,9 +321,7 @@ test("mode-adaptation.md defines four modes, paidPlan meaning, teamwork integrit
     );
   }
 
-  const fencedBlocks = [
-    ...content.matchAll(/^[ \t]*```[^\n]*\n([\s\S]*?)\n[ \t]*```[ \t]*$/gm),
-  ].map((match) => match[1]);
+  const fencedBlocks = extractFencedBlocks(content, "[A-Za-z0-9_-]*");
   for (const block of fencedBlocks) {
     assert.doesNotMatch(
       block.trimStart(),

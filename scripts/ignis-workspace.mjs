@@ -205,10 +205,13 @@ function cmdWriteManifest(flags) {
   return 0;
 }
 
-function prepareFileFlag(flags, flagName) {
+function prepareExistingPath(flags, flagName, kind) {
+  const isFile = kind === "file";
   const value = flags[flagName];
   if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`prepare requires --${flagName} <file>`);
+    throw new Error(
+      isFile ? `prepare requires --${flagName} <file>` : `prepare --${flagName} requires a folder`
+    );
   }
   const resolved = path.resolve(value);
   let stat;
@@ -216,34 +219,18 @@ function prepareFileFlag(flags, flagName) {
     stat = fs.statSync(resolved);
   } catch (err) {
     if (err?.code === "ENOENT") {
-      throw new Error(`prepare --${flagName} file not found: ${resolved}`);
+      throw new Error(
+        `prepare --${flagName} ${isFile ? "file" : "folder"} not found: ${resolved}`
+      );
     }
     throw err;
   }
-  if (!stat.isFile()) {
-    throw new Error(`prepare --${flagName} must be a regular file: ${resolved}`);
-  }
-  return resolved;
-}
-
-function prepareBriefsDir(flags) {
-  if (flags["briefs-dir"] === undefined) return null;
-  const value = flags["briefs-dir"];
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error("prepare --briefs-dir requires a folder");
-  }
-  const resolved = path.resolve(value);
-  let stat;
-  try {
-    stat = fs.statSync(resolved);
-  } catch (err) {
-    if (err?.code === "ENOENT") {
-      throw new Error(`prepare --briefs-dir folder not found: ${resolved}`);
-    }
-    throw err;
-  }
-  if (!stat.isDirectory()) {
-    throw new Error(`prepare --briefs-dir must be an existing folder: ${resolved}`);
+  if (isFile ? !stat.isFile() : !stat.isDirectory()) {
+    throw new Error(
+      isFile
+        ? `prepare --${flagName} must be a regular file: ${resolved}`
+        : `prepare --${flagName} must be an existing folder: ${resolved}`
+    );
   }
   return resolved;
 }
@@ -266,9 +253,10 @@ function readPrepareBriefs(dir) {
 
 function cmdPrepare(flags) {
   const cwd = resolveCwd(flags);
-  const manifestFile = prepareFileFlag(flags, "manifest");
-  const planFile = prepareFileFlag(flags, "plan");
-  const briefsDir = prepareBriefsDir(flags);
+  const manifestFile = prepareExistingPath(flags, "manifest", "file");
+  const planFile = prepareExistingPath(flags, "plan", "file");
+  const briefsDir =
+    flags["briefs-dir"] === undefined ? null : prepareExistingPath(flags, "briefs-dir", "folder");
   const manifest = parseManifestInput(fs.readFileSync(manifestFile, "utf8"));
   const planText = fs.readFileSync(planFile, "utf8");
   if (planText.trim().length === 0) {

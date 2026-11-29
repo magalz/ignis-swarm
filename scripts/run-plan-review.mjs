@@ -82,7 +82,6 @@ function validateOptions(opts) {
     model: opts.model ?? null,
     effort: opts.effort ?? null,
     timeoutMs,
-    fallback: Boolean(opts.fallback),
     json: Boolean(opts.json),
   };
 }
@@ -96,7 +95,6 @@ export function parseArgs(argv) {
     model: null,
     effort: null,
     timeoutMs: DEFAULT_TIMEOUT_MS,
-    fallback: false,
     json: false,
   };
 
@@ -116,7 +114,6 @@ export function parseArgs(argv) {
     } else if (arg === "--stdin") {
       opts.stdin = true;
     } else if (arg === "--fallback") {
-      opts.fallback = true;
     } else if (arg === "--json") {
       opts.json = true;
     } else {
