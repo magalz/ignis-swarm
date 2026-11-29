@@ -41,7 +41,7 @@
 - Parallel read-only investigation → read `ignis-investigate`
 - Performance measurement or speedup claim → read `ignis-benchmark`
 
-> **Plan → Execute Handoff:** After an approved `/plan`, tell the user in prose to run `/compact` and the chosen execution mode (`/swarm`, `/boost`, or `/teamwork`) manually via the slash menu, with copyable fenced blocks holding the payload only (`Preserve: ...` / `Execute the approved plan...`). Never put slash commands inside fenced blocks (pasted, they are plain text and do not trigger). Agents cannot launch slash commands or `/effort` themselves.
+> **Plan → Execute Handoff:** After an approved `/plan`, tell the user in prose to run `/compact` and the chosen execution mode manually: `/swarm`, `/boost` and `/teamwork` are launched by the user from the slash menu; `Solo` continues in the conversation. On the Solo fast path (no Phase 0.5, so no active plan) do not ask for `/compact` and give no payload: nothing was saved to resume from. Otherwise give copyable fenced blocks holding the payload only (`Preserve: ...` / `Execute the approved plan...`). Never put slash commands inside fenced blocks (pasted, they are plain text and do not trigger). Agents cannot launch slash commands or `/effort` themselves. Every mode ends with the same closure, in order: the ADR/BDR files the plan flagged are written and indexed, `ignis-review` runs scaled to the change, and the active plan is archived (when one exists). `/swarm` does this in its Phases 3 to 5; the other modes do it as the last step of their launch payload.
 
 ## 6. Board Report Contract
 Every worker/verifier report on `/swarm` must end with:

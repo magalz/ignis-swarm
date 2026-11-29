@@ -7,9 +7,9 @@ Keeping the Coordinator's active context lean yields higher-quality summaries, l
 ## 1. Hard Checkpoints (Always Compact Regardless of Token Count)
 Ask the user to run a clean `/compact` at every natural phase boundary:
 1. **Post-`/plan` (Hard Checkpoint for `/swarm`, `/teamwork`, and Large Plans; Optional for Tiny Solo Plans):** Right after plan approval, `.ignis-swarm/active/manifest.json` + plan/brief write-out, and opt-in issue sync, before launching execution. Agents cannot launch `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort`, and a pasted fenced block starting with any slash command is sent as plain text (ADR-006). Always instruct in prose ("Run `/compact` (via the slash menu) with the following text in the same message:") and keep **every** fenced block strictly payload-only:
-   - **Step 1:** a slim, pointer-based `Preserve: ...` payload referencing `.ignis-swarm/active/manifest.json` (plus real issue IDs, branch, and `baseSha`) instead of repeating full briefs inline.
-   - **Optional effort tip (prose only, when contracts & briefs are pre-baked):** in CLI, run `/effort medium` via the slash menu; in the App, switch to Balanced / `medium` via the model picker.
-   - **Step 2 (Mode Launch):** launch the chosen execution mode (`/swarm`, `/boost`, `/teamwork`, or Solo) using a payload-only block.
+   - **Step 1:** the slim, pointer-based `Preserve: ...` payload defined in [mode-adaptation.md](../../ignis-plan/references/mode-adaptation.md#slim-compact-pointer-payload) ("Slim `/compact` Pointer Payload"), which points at `.ignis-swarm/active/manifest.json` instead of repeating full briefs inline.
+   - **Optional effort tip (prose only, when contracts & briefs are pre-baked):** offer `/effort medium` (CLI) or Balanced / `medium` (App) next to this `/compact` step: changing effort in the middle of a conversation discards the prompt cache, and a `/compact` rebuilds the context anyway.
+   - **Step 2 (Mode Launch):** launch the chosen execution mode with the payload defined in [mode-adaptation.md](../../ignis-plan/references/mode-adaptation.md#mode-specific-launch-payloads) ("Mode-Specific Launch Payloads"), the only place that defines them.
 2. **Pre-Phase 4:** Right after all coding waves and `@doc-auditor` (Phase 3) complete, before running the Phase 4 Final 3-Lens Audit.
 3. **Post-Slice / Post-PR Merge:** Right after Phase 4 Final Audit passes, `.ignis-swarm/active/` is archived, and the slice is closed/merged, before starting the next slice.
 
@@ -21,33 +21,13 @@ Ask the user to run a clean `/compact` at every natural phase boundary:
   - If approaching or above the threshold: **do NOT start the next wave**. Pause at the wave boundary and present a ready-to-paste `Preserve: ...` payload and ask the user to run `/compact`.
 
 ## 3. Mandatory Rule: Always Emit Complete, Pre-Filled Compact Payloads
-At **every** checkpoint (Post-`/plan`, Wave boundary alert, Pre-Phase 4, Post-Slice), `@coordinator` **MUST** tell the user in prose to run `/compact` (via the slash menu) with the following text in the same message, and emit a **complete, pre-filled payload-only `Preserve: ...` block** populated with the real live state (pointer to `.ignis-swarm/active/manifest.json`, actual issue IDs, branch, `baseSha`, task IDs, commit SHAs, file paths, and next action). **Never** emit raw `<placeholder>` text, and **never** emit a fenced block starting with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort` (pasted, a leading slash command is sent as plain text).
+At **every** checkpoint (Post-`/plan`, Wave boundary alert, Pre-Phase 4, Post-Slice), `@coordinator` **MUST** tell the user in prose to run `/compact` (via the slash menu) with the following text in the same message, and emit a **complete, pre-filled payload-only `Preserve: ...` block** populated with the real live state (pointer to `.ignis-swarm/active/manifest.json`, actual issue IDs, branch, `baseSha`, task IDs, commit SHAs, file paths, and next action; at Post-`/plan`, where no task has run yet, that is the slim pointer payload linked below). **Never** emit raw `<placeholder>` text, and **never** emit a fenced block starting with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort` (pasted, a leading slash command is sent as plain text).
 
 ### Reference Shapes (Replace Every Detail With Live State Before Emitting)
 
 #### Post-`/plan` → Start Execution (Pointer-Based 2-Step Handoff)
-- **Step 1:** Run `/compact` (via the slash menu) with the following text in the same message:
-  ```text
-  Preserve: active plan at .ignis-swarm/active/manifest.json, issues=[real IDs or "local-only"], branch=[real branch], baseSha=[real baseSha], mode=[swarm|boost|teamwork|solo]. Load tasks, contracts, and briefs from .ignis-swarm/active/ on resume.
-  ```
-- **Optional effort tip (prose only, when briefs are pre-baked in `.ignis-swarm/active/`):** In CLI, switch to `medium` via `/effort medium`; in the App, pick Balanced / `medium` in the model picker.
-- **Step 2 (Choose the matching execution mode — payload-only):**
-  - **`/swarm`:** Run `/swarm` (via the slash menu) with the following text in the same message:
-    ```text
-    Execute the approved plan from .ignis-swarm/active/manifest.json starting at Wave 0/1 using ignis-swarm.
-    ```
-  - **`/boost` *(Paid plan)*:** Run `/boost` (via the slash menu) with the following text in the same message:
-    ```text
-    Solve the focused spec in .ignis-swarm/active/plan.md (branch: [real branch], baseSha: [real baseSha]). Follow TDD + verify the rubric, then archive the active plan by running: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed
-    ```
-  - **`/teamwork` *(Paid plan)*:** Run `/teamwork` (via the slash menu) with the following text in the same message:
-    ```text
-    Deliver the objectives and verification rubric in .ignis-swarm/active/plan.md (workspace: [real repo root], branch: [real branch], baseSha: [real baseSha], integrity mode: [real integrity mode]). When all rubric checks pass, archive the active plan by running: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed
-    ```
-  - **Solo (no slash command needed):** Send the following message directly (or continue in-session for tiny Solo plans):
-    ```text
-    Execute .ignis-swarm/active/plan.md on branch [real branch] (baseSha: [real baseSha]) following TDD and YAGNI. When verified, archive the active plan by running: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed
-    ```
+- **Step 1:** Run `/compact` (via the slash menu) with the pointer payload defined in [mode-adaptation.md](../../ignis-plan/references/mode-adaptation.md#slim-compact-pointer-payload) ("Slim `/compact` Pointer Payload"), filled with the real values. It is defined there only, so the planner and the Coordinator emit the same shape.
+- **Step 2:** Launch the chosen mode (`/swarm`, `/boost`, `/teamwork`, or Solo) with the payload defined in [mode-adaptation.md](../../ignis-plan/references/mode-adaptation.md#mode-specific-launch-payloads) ("Mode-Specific Launch Payloads"), the only place that defines them.
 
 #### Between Waves (Wave N → Wave N+1)
 Run `/compact` (via the slash menu) with:

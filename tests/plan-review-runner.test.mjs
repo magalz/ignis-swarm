@@ -483,7 +483,7 @@ describe("plan-review runner: routing matrix", () => {
     );
   });
 
-  it("--backend auto + strategy=native_first without --fallback returns native with fallbackBackend", async () => {
+  it("--backend auto + a stored native_first returns the native_subagent result", async () => {
     await withFixture(
       async ({ run, planPath }) => {
         const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
@@ -491,36 +491,34 @@ describe("plan-review runner: routing matrix", () => {
           useNative: true,
           skipped: false,
           fallbackToNative: false,
-          fallbackBackend: "claude",
-          reason: "strategy=native_first",
+          reason: "strategy=native_subagent",
         });
       },
       { planReview: planReviewConfig({ strategy: "native_first", headlessBackend: "claude" }) }
     );
   });
 
-  it("--backend auto + strategy=native_first without --fallback reports null fallbackBackend when unconfigured", async () => {
+  it("--backend auto + strategy=native_subagent with --fallback returns the native result", async () => {
     await withFixture(
       async ({ run, planPath }) => {
-        const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
+        const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--fallback", "--json"]));
         assert.deepEqual(out, {
           useNative: true,
           skipped: false,
           fallbackToNative: false,
-          fallbackBackend: null,
-          reason: "strategy=native_first",
+          reason: "strategy=native_subagent",
         });
       },
-      { planReview: planReviewConfig({ strategy: "native_first", headlessBackend: null }) }
+      { planReview: planReviewConfig({ strategy: "native_subagent", headlessBackend: null }) }
     );
   });
 
-  it("--backend auto + strategy=native_first with --fallback runs headless backend", async () => {
+  it("--backend auto + strategy=headless_always with --fallback runs the headless backend", async () => {
     await withFixture(
       async ({ run, planPath, planText, shimDir }) => {
         const out = parseOut(
           run(["--plan", planPath, "--backend", "auto", "--fallback", "--json"], {
-            IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-nf"),
+            IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-hl"),
           })
         );
         assert.equal(out.useNative, false);
@@ -532,21 +530,7 @@ describe("plan-review runner: routing matrix", () => {
         assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
         assert.equal(out.verdict, "PASS");
       },
-      { planReview: planReviewConfig({ strategy: "native_first", headlessBackend: "claude" }) }
-    );
-  });
-
-  it("--backend auto + strategy=native_first with --fallback and null headlessBackend falls back to native", async () => {
-    await withFixture(
-      async ({ run, planPath, planText }) => {
-        const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--fallback", "--json"]));
-        assert.equal(out.useNative, true);
-        assert.equal(out.skipped, false);
-        assert.equal(out.fallbackToNative, true);
-        assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
-        assert.match(out.reason, /invalid or unconfigured headless backend/i);
-      },
-      { planReview: planReviewConfig({ strategy: "native_first", headlessBackend: null }) }
+      { planReview: planReviewConfig({ strategy: "headless_always", headlessBackend: "claude" }) }
     );
   });
 

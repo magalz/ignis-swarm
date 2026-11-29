@@ -82,7 +82,6 @@ function validateOptions(opts) {
     model: opts.model ?? null,
     effort: opts.effort ?? null,
     timeoutMs,
-    fallback: Boolean(opts.fallback),
     json: Boolean(opts.json),
   };
 }
@@ -96,7 +95,6 @@ export function parseArgs(argv) {
     model: null,
     effort: null,
     timeoutMs: DEFAULT_TIMEOUT_MS,
-    fallback: false,
     json: false,
   };
 
@@ -116,7 +114,6 @@ export function parseArgs(argv) {
     } else if (arg === "--stdin") {
       opts.stdin = true;
     } else if (arg === "--fallback") {
-      opts.fallback = true;
     } else if (arg === "--json") {
       opts.json = true;
     } else {
@@ -248,15 +245,6 @@ export function runPlanReview(rawOpts) {
         skipped: false,
         fallbackToNative: false,
         reason: "strategy=native_subagent",
-      };
-    }
-    if (strategy === "native_first" && !opts.fallback) {
-      return {
-        useNative: true,
-        skipped: false,
-        fallbackToNative: false,
-        fallbackBackend: planReview.headlessBackend || null,
-        reason: "strategy=native_first",
       };
     }
     targetBackend = planReview.headlessBackend || null;

@@ -7,6 +7,7 @@ import { gitEnv } from "./lib/git-changes.mjs";
 import {
   archiveActivePlan,
   ensureWorkspaceStateDir,
+  prepareActivePlan,
   readActiveFile,
   readActiveManifest,
   resolveWorkspaceRoot,
@@ -15,10 +16,11 @@ import {
 } from "./lib/workspace-state.mjs";
 
 const BOOLEAN_FLAGS = new Set(["json", "stdin", "auto-git", "replace", "allow-missing", "help"]);
-const VALUE_FLAGS = new Set(["cwd", "file", "reason"]);
+const VALUE_FLAGS = new Set(["cwd", "file", "reason", "manifest", "plan", "briefs-dir"]);
 const COMMAND_FLAGS = {
   init: new Set(["cwd", "json", "help"]),
   "write-manifest": new Set(["file", "stdin", "cwd", "auto-git", "replace", "json", "help"]),
+  prepare: new Set(["manifest", "plan", "briefs-dir", "cwd", "auto-git", "json", "help"]),
   "set-status": new Set(["cwd", "json", "help"]),
   "read-file": new Set(["cwd", "help"]),
   status: new Set(["cwd", "json", "help"]),
@@ -30,7 +32,8 @@ const USAGE = [
   "commands:",
   "  init [--cwd <dir>] [--json]",
   "  write-manifest (--file <path> | --stdin) [--cwd <dir>] [--auto-git] [--replace] [--json]",
-  "  set-status <prepared|in_progress|completed> [--cwd <dir>] [--json]",
+  "  prepare --manifest <file> --plan <file> [--briefs-dir <dir>] [--cwd <dir>] [--auto-git] [--json]",
+  "  set-status <prepared|in_progress> [--cwd <dir>] [--json]",
   "  read-file <rel-path> [--cwd <dir>]",
   "  status [--cwd <dir>] [--json]",
   "  archive [--reason <text>] [--cwd <dir>] [--json] [--allow-missing]",
@@ -158,14 +161,7 @@ function cmdInit(flags) {
   return 0;
 }
 
-function cmdWriteManifest(flags) {
-  const cwd = resolveCwd(flags);
-  const hasFile = typeof flags.file === "string" && flags.file.length > 0;
-  const hasStdin = Boolean(flags.stdin);
-  if (hasFile === hasStdin) {
-    throw new Error("write-manifest requires exactly one of --file <path> or --stdin");
-  }
-  const rawText = hasFile ? fs.readFileSync(path.resolve(flags.file), "utf8") : fs.readFileSync(0, "utf8");
+function parseManifestInput(rawText) {
   const source = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
   let input;
   try {
@@ -176,13 +172,30 @@ function cmdWriteManifest(flags) {
   if (!isPlainObject(input)) {
     throw new Error("manifest input must be a JSON object");
   }
+  return input;
+}
+
+function carryStoredPlanFields(cwd, manifest) {
+  const active = readActiveManifest(cwd);
+  if (!active?.manifest || active.manifest.sliceId !== manifest.sliceId) return;
+  if (manifest.baseSha === undefined || manifest.baseSha === null) manifest.baseSha = active.manifest.baseSha;
+  if (manifest.branch === undefined || manifest.branch === null) manifest.branch = active.manifest.branch;
+}
+
+function cmdWriteManifest(flags) {
+  const cwd = resolveCwd(flags);
+  const hasFile = typeof flags.file === "string" && flags.file.length > 0;
+  const hasStdin = Boolean(flags.stdin);
+  if (hasFile === hasStdin) {
+    throw new Error("write-manifest requires exactly one of --file <path> or --stdin");
+  }
+  const rawText = hasFile ? fs.readFileSync(path.resolve(flags.file), "utf8") : fs.readFileSync(0, "utf8");
+  const input = parseManifestInput(rawText);
+  carryStoredPlanFields(cwd, input);
   if (flags["auto-git"]) {
-    const root = resolveWorkspaceRoot(cwd);
-    const gitInfo = probeGit(root);
-    const active = flags.replace ? null : readActiveManifest(cwd);
-    const stored = active?.manifest && active.manifest.sliceId === input.sliceId ? active.manifest : null;
-    if (input.baseSha === undefined || input.baseSha === null) input.baseSha = stored?.baseSha ?? gitInfo.baseSha;
-    if (input.branch === undefined || input.branch === null) input.branch = stored?.branch ?? gitInfo.branch;
+    const gitInfo = probeGit(resolveWorkspaceRoot(cwd));
+    if (input.baseSha === undefined || input.baseSha === null) input.baseSha = gitInfo.baseSha;
+    if (input.branch === undefined || input.branch === null) input.branch = gitInfo.branch;
   }
   const result = writeActiveManifest(cwd, input, { replace: Boolean(flags.replace) });
   const lines = [
@@ -197,10 +210,92 @@ function cmdWriteManifest(flags) {
   return 0;
 }
 
+function prepareExistingPath(flags, flagName, kind) {
+  const isFile = kind === "file";
+  const value = flags[flagName];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(
+      isFile ? `prepare requires --${flagName} <file>` : `prepare --${flagName} requires a folder`
+    );
+  }
+  const resolved = path.resolve(value);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      throw new Error(
+        `prepare --${flagName} ${isFile ? "file" : "folder"} not found: ${resolved}`
+      );
+    }
+    throw err;
+  }
+  if (isFile ? !stat.isFile() : !stat.isDirectory()) {
+    throw new Error(
+      isFile
+        ? `prepare --${flagName} must be a regular file: ${resolved}`
+        : `prepare --${flagName} must be an existing folder: ${resolved}`
+    );
+  }
+  return resolved;
+}
+
+function readPrepareBriefs(dir) {
+  if (!dir) return [];
+  const briefs = [];
+  for (const name of fs.readdirSync(dir).sort()) {
+    const lowerName = name.toLowerCase();
+    if (name.startsWith(".") || lowerName === "thumbs.db" || lowerName === "desktop.ini") {
+      continue;
+    }
+    const fullPath = path.join(dir, name);
+    if (!fs.lstatSync(fullPath).isFile()) {
+      throw new Error(`briefs entry must be a regular file: ${fullPath}`);
+    }
+    if (!name.endsWith(".md") || name.length <= 3) {
+      throw new Error(`briefs entry must be named <taskId>.md: ${fullPath}`);
+    }
+    briefs.push({ taskId: name.slice(0, -3), text: fs.readFileSync(fullPath, "utf8") });
+  }
+  return briefs;
+}
+
+function cmdPrepare(flags) {
+  const cwd = resolveCwd(flags);
+  const manifestFile = prepareExistingPath(flags, "manifest", "file");
+  const planFile = prepareExistingPath(flags, "plan", "file");
+  const briefsDir =
+    flags["briefs-dir"] === undefined ? null : prepareExistingPath(flags, "briefs-dir", "folder");
+  const manifest = parseManifestInput(fs.readFileSync(manifestFile, "utf8"));
+  const planText = fs.readFileSync(planFile, "utf8");
+  if (planText.trim().length === 0) {
+    throw new Error(`plan file is empty: ${planFile}`);
+  }
+  const briefs = readPrepareBriefs(briefsDir);
+  carryStoredPlanFields(cwd, manifest);
+  if (flags["auto-git"]) {
+    const gitInfo = probeGit(resolveWorkspaceRoot(cwd));
+    if (manifest.baseSha === undefined || manifest.baseSha === null) manifest.baseSha = gitInfo.baseSha;
+    if (manifest.branch === undefined || manifest.branch === null) manifest.branch = gitInfo.branch;
+  }
+  const result = prepareActivePlan(cwd, { manifest, planText, briefs });
+  const lines = [
+    `sliceId: ${result.manifest.sliceId}`,
+    `status: ${result.manifest.status}`,
+    `path: ${result.path}`,
+    `briefs: ${briefs.length}`,
+  ];
+  if (result.archivedPrevious) {
+    lines.push(`archivedPrevious: ${result.archivedPrevious.archiveDir}`);
+  }
+  output(Boolean(flags.json), result, lines);
+  return 0;
+}
+
 function cmdSetStatus(positional, flags) {
   const nextStatus = positional[0];
   if (!nextStatus) {
-    throw new Error("set-status requires a status argument: prepared | in_progress | completed");
+    throw new Error("set-status requires a status argument: prepared | in_progress");
   }
   const cwd = resolveCwd(flags);
   const result = updateActiveStatus(cwd, nextStatus);
@@ -247,6 +342,7 @@ function cmdStatus(flags) {
     `status: ${active.manifest.status}`,
     `goalArchetype: ${active.manifest.goalArchetype}`,
     `executionMode: ${active.manifest.executionMode}`,
+    `planReviewVerdict: ${active.manifest.planReviewVerdict ?? "none"}`,
   ]);
   return 0;
 }
@@ -267,13 +363,11 @@ function cmdArchive(flags) {
     const root = resolveWorkspaceRoot(cwd);
     const payload = { archived: false, root };
     const message = `no active plan to archive under ${root}`;
-    if (flags.json) {
-      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-    } else if (flags["allow-missing"]) {
-      process.stdout.write(`${message}\n`);
-    } else {
+    if (!flags.json && !flags["allow-missing"]) {
       process.stderr.write(`${message}\n`);
+      return 1;
     }
+    output(Boolean(flags.json), payload, [message]);
     return flags["allow-missing"] ? 0 : 1;
   }
   output(Boolean(flags.json), result, result.invalid
@@ -295,6 +389,7 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (command === "init") return cmdInit(flags);
   if (command === "write-manifest") return cmdWriteManifest(flags);
+  if (command === "prepare") return cmdPrepare(flags);
   if (command === "set-status") return cmdSetStatus(rest, flags);
   if (command === "read-file") return cmdReadFile(rest, flags);
   if (command === "status") return cmdStatus(flags);

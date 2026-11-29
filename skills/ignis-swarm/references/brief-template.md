@@ -33,3 +33,33 @@ Run `<exact test/check command>` and report back to `@verifier` and `@coordinato
 - **Observed coverage:** `<% reported factually>`
 - **Decisions for `@doc-auditor`:** `<none or bullet list>`
 ```
+
+## Pre-Baked Brief File (`.ignis-swarm/active/briefs/<task-id>.md`)
+
+The planner pre-bakes one file per task. It holds **only the fields that vary per task**, never the fixed text from the template above:
+
+- Worker name
+- Task or issue id and title
+- Objective (one or two sentences)
+- Owned files
+- Frozen contracts
+- BDD criteria and edge cases
+- Audit flags (`none`, `[ADR] …`, `[BDR] …`)
+- Exact test or check command
+- Model tier (`coding` or `mechanical`)
+
+Short example:
+
+```markdown
+Worker: @worker-auth
+Task: #142 — Refresh an expired access token once
+Objective: Refresh an expired access token once, then retry the failed request.
+Owned files: `src/auth/refresh.ts`, `tests/refresh.test.ts`
+Frozen contracts: `AuthClient` interface in `src/auth/types.ts`
+BDD: Given an expired token, when a request fails with 401, then refresh once and retry. Edge case: the refresh returns 401 — surface the error.
+Audit flags: [ADR] single retry only
+Check: `node --test tests/refresh.test.ts`
+Model tier: coding
+```
+
+**Rule:** the Coordinator builds the board post by filling the template above with the fields of the pre-baked file, and a worker always receives the full five-field brief. A planner never copies the fixed text into brief files.

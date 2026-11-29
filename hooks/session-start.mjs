@@ -5,14 +5,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
-import { loadOnboardingState, probeEnvironment } from "../scripts/broker/onboarding.mjs";
+import { loadOnboardingState, probeEnvironment, storedLegacyPlanReviewStrategy } from "../scripts/broker/onboarding.mjs";
 import { isMainModule } from "../scripts/lib/common.mjs";
 import { readActiveManifest, resolveWorkspaceRoot } from "../scripts/lib/workspace-state.mjs";
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ACTIVE_PLAN_ALERT =
-  "[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable.";
+const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
+const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
+const PLAN_REVIEW_DOWNGRADE_NOTICE = `[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose headless_always or to keep the native review.`;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 export const CHECKS_DEADLINE_MS = 3500;
@@ -47,7 +48,9 @@ function findActivePlanHint(cwd) {
       : typeof manifest.baseSha === "string" && HEX_SHA_RE.test(manifest.baseSha)
         ? manifest.baseSha.slice(0, 7)
         : "none";
-  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}). Read .ignis-swarm/active/manifest.json to resume or execute.`;
+  const ageDays = Math.floor((Date.now() - Date.parse(manifest.updatedAt)) / 86_400_000);
+  const agePart = Number.isFinite(ageDays) && ageDays >= 0 ? `, age=${ageDays}d` : "";
+  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}${agePart}). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run in this workspace: node "${WORKSPACE_RUNNER}" archive --reason abandoned`;
 }
 
 function findDecisionIndexHint(cwd) {
@@ -212,23 +215,16 @@ function buildOnboardingNotice(home, dataDir) {
 
 function buildPlanReviewNotice(planReview) {
   const strategy = planReview?.strategy;
-  if (strategy !== "headless_always" && strategy !== "native_first") return null;
+  if (strategy !== "headless_always") return null;
   const rawBackend = planReview.headlessBackend;
   const backend = rawBackend === "claude" || rawBackend === "codex" ? rawBackend : null;
   const effort = planReview.effort || "medium";
   const runnerPath = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
-  if (strategy === "headless_always") {
-    if (!backend) {
-      return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=${effort}). Re-run /ignis-onboarding to configure a backend.`;
-    }
-    const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
-    return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path> --backend auto\`.`;
-  }
   if (!backend) {
-    return `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=unconfigured).`;
+    return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=${effort}). Re-run /ignis-onboarding to configure a backend.`;
   }
   const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
-  return `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=${backend}/${model}, effort=${effort}). Fallback runner: \`node "${runnerPath}" --plan <plan-path> --backend auto --fallback\`.`;
+  return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path> --backend auto\`.`;
 }
 
 function buildReviewRoutingNotice(routing) {
@@ -333,7 +329,10 @@ async function main() {
       onboardingNotice = buildOnboardingNotice(home, dataDir);
     } catch {}
   }
-  const planReviewNotice = interactive ? buildPlanReviewNotice(onboarding?.planReview) : null;
+  const planReviewNotice = interactive
+    ? buildPlanReviewNotice(onboarding?.planReview) ||
+      (storedLegacyPlanReviewStrategy(dataDir) === "native_first" ? PLAN_REVIEW_DOWNGRADE_NOTICE : null)
+    : null;
   const routingNotice = interactive ? buildReviewRoutingNotice(onboarding?.reviewRouting) : null;
   const activePlanHint = interactive ? findActivePlanHint(cwd) : null;
   const indexHint = findDecisionIndexHint(cwd);

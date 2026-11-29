@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
+import { validateManifest } from "../scripts/lib/workspace-state.mjs";
+import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -53,8 +55,9 @@ test("rules/AGENTS.md stays concise at 60 lines or fewer", () => {
 });
 
 test("skills/ignis-plan contains all required archetypes, modes, and script anchors", () => {
+  const skill = readRepoFile("skills", "ignis-plan", "SKILL.md");
   const combined = [
-    readRepoFile("skills", "ignis-plan", "SKILL.md"),
+    skill,
     readRepoFile("skills", "ignis-plan", "references", "goal-archetypes.md"),
     readRepoFile("skills", "ignis-plan", "references", "mode-adaptation.md"),
   ].join("\n");
@@ -63,17 +66,113 @@ test("skills/ignis-plan contains all required archetypes, modes, and script anch
     "Bootstrap",
     "Build",
     "Investigate",
-    "Deep Review",
     "Split Gate",
     "Solo",
     "/swarm",
     "/boost",
     "/teamwork",
+    "ignis-workspace.mjs\" prepare",
+    "planReviewVerdict",
+    "--stdin",
     "ignis-workspace.mjs",
     "run-plan-review.mjs",
   ];
   for (const anchor of requiredAnchors) {
     assert.ok(combined.includes(anchor), `skills/ignis-plan missing required anchor: ${anchor}`);
+  }
+
+  const skillLines = skill.replace(/\r\n/g, "\n").split("\n");
+  assert.ok(
+    skillLines.some(
+      (line) => line.includes('run-plan-review.mjs" --plan ') && line.includes("--backend auto --json")
+    ),
+    'skills/ignis-plan/SKILL.md Step 4 must run run-plan-review.mjs with --plan <file> and --backend auto --json'
+  );
+  for (const block of extractFencedBlocks(skill, "[A-Za-z0-9_-]*")) {
+    assert.ok(
+      !block.includes('run-plan-review.mjs" --stdin'),
+      "skills/ignis-plan/SKILL.md must not pass the draft plan on stdin in a fenced block"
+    );
+  }
+});
+
+test("skills/ignis-plan no longer names removed features", () => {
+  const combined = [
+    readRepoFile("skills", "ignis-plan", "SKILL.md"),
+    readRepoFile("skills", "ignis-plan", "references", "goal-archetypes.md"),
+  ].join("\n");
+
+  for (const removed of [
+    "Deep Review",
+    "deep-review",
+    "native_first",
+    "--fallback",
+    "handoff",
+    "write-manifest",
+    "read-file",
+  ]) {
+    assert.ok(!combined.includes(removed), `skills/ignis-plan must not name removed feature: ${removed}`);
+  }
+  assert.doesNotMatch(combined, /\bMixed\b/, "skills/ignis-plan must not name the Mixed mode");
+});
+
+test("skills/ignis-plan manifest example is accepted by validateManifest", () => {
+  const content = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  const jsonBlocks = extractFencedBlocks(content, "json");
+  assert.equal(
+    jsonBlocks.length,
+    1,
+    "skills/ignis-plan/SKILL.md must contain exactly one fenced json manifest example"
+  );
+
+  const example = JSON.parse(jsonBlocks[0]);
+  for (const field of ["planPath", "briefPaths", "handoffPath"]) {
+    assert.ok(!(field in example), `skills/ignis-plan manifest example must not set ${field}`);
+  }
+
+  const manifest = validateManifest({ planPath: "plan.md", ...example });
+  assert.equal(manifest.status, "prepared");
+});
+
+test("skills/ignis-plan reviewer checklist matches PLAN_REVIEW_PROMPT", () => {
+  const content = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  const checklistStart = content.indexOf("**Reviewer checklist.**");
+  assert.notEqual(checklistStart, -1, "skills/ignis-plan/SKILL.md must contain the reviewer checklist");
+  const nextHeading = content.indexOf("\n## ", checklistStart);
+  assert.notEqual(nextHeading, -1, "skills/ignis-plan/SKILL.md reviewer checklist must end at the next heading");
+  const checklist = content.slice(checklistStart, nextHeading);
+  for (const phrase of [
+    "internal consistency",
+    "contract ambiguity",
+    "wave collisions",
+    "file-ownership overlaps",
+    "edge cases",
+    "security risks",
+    "YAGNI violations",
+    "BDD testability",
+    "Status: PASS",
+    "Status: ISSUES",
+  ]) {
+    assert.ok(PLAN_REVIEW_PROMPT.includes(phrase), `PLAN_REVIEW_PROMPT must state: ${phrase}`);
+    assert.ok(checklist.includes(phrase), `skills/ignis-plan/SKILL.md reviewer checklist must state: ${phrase}`);
+  }
+});
+
+test("skills/ignis-investigate covers read-only audits", () => {
+  const content = readRepoFile("skills", "ignis-investigate", "SKILL.md");
+  const auditStart = content.indexOf("## Audit Mode");
+  assert.notEqual(
+    auditStart,
+    -1,
+    "skills/ignis-investigate/SKILL.md must contain the ## Audit Mode heading"
+  );
+  const nextHeading = content.indexOf("\n## ", auditStart + 1);
+  const auditSection = content.slice(auditStart, nextHeading === -1 ? content.length : nextHeading);
+  for (const anchor of ["read-only", "remediation backlog", "file:line", "Critical", "High", "Medium", "Low"]) {
+    assert.ok(
+      auditSection.includes(anchor),
+      `skills/ignis-investigate/SKILL.md Audit Mode missing audit anchor: ${anchor}`
+    );
   }
 });
 
@@ -141,5 +240,179 @@ test("plugin.json version, BROKER_VERSION, and README.md release markers stay al
   assert.ok(
     issueTemplate.includes(`ignis-swarm ${plugin.version},`),
     `issue template placeholder must reference ignis-swarm ${plugin.version}`
+  );
+});
+
+test("README command count matches the broker CLI", () => {
+  const source = readRepoFile("scripts", "ignis-broker.mjs");
+  const table = source.match(/const COMMANDS = \{([\s\S]*?)\n\};/);
+  assert.ok(table, "scripts/ignis-broker.mjs must define a COMMANDS object literal");
+  const commandKeys = [...table[1].matchAll(/^\s*(?:"([^"]+)"|([A-Za-z0-9_-]+))\s*:/gm)].map(
+    (match) => match[1] || match[2]
+  );
+
+  const readme = readRepoFile("README.md");
+  const stated = readme.match(/all (\d+) CLI commands/);
+  assert.ok(stated, "README.md must state the broker CLI command count");
+  assert.equal(
+    Number(stated[1]),
+    commandKeys.length,
+    `README.md states ${stated[1]} CLI commands but scripts/ignis-broker.mjs defines ${commandKeys.length}`
+  );
+});
+
+test("README names no removed planning feature", () => {
+  const readme = readRepoFile("README.md");
+  for (const removed of ["Deep Review", "native_first", "handoff.md"]) {
+    assert.ok(!readme.includes(removed), `README.md must not name removed feature: ${removed}`);
+  }
+  assert.doesNotMatch(readme, /\bMixed\b/, "README.md must not name the Mixed mode");
+});
+
+test("docs/adr/INDEX.md lists every ADR file", () => {
+  const adrDir = path.join(ROOT, "docs", "adr");
+  const adrFiles = fs
+    .readdirSync(adrDir)
+    .filter((name) => /^ADR-\d{3}-.+\.md$/.test(name));
+  const index = readRepoFile("docs", "adr", "INDEX.md");
+
+  for (const id of ["ADR-013", "ADR-014", "ADR-015", "ADR-016"]) {
+    assert.ok(index.includes(`| ${id} |`), `docs/adr/INDEX.md must list ${id}`);
+  }
+  for (const file of adrFiles) {
+    assert.ok(index.includes(`](${file})`), `docs/adr/INDEX.md must list ${file}`);
+  }
+});
+
+test("mode-adaptation.md defines four modes, paidPlan meaning, teamwork integrity modes and the closure step", () => {
+  const content = readRepoFile("skills", "ignis-plan", "references", "mode-adaptation.md");
+
+  assert.doesNotMatch(content, /\bMixed\b/, "mode-adaptation.md must not define a Mixed mode");
+  assert.doesNotMatch(content, /`mixed`/, "mode-adaptation.md must not define a mixed executionMode");
+  assert.ok(!content.includes("Deep Review"), "mode-adaptation.md must not name the Deep Review archetype");
+
+  for (const anchor of ["development", "demo", "benchmark", "scoping interview"]) {
+    assert.ok(content.includes(anchor), `mode-adaptation.md must mention ${anchor}`);
+  }
+
+  const swarmRow = content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .find((line) => line.startsWith("| **`/swarm`**"));
+  assert.ok(swarmRow, "mode-adaptation.md must define the /swarm row of the mode table");
+  assert.ok(!swarmRow.includes("audit"), "mode-adaptation.md /swarm row must not offer read-only audits");
+
+  const paidPlanIndex = content.indexOf("paidPlan");
+  assert.notEqual(paidPlanIndex, -1, "mode-adaptation.md must explain executionModes.paidPlan");
+  const paidPlanText = content.slice(paidPlanIndex);
+  for (const paidPlanCase of ["true", "false", "null"]) {
+    assert.ok(
+      paidPlanText.includes("`" + paidPlanCase + "`"),
+      `mode-adaptation.md must state the paidPlan ${paidPlanCase} case`
+    );
+  }
+  assert.ok(
+    content.includes("not available on your plan"),
+    "mode-adaptation.md must state that paid modes are not available on the user's plan for paidPlan false"
+  );
+  assert.ok(
+    content.includes("not recorded"),
+    "mode-adaptation.md must state that the plan tier is not recorded for paidPlan null"
+  );
+
+  const textBlocks = extractFencedBlocks(content, "text");
+  const pointerBlocks = textBlocks.filter(
+    (block) => block.includes("Preserve: active plan at") || block.includes("starting at Wave 0/1")
+  );
+  assert.equal(
+    pointerBlocks.length,
+    2,
+    "mode-adaptation.md must keep the /compact pointer and the /swarm launch payload"
+  );
+  const workBlocks = textBlocks.filter((block) => !pointerBlocks.includes(block));
+  assert.equal(
+    workBlocks.length,
+    3,
+    "mode-adaptation.md must define /boost, /teamwork and Solo launch payloads"
+  );
+  for (const block of workBlocks) {
+    assert.ok(block.includes("ignis-review"), `launch payload must include the review step: ${block}`);
+    assert.ok(
+      block.includes("archive --reason completed --cwd"),
+      `launch payload must include the archive step: ${block}`
+    );
+  }
+
+  const fencedBlocks = extractFencedBlocks(content, "[A-Za-z0-9_-]*");
+  for (const block of fencedBlocks) {
+    assert.doesNotMatch(
+      block.trimStart(),
+      /^\/(compact|swarm|boost|teamwork|effort)\b/,
+      `fenced block must not start with a slash command: ${block}`
+    );
+  }
+
+  assert.ok(!content.includes("read-file"), "mode-adaptation.md must not use the read-file workspace command");
+});
+
+test("skills/ignis-plan says a replan of the same slice keeps its base", () => {
+  const skill = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  const replanLine = skill
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .find((line) => line.includes("+Replan") && line.includes("sliceId") && line.includes("baseSha"));
+  assert.ok(
+    replanLine,
+    "skills/ignis-plan/SKILL.md must say a +Replan of the same sliceId keeps its baseSha"
+  );
+
+  const archetypes = readRepoFile("skills", "ignis-plan", "references", "goal-archetypes.md");
+  const replanBullet = archetypes
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .find((line) => line.includes("+Replan") && line.includes("sliceId"));
+  assert.ok(
+    replanBullet,
+    "skills/ignis-plan/references/goal-archetypes.md +Replan bullet must mention sliceId"
+  );
+});
+
+test("launch payloads are defined in one file only", () => {
+  const markers = [
+    "Execute the approved plan",
+    "Solve the focused spec",
+    "Deliver the objectives and verification rubric",
+    "Execute .ignis-swarm/active/plan.md",
+  ];
+  const markdownFiles = [];
+  const collectMarkdown = (relativeDir) => {
+    for (const entry of fs.readdirSync(path.join(ROOT, relativeDir), { withFileTypes: true })) {
+      const relativePath = path.join(relativeDir, entry.name);
+      if (entry.isDirectory()) collectMarkdown(relativePath);
+      else if (entry.isFile() && entry.name.endsWith(".md")) markdownFiles.push(relativePath);
+    }
+  };
+  for (const dir of ["skills", "rules", "agents"]) collectMarkdown(dir);
+  markdownFiles.push("README.md");
+
+  const modeAdaptationPath = path.join("skills", "ignis-plan", "references", "mode-adaptation.md");
+  const filesWithPayloads = [];
+  let modeAdaptationPayloads = 0;
+  for (const relativePath of markdownFiles) {
+    const blocks = extractFencedBlocks(readRepoFile(relativePath), "[A-Za-z0-9_-]*");
+    const payloadCount = blocks.filter((block) => markers.some((marker) => block.includes(marker))).length;
+    if (payloadCount === 0) continue;
+    filesWithPayloads.push(relativePath.split(path.sep).join("/"));
+    if (relativePath === modeAdaptationPath) modeAdaptationPayloads = payloadCount;
+  }
+
+  assert.deepEqual(
+    filesWithPayloads,
+    ["skills/ignis-plan/references/mode-adaptation.md"],
+    "launch payloads must be defined only in skills/ignis-plan/references/mode-adaptation.md"
+  );
+  assert.ok(
+    modeAdaptationPayloads >= 3,
+    `skills/ignis-plan/references/mode-adaptation.md defines ${modeAdaptationPayloads} launch payloads (min 3)`
   );
 });

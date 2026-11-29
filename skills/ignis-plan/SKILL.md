@@ -1,6 +1,6 @@
 ---
 name: ignis-plan
-description: Phase 0 adaptive planning orchestrator for /plan. Performs silent archetype triage and targeted discovery, selects the execution mode early (Solo, /swarm, /boost, /teamwork, or Mixed), drafts mode-adapted YAGNI plans, runs optional 1-pass plan review, prepares .ignis-swarm/active/ after approval, and emits payload-only handoffs.
+description: Phase 0 adaptive planning orchestrator for /plan. Performs silent archetype triage and targeted discovery, selects the execution mode early (Solo, /swarm, /boost, or /teamwork), drafts mode-adapted YAGNI plans, runs one optional plan review, prepares .ignis-swarm/active/ through the prepare command after approval, and emits payload-only launch prompts.
 ---
 
 # Ignis Plan (Phase 0 — Adaptive Planning)
@@ -8,10 +8,10 @@ description: Phase 0 adaptive planning orchestrator for /plan. Performs silent a
 Run during `/plan` (recommended: high-reasoning planning tier) before execution. Load `references/goal-archetypes.md` and `references/mode-adaptation.md` on demand rather than duplicating their tables inline.
 
 ## Step 1 — Silent Triage & Deterministic Discovery
-1. **Silent archetype detection:** Classify the request silently into one of the 5 archetypes in `references/goal-archetypes.md`: **Bootstrap**, **Build / Change** (with composable modifiers `+Fix`, `+Refactor`, `+Epic`, `+Replan`), **Investigate**, **Deep Review**, or **Split Gate**.
-   - Read `references/goal-archetypes.md` whenever classification is non-obvious or involves `Bootstrap`, `Investigate`, `Deep Review`, or `Split Gate`.
-   - Prompt the user **only** when intent is genuinely ambiguous or when `Split Gate` triggers (mixed/overloaded goals). On `Split Gate`, propose the split and stop—**never write a manifest**.
-   - On `Investigate`, delegate to `ignis-investigate` (read-only), skip Steps 2–5, no manifest required; offer follow-up `/plan` once root cause is confirmed.
+1. **Silent archetype detection:** Classify the request silently into one of the three archetypes in `references/goal-archetypes.md`: **Bootstrap**, **Build / Change** (with composable modifiers `+Fix`, `+Refactor`, `+Epic`, `+Replan`), or **Investigate**. The **Split Gate** is a stop, not an archetype.
+   - Read `references/goal-archetypes.md` whenever classification is non-obvious or involves `Bootstrap`, `Investigate`, or `Split Gate`.
+   - Prompt the user **only** when intent is genuinely ambiguous or when the Split Gate triggers. On the Split Gate, propose the split and stop — **write no manifest**.
+   - On `Investigate` (read-only questions, root-cause forensics, whole-repository or large-change audits), delegate to `ignis-investigate` and do not continue to Steps 2–5. It normally needs no manifest; offer a follow-up `/plan` once the findings are confirmed.
 2. **Targeted codebase map:** Use targeted symbol search, caller/callee tracing, and connected code-intelligence MCPs (if available) to map dependencies and blast radius before broad file reads.
 3. **Existing decisions:** Read `docs/adr/INDEX.md` and `docs/bdr/INDEX.md` (if present). Open **only** the individual ADR/BDR files whose scope touches this slice.
 4. **Opt-in Memtrace & trackers:** Read `~/.ignis-broker/onboarding.json` (if present):
@@ -19,56 +19,71 @@ Run during `/plan` (recommended: high-reasoning planning tier) before execution.
    - Only when `trackers` is non-empty (see `ignis-audit-docs/references/tracker-profiles.md`), inspect the target epic/issues in every listed tracker. Otherwise work strictly from the user's request and repo docs.
 
 ## Step 2 — Early Mode Selection (Before Full Plan Drafting)
-Read `references/mode-adaptation.md` and select the execution mode **before** writing the full plan:
-1. Respect `onboarding.json` `executionModes.paidPlan`:
-   - Always tag `/boost` and `/teamwork` with `(Paid plan)`.
-   - When `paidPlan === false`, recommend from `Solo` / `/swarm` and omit paid modes unless the user explicitly asks.
-   - When `paidPlan === true` or `null`, include viable paid modes (always tagged `(Paid plan)`).
-2. Present **1 recommended mode** with a 1–2 sentence rationale plus a **compact tradeoff table** of viable modes (`Solo`, `/swarm`, `/boost (Paid plan)`, `/teamwork (Paid plan)`, or emergent sequential `Mixed`).
-3. Confirm the mode via `ask_question` before drafting the full plan—**unless** the user already specified the mode in their prompt.
+Read `references/mode-adaptation.md` for the mode catalog, the `paidPlan` rules, the selection procedure, and the mode-specific plan shapes; do not restate them here. Select the mode **before** drafting the full plan.
+
+**Solo fast path:** when `Solo` is clearly right (a small cohesive change, no parallel tracks), state the mode in one line and continue without `ask_question`.
 
 ## Step 3 — Draft Mode-Adapted Plan + YAGNI Gate
-Draft the plan natively for the confirmed mode (see `references/mode-adaptation.md` for mode-specific shapes; never emit Swarm worker briefs for `Solo`, `/boost`, or `/teamwork`):
+Draft the plan natively for the selected mode (see `references/mode-adaptation.md` for its shape; never emit Swarm worker briefs for `Solo`, `/boost`, or `/teamwork`):
 1. **Subtract-First & YAGNI Gate (Mandatory):** Explicitly list:
    - **Subtract first:** Dead code, obsolete adapters, duplicate validators, or unused flags to delete/simplify before adding code.
    - **Explicitly out of scope (YAGNI):** Speculative abstractions or future-proofing cut from this slice.
 2. **Freeze interface contracts (when 2+ modules/workers interact):** Define exact types, signatures, CLI flags, schemas, and error variants upfront. Schedule **Wave 0** if shared contracts/scaffolding must land before parallel waves.
 3. **Mode-native body & verification:** Include observable BDD criteria (`Given / When / Then` + edge cases), verification commands, and `[ADR]` / `[BDR]` / `[PLAYBOOK]` audit flags. For `/swarm`, decompose into non-colliding waves of nuclear tasks (1–3 files, exclusive file ownership, model tier per `ignis-swarm/references/model-routing.md`). Cross-reference `ignis-bug-fix` for `+Fix` and `ignis-audit-docs` for doc audits.
+4. **Quote the evidence:** Cite every fact the plan relies on as a `file:line` reference, plus command output or an ADR/BDR record where relevant. A plan reviewer sees only the plan text, never the repository.
 
-## Step 4 — Optional 1-Pass Plan Review
-Check `onboarding.json` `planReview.strategy`:
-- **Skip** when `planReview.strategy === "disabled"`, for tiny `<= 3`-file `Solo` tasks, or for `Investigate`.
-- **Run once (1-pass hard cap)** for non-trivial plans before presenting the plan for approval:
-  - Invoke:
-    ```bash
-    node "<plugin-root>/scripts/run-plan-review.mjs" --plan <plan-path> --backend auto
-    ```
-  - If the runner returns `useNative: true` (e.g. `native_subagent`, `native_first`, or headless fallback), run 1 read-only native review subagent against the plan text. Under `native_first`, if the native subagent is unavailable, retry once with `--fallback`:
-    ```bash
-    node "<plugin-root>/scripts/run-plan-review.mjs" --plan <plan-path> --backend auto --fallback
-    ```
-- Apply valid fixes to the plan and append a concise **Plan Review Delta** section listing accepted fixes and rejected findings (with 1-line reasons) before asking the user to approve.
+## Step 4 — Plan Review (One Pass at Most)
+Skip the review for `Investigate` (see Step 1) and for a Solo fast-path plan. Otherwise write the draft plan as a Markdown file in a scratch folder outside `.ignis-swarm/` (for example the conversation's artifact folder); Step 5 reuses this folder and this file. Run the runner with the file's absolute path:
+```bash
+node "<plugin-root>/scripts/run-plan-review.mjs" --plan <draft-plan.md> --backend auto --json
+```
+`--stdin` instead of `--plan <file>` is still accepted for a caller that already has the text in a pipe; prefer the file, because a plan holds pipes, backticks and quotes that a shell can mangle.
+Then act on the result:
+- `skipped: true` means no review ran: record the verdict as `SKIPPED`.
+- `useNative: true` means run exactly one read-only native review subagent on the plan text with the **reviewer checklist** below.
+- Otherwise use the returned `verdict` and `output` directly.
+- If the runner exits non-zero (for example an empty or oversized plan), tell the user its message and run the native reviewer with the checklist instead.
 
-## Step 5 — Post-Approval Phase 0.5 Prep (Strictly AFTER Explicit User Approval)
+**Reviewer checklist.** The reviewer has no repository access and reviews only the plan text. It checks:
+- internal consistency;
+- contract ambiguity;
+- wave collisions and file-ownership overlaps;
+- edge cases and security risks;
+- YAGNI violations;
+- BDD testability.
+
+It ends with exactly one final line, `Status: PASS` or `Status: ISSUES`, using `PASS` only when there is no HIGH or MEDIUM issue.
+
+Apply valid fixes to the same draft file, append a concise **Plan Review Delta** section listing accepted fixes and rejected findings with one-line reasons, and remember the verdict: `PASS`, `ISSUES` when findings were raised (even if fixed), or `SKIPPED`. It goes into the manifest as `planReviewVerdict`.
+
+## Step 5 — Phase 0.5 Prep (Strictly AFTER Explicit User Approval)
 Execute Phase 0.5 **only after explicit user approval**, while still at high reasoning effort:
 1. **Opt-in tracker sync:** If `onboarding.json` `trackers` is non-empty (`ignis-audit-docs/references/tracker-profiles.md`), create/update the epic, tasks, and checklists in every listed tracker.
-2. **Safe preflight & branch creation:** Create or switch to the approved feature branch (if part of the plan) so `branch` and `baseSha` capture the clean base commit.
+2. **Safe preflight & branch creation:** Create or switch to the approved feature branch (if part of the plan) so `branch` and `baseSha` capture the clean base commit (for a new slice; a same-slice replan that moves to another branch sets `branch` in its manifest).
 3. **Phase 0.5 boundary (strict):** Production code scaffolding stays in **Wave 0** under TDD + `@verifier`. Only non-code `.ignis-swarm/` workspace state and explicitly approved `Bootstrap` structural files (`AGENTS.md`, `docs/adr/INDEX.md`, `docs/bdr/INDEX.md`) may be written here.
-4. **Initialize `.ignis-swarm/active/` in strict order:**
-   1. Run:
+4. **Prepare the active plan:**
+   1. Use the scratch folder from Step 4, outside `.ignis-swarm/` (for example the conversation's artifact folder): the plan file is the reviewed draft already there, updated with any change made before approval (write the plan there now if Step 4 was skipped), so add the manifest JSON and, for `/swarm` only, one brief file per task named `<task-id>.md` in a briefs folder (variable fields only, see `ignis-swarm/references/brief-template.md`).
+   2. Run, with absolute paths for the three inputs (`prepare` resolves them against the shell's current folder, not against `--cwd`); leave `--briefs-dir` out when there are no briefs:
       ```bash
-      node "<plugin-root>/scripts/ignis-workspace.mjs" init
+      node "<plugin-root>/scripts/ignis-workspace.mjs" prepare --manifest <manifest.json> --plan <plan.md> --briefs-dir <briefs-folder> --auto-git --cwd "<repo root>"
       ```
-   2. Write `.ignis-swarm/active/manifest.json` (`goalArchetype` ∈ `bootstrap | build | investigate | deep-review`; `modifiers` ∈ `fix | refactor | epic | replan`; `executionMode` ∈ `solo | swarm | boost | teamwork | mixed`; `status: "prepared"`) **BEFORE** writing `.ignis-swarm/active/plan.md`, `handoff.md`, or `briefs/<task-id>.md` (because `--replace` archives the entire prior `.ignis-swarm/active/` directory and recreates a fresh `active/` + `active/briefs/`):
-      ```bash
-      node "<plugin-root>/scripts/ignis-workspace.mjs" write-manifest --file <manifest-json-path> --auto-git
-      ```
-      Pass `--replace` when superseding an existing active plan (e.g., `+Replan`).
-   3. Then write `.ignis-swarm/active/plan.md`, `.ignis-swarm/active/handoff.md`, and (**for `/swarm` ONLY**, or `/swarm` stages of `Mixed`) pre-bake 5-field worker briefs (`ignis-swarm/references/brief-template.md`) into `.ignis-swarm/active/briefs/<task-id>.md`.
+      `prepare` validates everything, archives any earlier plan automatically (so `+Replan` needs nothing special), and creates `.ignis-swarm/active/` with `manifest.json`, `plan.md`, and `briefs/<task-id>.md` in one step. When the earlier plan has the same `sliceId`, `prepare` keeps its `baseSha` and `branch` unless the new manifest sets them, so the final review still starts at the slice's first base.
 
-## Step 6 — Tailored Payload-Only Handoff
-Per **ADR-006**, agents cannot invoke slash commands or change effort, and a fenced code block starting with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort` pastes as plain text. **Never put slash commands inside fenced blocks.** Instruct in prose and emit **payload-only** blocks pre-filled with real live state (never `<placeholder>` text):
-1. **Optional slim `/compact` (when context is heavy or switching modes):** Tell the user in prose to run `/compact` (via the slash menu) with a slim pointer payload referencing `.ignis-swarm/active/manifest.json` plus real slice ID, tracker IDs, branch, `baseSha`, and next action.
-2. **Optional surface-accurate effort tip (prose only):** Note that since contracts/artifacts are pre-baked, routine execution can run at medium/balanced effort—**CLI:** type `/effort medium` yourself; **App:** select the balanced model/effort in the model picker.
-3. **Mode-specific launch prompt:** Emit the tailored payload-only launch block from `references/mode-adaptation.md`. For every non-Swarm mode (`Solo`, `/boost`, `/teamwork`, and `Mixed` flows not ending in `/swarm` Phase 5), end the handoff payload with:
-   `node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed`
+Manifest example (`prepare` fills `planPath` and `briefPaths`; `--auto-git` fills `baseSha` and `branch` when neither the manifest nor an earlier plan of the same slice has them):
+```json
+{
+  "sliceId": "auth-session-refresh",
+  "title": "Refresh expired auth sessions",
+  "goalArchetype": "build",
+  "executionMode": "swarm",
+  "status": "prepared",
+  "modifiers": ["fix"],
+  "trackerIds": ["ABC-123"],
+  "planReviewVerdict": "PASS"
+}
+```
+
+**Solo fast path:** skip Phase 0.5 entirely when execution continues in the same conversation. Run `prepare` for a Solo plan only when a `/compact` or a new session comes before execution. Without Phase 0.5 there is no active plan, so the closure step has nothing to archive.
+
+## Step 6 — Tailored Payload-Only Launch
+Per **ADR-006**, agents cannot invoke slash commands or change effort, and a fenced code block starting with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort` pastes as plain text. **Never put slash commands inside fenced blocks.** Instruct in prose and emit **payload-only** blocks pre-filled with real live state (never `<placeholder>` text). Use `references/mode-adaptation.md` for the `/compact` pointer, the effort tip, the mode-specific launch payloads, and the closure step; do not repeat them here.
