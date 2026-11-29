@@ -346,7 +346,7 @@ test("launch payloads are defined in one file only", () => {
   const filesWithPayloads = [];
   let modeAdaptationPayloads = 0;
   for (const relativePath of markdownFiles) {
-    const blocks = extractFencedBlocks(readRepoFile(relativePath), "text");
+    const blocks = extractFencedBlocks(readRepoFile(relativePath), "[A-Za-z0-9_-]*");
     const payloadCount = blocks.filter((block) => markers.some((marker) => block.includes(marker))).length;
     if (payloadCount === 0) continue;
     filesWithPayloads.push(relativePath.split(path.sep).join("/"));

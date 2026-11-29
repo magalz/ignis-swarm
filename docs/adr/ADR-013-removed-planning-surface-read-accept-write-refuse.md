@@ -46,7 +46,7 @@ Three explicit sets mark the v1.2.0 vocabulary:
 - `LEGACY_EXECUTION_MODES = new Set(["mixed"])`
 - `LEGACY_PLAN_STATUSES = new Set(["completed"])`
 
-`validateManifest(raw, { legacy: true })` unions each legacy set with the valid set, so an old manifest loads with its original values. `readActiveManifest` loads with `legacy: true`, and the status-update and archive paths pass the same option so an old plan can still move to `in_progress` and be archived. The normalized result does not carry `handoffPath`, so the first write after an upgrade drops that field; `handoff.md`, when present, stays only in the archived directory.
+`validateManifest(raw, { legacy: true })` unions each legacy set with the valid set, so an old manifest loads with its original values. `readActiveManifest` loads with `legacy: true`, and the status-update and archive paths pass the same option so an old plan can still move to `in_progress` and be archived. The normalized result does not carry `handoffPath`, so the first write after an upgrade drops that field; a `handoff.md` from v1.2.0 stays in `.ignis-swarm/active/` until `archive` or `prepare` moves the folder.
 
 ### 3. Write-refuse
 New manifest writes call `validateManifest` without `legacy`. `writeActiveManifest` and `prepareActivePlan` therefore reject `mixed`, `deep-review`, and `completed`, and `validateManifest` throws explicitly when `handoffPath` is present: `handoffPath is no longer supported; remove it`. `prepare` additionally requires `status: "prepared"`.

@@ -47,7 +47,7 @@ The CLI resolves `--manifest` and `--plan` against the shell's current directory
 ### 3. Staging, archival, and activation
 `prepareActivePlan` creates `.ignis-swarm/.staging-<pid>-<hex>` with mode `0o700` and writes the manifest, `plan.md`, and `briefs/` into it atomically. It then archives any existing active plan, and finally renames the staging directory to `.ignis-swarm/active`.
 
-- A readable prior plan is archived as `superseded`; an unreadable or structurally invalid one is moved aside as an `invalid` archive. An empty active directory is removed. The result reports the prior archive as `archivedPrevious`.
+- A readable prior plan is archived as `superseded`; a manifest that is bad JSON or fails the schema, or a non-empty active folder with no manifest, is moved aside as `invalid`; a manifest that cannot be read makes `prepare` fail, and the prior plan stays untouched. The result reports the prior archive as `archivedPrevious`.
 - If validation, staging, or staging writes fail, the staging directory is removed, the prior active plan is untouched, and nothing is archived.
 - If the final rename fails after a prior plan was archived, the error names the archive directory so the prior plan can be recovered.
 

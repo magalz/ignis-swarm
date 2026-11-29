@@ -48,7 +48,9 @@ Only schema-validated identifiers, enums, and a 7-char hex SHA (or `unborn`/`non
 Because `.ignis-swarm/` is untracked and local to a checkout, git worktrees do not share `.ignis-swarm/active/`. In `/swarm` or worktree-based workflows, the Coordinator must post the full pre-baked brief text verbatim into each worker's board dispatch rather than passing only a relative file path, and archival at slice completion must target the main checkout explicitly via `--cwd <main-checkout>`.
 
 ### 6. Ephemeral-only boundary
-`.ignis-swarm/` holds strictly transient execution artifacts (`manifest.json`, `plan.md`, `briefs/`). `handoff.md` was part of this list in v1.2.0 and was removed in v1.3.0 (ADR-013). It never replaces committed decision records (`docs/adr/`, `docs/bdr/`), playbooks (`docs/playbooks/`), or repository rules (`AGENTS.md`).
+`.ignis-swarm/` holds strictly transient execution artifacts (`manifest.json`, `plan.md`, `handoff.md`, `briefs/`). It never replaces committed decision records (`docs/adr/`, `docs/bdr/`), playbooks (`docs/playbooks/`), or repository rules (`AGENTS.md`).
+
+> **Refined by ADR-013 (v1.3.0).** `handoff.md` is no longer written, so it is not part of this list in v1.3.0.
 
 ## Consequences
 - **Positive:** Active plans and pre-baked briefs survive `/compact` and session restarts with zero git noise, zero `SessionStart` subprocess overhead, strong symlink/path-traversal containment, and prompt-injection-safe startup notices.

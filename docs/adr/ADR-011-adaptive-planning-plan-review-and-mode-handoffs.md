@@ -12,7 +12,7 @@ scope: [scripts/lib/headless-cli.mjs, scripts/run-blind-review.mjs, scripts/run-
 
 **Refines ADR-004, ADR-005, and ADR-006.** Extracts the shared headless CLI transport from `scripts/run-blind-review.mjs`, adds opt-in Phase 0 plan review and execution-mode config to `onboarding.json` (`version: 1`), and extends payload-only slash-command handoffs across Antigravity execution modes.
 
-**Refined by ADR-013, ADR-014 and ADR-016.** ADR-013 removes the `Deep Review` archetype and the `Mixed` mode, ADR-014 replaces the `native_first` strategy, and ADR-016 unifies the closure step and the launch-payload source. Where this ADR differs from those, the later ADR wins; the affected points are marked below.
+**Refined by ADR-013, ADR-014 and ADR-016.** ADR-013 removes the `Deep Review` archetype and the `Mixed` mode, ADR-014 replaces the `native_first` strategy, and ADR-016 unifies the closure step and the launch-payload source. Where this ADR differs from those, the later ADR wins.
 
 ## Context
 The prior `/plan` flow treated every request as a single `/swarm` build slice, drafted full multi-wave briefs before the user chose an execution mode, offered no cross-model pre-execution plan review, and had no mechanical test verifying that skills, onboarding examples, and rules stayed aligned with code contracts. Meanwhile, `scripts/run-blind-review.mjs` owned all headless CLI argument building and verdict parsing inline, preventing reuse for Phase 0 plan review without duplication.
