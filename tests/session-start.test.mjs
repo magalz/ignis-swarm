@@ -705,7 +705,7 @@ test("the active plan hint and alert print a command without --cwd or a placehol
     const hintMsg = sessionMessage(runHook(iso, { cwd: hintDir, lastUserInput: "resume" }));
     assert.ok(hintMsg.includes(ACTIVE_PLAN_TAIL));
     assert.equal(hintMsg.includes("--cwd"), false);
-    assert.equal(hintMsg.includes("<repository root>"), false);
+    assert.doesNotMatch(hintMsg, /<repository\s+root>/);
 
     const alertDir = projectDir(iso, { markers: [".git"], name: "alert" });
     const activeDir = path.join(alertDir, ".ignis-swarm", "active");
@@ -714,7 +714,7 @@ test("the active plan hint and alert print a command without --cwd or a placehol
     const alertMsg = sessionMessage(runHook(iso, { cwd: alertDir, lastUserInput: "hi" }));
     assert.ok(alertMsg.includes(ACTIVE_PLAN_ALERT));
     assert.equal(alertMsg.includes("--cwd"), false);
-    assert.equal(alertMsg.includes("<repository root>"), false);
+    assert.doesNotMatch(alertMsg, /<repository\s+root>/);
   });
 });
 

@@ -5,14 +5,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
-import { loadOnboardingState, probeEnvironment } from "../scripts/broker/onboarding.mjs";
+import { loadOnboardingState, probeEnvironment, storedLegacyPlanReviewStrategy } from "../scripts/broker/onboarding.mjs";
 import { isMainModule } from "../scripts/lib/common.mjs";
 import { readActiveManifest, resolveWorkspaceRoot } from "../scripts/lib/workspace-state.mjs";
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
-const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run: node "${WORKSPACE_RUNNER}" archive --cwd "<repository root>"`;
+const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
+const PLAN_REVIEW_DOWNGRADE_NOTICE = `[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose headless_always or to keep the native review.`;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 export const CHECKS_DEADLINE_MS = 3500;
@@ -49,7 +50,7 @@ function findActivePlanHint(cwd) {
         : "none";
   const ageDays = Math.floor((Date.now() - Date.parse(manifest.updatedAt)) / 86_400_000);
   const agePart = Number.isFinite(ageDays) && ageDays >= 0 ? `, age=${ageDays}d` : "";
-  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}${agePart}). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run: node "${WORKSPACE_RUNNER}" archive --reason abandoned --cwd "<repository root>"`;
+  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}${agePart}). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run in this workspace: node "${WORKSPACE_RUNNER}" archive --reason abandoned`;
 }
 
 function findDecisionIndexHint(cwd) {
@@ -328,7 +329,10 @@ async function main() {
       onboardingNotice = buildOnboardingNotice(home, dataDir);
     } catch {}
   }
-  const planReviewNotice = interactive ? buildPlanReviewNotice(onboarding?.planReview) : null;
+  const planReviewNotice = interactive
+    ? buildPlanReviewNotice(onboarding?.planReview) ||
+      (storedLegacyPlanReviewStrategy(dataDir) === "native_first" ? PLAN_REVIEW_DOWNGRADE_NOTICE : null)
+    : null;
   const routingNotice = interactive ? buildReviewRoutingNotice(onboarding?.reviewRouting) : null;
   const activePlanHint = interactive ? findActivePlanHint(cwd) : null;
   const indexHint = findDecisionIndexHint(cwd);
