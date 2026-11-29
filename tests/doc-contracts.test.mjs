@@ -143,3 +143,69 @@ test("plugin.json version, BROKER_VERSION, and README.md release markers stay al
     `issue template placeholder must reference ignis-swarm ${plugin.version}`
   );
 });
+
+test("mode-adaptation.md defines four modes, paidPlan meaning, teamwork integrity modes and the closure step", () => {
+  const content = readRepoFile("skills", "ignis-plan", "references", "mode-adaptation.md");
+
+  assert.doesNotMatch(content, /\bMixed\b/, "mode-adaptation.md must not define a Mixed mode");
+  assert.doesNotMatch(content, /`mixed`/, "mode-adaptation.md must not define a mixed executionMode");
+  assert.ok(!content.includes("Deep Review"), "mode-adaptation.md must not name the Deep Review archetype");
+
+  for (const anchor of ["development", "demo", "benchmark", "scoping interview"]) {
+    assert.ok(content.includes(anchor), `mode-adaptation.md must mention ${anchor}`);
+  }
+
+  const paidPlanIndex = content.indexOf("paidPlan");
+  assert.notEqual(paidPlanIndex, -1, "mode-adaptation.md must explain executionModes.paidPlan");
+  const paidPlanText = content.slice(paidPlanIndex);
+  for (const paidPlanCase of ["true", "false", "null"]) {
+    assert.ok(
+      paidPlanText.includes("`" + paidPlanCase + "`"),
+      `mode-adaptation.md must state the paidPlan ${paidPlanCase} case`
+    );
+  }
+  assert.ok(
+    content.includes("not available on your plan"),
+    "mode-adaptation.md must state that paid modes are not available on the user's plan for paidPlan false"
+  );
+  assert.ok(
+    content.includes("not recorded"),
+    "mode-adaptation.md must state that the plan tier is not recorded for paidPlan null"
+  );
+
+  const textBlocks = extractFencedBlocks(content, "text");
+  const pointerBlocks = textBlocks.filter(
+    (block) => block.includes("Preserve: active plan at") || block.includes("starting at Wave 0/1")
+  );
+  assert.equal(
+    pointerBlocks.length,
+    2,
+    "mode-adaptation.md must keep the /compact pointer and the /swarm launch payload"
+  );
+  const workBlocks = textBlocks.filter((block) => !pointerBlocks.includes(block));
+  assert.equal(
+    workBlocks.length,
+    3,
+    "mode-adaptation.md must define /boost, /teamwork and Solo launch payloads"
+  );
+  for (const block of workBlocks) {
+    assert.ok(block.includes("ignis-review"), `launch payload must include the review step: ${block}`);
+    assert.ok(
+      block.includes("archive --reason completed --cwd"),
+      `launch payload must include the archive step: ${block}`
+    );
+  }
+
+  const fencedBlocks = [
+    ...content.matchAll(/^[ \t]*```[^\n]*\n([\s\S]*?)\n[ \t]*```[ \t]*$/gm),
+  ].map((match) => match[1]);
+  for (const block of fencedBlocks) {
+    assert.doesNotMatch(
+      block.trimStart(),
+      /^\/(compact|swarm|boost|teamwork|effort)\b/,
+      `fenced block must not start with a slash command: ${block}`
+    );
+  }
+
+  assert.ok(!content.includes("read-file"), "mode-adaptation.md must not use the read-file workspace command");
+});
