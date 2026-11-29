@@ -15,7 +15,7 @@ Read these bundled references as needed:
 
 ## Phase 1: Wave Dispatch
 1. If `.ignis-swarm/active/manifest.json` exists:
-   - Mark the active plan in progress: `node "<plugin-root>/scripts/ignis-workspace.mjs" set-status in_progress`
+   - Mark the active plan in progress: `node "<plugin-root>/scripts/ignis-workspace.mjs" set-status in_progress --cwd "<main-checkout>"`
    - Read each pre-baked brief with a plain file read of `<main-checkout>/.ignis-swarm/active/briefs/<task-id>.md`, fill the template in [brief-template.md](./references/brief-template.md) with its fields, and **post the full brief on the `/swarm` board** when spawning the worker. **Critical:** `workspace: "share"` and `"branch"` worktrees do **not** inherit git-ignored `.ignis-swarm/` files, so **never tell workers to read `.ignis-swarm/active/` from disk**.
 2. Verify Wave 0 (frozen interface contracts / deletions from `subtract-before-you-add`) is complete before fanning out dependent waves.
 3. For each wave, spawn one named worker per nuclear task, briefed with the filled template (or a brief written on the spot from the template when no pre-baked file exists).

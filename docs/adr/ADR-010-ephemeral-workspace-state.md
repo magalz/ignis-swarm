@@ -42,6 +42,7 @@ Only schema-validated identifiers, enums, and a 7-char hex SHA (or `unborn`/`non
 > **Refined in v1.3.0.** The hint now shows the plan's age and tells the agent to ask before resuming; both the hint and the alert give the recovery `archive` command. Current texts from `hooks/session-start.mjs`:
 >
 > - Active plan: `[ignis-swarm][Active Plan] <sliceId> (goal=<goalArchetype>, mode=<executionMode>, status=<status>, base=<shortBase>, age=<N>d). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason abandoned --cwd "<repository root>"`
+>   The `, age=<N>d` part is left out when `updatedAt` is missing, does not parse, or lies in the future.
 > - Invalid or unreadable: `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --cwd "<repository root>"`
 
 ### 5. Git worktree isolation caveat

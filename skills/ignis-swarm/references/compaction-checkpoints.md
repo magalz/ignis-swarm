@@ -26,10 +26,7 @@ At **every** checkpoint (Post-`/plan`, Wave boundary alert, Pre-Phase 4, Post-Sl
 ### Reference Shapes (Replace Every Detail With Live State Before Emitting)
 
 #### Post-`/plan` → Start Execution (Pointer-Based 2-Step Handoff)
-- **Step 1:** Run `/compact` (via the slash menu) with the following text in the same message:
-  ```text
-  Preserve: active plan at .ignis-swarm/active/manifest.json, issues=[real IDs or "local-only"], branch=[real branch], baseSha=[real baseSha], mode=[swarm|boost|teamwork|solo]. Load tasks, contracts, and briefs from .ignis-swarm/active/ on resume.
-  ```
+- **Step 1:** Run `/compact` (via the slash menu) with the pointer payload defined in [mode-adaptation.md](../../ignis-plan/references/mode-adaptation.md#slim-compact-pointer-payload) ("Slim `/compact` Pointer Payload"), filled with the real values. It is defined there only, so the planner and the Coordinator emit the same shape.
 - **Step 2:** Launch the chosen mode (`/swarm`, `/boost`, `/teamwork`, or Solo) with the payload defined in [mode-adaptation.md](../../ignis-plan/references/mode-adaptation.md#mode-specific-launch-payloads) ("Mode-Specific Launch Payloads"), the only place that defines them.
 
 #### Between Waves (Wave N → Wave N+1)

@@ -46,7 +46,7 @@ v1.3.0 removed that branch. The runner returns no `fallbackBackend`, and `--fall
 
 ## Consequences
 - **Positive:** Onboarding offers only choices the runner can honor. A v1.2.0 `native_first` config keeps the native review but loses the manual headless escalation; users who want the headless CLI choose `headless_always`. The runner result has one fallback signal, `fallbackToNative`, and no unused backend field.
-- **Negative / Risks:** `--fallback` is a silent no-op, so a user who passes it gets no feedback that it is ignored. A stored unknown strategy now degrades to no review rather than failing startup, which is safe but quiet.
+- **Negative / Risks:** `--fallback` is a silent no-op, so a user who passes it gets no feedback that it is ignored. A stored unknown strategy still degrades to no review rather than failing startup (behavior since v1.2.1), which is safe but quiet.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/onboarding.mjs` (`VALID_PLAN_REVIEW_STRATEGIES`, `normalizeState`, `loadOnboardingState`, `saveOnboardingState`), `scripts/run-plan-review.mjs` (`parseArgs`, `runPlanReview`), `hooks/session-start.mjs` (`buildPlanReviewNotice`)
