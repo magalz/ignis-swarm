@@ -13,3 +13,4 @@
 | ADR-009 | Node.js 22 Minimum and the CI Matrix | Accepted | [ADR-009-node-22-minimum.md](ADR-009-node-22-minimum.md) | 2026-11-27 |
 | ADR-010 | Ephemeral Self-Ignored Workspace State (.ignis-swarm/) | Accepted | [ADR-010-ephemeral-workspace-state.md](ADR-010-ephemeral-workspace-state.md) | 2026-11-28 |
 | ADR-011 | Adaptive Planning, Phase 0 Plan Review, and Mode Handoffs | Accepted | [ADR-011-adaptive-planning-plan-review-and-mode-handoffs.md](ADR-011-adaptive-planning-plan-review-and-mode-handoffs.md) | 2026-11-28 |
+| ADR-012 | Stop-Gate Loop-Breaker by Observed Host Payloads and No File-Name Exemption | Accepted | [ADR-012-stop-gate-loop-breaker.md](ADR-012-stop-gate-loop-breaker.md) | 2026-11-29 |
