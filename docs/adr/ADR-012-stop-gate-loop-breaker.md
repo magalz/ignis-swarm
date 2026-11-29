@@ -61,7 +61,7 @@ The `terminationReason` check is unchanged: a non-empty value other than `NO_TOO
 `scanDiff` no longer exempts `hooks.test.*` or `stop-gate.test.*`; every such file is scanned like any other. The exemption for `.md`, `.markdown`, and `.txt` files stays. Because the gate's own test file is now scanned, its fixture literals are built at run time (`const ONLY = [".", "only"].join("");`) so the source holds no banned literal while the fixture bytes written to disk stay identical.
 
 ## Consequences
-- **Positive:** The gate can no longer be skipped for a whole conversation by an unverified payload field, and every attempt is audited. Blocking stays bounded at two decisions per user turn even when the host keeps increasing `executionNum`. Removing the file-name exemption closes a shortcut-scan bypass in any repository.
+- **Positive:** The gate can no longer be skipped for a whole conversation by an unverified payload field: every attempt whose `terminationReason` is `NO_TOOL_CALL` or absent runs the checks. Blocking stays bounded at two decisions per user turn even when the host keeps increasing `executionNum`. Removing the file-name exemption closes a shortcut-scan bypass in any repository.
 - **Negative / Risks:** On a third and later attempt in one turn, the turn ends with the unresolved issues on stderr only; the host may not surface that text to the user or the agent, so a persistent issue is reported but not enforced. Behavior under the TUI and the desktop app is assumed to match the observed CLI behavior and is unverified. The gate's own tests must keep their fixture literals built at run time, or the self-scan will flag them.
 
 ## Verification & Links
