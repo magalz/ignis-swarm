@@ -402,7 +402,7 @@ test("archiveActivePlan archives a schema-invalid manifest as invalid and leaves
   const dir = mkTemp("ignis-ws-invalid-schema-");
   t.after(() => removeTree(dir));
 
-  const { activeDir } = ensureWorkspaceStateDir(dir);
+  const { activeDir, stateDir } = ensureWorkspaceStateDir(dir);
   const badSchema = JSON.stringify({ version: 1, sliceId: "BAD" });
   fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), badSchema);
   fs.writeFileSync(path.join(activeDir, "plan.md"), "# Plan\n");
@@ -414,6 +414,8 @@ test("archiveActivePlan archives a schema-invalid manifest as invalid and leaves
   assert.match(path.basename(res.archiveDir), /^\d{8}T\d{6}Z-invalid(-\d+)?$/);
   assert.equal(fs.readFileSync(path.join(res.archiveDir, MANIFEST_FILE), "utf8"), badSchema);
   assert.equal(fs.readFileSync(path.join(res.archiveDir, "plan.md"), "utf8"), "# Plan\n");
+  assert.equal(fs.existsSync(path.join(stateDir, ACTIVE_DIR)), false);
+  assert.deepEqual(archiveActivePlan(dir), { archived: false });
 });
 
 test("two invalid archives get different archive directories", (t) => {
@@ -457,7 +459,10 @@ test("writeActiveManifest without replace names the recovery for an invalid mani
 
   assert.throws(
     () => writeActiveManifest(dir, sampleManifest()),
-    (err) => /ignis-workspace\.mjs archive/.test(err.message) && /--replace/.test(err.message)
+    (err) =>
+      /ignis-workspace\.mjs archive/.test(err.message) &&
+      /--replace/.test(err.message) &&
+      err.message.includes("<plugin-root>/scripts/ignis-workspace.mjs archive")
   );
 });
 
