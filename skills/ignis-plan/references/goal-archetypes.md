@@ -24,7 +24,7 @@ Phase 0 classifies every `/plan` request into one of **3 archetypes** plus the *
   - **`+Fix` (`fix`):** Bug or regression fix. Require a failing reproduction test (Red) before production edits, root-cause tracing, and `attack-the-premise` on 2× failure (cross-reference `ignis-bug-fix`).
   - **`+Refactor` (`refactor`):** Behavior-preserving restructuring. Require characterization/regression coverage before moving code and an explicit Subtract-First deletion list.
   - **`+Epic` (`epic`):** Multi-wave or multi-slice delivery. Freeze cross-module contracts upfront, decompose into vertical slices/waves, and sync epics/tasks to opt-in trackers (`ignis-audit-docs/references/tracker-profiles.md`).
-  - **`+Replan` (`replan`):** Mid-flight scope or architecture pivot after a blocker or invalidated premise. Preserve completed SHAs and learnings, then run `prepare` for the new plan; it archives the previous plan as `superseded`.
+  - **`+Replan` (`replan`):** Mid-flight scope or architecture pivot after a blocker or invalidated premise. Preserve completed SHAs and learnings, then run `prepare` for the new plan; it archives the previous plan as `superseded`. Keep the same `sliceId` so `prepare` carries the slice's `baseSha` and `branch` over; a new `sliceId` starts a new base.
 
 ## 3. Investigate
 - **When:** Read-only questions, root-cause forensics, incident analysis, performance or architecture questions, or a whole-repository / large-change read-only audit where no code may be edited yet.

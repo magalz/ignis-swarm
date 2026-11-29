@@ -34,7 +34,7 @@ prepare --manifest <file> --plan <file> [--briefs-dir <dir>] [--cwd <dir>] [--au
 `prepare` is additive. `init`, `write-manifest`, `read-file`, `set-status`, `status`, and `archive` keep their names and flags (ADR-013 lists what v1.3.0 changes in three of them), and the `.ignis-swarm/active/` layout still holds `manifest.json`, `plan.md`, and `briefs/<task-id>.md`. `--replace` remains available on `write-manifest`.
 
 ### 2. Validation before any active write
-The CLI resolves `--manifest` and `--plan` against the shell's current directory, not against `--cwd`, and requires both to be existing regular files. `--briefs-dir` is optional and must be an existing folder; every entry must be a regular file named `<taskId>.md`.
+The CLI resolves `--manifest` and `--plan` against the shell's current directory, not against `--cwd`, and requires both to be existing regular files. `--briefs-dir` is optional and must be an existing folder; entries whose name starts with a dot, and `Thumbs.db` and `desktop.ini` in any letter case, are skipped; every other entry must be a regular file named `<taskId>.md`.
 
 `prepareActivePlan` validates the whole input before touching the active plan:
 
@@ -42,23 +42,23 @@ The CLI resolves `--manifest` and `--plan` against the shell's current directory
 - the plan text must be non-empty;
 - every brief must be a plain object with a valid, unique, case-insensitively compared task ID and non-empty text.
 
-`prepare` fills `planPath: "plan.md"`, the `briefPaths` derived from the brief files, and a fresh `createdAt`/`updatedAt`. With `--auto-git`, it fills `baseSha` and `branch` only when the manifest leaves them empty.
+`prepare` fills `planPath: "plan.md"`, the `briefPaths` derived from the brief files, and a fresh `createdAt`/`updatedAt`. When an active plan with a valid manifest has the same `sliceId`, it keeps that plan's `baseSha` and `branch` for the fields the new manifest leaves empty, with or without `--auto-git`; `--auto-git` then fills from git only what is still missing. `write-manifest` follows the same rule, with and without `--replace`.
 
 ### 3. Staging, archival, and activation
 `prepareActivePlan` creates `.ignis-swarm/.staging-<pid>-<hex>` with mode `0o700` and writes the manifest, `plan.md`, and `briefs/` into it atomically. It then archives any existing active plan, and finally renames the staging directory to `.ignis-swarm/active`.
 
 - A readable prior plan is archived as `superseded`; a manifest that is bad JSON or fails the schema, or a non-empty active folder with no manifest, is moved aside as `invalid`; a manifest that cannot be read makes `prepare` fail, and the prior plan stays untouched. The result reports the prior archive as `archivedPrevious`.
 - If validation, staging, or staging writes fail, the staging directory is removed, the prior active plan is untouched, and nothing is archived.
-- If the final rename fails after a prior plan was archived, the error names the archive directory so the prior plan can be recovered.
+- If the final rename fails after a prior plan was archived, the earlier plan is put back in `.ignis-swarm/active` (a valid plan with its manifest text exactly as before) and the error says so; only if that restore fails does the error name the archive folder.
 
 ### 4. Where the command is used
-`skills/ignis-plan` writes the three inputs in a scratch folder and runs `prepare`; it no longer sequences `init` and `write-manifest`. The `+Replan` modifier needs no special flag because `prepare` archives the previous plan on its own.
+`skills/ignis-plan` writes the three inputs in a scratch folder and runs `prepare`; it no longer sequences `init` and `write-manifest`. The `+Replan` modifier needs no special flag because `prepare` archives the previous plan on its own, and a replan of the same slice keeps its base.
 
 ## Consequences
-- **Positive:** A partial or invalid active plan cannot be observed. A prior plan is archived exactly once, and `+Replan` is a single command. The whole input is validated with the same schema used by every other workspace write.
+- **Positive:** A partial or invalid active plan cannot be observed. A prior plan is archived exactly once, and `+Replan` is a single command that keeps the slice's base. The whole input is validated with the same schema used by every other workspace write.
 - **Negative / Risks:** Input paths resolve against the shell's current directory rather than `--cwd`, so callers must pass absolute input paths as the skill instructs. The staging directory exists briefly under `.ignis-swarm/`; it is self-ignored and is removed on failure.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/lib/workspace-state.mjs` (`prepareActivePlan`, `archiveExistingActive`), `scripts/ignis-workspace.mjs` (`cmdPrepare`, `prepareFileFlag`, `prepareBriefsDir`)
+- **Code / Contracts:** `scripts/lib/workspace-state.mjs` (`prepareActivePlan`, `archiveExistingActive`), `scripts/ignis-workspace.mjs` (`cmdPrepare`, `prepareExistingPath`, `readPrepareBriefs`, `carryStoredPlanFields`)
 - **Tests:** `tests/workspace-state.test.mjs`, `tests/workspace-cli.test.mjs`
-- **Tracker:** AGYSWM-104; see also ADR-010
+- **Tracker:** AGYSWM-104, AGYSWM-112, AGYSWM-113; see also ADR-010
