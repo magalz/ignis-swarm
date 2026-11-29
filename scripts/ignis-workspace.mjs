@@ -175,6 +175,13 @@ function parseManifestInput(rawText) {
   return input;
 }
 
+function carryStoredPlanFields(cwd, manifest) {
+  const active = readActiveManifest(cwd);
+  if (!active?.manifest || active.manifest.sliceId !== manifest.sliceId) return;
+  if (manifest.baseSha === undefined || manifest.baseSha === null) manifest.baseSha = active.manifest.baseSha;
+  if (manifest.branch === undefined || manifest.branch === null) manifest.branch = active.manifest.branch;
+}
+
 function cmdWriteManifest(flags) {
   const cwd = resolveCwd(flags);
   const hasFile = typeof flags.file === "string" && flags.file.length > 0;
@@ -184,13 +191,11 @@ function cmdWriteManifest(flags) {
   }
   const rawText = hasFile ? fs.readFileSync(path.resolve(flags.file), "utf8") : fs.readFileSync(0, "utf8");
   const input = parseManifestInput(rawText);
+  carryStoredPlanFields(cwd, input);
   if (flags["auto-git"]) {
-    const root = resolveWorkspaceRoot(cwd);
-    const gitInfo = probeGit(root);
-    const active = flags.replace ? null : readActiveManifest(cwd);
-    const stored = active?.manifest && active.manifest.sliceId === input.sliceId ? active.manifest : null;
-    if (input.baseSha === undefined || input.baseSha === null) input.baseSha = stored?.baseSha ?? gitInfo.baseSha;
-    if (input.branch === undefined || input.branch === null) input.branch = stored?.branch ?? gitInfo.branch;
+    const gitInfo = probeGit(resolveWorkspaceRoot(cwd));
+    if (input.baseSha === undefined || input.baseSha === null) input.baseSha = gitInfo.baseSha;
+    if (input.branch === undefined || input.branch === null) input.branch = gitInfo.branch;
   }
   const result = writeActiveManifest(cwd, input, { replace: Boolean(flags.replace) });
   const lines = [
@@ -239,6 +244,10 @@ function readPrepareBriefs(dir) {
   if (!dir) return [];
   const briefs = [];
   for (const name of fs.readdirSync(dir).sort()) {
+    const lowerName = name.toLowerCase();
+    if (name.startsWith(".") || lowerName === "thumbs.db" || lowerName === "desktop.ini") {
+      continue;
+    }
     const fullPath = path.join(dir, name);
     if (!fs.lstatSync(fullPath).isFile()) {
       throw new Error(`briefs entry must be a regular file: ${fullPath}`);
@@ -263,6 +272,7 @@ function cmdPrepare(flags) {
     throw new Error(`plan file is empty: ${planFile}`);
   }
   const briefs = readPrepareBriefs(briefsDir);
+  carryStoredPlanFields(cwd, manifest);
   if (flags["auto-git"]) {
     const gitInfo = probeGit(resolveWorkspaceRoot(cwd));
     if (manifest.baseSha === undefined || manifest.baseSha === null) manifest.baseSha = gitInfo.baseSha;
