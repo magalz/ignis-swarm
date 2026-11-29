@@ -33,10 +33,11 @@ Draft the plan natively for the selected mode (see `references/mode-adaptation.m
 4. **Quote the evidence:** Cite every fact the plan relies on as a `file:line` reference, plus command output or an ADR/BDR record where relevant. A plan reviewer sees only the plan text, never the repository.
 
 ## Step 4 — Plan Review (One Pass at Most)
-Skip the review for `Investigate` (see Step 1) and for a Solo fast-path plan. Otherwise send the draft plan text to the runner on stdin, so the draft does not have to be a file:
+Skip the review for `Investigate` (see Step 1) and for a Solo fast-path plan. Otherwise write the draft plan as a Markdown file in a scratch folder outside `.ignis-swarm/` (for example the conversation's artifact folder); Step 5 reuses this folder and this file. Run the runner with the file's absolute path:
 ```bash
-node "<plugin-root>/scripts/run-plan-review.mjs" --stdin --backend auto --json
+node "<plugin-root>/scripts/run-plan-review.mjs" --plan <draft-plan.md> --backend auto --json
 ```
+`--stdin` instead of `--plan <file>` is still accepted for a caller that already has the text in a pipe; prefer the file, because a plan holds pipes, backticks and quotes that a shell can mangle.
 Then act on the result:
 - `skipped: true` means no review ran: record the verdict as `SKIPPED`.
 - `useNative: true` means run exactly one read-only native review subagent on the plan text with the **reviewer checklist** below.
@@ -53,7 +54,7 @@ Then act on the result:
 
 It ends with exactly one final line, `Status: PASS` or `Status: ISSUES`, using `PASS` only when there is no HIGH or MEDIUM issue.
 
-Apply valid fixes, append a concise **Plan Review Delta** section listing accepted fixes and rejected findings with one-line reasons, and remember the verdict: `PASS`, `ISSUES` when findings were raised (even if fixed), or `SKIPPED`. It goes into the manifest as `planReviewVerdict`.
+Apply valid fixes to the same draft file, append a concise **Plan Review Delta** section listing accepted fixes and rejected findings with one-line reasons, and remember the verdict: `PASS`, `ISSUES` when findings were raised (even if fixed), or `SKIPPED`. It goes into the manifest as `planReviewVerdict`.
 
 ## Step 5 — Phase 0.5 Prep (Strictly AFTER Explicit User Approval)
 Execute Phase 0.5 **only after explicit user approval**, while still at high reasoning effort:
@@ -61,14 +62,14 @@ Execute Phase 0.5 **only after explicit user approval**, while still at high rea
 2. **Safe preflight & branch creation:** Create or switch to the approved feature branch (if part of the plan) so `branch` and `baseSha` capture the clean base commit.
 3. **Phase 0.5 boundary (strict):** Production code scaffolding stays in **Wave 0** under TDD + `@verifier`. Only non-code `.ignis-swarm/` workspace state and explicitly approved `Bootstrap` structural files (`AGENTS.md`, `docs/adr/INDEX.md`, `docs/bdr/INDEX.md`) may be written here.
 4. **Prepare the active plan:**
-   1. Write three inputs in a scratch folder outside `.ignis-swarm/` (for example the conversation's artifact folder): the manifest JSON, the plan as Markdown, and, for `/swarm` only, one brief file per task named `<task-id>.md` in a briefs folder (variable fields only, see `ignis-swarm/references/brief-template.md`).
+   1. Use the scratch folder from Step 4, outside `.ignis-swarm/` (for example the conversation's artifact folder): the plan file is the reviewed draft already there, so add the manifest JSON and, for `/swarm` only, one brief file per task named `<task-id>.md` in a briefs folder (variable fields only, see `ignis-swarm/references/brief-template.md`).
    2. Run, with absolute paths for the three inputs (`prepare` resolves them against the shell's current folder, not against `--cwd`); leave `--briefs-dir` out when there are no briefs:
       ```bash
       node "<plugin-root>/scripts/ignis-workspace.mjs" prepare --manifest <manifest.json> --plan <plan.md> --briefs-dir <briefs-folder> --auto-git --cwd "<repo root>"
       ```
-      `prepare` validates everything, archives any earlier plan automatically (so `+Replan` needs nothing special), and creates `.ignis-swarm/active/` with `manifest.json`, `plan.md`, and `briefs/<task-id>.md` in one step.
+      `prepare` validates everything, archives any earlier plan automatically (so `+Replan` needs nothing special), and creates `.ignis-swarm/active/` with `manifest.json`, `plan.md`, and `briefs/<task-id>.md` in one step. When the earlier plan has the same `sliceId`, `prepare` keeps its `baseSha` and `branch` unless the new manifest sets them, so the final review still starts at the slice's first base.
 
-Manifest example (`prepare` fills `planPath` and `briefPaths`; `--auto-git` fills `baseSha` and `branch`):
+Manifest example (`prepare` fills `planPath` and `briefPaths`; `--auto-git` fills `baseSha` and `branch` when neither the manifest nor an earlier plan of the same slice has them):
 ```json
 {
   "sliceId": "auth-session-refresh",

@@ -55,8 +55,9 @@ test("rules/AGENTS.md stays concise at 60 lines or fewer", () => {
 });
 
 test("skills/ignis-plan contains all required archetypes, modes, and script anchors", () => {
+  const skill = readRepoFile("skills", "ignis-plan", "SKILL.md");
   const combined = [
-    readRepoFile("skills", "ignis-plan", "SKILL.md"),
+    skill,
     readRepoFile("skills", "ignis-plan", "references", "goal-archetypes.md"),
     readRepoFile("skills", "ignis-plan", "references", "mode-adaptation.md"),
   ].join("\n");
@@ -78,6 +79,20 @@ test("skills/ignis-plan contains all required archetypes, modes, and script anch
   ];
   for (const anchor of requiredAnchors) {
     assert.ok(combined.includes(anchor), `skills/ignis-plan missing required anchor: ${anchor}`);
+  }
+
+  const skillLines = skill.replace(/\r\n/g, "\n").split("\n");
+  assert.ok(
+    skillLines.some(
+      (line) => line.includes('run-plan-review.mjs" --plan ') && line.includes("--backend auto --json")
+    ),
+    'skills/ignis-plan/SKILL.md Step 4 must run run-plan-review.mjs with --plan <file> and --backend auto --json'
+  );
+  for (const block of extractFencedBlocks(skill, "[A-Za-z0-9_-]*")) {
+    assert.ok(
+      !block.includes('run-plan-review.mjs" --stdin'),
+      "skills/ignis-plan/SKILL.md must not pass the draft plan on stdin in a fenced block"
+    );
   }
 });
 
@@ -280,6 +295,13 @@ test("mode-adaptation.md defines four modes, paidPlan meaning, teamwork integrit
     assert.ok(content.includes(anchor), `mode-adaptation.md must mention ${anchor}`);
   }
 
+  const swarmRow = content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .find((line) => line.startsWith("| **`/swarm`**"));
+  assert.ok(swarmRow, "mode-adaptation.md must define the /swarm row of the mode table");
+  assert.ok(!swarmRow.includes("audit"), "mode-adaptation.md /swarm row must not offer read-only audits");
+
   const paidPlanIndex = content.indexOf("paidPlan");
   assert.notEqual(paidPlanIndex, -1, "mode-adaptation.md must explain executionModes.paidPlan");
   const paidPlanText = content.slice(paidPlanIndex);
@@ -331,6 +353,28 @@ test("mode-adaptation.md defines four modes, paidPlan meaning, teamwork integrit
   }
 
   assert.ok(!content.includes("read-file"), "mode-adaptation.md must not use the read-file workspace command");
+});
+
+test("skills/ignis-plan says a replan of the same slice keeps its base", () => {
+  const skill = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  const replanLine = skill
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .find((line) => line.includes("+Replan") && line.includes("sliceId") && line.includes("baseSha"));
+  assert.ok(
+    replanLine,
+    "skills/ignis-plan/SKILL.md must say a +Replan of the same sliceId keeps its baseSha"
+  );
+
+  const archetypes = readRepoFile("skills", "ignis-plan", "references", "goal-archetypes.md");
+  const replanBullet = archetypes
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .find((line) => line.includes("+Replan") && line.includes("sliceId"));
+  assert.ok(
+    replanBullet,
+    "skills/ignis-plan/references/goal-archetypes.md +Replan bullet must mention sliceId"
+  );
 });
 
 test("launch payloads are defined in one file only", () => {

@@ -9,7 +9,7 @@ There are four modes only.
 | Mode | `executionMode` | Best Fit | Tradeoffs |
 | :--- | :--- | :--- | :--- |
 | **Solo** | `solo` | Small/cohesive changes (1–4 files), tight sequential logic, low coordination overhead | Fastest start, zero handoff overhead; no parallel speedup or multi-worker isolation |
-| **`/swarm`** | `swarm` | Multi-module features, 2+ non-colliding parallel tracks, large refactors, or multi-lens read-only audits | High throughput, strict file ownership & `@verifier` gates; requires upfront contracts & wave planning |
+| **`/swarm`** | `swarm` | Multi-module features, 2+ non-colliding parallel tracks, or large refactors | High throughput, strict file ownership & `@verifier` gates; requires upfront contracts & wave planning |
 | **`/boost`** *(Paid plan)* | `boost` | 1 hard, deeply coupled problem (tricky bug, algorithm, race condition, gnarly root cause) | Deep focused reasoning on one invariant; overkill for routine or parallel multi-file work |
 | **`/teamwork`** *(Paid plan)* | `teamwork` | Outcome-driven multi-part tasks where the host orchestrates collaboration from a clear rubric | Minimal manual orchestration; needs crisp "what, not how" objectives & strict verification rubric |
 
