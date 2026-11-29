@@ -359,6 +359,124 @@ test("readActiveManifest reports corrupt JSON and invalid schema, and archive ha
   assert.equal(unbornJson.branch, "main");
 });
 
+test("writeActiveManifest with replace archives a plan with the same sliceId", (t) => {
+  const dir = mkTemp("ignis-ws-same-replace-");
+  t.after(() => removeTree(dir));
+
+  writeActiveManifest(dir, sampleManifest({ sliceId: "a", title: "Original A" }));
+  const activeDir = path.join(dir, WORKSPACE_STATE_DIR, ACTIVE_DIR);
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Plan A\n");
+  fs.writeFileSync(path.join(activeDir, BRIEFS_DIR, "w0.md"), "# Brief A\n");
+
+  const replaced = writeActiveManifest(dir, sampleManifest({ sliceId: "a", title: "New A" }), { replace: true });
+  assert.equal(replaced.archivedPrevious?.archived, true);
+  assert.equal(replaced.archivedPrevious?.manifest.sliceId, "a");
+  assert.equal(replaced.archivedPrevious?.manifest.archiveReason, "superseded");
+  assert.equal(fs.readFileSync(path.join(replaced.archivedPrevious.archiveDir, "plan.md"), "utf8"), "# Plan A\n");
+  assert.equal(fs.existsSync(path.join(activeDir, "plan.md")), false);
+  assert.equal(fs.existsSync(path.join(activeDir, BRIEFS_DIR)), true);
+  assert.deepEqual(fs.readdirSync(path.join(activeDir, BRIEFS_DIR)), []);
+  assert.equal(replaced.manifest.title, "New A");
+});
+
+test("archiveActivePlan archives a bad-JSON manifest as invalid and leaves its bytes untouched", (t) => {
+  const dir = mkTemp("ignis-ws-invalid-json-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir, stateDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), "{not-json");
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Plan\n");
+
+  const res = archiveActivePlan(dir);
+  assert.equal(res.archived, true);
+  assert.equal(res.invalid, true);
+  assert.equal(res.manifest, null);
+  assert.match(path.basename(res.archiveDir), /^\d{8}T\d{6}Z-invalid(-\d+)?$/);
+  assert.equal(fs.readFileSync(path.join(res.archiveDir, MANIFEST_FILE), "utf8"), "{not-json");
+  assert.equal(fs.readFileSync(path.join(res.archiveDir, "plan.md"), "utf8"), "# Plan\n");
+  assert.equal(fs.existsSync(path.join(stateDir, ACTIVE_DIR)), false);
+  assert.deepEqual(archiveActivePlan(dir), { archived: false });
+});
+
+test("archiveActivePlan archives a schema-invalid manifest as invalid and leaves its bytes untouched", (t) => {
+  const dir = mkTemp("ignis-ws-invalid-schema-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  const badSchema = JSON.stringify({ version: 1, sliceId: "BAD" });
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), badSchema);
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Plan\n");
+
+  const res = archiveActivePlan(dir, { reason: "completed" });
+  assert.equal(res.archived, true);
+  assert.equal(res.invalid, true);
+  assert.equal(res.manifest, null);
+  assert.match(path.basename(res.archiveDir), /^\d{8}T\d{6}Z-invalid(-\d+)?$/);
+  assert.equal(fs.readFileSync(path.join(res.archiveDir, MANIFEST_FILE), "utf8"), badSchema);
+  assert.equal(fs.readFileSync(path.join(res.archiveDir, "plan.md"), "utf8"), "# Plan\n");
+});
+
+test("two invalid archives get different archive directories", (t) => {
+  const dir = mkTemp("ignis-ws-invalid-collision-");
+  t.after(() => removeTree(dir));
+
+  let { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), "{not-json");
+  const first = archiveActivePlan(dir);
+
+  ({ activeDir } = ensureWorkspaceStateDir(dir));
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), "{not-json");
+  const second = archiveActivePlan(dir);
+
+  assert.equal(first.archived, true);
+  assert.equal(second.archived, true);
+  assert.notEqual(second.archiveDir, first.archiveDir);
+});
+
+test("writeActiveManifest with replace supersedes an invalid manifest", (t) => {
+  const dir = mkTemp("ignis-ws-invalid-replace-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), "{not-json");
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Old\n");
+
+  const written = writeActiveManifest(dir, sampleManifest({ sliceId: "fresh" }), { replace: true });
+  assert.equal(written.archivedPrevious?.archived, true);
+  assert.equal(written.archivedPrevious?.invalid, true);
+  assert.equal(written.archivedPrevious?.manifest, null);
+  assert.equal(readActiveManifest(dir)?.manifest?.sliceId, "fresh");
+});
+
+test("writeActiveManifest without replace names the recovery for an invalid manifest", (t) => {
+  const dir = mkTemp("ignis-ws-invalid-guard-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), "{not-json");
+
+  assert.throws(
+    () => writeActiveManifest(dir, sampleManifest()),
+    (err) => /ignis-workspace\.mjs archive/.test(err.message) && /--replace/.test(err.message)
+  );
+});
+
+test("writeActiveManifest with replace still refuses a symlinked manifest", (t) => {
+  const base = mkTemp("ignis-ws-sym-replace-");
+  t.after(() => removeTree(base));
+
+  const outsideDir = path.join(base, "outside");
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, "secret.txt");
+  fs.writeFileSync(outsideFile, "secret\n");
+
+  const dir = path.join(base, "repo");
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  if (trySymlink(outsideFile, path.join(activeDir, MANIFEST_FILE), "file")) {
+    assert.throws(() => writeActiveManifest(dir, sampleManifest(), { replace: true }), /symlink|contain/i);
+  }
+});
+
 test("CLI supports init, write-manifest (--stdin/--file/--auto-git/--replace), set-status, read-file, status, archive", (t) => {
   const base = mkTemp("ignis-ws-cli-");
   t.after(() => removeTree(base));
