@@ -36,4 +36,4 @@ Phase 0 classifies every `/plan` request into one of **3 archetypes** plus the *
 ## 4. Split Gate
 - **When:** The prompt bundles several unrelated goals (e.g., "redesign auth, migrate DB, and fix CSS bugs"), spans independent repos/domains, or exceeds what a single slice can verify cleanly.
 - **Action:** Stop before drafting a monolithic plan. Propose 2–N crisp, independently verifiable slices in recommended execution order and ask the user via `ask_question` which slice to plan first.
-- **Manifest rule:** The Split Gate is a stop, not an archetype and never writes a manifest. Do not run `prepare` until the user selects a slice and approves its plan.
+- **Manifest rule:** The Split Gate never writes a manifest. Do not run `prepare` until the user selects a slice and approves its plan.

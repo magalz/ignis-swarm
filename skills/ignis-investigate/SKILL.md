@@ -21,4 +21,4 @@ Use for read-only architectural questions, incident forensics, pre-planning deep
 For a whole-repository or large-change review, cover the same question through these lenses: architecture, correctness and edge cases, security, test quality, and ADR/BDR alignment.
 - **Strictly read-only:** do not edit code, tests, or docs during the audit.
 - **Deliverable:** a severity-ranked remediation backlog (`Critical`, `High`, `Medium`, `Low`) with `file:line` evidence, a fix outline for each item, and suggested follow-up `/plan` slices.
-- **Optional manifest:** only for a long audit that must survive a `/compact` or a new session; archive it when the backlog is delivered.
+- **Optional manifest:** only for a long audit that must survive a `/compact` or a new session. Create it with `node "<plugin-root>/scripts/ignis-workspace.mjs" prepare` (archetype `investigate`, as `ignis-plan` Step 5 describes), and archive it with `node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<repo root>"` when the backlog is delivered.

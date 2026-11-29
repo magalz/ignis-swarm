@@ -41,6 +41,7 @@ Then act on the result:
 - `skipped: true` means no review ran: record the verdict as `SKIPPED`.
 - `useNative: true` means run exactly one read-only native review subagent on the plan text with the **reviewer checklist** below.
 - Otherwise use the returned `verdict` and `output` directly.
+- If the runner exits non-zero (for example an empty or oversized plan), tell the user its message and run the native reviewer with the checklist instead.
 
 **Reviewer checklist.** The reviewer has no repository access and reviews only the plan text. It checks:
 - internal consistency;
@@ -61,7 +62,7 @@ Execute Phase 0.5 **only after explicit user approval**, while still at high rea
 3. **Phase 0.5 boundary (strict):** Production code scaffolding stays in **Wave 0** under TDD + `@verifier`. Only non-code `.ignis-swarm/` workspace state and explicitly approved `Bootstrap` structural files (`AGENTS.md`, `docs/adr/INDEX.md`, `docs/bdr/INDEX.md`) may be written here.
 4. **Prepare the active plan:**
    1. Write three inputs in a scratch folder outside `.ignis-swarm/` (for example the conversation's artifact folder): the manifest JSON, the plan as Markdown, and, for `/swarm` only, one brief file per task named `<task-id>.md` in a briefs folder (variable fields only, see `ignis-swarm/references/brief-template.md`).
-   2. Run (leave `--briefs-dir` out when there are no briefs):
+   2. Run, with absolute paths for the three inputs (`prepare` resolves them against the shell's current folder, not against `--cwd`); leave `--briefs-dir` out when there are no briefs:
       ```bash
       node "<plugin-root>/scripts/ignis-workspace.mjs" prepare --manifest <manifest.json> --plan <plan.md> --briefs-dir <briefs-folder> --auto-git --cwd "<repo root>"
       ```

@@ -5,7 +5,7 @@ description: Use as the /swarm Coordinator to orchestrate an approved slice plan
 
 # Ignis Swarm (Phases 1–5 — Coordinator Playbook)
 
-You are the **`/swarm` Coordinator** (`@coordinator`, the main session; **Balanced / `medium` effort** when contracts & 5-field briefs are pre-baked in `.ignis-swarm/active/`, or **High-Reasoning** when planning on the fly — see [model-routing.md](./references/model-routing.md)).
+You are the **`/swarm` Coordinator** (`@coordinator`, the main session; **Balanced / `medium` effort** when contracts & brief files are pre-baked in `.ignis-swarm/active/`, or **High-Reasoning** when planning on the fly — see [model-routing.md](./references/model-routing.md)).
 You do **not** write production code yourself—you dispatch waves, enforce contracts, resolve conflicts, track issue state, ask the user to compact at checkpoints, and judge verification reports.
 
 Read these bundled references as needed:

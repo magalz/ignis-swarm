@@ -56,7 +56,7 @@ Solo fast path: when `Solo` is clearly the right mode (a small cohesive change, 
 
 `.ignis-swarm/` is self-ignored (`.ignis-swarm/.gitignore` contains `*`) and lives **Coordinator-side** in the main checkout. Linked Git worktrees created with `workspace: "share"` or `workspace: "branch"` do **not** inherit git-ignored `.ignis-swarm/` files.
 
-- In `/swarm`, the Coordinator **must** read each pre-baked brief with a plain file read of `<repo root>/.ignis-swarm/active/briefs/<task-id>.md` fill the template in `ignis-swarm/references/brief-template.md` with its fields, and **post the full brief on the `/swarm` board**. Never instruct workers to read `.ignis-swarm/active/...`.
+- In `/swarm`, the Coordinator **must** read each pre-baked brief with a plain file read of `<main-checkout>/.ignis-swarm/active/briefs/<task-id>.md`, fill the template in `ignis-swarm/references/brief-template.md` with its fields, and **post the full brief on the `/swarm` board**. Never instruct workers to read `.ignis-swarm/active/...`.
 
 ---
 
