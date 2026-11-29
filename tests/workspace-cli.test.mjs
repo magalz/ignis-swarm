@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACTIVE_DIR, MANIFEST_FILE, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
-import { initGitRepo, mkTemp, runGit } from "./helpers.mjs";
+import { initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
 
 const CLI_ENTRY = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -15,13 +14,7 @@ const CLI_ENTRY = path.resolve(
 );
 
 function runCli(args, { cwd, input } = {}) {
-  return spawnSync(process.execPath, [CLI_ENTRY, ...args], {
-    cwd,
-    input,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 15_000,
-  });
+  return runNode(CLI_ENTRY, args, { cwd, input });
 }
 
 function sampleManifest(overrides = {}) {
