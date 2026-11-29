@@ -37,7 +37,6 @@ function sampleManifest(overrides = {}) {
     trackerIds: ["AGYSWM-92"],
     planReviewVerdict: "PASS",
     planPath: "plan.md",
-    handoffPath: "handoff.md",
     briefPaths: ["briefs/w0.md"],
     ...overrides,
   };

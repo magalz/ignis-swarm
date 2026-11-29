@@ -620,24 +620,21 @@ for (const status of ["completed", "archived"]) {
     withIso((iso) => {
       writeOnboardingState(iso.dirs.brokerData);
       const dir = projectDir(iso, { markers: [".git"] });
-      if (status === "archived") {
-        const { activeDir } = ensureWorkspaceStateDir(dir);
-        fs.writeFileSync(
-          path.join(activeDir, MANIFEST_FILE),
-          JSON.stringify({
-            version: 1,
-            sliceId: "agyswm-77",
-            title: TITLE_SENTINEL,
-            goalArchetype: "build",
-            executionMode: "swarm",
-            status: "archived",
-            baseSha: "1234567890abcdef1234567890abcdef12345678",
-            planPath: "plan.md",
-          })
-        );
-      } else {
-        writeManifestFixture(dir, { status });
+      const manifest = {
+        version: 1,
+        sliceId: "agyswm-77",
+        title: TITLE_SENTINEL,
+        goalArchetype: "build",
+        executionMode: "swarm",
+        status,
+        baseSha: "1234567890abcdef1234567890abcdef12345678",
+        planPath: "plan.md",
+      };
+      if (status === "completed") {
+        manifest.handoffPath = "handoff.md";
       }
+      const { activeDir } = ensureWorkspaceStateDir(dir);
+      fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), JSON.stringify(manifest));
       assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: "hello" }), {});
     });
   });

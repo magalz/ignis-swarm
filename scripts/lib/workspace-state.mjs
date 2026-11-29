@@ -15,6 +15,9 @@ export const VALID_MODIFIERS = new Set(["fix", "refactor", "epic", "replan"]);
 export const VALID_EXECUTION_MODES = new Set(["solo", "swarm", "boost", "teamwork", "mixed"]);
 export const VALID_PLAN_STATUSES = new Set(["prepared", "in_progress", "completed", "archived"]);
 export const VALID_PLAN_REVIEW_VERDICTS = new Set(["PASS", "ISSUES", "SKIPPED"]);
+export const LEGACY_GOAL_ARCHETYPES = new Set();
+export const LEGACY_EXECUTION_MODES = new Set();
+export const LEGACY_PLAN_STATUSES = new Set();
 
 const UPDATABLE_STATUSES = new Set(["prepared", "in_progress", "completed"]);
 const SLICE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -366,6 +369,10 @@ export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}
   assertContainedEntry(dirs.activeDir, MANIFEST_FILE, "file", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
   writePrivateFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   return { manifest, path: manifestPath, stateDir: dirs.stateDir, archivedPrevious };
+}
+
+export function prepareActivePlan() {
+  throw new Error("not implemented");
 }
 
 export function updateActiveStatus(cwd, nextStatus) {
