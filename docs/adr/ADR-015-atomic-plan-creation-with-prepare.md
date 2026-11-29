@@ -13,7 +13,7 @@ scope: [scripts/lib/workspace-state.mjs, scripts/ignis-workspace.mjs, skills/ign
 **Refines ADR-010.** Adds a `prepare` command that validates a manifest, plan, and briefs, builds the active plan in a staging directory, archives any prior plan, and activates the new one with a rename.
 
 ## Context
-Before v1.3.0, Phase 0.5 created an active plan with a sequence of workspace commands: `init`, `write-manifest`, then writes for `plan.md` and the `/swarm` briefs. Each step touched `.ignis-swarm/active/` directly. A failure between steps left a partial active plan that `SessionStart`, `status`, or a later `prepare` would see; a `+Replan` also had to choose between `--replace` and manual cleanup, and the write order was easy to get wrong.
+Before v1.3.0, Phase 0.5 created an active plan with a sequence of workspace commands: `init`, `write-manifest`, then writes for `plan.md` and the `/swarm` briefs. Each step touched `.ignis-swarm/active/` directly. A failure between steps left a partial active plan that `SessionStart`, `status`, or a later `write-manifest` would see; a `+Replan` also had to choose between `--replace` and manual cleanup, and the write order was easy to get wrong.
 
 The plan, manifest, and briefs are one unit. They are only useful when all of them are present and valid together.
 
@@ -31,7 +31,7 @@ The plan, manifest, and briefs are one unit. They are only useful when all of th
 prepare --manifest <file> --plan <file> [--briefs-dir <dir>] [--cwd <dir>] [--auto-git] [--json]
 ```
 
-`prepare` is additive. `init`, `write-manifest`, `read-file`, `set-status`, `status`, and `archive` keep their behavior, and the `.ignis-swarm/active/` layout still holds `manifest.json`, `plan.md`, and `briefs/<task-id>.md`. `--replace` remains available on `write-manifest`.
+`prepare` is additive. `init`, `write-manifest`, `read-file`, `set-status`, `status`, and `archive` keep their names and flags (ADR-013 lists what v1.3.0 changes in three of them), and the `.ignis-swarm/active/` layout still holds `manifest.json`, `plan.md`, and `briefs/<task-id>.md`. `--replace` remains available on `write-manifest`.
 
 ### 2. Validation before any active write
 The CLI resolves `--manifest` and `--plan` against the shell's current directory, not against `--cwd`, and requires both to be existing regular files. `--briefs-dir` is optional and must be an existing folder; every entry must be a regular file named `<taskId>.md`.

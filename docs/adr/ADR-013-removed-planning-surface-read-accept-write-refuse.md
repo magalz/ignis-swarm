@@ -52,7 +52,7 @@ Three explicit sets mark the v1.2.0 vocabulary:
 New manifest writes call `validateManifest` without `legacy`. `writeActiveManifest` and `prepareActivePlan` therefore reject `mixed`, `deep-review`, and `completed`, and `validateManifest` throws explicitly when `handoffPath` is present: `handoffPath is no longer supported; remove it`. `prepare` additionally requires `status: "prepared"`.
 
 ### 4. Compatibility boundary
-The workspace layout, manifest `version: 1`, `init`, `write-manifest`, `read-file`, `set-status`, `status`, and `archive` are unchanged. An old plan stays visible to `status` and can be archived; rewriting it as a new plan requires current values. The skills generate only current values.
+The workspace layout and manifest `version: 1` are unchanged, and `init`, `write-manifest`, `read-file`, `set-status`, `status`, and `archive` keep their names and flags. Three of them behave differently in v1.3.0: `set-status` no longer accepts `completed`, `write-manifest` refuses the removed values (section 3), and `status` also prints `planReviewVerdict`. An old plan stays visible to `status` and can be archived; rewriting it as a new plan requires current values. The skills generate only current values.
 
 ## Consequences
 - **Positive:** Each concept has one path: one mode per slice, one read-only audit archetype, archival instead of a terminal active status, and one plan file. v1.2.0 plans do not strand on upgrade, and no new manifest can reintroduce the removed vocabulary.
