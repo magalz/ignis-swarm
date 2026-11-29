@@ -517,6 +517,56 @@ test("prepareActivePlan moves stray active files into an invalid archive", (t) =
   assert.equal(res.archivedPrevious.invalid, true);
 });
 
+test("prepareActivePlan archives an active directory whose briefs is a regular file", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-briefs-file-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir, briefsDir } = ensureWorkspaceStateDir(dir);
+  fs.rmdirSync(briefsDir);
+  fs.writeFileSync(path.join(activeDir, BRIEFS_DIR), "not a directory\n");
+
+  const res = prepareActivePlan(dir, { manifest: sampleManifest(), planText: "# Plan\n" });
+
+  const archiveRoot = path.join(dir, WORKSPACE_STATE_DIR, ARCHIVE_DIR);
+  assert.equal(path.dirname(res.archivedPrevious.archiveDir), archiveRoot);
+  assert.match(path.basename(res.archivedPrevious.archiveDir), /^\d{8}T\d{6}Z-invalid(-\d+)?$/);
+  assert.equal(res.archivedPrevious.archived, true);
+  assert.equal(res.archivedPrevious.invalid, true);
+  assert.equal(res.archivedPrevious.manifest, null);
+  assert.equal(
+    fs.readFileSync(path.join(res.archivedPrevious.archiveDir, BRIEFS_DIR), "utf8"),
+    "not a directory\n"
+  );
+  assert.equal(readActiveManifest(dir).manifest.sliceId, "agyswm-74");
+  assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Plan\n");
+  assert.deepEqual(fs.readdirSync(path.join(activeDir, BRIEFS_DIR)), []);
+});
+
+test("prepareActivePlan archives an active directory whose manifest.json is a folder", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-manifest-dir-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.mkdirSync(path.join(activeDir, MANIFEST_FILE));
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE, "note.txt"), "inside\n");
+
+  const res = prepareActivePlan(dir, { manifest: sampleManifest(), planText: "# Plan\n" });
+
+  const archiveRoot = path.join(dir, WORKSPACE_STATE_DIR, ARCHIVE_DIR);
+  assert.equal(path.dirname(res.archivedPrevious.archiveDir), archiveRoot);
+  assert.match(path.basename(res.archivedPrevious.archiveDir), /^\d{8}T\d{6}Z-invalid(-\d+)?$/);
+  assert.equal(res.archivedPrevious.archived, true);
+  assert.equal(res.archivedPrevious.invalid, true);
+  assert.equal(res.archivedPrevious.manifest, null);
+  assert.equal(fs.statSync(path.join(res.archivedPrevious.archiveDir, MANIFEST_FILE)).isDirectory(), true);
+  assert.equal(
+    fs.readFileSync(path.join(res.archivedPrevious.archiveDir, MANIFEST_FILE, "note.txt"), "utf8"),
+    "inside\n"
+  );
+  assert.equal(readActiveManifest(dir).manifest.sliceId, "agyswm-74");
+  assert.equal(fs.statSync(path.join(activeDir, MANIFEST_FILE)).isFile(), true);
+});
+
 test("prepareActivePlan validation failures leave the active plan and disk untouched", (t) => {
   const dir = mkTemp("ignis-ws-prepare-invalid-input-");
   t.after(() => removeTree(dir));
@@ -575,6 +625,28 @@ test("prepareActivePlan validation failures leave the active plan and disk untou
   }
 
   assert.equal(readActiveManifest(dir).manifest.sliceId, "prior");
+});
+
+test("prepareActivePlan clears staging and keeps the prior plan when archiving fails after staging", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-staging-fail-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  writeActiveManifest(dir, sampleManifest({ sliceId: "prior", title: "Prior" }));
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Prior plan\n");
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const priorManifest = fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8");
+  fs.writeFileSync(path.join(stateDir, ARCHIVE_DIR), "not a directory\n");
+
+  assert.throws(
+    () => prepareActivePlan(dir, { manifest: sampleManifest({ sliceId: "next" }), planText: "# Next plan\n" }),
+    /expected directory|archive/i
+  );
+
+  assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), priorManifest);
+  assert.equal(readActiveManifest(dir).manifest.sliceId, "prior");
+  assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
 });
 
 test("prepareActivePlan overrides input planPath and briefPaths", (t) => {
@@ -778,7 +850,10 @@ test("writeActiveManifest without replace names the recovery for an invalid mani
 
   assert.throws(
     () => writeActiveManifest(dir, sampleManifest()),
-    (err) => /ignis-workspace\.mjs archive/.test(err.message) && /--replace/.test(err.message)
+    (err) =>
+      /ignis-workspace\.mjs archive/.test(err.message) &&
+      /--replace/.test(err.message) &&
+      err.message.includes("<plugin-root>/scripts/ignis-workspace.mjs archive")
   );
 });
 

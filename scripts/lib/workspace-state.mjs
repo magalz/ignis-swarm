@@ -296,6 +296,20 @@ export function validateManifest(raw, { legacy = false } = {}) {
   return manifest;
 }
 
+function loadManifestFile(manifestPath, options) {
+  let rawText;
+  try {
+    rawText = fs.readFileSync(manifestPath, "utf8");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  try {
+    return { manifest: validateManifest(JSON.parse(rawText), options) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err), invalid: true };
+  }
+}
+
 export function readActiveManifest(cwd) {
   const root = resolveWorkspaceRoot(cwd);
   const stateDir = path.join(root, WORKSPACE_STATE_DIR);
@@ -313,20 +327,10 @@ export function readActiveManifest(cwd) {
     return { error: err instanceof Error ? err.message : String(err), path: manifestPath };
   }
 
-  let rawText;
-  try {
-    rawText = fs.readFileSync(manifestPath, "utf8");
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err), path: manifestPath };
-  }
-
-  try {
-    const parsed = JSON.parse(rawText);
-    const manifest = validateManifest(parsed, { legacy: true });
-    return { manifest, path: manifestPath, stateDir };
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err), path: manifestPath, invalid: true };
-  }
+  const loaded = loadManifestFile(manifestPath, { legacy: true });
+  if (loaded.manifest) return { manifest: loaded.manifest, path: manifestPath, stateDir };
+  if (loaded.invalid) return { error: loaded.error, path: manifestPath, invalid: true };
+  return { error: loaded.error, path: manifestPath };
 }
 
 function archiveSupersededOrThrow(cwd) {
@@ -358,7 +362,7 @@ export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}
   } else if (existing) {
     if (existing.error) {
       const hint = existing.invalid
-        ? '; run "node scripts/ignis-workspace.mjs archive" to move it aside, or pass --replace'
+        ? '; run "node <plugin-root>/scripts/ignis-workspace.mjs archive" to move it aside, or pass --replace'
         : "";
       throw new Error(`cannot overwrite invalid active manifest: ${existing.error}${hint}`);
     }
@@ -388,8 +392,8 @@ function archiveExistingActive(cwd, stateDir) {
   const activeStat = assertContainedEntry(stateDir, ACTIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
   if (!activeStat) return null;
 
-  const manifestStat = assertContainedEntry(activeDir, MANIFEST_FILE, "file", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
-  if (manifestStat) {
+  const manifestStat = assertContainedEntry(activeDir, MANIFEST_FILE, null, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
+  if (manifestStat?.isFile()) {
     return archiveSupersededOrThrow(cwd);
   }
 
@@ -397,8 +401,8 @@ function archiveExistingActive(cwd, stateDir) {
   let removable = entries.length === 0;
   if (entries.length === 1 && entries[0] === BRIEFS_DIR) {
     const briefsPath = path.join(activeDir, BRIEFS_DIR);
-    const briefsStat = assertContainedEntry(activeDir, BRIEFS_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${BRIEFS_DIR}`);
-    removable = Boolean(briefsStat) && fs.readdirSync(briefsPath).length === 0;
+    const briefsStat = assertContainedEntry(activeDir, BRIEFS_DIR, null, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${BRIEFS_DIR}`);
+    removable = Boolean(briefsStat) && briefsStat.isDirectory() && fs.readdirSync(briefsPath).length === 0;
   }
   if (removable) {
     if (entries.length === 1) fs.rmdirSync(path.join(activeDir, BRIEFS_DIR));
@@ -566,22 +570,15 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
 
   const archiveRoot = ensureContainedDir(stateDir, ARCHIVE_DIR, `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
 
-  let rawText;
-  try {
-    rawText = fs.readFileSync(manifestPath, "utf8");
-  } catch (err) {
-    return { archived: false, error: err instanceof Error ? err.message : String(err) };
+  const loaded = loadManifestFile(manifestPath, { legacy: true });
+  if (!loaded.manifest && !loaded.invalid) {
+    return { archived: false, error: loaded.error };
   }
-
-  let current = null;
-  try {
-    current = validateManifest(JSON.parse(rawText), { legacy: true });
-  } catch {}
 
   const now = new Date();
   const stamp = formatUtcStamp(now);
 
-  if (!current) {
+  if (!loaded.manifest) {
     const archiveDir = nextArchiveDir(archiveRoot, stamp, "invalid");
     try {
       renameWithRetry(activeDir, archiveDir);
@@ -590,6 +587,8 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
     }
     return { archived: true, archiveDir, manifest: null, invalid: true };
   }
+
+  const current = loaded.manifest;
 
   const archiveDir = nextArchiveDir(archiveRoot, stamp, current.sliceId);
   const archivedManifest = validateManifest({
