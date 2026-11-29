@@ -141,25 +141,60 @@ test("write-manifest --auto-git lets an explicit baseSha replace the stored one"
   assert.equal(secondJson.manifest.branch, "main");
 });
 
-test("write-manifest --replace --auto-git on the same sliceId probes git and archives the prior plan", (t) => {
+test("write-manifest --replace --auto-git on the same sliceId keeps the stored baseSha and branch and archives the prior plan", (t) => {
   const base = mkTemp("ignis-ws-cli-replace-");
   t.after(() => removeTree(base));
   const repo = path.join(base, "repo");
   initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const firstHead = runGit(repo, ["rev-parse", "HEAD"]);
 
   const first = runCli(["write-manifest", "--stdin", "--cwd", repo, "--auto-git", "--json"], {
     input: JSON.stringify(sampleManifest({ baseSha: undefined, branch: undefined })),
   });
   assert.equal(first.status, 0, first.stderr);
+  const firstJson = JSON.parse(first.stdout);
+  assert.equal(firstJson.manifest.baseSha, firstHead);
+  assert.equal(firstJson.manifest.branch, "main");
 
   fs.writeFileSync(path.join(repo, "second.txt"), "two\n");
   runGit(repo, ["add", "-A"]);
   runGit(repo, ["commit", "-m", "second commit"]);
   runGit(repo, ["checkout", "-b", "feature"]);
   const secondHead = runGit(repo, ["rev-parse", "HEAD"]);
+  assert.notEqual(secondHead, firstHead);
 
   const replaced = runCli(["write-manifest", "--stdin", "--cwd", repo, "--auto-git", "--replace", "--json"], {
     input: JSON.stringify(sampleManifest({ baseSha: undefined, branch: undefined, title: "Replaced title" })),
+  });
+  assert.equal(replaced.status, 0, replaced.stderr);
+  const replacedJson = JSON.parse(replaced.stdout);
+  assert.equal(replacedJson.manifest.baseSha, firstHead);
+  assert.equal(replacedJson.manifest.branch, "main");
+  assert.equal(replacedJson.archivedPrevious.archived, true);
+});
+
+test("write-manifest --replace --auto-git on a different sliceId probes git and archives the prior plan", (t) => {
+  const base = mkTemp("ignis-ws-cli-replace-other-slice-");
+  t.after(() => removeTree(base));
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const firstHead = runGit(repo, ["rev-parse", "HEAD"]);
+
+  const first = runCli(["write-manifest", "--stdin", "--cwd", repo, "--auto-git", "--json"], {
+    input: JSON.stringify(sampleManifest({ baseSha: undefined, branch: undefined })),
+  });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).manifest.baseSha, firstHead);
+
+  fs.writeFileSync(path.join(repo, "second.txt"), "two\n");
+  runGit(repo, ["add", "-A"]);
+  runGit(repo, ["commit", "-m", "second commit"]);
+  runGit(repo, ["checkout", "-b", "feature"]);
+  const secondHead = runGit(repo, ["rev-parse", "HEAD"]);
+  assert.notEqual(secondHead, firstHead);
+
+  const replaced = runCli(["write-manifest", "--stdin", "--cwd", repo, "--auto-git", "--replace", "--json"], {
+    input: JSON.stringify(sampleManifest({ sliceId: "agyswm-98", baseSha: undefined, branch: undefined, title: "Other slice title" })),
   });
   assert.equal(replaced.status, 0, replaced.stderr);
   const replacedJson = JSON.parse(replaced.stdout);
@@ -303,6 +338,161 @@ test("prepare creates the plan, briefs and auto-git fields in one step", (t) => 
   assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Prepared plan\n");
   assert.equal(fs.readFileSync(path.join(activeDir, "briefs", "T0.md"), "utf8"), "brief zero\n");
   assert.equal(fs.readFileSync(path.join(activeDir, "briefs", "T1.md"), "utf8"), "brief one\n");
+});
+
+test("prepare --auto-git keeps the stored baseSha and branch when the same sliceId is planned again", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-carry-");
+  t.after(() => removeTree(base));
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const firstHead = runGit(repo, ["rev-parse", "HEAD"]);
+
+  const firstInputs = writePrepareInputs(path.join(base, "first"), { planText: "# First\n" });
+  const first = runCli(prepareCommand(firstInputs, repo, ["--auto-git", "--json"]));
+  assert.equal(first.status, 0, first.stderr);
+  const firstJson = JSON.parse(first.stdout);
+  assert.equal(firstJson.manifest.baseSha, firstHead);
+  assert.equal(firstJson.manifest.branch, "main");
+
+  fs.writeFileSync(path.join(repo, "second.txt"), "two\n");
+  runGit(repo, ["add", "-A"]);
+  runGit(repo, ["commit", "-m", "second commit"]);
+  runGit(repo, ["checkout", "-b", "feature"]);
+  const secondHead = runGit(repo, ["rev-parse", "HEAD"]);
+  assert.notEqual(secondHead, firstHead);
+
+  const secondInputs = writePrepareInputs(path.join(base, "second"), {
+    manifestText: JSON.stringify(prepareManifest({ title: "Replanned title" })),
+    planText: "# Second\n",
+  });
+  const second = runCli(prepareCommand(secondInputs, repo, ["--auto-git", "--json"]));
+  assert.equal(second.status, 0, second.stderr);
+  const secondJson = JSON.parse(second.stdout);
+  assert.equal(secondJson.manifest.title, "Replanned title");
+  assert.equal(secondJson.manifest.baseSha, firstHead);
+  assert.equal(secondJson.manifest.branch, "main");
+  assert.equal(secondJson.archivedPrevious.archived, true);
+});
+
+test("prepare lets a manifest that sets baseSha or branch replace the stored one", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-explicit-");
+  t.after(() => removeTree(base));
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const firstHead = runGit(repo, ["rev-parse", "HEAD"]);
+
+  const firstInputs = writePrepareInputs(path.join(base, "first"), { planText: "# First\n" });
+  const first = runCli(prepareCommand(firstInputs, repo, ["--auto-git", "--json"]));
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).manifest.baseSha, firstHead);
+
+  fs.writeFileSync(path.join(repo, "second.txt"), "two\n");
+  runGit(repo, ["add", "-A"]);
+  runGit(repo, ["commit", "-m", "second commit"]);
+  runGit(repo, ["checkout", "-b", "feature"]);
+  assert.notEqual(runGit(repo, ["rev-parse", "HEAD"]), firstHead);
+
+  const explicitSha = "0123456789abcdef0123456789abcdef01234567";
+  const secondInputs = writePrepareInputs(path.join(base, "second"), {
+    manifestText: JSON.stringify(prepareManifest({ baseSha: explicitSha, title: "Explicit title" })),
+    planText: "# Second\n",
+  });
+  const second = runCli(prepareCommand(secondInputs, repo, ["--auto-git", "--json"]));
+  assert.equal(second.status, 0, second.stderr);
+  const secondJson = JSON.parse(second.stdout);
+  assert.equal(secondJson.manifest.baseSha, explicitSha);
+  assert.equal(secondJson.manifest.branch, "main");
+});
+
+test("prepare --auto-git reads git again when the active plan has a different sliceId", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-other-slice-");
+  t.after(() => removeTree(base));
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const firstHead = runGit(repo, ["rev-parse", "HEAD"]);
+
+  const firstInputs = writePrepareInputs(path.join(base, "first"), { planText: "# First\n" });
+  const first = runCli(prepareCommand(firstInputs, repo, ["--auto-git", "--json"]));
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).manifest.baseSha, firstHead);
+
+  fs.writeFileSync(path.join(repo, "second.txt"), "two\n");
+  runGit(repo, ["add", "-A"]);
+  runGit(repo, ["commit", "-m", "second commit"]);
+  runGit(repo, ["checkout", "-b", "feature"]);
+  const secondHead = runGit(repo, ["rev-parse", "HEAD"]);
+  assert.notEqual(secondHead, firstHead);
+
+  const secondInputs = writePrepareInputs(path.join(base, "second"), {
+    manifestText: JSON.stringify(prepareManifest({ sliceId: "agyswm-98", title: "Other slice" })),
+    planText: "# Second\n",
+  });
+  const second = runCli(prepareCommand(secondInputs, repo, ["--auto-git", "--json"]));
+  assert.equal(second.status, 0, second.stderr);
+  const secondJson = JSON.parse(second.stdout);
+  assert.equal(secondJson.manifest.baseSha, secondHead);
+  assert.equal(secondJson.manifest.branch, "feature");
+});
+
+test("prepare without --auto-git keeps the stored baseSha and branch for the same sliceId", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-no-auto-git-");
+  t.after(() => removeTree(base));
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const firstHead = runGit(repo, ["rev-parse", "HEAD"]);
+
+  const firstInputs = writePrepareInputs(path.join(base, "first"), { planText: "# First\n" });
+  const first = runCli(prepareCommand(firstInputs, repo, ["--auto-git", "--json"]));
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).manifest.baseSha, firstHead);
+
+  fs.writeFileSync(path.join(repo, "second.txt"), "two\n");
+  runGit(repo, ["add", "-A"]);
+  runGit(repo, ["commit", "-m", "second commit"]);
+  runGit(repo, ["checkout", "-b", "feature"]);
+
+  const secondInputs = writePrepareInputs(path.join(base, "second"), {
+    manifestText: JSON.stringify(prepareManifest({ title: "No auto git title" })),
+    planText: "# Second\n",
+  });
+  const second = runCli(prepareCommand(secondInputs, repo, ["--json"]));
+  assert.equal(second.status, 0, second.stderr);
+  const secondJson = JSON.parse(second.stdout);
+  assert.equal(secondJson.manifest.baseSha, firstHead);
+  assert.equal(secondJson.manifest.branch, "main");
+});
+
+test("prepare ignores system files in the briefs folder", (t) => {
+  const base = mkTemp("ignis-ws-cli-prepare-system-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const briefs = {
+    "T0.md": "zero\n",
+    "T1.md": "one\n",
+    ".DS_Store": "junk\n",
+    "Thumbs.db": "junk\n",
+    "desktop.ini": "junk\n",
+    ".gitkeep": "",
+  };
+  const inputs = writePrepareInputs(path.join(base, "inputs"), { planText: "# System files\n", briefs });
+  fs.mkdirSync(path.join(inputs.briefsDir, ".cache"));
+
+  const res = runCli(prepareCommand(inputs, root, ["--json"]));
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.deepEqual(parsed.manifest.briefPaths, ["briefs/T0.md", "briefs/T1.md"]);
+  const activeBriefs = path.join(root, WORKSPACE_STATE_DIR, ACTIVE_DIR, "briefs");
+  assert.deepEqual(fs.readdirSync(activeBriefs).sort(), ["T0.md", "T1.md"]);
+
+  const plainInputs = writePrepareInputs(path.join(base, "plain-inputs"), {
+    planText: "# Plain files\n",
+    briefs,
+  });
+  fs.mkdirSync(path.join(plainInputs.briefsDir, ".cache"));
+  const plain = runCli(prepareCommand(plainInputs, root));
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /^briefs: 2$/m);
 });
 
 test("prepare without --briefs-dir creates an empty briefs folder", (t) => {
