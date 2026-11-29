@@ -62,7 +62,7 @@ Execute Phase 0.5 **only after explicit user approval**, while still at high rea
 2. **Safe preflight & branch creation:** Create or switch to the approved feature branch (if part of the plan) so `branch` and `baseSha` capture the clean base commit.
 3. **Phase 0.5 boundary (strict):** Production code scaffolding stays in **Wave 0** under TDD + `@verifier`. Only non-code `.ignis-swarm/` workspace state and explicitly approved `Bootstrap` structural files (`AGENTS.md`, `docs/adr/INDEX.md`, `docs/bdr/INDEX.md`) may be written here.
 4. **Prepare the active plan:**
-   1. Use the scratch folder from Step 4, outside `.ignis-swarm/` (for example the conversation's artifact folder): the plan file is the reviewed draft already there, so add the manifest JSON and, for `/swarm` only, one brief file per task named `<task-id>.md` in a briefs folder (variable fields only, see `ignis-swarm/references/brief-template.md`).
+   1. Use the scratch folder from Step 4, outside `.ignis-swarm/` (for example the conversation's artifact folder): the plan file is the reviewed draft already there (write the plan there now if Step 4 was skipped), so add the manifest JSON and, for `/swarm` only, one brief file per task named `<task-id>.md` in a briefs folder (variable fields only, see `ignis-swarm/references/brief-template.md`).
    2. Run, with absolute paths for the three inputs (`prepare` resolves them against the shell's current folder, not against `--cwd`); leave `--briefs-dir` out when there are no briefs:
       ```bash
       node "<plugin-root>/scripts/ignis-workspace.mjs" prepare --manifest <manifest.json> --plan <plan.md> --briefs-dir <briefs-folder> --auto-git --cwd "<repo root>"

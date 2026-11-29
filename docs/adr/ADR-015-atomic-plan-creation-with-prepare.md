@@ -49,7 +49,7 @@ The CLI resolves `--manifest` and `--plan` against the shell's current directory
 
 - A readable prior plan is archived as `superseded`; a manifest that is bad JSON or fails the schema, or a non-empty active folder with no manifest, is moved aside as `invalid`; a manifest that cannot be read makes `prepare` fail, and the prior plan stays untouched. The result reports the prior archive as `archivedPrevious`.
 - If validation, staging, or staging writes fail, the staging directory is removed, the prior active plan is untouched, and nothing is archived.
-- If the final rename fails after a prior plan was archived, the earlier plan is put back in `.ignis-swarm/active` (a valid plan with its manifest text exactly as before) and the error says so; only if that restore fails does the error name the archive folder.
+- If the final rename fails after a prior plan was archived, the earlier active folder is put back in `.ignis-swarm/active` as it was (for a valid plan, with the manifest text it had before it was archived) and the error says so; only if that restore fails does the error name the archive folder.
 
 ### 4. Where the command is used
 `skills/ignis-plan` writes the three inputs in a scratch folder and runs `prepare`; it no longer sequences `init` and `write-manifest`. The `+Replan` modifier needs no special flag because `prepare` archives the previous plan on its own, and a replan of the same slice keeps its base.
