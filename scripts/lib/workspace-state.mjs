@@ -397,19 +397,17 @@ function archiveExistingActive(cwd, stateDir) {
     return archiveSupersededOrThrow(cwd);
   }
 
-  if (!manifestStat) {
-    const entries = fs.readdirSync(activeDir);
-    let removable = entries.length === 0;
-    if (entries.length === 1 && entries[0] === BRIEFS_DIR) {
-      const briefsPath = path.join(activeDir, BRIEFS_DIR);
-      const briefsStat = assertContainedEntry(activeDir, BRIEFS_DIR, null, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${BRIEFS_DIR}`);
-      removable = Boolean(briefsStat) && briefsStat.isDirectory() && fs.readdirSync(briefsPath).length === 0;
-    }
-    if (removable) {
-      if (entries.length === 1) fs.rmdirSync(path.join(activeDir, BRIEFS_DIR));
-      fs.rmdirSync(activeDir);
-      return null;
-    }
+  const entries = fs.readdirSync(activeDir);
+  let removable = entries.length === 0;
+  if (entries.length === 1 && entries[0] === BRIEFS_DIR) {
+    const briefsPath = path.join(activeDir, BRIEFS_DIR);
+    const briefsStat = assertContainedEntry(activeDir, BRIEFS_DIR, null, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${BRIEFS_DIR}`);
+    removable = Boolean(briefsStat) && briefsStat.isDirectory() && fs.readdirSync(briefsPath).length === 0;
+  }
+  if (removable) {
+    if (entries.length === 1) fs.rmdirSync(path.join(activeDir, BRIEFS_DIR));
+    fs.rmdirSync(activeDir);
+    return null;
   }
 
   const archiveRoot = ensureContainedDir(stateDir, ARCHIVE_DIR, `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
