@@ -390,11 +390,15 @@ export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}
 function archiveExistingActive(cwd, stateDir) {
   const activeDir = path.join(stateDir, ACTIVE_DIR);
   const activeStat = assertContainedEntry(stateDir, ACTIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
-  if (!activeStat) return null;
+  if (!activeStat) return { archivedPrevious: null, previousManifestText: null };
 
   const manifestStat = assertContainedEntry(activeDir, MANIFEST_FILE, null, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
   if (manifestStat?.isFile()) {
-    return archiveSupersededOrThrow(cwd);
+    let previousManifestText = null;
+    try {
+      previousManifestText = fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8");
+    } catch {}
+    return { archivedPrevious: archiveSupersededOrThrow(cwd), previousManifestText };
   }
 
   const entries = fs.readdirSync(activeDir);
@@ -407,13 +411,13 @@ function archiveExistingActive(cwd, stateDir) {
   if (removable) {
     if (entries.length === 1) fs.rmdirSync(path.join(activeDir, BRIEFS_DIR));
     fs.rmdirSync(activeDir);
-    return null;
+    return { archivedPrevious: null, previousManifestText: null };
   }
 
   const archiveRoot = ensureContainedDir(stateDir, ARCHIVE_DIR, `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
   const archiveDir = nextArchiveDir(archiveRoot, formatUtcStamp(new Date()), "invalid");
   renameWithRetry(activeDir, archiveDir);
-  return { archived: true, archiveDir, manifest: null, invalid: true };
+  return { archivedPrevious: { archived: true, archiveDir, manifest: null, invalid: true }, previousManifestText: null };
 }
 
 export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {}) {
@@ -482,19 +486,7 @@ export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {})
       writePrivateFileAtomic(path.join(stagingDir, BRIEFS_DIR, `${taskId}.md`), text);
     }
 
-    const activeStat = assertContainedEntry(stateDir, ACTIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
-    if (activeStat) {
-      const manifestStat = assertContainedEntry(activeDir, MANIFEST_FILE, null, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
-      if (manifestStat?.isFile()) {
-        try {
-          previousManifestText = fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8");
-        } catch {
-          previousManifestText = null;
-        }
-      }
-    }
-
-    archivedPrevious = archiveExistingActive(cwd, stateDir);
+    ({ archivedPrevious, previousManifestText } = archiveExistingActive(cwd, stateDir));
 
     try {
       renameWithRetry(stagingDir, activeDir);
@@ -505,14 +497,21 @@ export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {})
       }
       try {
         renameWithRetry(archivedPrevious.archiveDir, activeDir);
-        if (archivedPrevious.manifest && previousManifestText !== null) {
-          writePrivateFileAtomic(path.join(activeDir, MANIFEST_FILE), previousManifestText);
-        }
       } catch (restoreErr) {
         const restoreMessage = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
         throw new Error(
           `failed to activate prepared plan: ${message}; prior plan archived at ${archivedPrevious.archiveDir} (restore failed: ${restoreMessage})`
         );
+      }
+      if (archivedPrevious.manifest && previousManifestText !== null) {
+        try {
+          writePrivateFileAtomic(path.join(activeDir, MANIFEST_FILE), previousManifestText);
+        } catch (restoreErr) {
+          const restoreMessage = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+          throw new Error(
+            `failed to activate prepared plan: ${message}; the earlier plan is back in ${WORKSPACE_STATE_DIR}/${ACTIVE_DIR} but its manifest still reads archived (manifest restore failed: ${restoreMessage}); run set-status prepared or set-status in_progress to reactivate it`
+          );
+        }
       }
       throw new Error(`failed to activate prepared plan: ${message}; the earlier plan was restored`);
     }
