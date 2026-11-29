@@ -127,7 +127,7 @@ export function parseArgs(argv) {
   return validateOptions(opts);
 }
 
-function readFdBounded(fd, limit) {
+export function readFdBounded(fd, limit) {
   const chunkSize = Math.min(16384, limit + 1);
   const chunks = [];
   let total = 0;
