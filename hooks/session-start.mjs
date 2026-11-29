@@ -11,8 +11,8 @@ import { readActiveManifest, resolveWorkspaceRoot } from "../scripts/lib/workspa
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ACTIVE_PLAN_ALERT =
-  "[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable.";
+const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
+const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run: node "${WORKSPACE_RUNNER}" archive --cwd "<repository root>"`;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 export const CHECKS_DEADLINE_MS = 3500;
@@ -47,7 +47,9 @@ function findActivePlanHint(cwd) {
       : typeof manifest.baseSha === "string" && HEX_SHA_RE.test(manifest.baseSha)
         ? manifest.baseSha.slice(0, 7)
         : "none";
-  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}). Read .ignis-swarm/active/manifest.json to resume or execute.`;
+  const ageDays = Math.floor((Date.now() - Date.parse(manifest.updatedAt)) / 86_400_000);
+  const agePart = Number.isFinite(ageDays) && ageDays >= 0 ? `, age=${ageDays}d` : "";
+  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}${agePart}). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run: node "${WORKSPACE_RUNNER}" archive --reason abandoned --cwd "<repository root>"`;
 }
 
 function findDecisionIndexHint(cwd) {
