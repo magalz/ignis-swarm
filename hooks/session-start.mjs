@@ -212,23 +212,16 @@ function buildOnboardingNotice(home, dataDir) {
 
 function buildPlanReviewNotice(planReview) {
   const strategy = planReview?.strategy;
-  if (strategy !== "headless_always" && strategy !== "native_first") return null;
+  if (strategy !== "headless_always") return null;
   const rawBackend = planReview.headlessBackend;
   const backend = rawBackend === "claude" || rawBackend === "codex" ? rawBackend : null;
   const effort = planReview.effort || "medium";
   const runnerPath = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
-  if (strategy === "headless_always") {
-    if (!backend) {
-      return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=${effort}). Re-run /ignis-onboarding to configure a backend.`;
-    }
-    const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
-    return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path> --backend auto\`.`;
-  }
   if (!backend) {
-    return `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=unconfigured).`;
+    return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=${effort}). Re-run /ignis-onboarding to configure a backend.`;
   }
   const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
-  return `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=${backend}/${model}, effort=${effort}). Fallback runner: \`node "${runnerPath}" --plan <plan-path> --backend auto --fallback\`.`;
+  return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path> --backend auto\`.`;
 }
 
 function buildReviewRoutingNotice(routing) {

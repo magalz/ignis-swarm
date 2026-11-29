@@ -673,7 +673,7 @@ test("probeEnvironment without a cwd reports localBrokerConfig null and does not
 test("onboarding schema exports frozen planReview constants and model slug regex", () => {
   assert.deepEqual(
     [...VALID_PLAN_REVIEW_STRATEGIES],
-    ["disabled", "native_subagent", "native_first", "headless_always"]
+    ["disabled", "native_subagent", "headless_always"]
   );
   assert.deepEqual(
     [...VALID_PLAN_REVIEW_EFFORTS],
@@ -727,7 +727,7 @@ test("loadOnboardingState drops unknown nested keys and normalizes invalid planR
       JSON.stringify({
         version: 1,
         planReview: {
-          strategy: "native_first",
+          strategy: "native_subagent",
           headlessBackend: "gemini",
           headlessModel: "opus; rm -rf",
           effort: "turbo",
@@ -741,7 +741,7 @@ test("loadOnboardingState drops unknown nested keys and normalizes invalid planR
     );
     const state = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(state.planReview, {
-      strategy: "native_first",
+      strategy: "native_subagent",
       headlessBackend: null,
       headlessModel: null,
       effort: "medium",
@@ -789,6 +789,34 @@ test("loadOnboardingState degrades an unknown stored planReview.strategy to disa
   });
 });
 
+test("loadOnboardingState maps a stored v1.2.0 native_first strategy to native_subagent and keeps every other field", () => {
+  withIso((iso) => {
+    const reviewRouting = {
+      strategy: "headless_always",
+      headlessBackend: "codex",
+      headlessModel: "gpt-6.2-sol",
+      effort: "high",
+    };
+    writeOnboardingState(iso.dirs.brokerData, {
+      planReview: {
+        strategy: "native_first",
+        headlessBackend: "claude",
+        headlessModel: "claude-opus-4-6",
+        effort: "xhigh",
+      },
+      reviewRouting,
+    });
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.planReview, {
+      strategy: "native_subagent",
+      headlessBackend: "claude",
+      headlessModel: "claude-opus-4-6",
+      effort: "xhigh",
+    });
+    assert.deepEqual(state.reviewRouting, reviewRouting);
+  });
+});
+
 test("loadOnboardingState degrades a non-string stored planReview.strategy to disabled", () => {
   withIso((iso) => {
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
@@ -803,6 +831,20 @@ test("loadOnboardingState degrades a non-string stored planReview.strategy to di
   });
 });
 
+test("loadOnboardingState still rejects an unknown stored reviewRouting.strategy", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData, {
+      reviewRouting: {
+        strategy: "unsupported_mode",
+        headlessBackend: null,
+        headlessModel: null,
+        effort: "high",
+      },
+    });
+    assert.throws(() => loadOnboardingState(iso.dirs.brokerData), /invalid reviewRouting\.strategy/);
+  });
+});
+
 test("saveOnboardingState rejects an unknown planReview.strategy and leaves the file bytes unchanged", () => {
   withIso((iso) => {
     const file = writeOnboardingState(iso.dirs.brokerData);
@@ -812,6 +854,60 @@ test("saveOnboardingState rejects an unknown planReview.strategy and leaves the 
       /invalid planReview\.strategy/
     );
     assert.equal(fs.readFileSync(file, "utf8"), before);
+  });
+});
+
+test("saveOnboardingState rejects native_first and leaves the file bytes unchanged", () => {
+  withIso((iso) => {
+    const file = writeOnboardingState(iso.dirs.brokerData);
+    const before = fs.readFileSync(file, "utf8");
+    assert.throws(
+      () => saveOnboardingState(iso.dirs.brokerData, { planReview: { strategy: "native_first" } }),
+      /invalid planReview\.strategy: native_first/
+    );
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+  });
+});
+
+test("onboarding --stdin rejects native_first, names the three valid strategies and leaves the state unchanged", () => {
+  withIso((iso) => {
+    const file = writeOnboardingState(iso.dirs.brokerData);
+    const before = fs.readFileSync(file, "utf8");
+    const res = onb(iso, ["--stdin"], {
+      input: JSON.stringify({ planReview: { strategy: "native_first" } }),
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(
+      res.stderr,
+      /planReview\.strategy must be one of: disabled, native_subagent, headless_always/
+    );
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+  });
+});
+
+test("a partial save over a stored native_first repairs it to native_subagent and keeps every other field", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData, {
+      planReview: {
+        strategy: "native_first",
+        headlessBackend: "claude",
+        headlessModel: "claude-opus-4-6",
+        effort: "xhigh",
+      },
+    });
+    const saved = onbJson(iso, ["--stdin"], {
+      input: JSON.stringify({ compaction: { transcriptThresholdKb: 600 } }),
+    });
+    assert.deepEqual(saved.planReview, {
+      strategy: "native_subagent",
+      headlessBackend: "claude",
+      headlessModel: "claude-opus-4-6",
+      effort: "xhigh",
+    });
+    assert.equal(saved.compaction.transcriptThresholdKb, 600);
+    const onDisk = JSON.parse(fs.readFileSync(stateFile(iso), "utf8"));
+    assert.deepEqual(onDisk.planReview, saved.planReview);
+    assert.equal(onDisk.compaction.transcriptThresholdKb, 600);
   });
 });
 
@@ -868,7 +964,7 @@ test("onboarding --save-file and --stdin persist planReview and executionModes a
       initialInput,
       JSON.stringify({
         planReview: {
-          strategy: "native_first",
+          strategy: "native_subagent",
           headlessBackend: "claude",
           headlessModel: "claude-opus-4-6",
           effort: "xhigh",
@@ -880,7 +976,7 @@ test("onboarding --save-file and --stdin persist planReview and executionModes a
     );
     const saved = onbJson(iso, ["--save-file", initialInput]);
     assert.deepEqual(saved.planReview, {
-      strategy: "native_first",
+      strategy: "native_subagent",
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "xhigh",
@@ -893,7 +989,7 @@ test("onboarding --save-file and --stdin persist planReview and executionModes a
       }),
     });
     assert.deepEqual(patched.planReview, {
-      strategy: "native_first",
+      strategy: "native_subagent",
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "max",
