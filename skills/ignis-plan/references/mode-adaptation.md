@@ -4,7 +4,7 @@ Select the execution mode in **Step 2** before drafting the full plan so the pla
 
 ## 1. Mode Catalog & Selection Matrix
 
-There are four modes only. There is no combined mode.
+There are four modes only.
 
 | Mode | `executionMode` | Best Fit | Tradeoffs |
 | :--- | :--- | :--- | :--- |
@@ -22,7 +22,7 @@ When work needs one mode and then another (for example `/boost` to settle one ha
 
 Always tag `/boost` and `/teamwork` with `(Paid plan)`.
 
-In Step 2, present **1 recommended mode** (1–2 sentence rationale) + a compact table containing only the viable modes for this task, then confirm via `ask_question` unless the user already chose a mode.
+In Step 2, present **1 recommended mode** (1–2 sentence rationale) + a compact table containing only the viable modes for this task (with `paidPlan` `false`, the paid modes stay in it, marked as above), then confirm via `ask_question` unless the user already chose a mode.
 
 Solo fast path: when `Solo` is clearly the right mode (a small cohesive change, about one to four files, no parallel tracks), state the mode in one line and go on without asking.
 
@@ -35,7 +35,7 @@ Solo fast path: when `Solo` is clearly the right mode (a small cohesive change, 
 - **Solo:**
   - Ordered implementation steps, exact files to touch, Subtract-First/YAGNI section, BDD criteria (`Given / When / Then`), verification commands, and `[ADR]`/`[BDR]` flags.
 - **`/swarm`:**
-  - Subtract-First/YAGNI section, frozen interface contracts (with Wave 0 if needed), non-colliding Waves `0..N` of nuclear tasks (task/issue ID, exclusive files, model tier, BDD criteria, audit flags), plus pre-baked 5-field briefs in `.ignis-swarm/active/briefs/<task-id>.md` (`ignis-swarm/references/brief-template.md`).
+  - Subtract-First/YAGNI section, frozen interface contracts (with Wave 0 if needed), non-colliding Waves `0..N` of nuclear tasks (task/issue ID, exclusive files, model tier, BDD criteria, audit flags), plus one pre-baked brief file per task in `.ignis-swarm/active/briefs/<task-id>.md`, holding only that task's variable fields (`ignis-swarm/references/brief-template.md`).
 - **`/boost` *(Paid plan)*:**
   - **1 focused problem specification:** exact symptom/goal, reproducible failing command/test, hard invariants & constraints, Subtract-First/YAGNI boundaries, and verification gate. No wave tables or worker briefs.
 - **`/teamwork` *(Paid plan)*:**
@@ -56,7 +56,7 @@ Solo fast path: when `Solo` is clearly the right mode (a small cohesive change, 
 
 `.ignis-swarm/` is self-ignored (`.ignis-swarm/.gitignore` contains `*`) and lives **Coordinator-side** in the main checkout. Linked Git worktrees created with `workspace: "share"` or `workspace: "branch"` do **not** inherit git-ignored `.ignis-swarm/` files.
 
-- In `/swarm`, the Coordinator **must** read each pre-baked brief with a plain file read of `<repo root>/.ignis-swarm/active/briefs/<task-id>.md` and **post the full brief text verbatim onto the `/swarm` board**. Never instruct workers to read `.ignis-swarm/active/...`.
+- In `/swarm`, the Coordinator **must** read each pre-baked brief with a plain file read of `<repo root>/.ignis-swarm/active/briefs/<task-id>.md` fill the template in `ignis-swarm/references/brief-template.md` with its fields, and **post the full brief on the `/swarm` board**. Never instruct workers to read `.ignis-swarm/active/...`.
 
 ---
 
@@ -69,8 +69,6 @@ Per **ADR-006**, agents cannot execute slash commands or `/effort`. **Never put 
 Offer an effort change only together with the `/compact` pointer, or when the user starts a new session. Changing effort in the middle of a conversation discards the prompt cache, and a `/compact` rebuilds the context anyway.
 - **CLI:** the user types `/effort medium` via the slash menu.
 - **App:** the user selects the balanced model/effort in the model picker.
-
-Keep this tip in prose only; never a fenced block.
 
 ### Slim `/compact` Pointer Payload
 
@@ -89,15 +87,15 @@ Preserve: active plan at .ignis-swarm/active/manifest.json (sliceId: <real-id>, 
 
 - **`/boost` *(Paid plan)*:** Tell the user in prose: *"Run `/boost` (via the slash menu) with the following text in the same message:"*
   ```text
-  Solve the focused spec in .ignis-swarm/active/plan.md (branch: <real-branch>, baseSha: <real-sha>). Follow TDD and verify the rubric. Then close out in this order: (1) write the ADR/BDR files the plan flagged and add them to the INDEX.md; (2) run ignis-review scaled to the change (a small change gets one quick pass, a large one the full review); (3) archive the plan with node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<repo root>".
+  Solve the focused spec in .ignis-swarm/active/plan.md (branch: <real-branch>, baseSha: <real-sha>). Follow TDD and verify the rubric. Then close out in this order: (1) write the ADR/BDR files the plan flagged and add them to the INDEX.md; (2) run ignis-review scaled to the change (a small change gets one quick pass, a large one the full review); (3) archive the plan with node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<real-repo-root>".
   ```
 
 - **`/teamwork` *(Paid plan)*:** Tell the user in prose: *"Run `/teamwork` (via the slash menu) with the following text in the same message:"*
   ```text
-  Deliver the objectives and verification rubric in .ignis-swarm/active/plan.md (workspace: <real-repo-root>, branch: <real-branch>, baseSha: <real-sha>, integrity mode: <development|demo|benchmark>). Then close out in this order: (1) write the ADR/BDR files the plan flagged and add them to the INDEX.md; (2) run ignis-review scaled to the change (a small change gets one quick pass, a large one the full review); (3) archive the plan with node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<repo root>".
+  Deliver the objectives and verification rubric in .ignis-swarm/active/plan.md (workspace: <real-repo-root>, branch: <real-branch>, baseSha: <real-sha>, integrity mode: <real-integrity-mode>). Then close out in this order: (1) write the ADR/BDR files the plan flagged and add them to the INDEX.md; (2) run ignis-review scaled to the change (a small change gets one quick pass, a large one the full review); (3) archive the plan with node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<real-repo-root>".
   ```
 
-- **Solo:** No slash launch is needed; tell the user to continue in-session (or paste after `/compact`):
+- **Solo:** No slash launch is needed; tell the user to continue in-session (or paste after `/compact`). On the Solo fast path without Phase 0.5 there is no active plan: give no payload, and close out with steps (1) and (2) only.
   ```text
-  Execute .ignis-swarm/active/plan.md on branch <real-branch> (baseSha: <real-sha>) following TDD and YAGNI. Then close out in this order: (1) write the ADR/BDR files the plan flagged and add them to the INDEX.md; (2) run ignis-review scaled to the change (a small change gets one quick pass, a large one the full review); (3) archive the plan with node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<repo root>".
+  Execute .ignis-swarm/active/plan.md on branch <real-branch> (baseSha: <real-sha>) following TDD and YAGNI. Then close out in this order: (1) write the ADR/BDR files the plan flagged and add them to the INDEX.md; (2) run ignis-review scaled to the change (a small change gets one quick pass, a large one the full review); (3) archive the plan with node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<real-repo-root>".
   ```
