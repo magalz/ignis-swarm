@@ -469,9 +469,11 @@ export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {})
   });
 
   const { stateDir } = ensureStateDir(cwd);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
   const stagingDir = path.join(stateDir, `.staging-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
   fs.mkdirSync(stagingDir, { mode: 0o700 });
   let archivedPrevious = null;
+  let previousManifestText = null;
   try {
     writePrivateFileAtomic(path.join(stagingDir, MANIFEST_FILE), `${JSON.stringify(finalManifest, null, 2)}\n`);
     writePrivateFileAtomic(path.join(stagingDir, "plan.md"), planText);
@@ -480,15 +482,39 @@ export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {})
       writePrivateFileAtomic(path.join(stagingDir, BRIEFS_DIR, `${taskId}.md`), text);
     }
 
+    const activeStat = assertContainedEntry(stateDir, ACTIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}`);
+    if (activeStat) {
+      const manifestStat = assertContainedEntry(activeDir, MANIFEST_FILE, null, `${WORKSPACE_STATE_DIR}/${ACTIVE_DIR}/${MANIFEST_FILE}`);
+      if (manifestStat?.isFile()) {
+        try {
+          previousManifestText = fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8");
+        } catch {
+          previousManifestText = null;
+        }
+      }
+    }
+
     archivedPrevious = archiveExistingActive(cwd, stateDir);
 
-    const activeDir = path.join(stateDir, ACTIVE_DIR);
     try {
       renameWithRetry(stagingDir, activeDir);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const archivedNote = archivedPrevious?.archiveDir ? `; prior plan archived at ${archivedPrevious.archiveDir}` : "";
-      throw new Error(`failed to activate prepared plan: ${message}${archivedNote}`);
+      if (!archivedPrevious?.archiveDir) {
+        throw new Error(`failed to activate prepared plan: ${message}`);
+      }
+      try {
+        renameWithRetry(archivedPrevious.archiveDir, activeDir);
+        if (archivedPrevious.manifest && previousManifestText !== null) {
+          writePrivateFileAtomic(path.join(activeDir, MANIFEST_FILE), previousManifestText);
+        }
+      } catch (restoreErr) {
+        const restoreMessage = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+        throw new Error(
+          `failed to activate prepared plan: ${message}; prior plan archived at ${archivedPrevious.archiveDir} (restore failed: ${restoreMessage})`
+        );
+      }
+      throw new Error(`failed to activate prepared plan: ${message}; the earlier plan was restored`);
     }
   } catch (err) {
     fs.rmSync(stagingDir, { recursive: true, force: true });

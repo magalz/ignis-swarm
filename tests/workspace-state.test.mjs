@@ -124,6 +124,25 @@ function trySymlink(target, linkPath, type) {
   }
 }
 
+function renameFailure(message) {
+  const err = new Error(message);
+  err.code = "EXDEV";
+  return err;
+}
+
+function isStagingToActiveRename(from, to) {
+  return path.basename(from).startsWith(".staging-") && path.basename(to) === ACTIVE_DIR;
+}
+
+function thrownMessage(fn) {
+  try {
+    fn();
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  assert.fail("expected the call to throw");
+}
+
 test("exports frozen constants and sets verbatim", () => {
   assert.equal(WORKSPACE_STATE_DIR, ".ignis-swarm");
   assert.equal(ACTIVE_DIR, "active");
@@ -646,6 +665,129 @@ test("prepareActivePlan clears staging and keeps the prior plan when archiving f
 
   assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), priorManifest);
   assert.equal(readActiveManifest(dir).manifest.sliceId, "prior");
+  assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
+});
+
+test("prepareActivePlan restores a valid prior plan when activation fails", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-restore-valid-");
+  t.after(() => removeTree(dir));
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
+  prepareActivePlan(dir, {
+    manifest: sampleManifest({ sliceId: "prior", title: "Prior" }),
+    planText: "# Prior plan\n",
+    briefs: [{ taskId: "w0", text: "# Prior brief\n" }],
+  });
+  const priorManifest = fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8");
+
+  const originalRenameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (isStagingToActiveRename(from, to)) throw renameFailure("activation rename failed");
+    return originalRenameSync(from, to);
+  });
+
+  const message = thrownMessage(() =>
+    prepareActivePlan(dir, { manifest: sampleManifest({ sliceId: "next" }), planText: "# Next plan\n" })
+  );
+
+  assert.match(message, /failed to activate prepared plan/);
+  assert.match(message, /earlier plan was restored/);
+  assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), priorManifest);
+  const restored = readActiveManifest(dir);
+  assert.equal(restored.manifest.sliceId, "prior");
+  assert.equal(restored.manifest.status, "prepared");
+  assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Prior plan\n");
+  assert.equal(fs.readFileSync(path.join(activeDir, BRIEFS_DIR, "w0.md"), "utf8"), "# Prior brief\n");
+  assert.deepEqual(fs.readdirSync(archiveRoot), []);
+  assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
+});
+
+test("prepareActivePlan restores an invalid prior active folder when activation fails", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-restore-invalid-");
+  t.after(() => removeTree(dir));
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
+  const badManifest = "{not-json";
+  const strayText = "stray content\n";
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), badManifest);
+  fs.writeFileSync(path.join(activeDir, "stray.txt"), strayText);
+
+  const originalRenameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (isStagingToActiveRename(from, to)) throw renameFailure("activation rename failed");
+    return originalRenameSync(from, to);
+  });
+
+  const message = thrownMessage(() =>
+    prepareActivePlan(dir, { manifest: sampleManifest({ sliceId: "next" }), planText: "# Next plan\n" })
+  );
+
+  assert.match(message, /failed to activate prepared plan/);
+  assert.match(message, /earlier plan was restored/);
+  assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), badManifest);
+  assert.equal(fs.readFileSync(path.join(activeDir, "stray.txt"), "utf8"), strayText);
+  assert.deepEqual(fs.readdirSync(archiveRoot), []);
+  assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
+});
+
+test("prepareActivePlan names the archive when the restore fails too", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-restore-fail-");
+  t.after(() => removeTree(dir));
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
+  prepareActivePlan(dir, {
+    manifest: sampleManifest({ sliceId: "prior", title: "Prior" }),
+    planText: "# Prior plan\n",
+  });
+
+  const originalRenameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (path.basename(to) !== ACTIVE_DIR) return originalRenameSync(from, to);
+    if (isStagingToActiveRename(from, to)) throw renameFailure("activation rename failed");
+    throw renameFailure("restore rename failed");
+  });
+
+  const message = thrownMessage(() =>
+    prepareActivePlan(dir, { manifest: sampleManifest({ sliceId: "next" }), planText: "# Next plan\n" })
+  );
+
+  assert.match(message, /failed to activate prepared plan/);
+  assert.match(message, /prior plan archived at/);
+  assert.match(message, /restore failed/);
+  const archivedNames = fs.readdirSync(archiveRoot);
+  assert.equal(archivedNames.length, 1);
+  const archivedManifest = JSON.parse(
+    fs.readFileSync(path.join(archiveRoot, archivedNames[0], MANIFEST_FILE), "utf8")
+  );
+  assert.equal(archivedManifest.sliceId, "prior");
+  assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
+});
+
+test("prepareActivePlan reports a failed activation without a prior plan", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-no-prior-");
+  t.after(() => removeTree(dir));
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const originalRenameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (isStagingToActiveRename(from, to)) throw renameFailure("activation rename failed");
+    return originalRenameSync(from, to);
+  });
+
+  const message = thrownMessage(() =>
+    prepareActivePlan(dir, { manifest: sampleManifest(), planText: "# Plan\n" })
+  );
+
+  assert.match(message, /failed to activate prepared plan/);
+  assert.doesNotMatch(message, /archive|restore/i);
+  assert.equal(fs.existsSync(activeDir), false);
   assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
 });
 
