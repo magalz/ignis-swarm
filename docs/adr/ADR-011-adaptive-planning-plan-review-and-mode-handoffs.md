@@ -12,6 +12,8 @@ scope: [scripts/lib/headless-cli.mjs, scripts/run-blind-review.mjs, scripts/run-
 
 **Refines ADR-004, ADR-005, and ADR-006.** Extracts the shared headless CLI transport from `scripts/run-blind-review.mjs`, adds opt-in Phase 0 plan review and execution-mode config to `onboarding.json` (`version: 1`), and extends payload-only slash-command handoffs across Antigravity execution modes.
 
+**Refined by ADR-013, ADR-014 and ADR-016.** ADR-013 removes the `Deep Review` archetype and the `Mixed` mode, ADR-014 replaces the `native_first` strategy, and ADR-016 unifies the closure step and the launch-payload source. Where this ADR differs from those, the later ADR wins; the affected points are marked below.
+
 ## Context
 The prior `/plan` flow treated every request as a single `/swarm` build slice, drafted full multi-wave briefs before the user chose an execution mode, offered no cross-model pre-execution plan review, and had no mechanical test verifying that skills, onboarding examples, and rules stayed aligned with code contracts. Meanwhile, `scripts/run-blind-review.mjs` owned all headless CLI argument building and verdict parsing inline, preventing reuse for Phase 0 plan review without duplication.
 
@@ -32,6 +34,10 @@ The prior `/plan` flow treated every request as a single `/swarm` build slice, d
   5. `Split Gate` (oversized scope decomposition — **never** writes an active `.ignis-swarm/active/manifest.json` because the user must pick one child slice first)
 - **Early mode selection before full drafting:** Before drafting detailed wave briefs, `/plan` selects the execution mode — `Solo`, `/swarm`, `/boost` [Paid], `/teamwork` [Paid], or emergent sequential `Mixed` — taking `onboarding.json` `executionModes.paidPlan` into account so paid-only modes are labeled and never assumed.
 
+> **Refined by ADR-013 (v1.3.0).** The archetype list above is the v1.2.0 vocabulary. Phase 0 now has three archetypes (`Bootstrap`, `Build / Change`, `Investigate`) plus the `Split Gate` stop; `Deep Review` is part of `Investigate`.
+>
+> The `Mixed` mode was removed. Work that needs two modes is planned as two consecutive slices.
+
 ### 2. Shared zero-dependency headless CLI runner (`scripts/lib/headless-cli.mjs`)
 Extracted `buildClaudeArgs`, `buildCodexArgs`, `resolveCommand`, `invokeCli`, `invokeBackend`, `parseVerdict`, `noVerdictReason`, and `runSmokeTest` into `scripts/lib/headless-cli.mjs`. `scripts/run-blind-review.mjs` imports from `headless-cli.mjs` and re-exports `buildClaudeArgs`, `buildCodexArgs`, `parseVerdict`, and `noVerdictReason` to preserve backwards compatibility for callers and tests.
 
@@ -45,6 +51,8 @@ Extracted `buildClaudeArgs`, `buildCodexArgs`, `resolveCommand`, `invokeCli`, `i
 - `planReview`: `{ strategy: "disabled" | "native_subagent" | "native_first" | "headless_always", headlessBackend: "claude" | "codex" | null, headlessModel: string | null, effort: "low" | "medium" | "high" | "xhigh" | "max" }` (default `strategy: "disabled"`, `effort: "medium"`).
 - `executionModes`: `{ paidPlan: boolean | null }` (default `null`).
 Writes strictly reject unknown top-level/nested keys and invalid model slugs (`MODEL_SLUG_RE = /^[A-Za-z0-9._:/-]{1,64}$/`). `skills/ignis-onboarding/SKILL.md` keeps neutral briefing and option labels (no `(Recommended)` or `(default)` bias), and `hooks/session-start.mjs` emits `[ignis-swarm][Phase 0 Plan Review]` notices when `planReview.strategy` is `headless_always` or `native_first`.
+
+> **Refined by ADR-014 (v1.3.0).** The valid strategies are now `disabled`, `native_subagent`, and `headless_always`. A stored `native_first` loads as `native_subagent` and is refused on save. The Phase 0 Plan Review notice is emitted only for `headless_always`.
 
 ### 5. Cache-preserving escalation subagent routing
 `skills/ignis-swarm/references/model-routing.md` keeps the Coordinator at `medium` effort when executing pre-baked briefs so its prompt cache stays hot across waves. On `attack-the-premise` escalations (2 failed attempts on the same gate), the Coordinator dispatches a **fresh-context** high-reasoning specialist subagent with a concise problem packet rather than forking its own conversation — explicitly prohibiting `fork: "coordinator"` onto a different model or effort. Human pauses are reserved for slice-level Replans (`+Replan`).
@@ -60,3 +68,9 @@ Extends ADR-006's payload-only handoff convention across `/compact`, `/swarm`, `
 - **Code / Contracts:** `scripts/lib/headless-cli.mjs`, `scripts/run-blind-review.mjs`, `scripts/run-plan-review.mjs`, `scripts/broker/onboarding.mjs`, `hooks/session-start.mjs` (`buildPlanReviewNotice`), `skills/ignis-plan/`, `skills/ignis-swarm/`, `skills/ignis-onboarding/SKILL.md`
 - **Tests:** `tests/plan-review-runner.test.mjs`, `tests/blind-review-runner.test.mjs`, `tests/onboarding-cli.test.mjs`, `tests/session-start.test.mjs`, `tests/doc-contracts.test.mjs`
 - **Tracker:** AGYSWM-72; see also ADR-004, ADR-005, ADR-006, ADR-010
+
+## Refined in v1.2.1
+- **Configured model only for the configured backend:** `scripts/run-plan-review.mjs` applies the stored `planReview.headlessModel` only when the invoked backend equals `planReview.headlessBackend`; otherwise it uses the backend default (`opus` for Claude, none for Codex). An explicit `--model` still overrides.
+- **No `effort` for Codex:** a successful Codex result carries no `effort` field; the runner reports `effort` only for Claude.
+- **Corrupt `onboarding.json` is named in `reason`:** when the config cannot be read, the `disabled` result's `reason` includes `onboarding.json unreadable: <message>` instead of only `strategy=disabled`.
+- **Unknown stored strategy loads as `disabled`:** `loadOnboardingState` maps an unrecognized `planReview.strategy` to the default instead of failing startup; `reviewRouting.strategy` keeps strict validation.

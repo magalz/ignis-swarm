@@ -1,0 +1,54 @@
+---
+id: ADR-014
+title: "Three Plan-Review Strategies and an Inert `--fallback` Flag"
+status: accepted
+date: 2026-11-29
+superseded_by: null
+issues: [AGYSWM-104]
+scope: [scripts/broker/onboarding.mjs, scripts/run-plan-review.mjs, hooks/session-start.mjs, skills/ignis-onboarding]
+---
+
+# ADR-014: Three Plan-Review Strategies and an Inert `--fallback` Flag
+
+**Refines ADR-011.** Drops `native_first` from the Phase 0 plan-review strategies, loads a stored `native_first` as `native_subagent`, refuses to save it, and keeps `--fallback` accepted but inert.
+
+## Context
+ADR-011 introduced four Phase 0 plan-review strategies: `disabled`, `native_subagent`, `native_first`, and `headless_always`. The onboarding skill described `native_first` as "native subagent first, external CLI when native quota runs out".
+
+`scripts/run-plan-review.mjs` has no native-quota detection and no backend fallback. Its headless path falls back to the native review when the external CLI fails; it never falls back from native to headless. A stored `native_first` therefore produced exactly the `native_subagent` result, and the name promised behavior the runner does not implement. The runner returns no `fallbackBackend`, and `--fallback` changes nothing.
+
+Three strategies already cover the real choices: no review, review with a native subagent, or always run the headless CLI. Keeping a fourth name that aliases the second adds ambiguity to onboarding and to every notice built from the stored strategy.
+
+## Options Considered
+1. **Keep `native_first` as a stored alias of `native_subagent`:** no migration work, but onboarding keeps offering a choice that changes nothing, and users will expect headless escalation that does not exist.
+2. **Map `native_first` to `headless_always`:** forces an external CLI on users who chose a native review, changing behavior silently.
+3. **Three strategies, alias on load, refuse on save (chosen):** existing configs keep working with the behavior they already had, and every new saved config uses one unambiguous name.
+
+## Decision
+
+### 1. Three valid strategies
+`scripts/broker/onboarding.mjs` exposes `VALID_PLAN_REVIEW_STRATEGIES = { "disabled", "native_subagent", "headless_always" }`. `disabled` skips the review, `native_subagent` asks the caller to run one native review subagent, and `headless_always` runs the configured external CLI.
+
+### 2. Load mapping
+`loadOnboardingState` normalizes with `tolerantPlanReviewStrategy: true`. A stored `native_first` becomes `native_subagent` while every other field is preserved. Any other unrecognized stored strategy, including a non-string, loads as the default `disabled` instead of failing startup; `reviewRouting.strategy` keeps its strict validation.
+
+### 3. Save refusal
+`saveOnboardingState` throws `invalid planReview.strategy: native_first`; `parseOnboardingInput` and the `onboarding --stdin` path reject it with `planReview.strategy must be one of: disabled, native_subagent, headless_always`. A partial save over a stored `native_first` repairs the field to `native_subagent` on disk.
+
+### 4. `--fallback` stays accepted and inert
+`parseArgs` accepts `--fallback` and records `opts.fallback`, but `runPlanReview` never reads it, so the flag changes no result. The runner returns no `fallbackBackend` field; callers see `useNative`, `skipped`, `fallbackToNative`, `reason`, and, on a completed headless run, `backend`, `model`, the Claude-only `effort`, `verdict`, and `output`. The flag stays for CLI compatibility with existing prompts and scripts.
+
+### 5. Why the remaining names did not change
+`planReview` and `reviewRouting` are separate settings: Phase 0 plan review is advisory, Phase 4 routing is enforced, and they keep separate backends, models, efforts, and notices. `reviewRouting` has its own `headless_always` and did not change in v1.3.0. Because `headless_always` already means "always run the external CLI" in both settings, the name was kept rather than renamed; only `native_first` was removed.
+
+### 6. SessionStart notice
+`hooks/session-start.mjs` emits `[ignis-swarm][Phase 0 Plan Review]` only when the stored strategy is `headless_always`. `native_subagent` needs no startup notice because the planning skill runs the review itself, and a stored `native_first` loads as `native_subagent`, so it no longer produces a notice.
+
+## Consequences
+- **Positive:** Onboarding offers only choices the runner can honor. A v1.2.0 `native_first` config keeps its effective behavior and is repaired on the next save. The runner result has one fallback signal, `fallbackToNative`, and no unused backend field.
+- **Negative / Risks:** `--fallback` is a silent no-op, so a user who passes it gets no feedback that it is ignored. A stored unknown strategy now degrades to no review rather than failing startup, which is safe but quiet.
+
+## Verification & Links
+- **Code / Contracts:** `scripts/broker/onboarding.mjs` (`VALID_PLAN_REVIEW_STRATEGIES`, `normalizeState`, `loadOnboardingState`, `saveOnboardingState`), `scripts/run-plan-review.mjs` (`parseArgs`, `runPlanReview`), `hooks/session-start.mjs` (`buildPlanReviewNotice`)
+- **Tests:** `tests/onboarding-cli.test.mjs`, `tests/plan-review-runner.test.mjs`, `tests/session-start.test.mjs`
+- **Tracker:** AGYSWM-104; see also ADR-011
