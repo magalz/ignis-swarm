@@ -120,6 +120,38 @@ test("write-manifest --auto-git keeps the stored baseSha and branch for the same
   assert.equal(secondJson.manifest.branch, "main");
 });
 
+test("write-manifest without --replace or --auto-git keeps the stored baseSha and branch for the same sliceId", (t) => {
+  const base = mkTemp("ignis-ws-cli-no-auto-git-");
+  t.after(() => removeTree(base));
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const firstHead = runGit(repo, ["rev-parse", "HEAD"]);
+
+  const first = runCli(["write-manifest", "--stdin", "--cwd", repo, "--auto-git", "--json"], {
+    input: JSON.stringify(sampleManifest({ baseSha: undefined, branch: undefined })),
+  });
+  assert.equal(first.status, 0, first.stderr);
+  const firstJson = JSON.parse(first.stdout);
+  assert.equal(firstJson.manifest.baseSha, firstHead);
+  assert.equal(firstJson.manifest.branch, "main");
+
+  fs.writeFileSync(path.join(repo, "second.txt"), "two\n");
+  runGit(repo, ["add", "-A"]);
+  runGit(repo, ["commit", "-m", "second commit"]);
+  runGit(repo, ["checkout", "-b", "feature"]);
+  const secondHead = runGit(repo, ["rev-parse", "HEAD"]);
+  assert.notEqual(secondHead, firstHead);
+
+  const second = runCli(["write-manifest", "--stdin", "--cwd", repo, "--json"], {
+    input: JSON.stringify(sampleManifest({ baseSha: undefined, branch: undefined, title: "Updated title" })),
+  });
+  assert.equal(second.status, 0, second.stderr);
+  const secondJson = JSON.parse(second.stdout);
+  assert.equal(secondJson.manifest.title, "Updated title");
+  assert.equal(secondJson.manifest.baseSha, firstHead);
+  assert.equal(secondJson.manifest.branch, "main");
+});
+
 test("write-manifest --auto-git lets an explicit baseSha replace the stored one", (t) => {
   const base = mkTemp("ignis-ws-cli-explicit-");
   t.after(() => removeTree(base));
@@ -471,8 +503,8 @@ test("prepare ignores system files in the briefs folder", (t) => {
     "T0.md": "zero\n",
     "T1.md": "one\n",
     ".DS_Store": "junk\n",
-    "Thumbs.db": "junk\n",
-    "desktop.ini": "junk\n",
+    "THUMBS.DB": "junk\n",
+    "Desktop.INI": "junk\n",
     ".gitkeep": "",
   };
   const inputs = writePrepareInputs(path.join(base, "inputs"), { planText: "# System files\n", briefs });

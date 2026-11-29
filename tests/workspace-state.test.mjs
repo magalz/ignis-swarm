@@ -791,6 +791,46 @@ test("prepareActivePlan reports a failed activation without a prior plan", (t) =
   assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
 });
 
+test("prepareActivePlan says the manifest still reads archived when only the manifest restore fails", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-restore-manifest-");
+  t.after(() => removeTree(dir));
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
+  prepareActivePlan(dir, {
+    manifest: sampleManifest({ sliceId: "prior", title: "Prior" }),
+    planText: "# Prior plan\n",
+  });
+
+  const originalRenameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (isStagingToActiveRename(from, to)) throw renameFailure("activation rename failed");
+    if (path.basename(to) === MANIFEST_FILE && path.dirname(to) === activeDir && from.endsWith(".tmp")) {
+      throw renameFailure("manifest restore failed");
+    }
+    return originalRenameSync(from, to);
+  });
+
+  const message = thrownMessage(() =>
+    prepareActivePlan(dir, { manifest: sampleManifest({ sliceId: "next" }), planText: "# Next plan\n" })
+  );
+
+  assert.match(message, /failed to activate prepared plan/);
+  assert.match(message, /back in \.ignis-swarm[\\/]active/);
+  assert.match(message, /still reads archived/);
+  assert.match(message, /set-status/);
+  assert.doesNotMatch(message, /prior plan archived at/);
+
+  assert.equal(fs.existsSync(activeDir), true);
+  assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Prior plan\n");
+  const restoredManifest = JSON.parse(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"));
+  assert.equal(restoredManifest.status, "archived");
+  assert.deepEqual(fs.readdirSync(archiveRoot), []);
+  assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
+  assert.equal(fs.readdirSync(activeDir).some((name) => name.endsWith(".tmp")), false);
+});
+
 test("prepareActivePlan overrides input planPath and briefPaths", (t) => {
   const dir = mkTemp("ignis-ws-prepare-override-");
   t.after(() => removeTree(dir));
