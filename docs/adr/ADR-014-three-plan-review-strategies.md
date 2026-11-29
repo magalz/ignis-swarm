@@ -42,10 +42,10 @@ v1.3.0 removed that branch. The runner returns no `fallbackBackend`, and `--fall
 `planReview` and `reviewRouting` are separate settings: Phase 0 plan review is advisory, Phase 4 routing is enforced, and they keep separate backends, models, efforts, and notices. `reviewRouting` has its own `headless_always` and did not change in v1.3.0. Because `headless_always` already means "always run the external CLI" in both settings, the name was kept rather than renamed; only `native_first` was removed.
 
 ### 6. SessionStart notice
-`hooks/session-start.mjs` emits `[ignis-swarm][Phase 0 Plan Review]` only when the stored strategy is `headless_always`. `native_subagent` needs no startup notice because the planning skill runs the review itself, and a stored `native_first` loads as `native_subagent`, so it no longer produces a notice.
+`hooks/session-start.mjs` emits the `[ignis-swarm][Phase 0 Plan Review]` headless notice only when the stored strategy is `headless_always`; `native_subagent` needs no startup notice because the planning skill runs the review itself. While `onboarding.json` still stores `native_first`, interactive sessions instead get one fixed line saying the strategy was removed, that it runs as `native_subagent` without the external CLI fallback, and pointing to `/ignis-onboarding` to choose `headless_always` or keep the native review. `storedLegacyPlanReviewStrategy` reads that stored value without changing the loaded state, and the line stops once onboarding is saved again, because a save writes `native_subagent`.
 
 ## Consequences
-- **Positive:** Onboarding offers only choices the runner can honor. A v1.2.0 `native_first` config keeps the native review but loses the manual headless escalation; users who want the headless CLI choose `headless_always`. The runner result has one fallback signal, `fallbackToNative`, and no unused backend field.
+- **Positive:** Onboarding offers only choices the runner can honor. A v1.2.0 `native_first` config keeps the native review but loses the manual headless escalation, and session start says so while the stored value remains `native_first`; users who want the headless CLI choose `headless_always`. The runner result has one fallback signal, `fallbackToNative`, and no unused backend field.
 - **Negative / Risks:** `--fallback` is a silent no-op, so a user who passes it gets no feedback that it is ignored. A stored unknown strategy still degrades to no review rather than failing startup (behavior since v1.2.1), which is safe but quiet.
 
 ## Verification & Links

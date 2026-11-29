@@ -196,6 +196,16 @@ export function loadOnboardingState(dataDir) {
   return normalizeState(parsed, { tolerantPlanReviewStrategy: true });
 }
 
+export function storedLegacyPlanReviewStrategy(dataDir) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(onboardingPath(dataDir), "utf8"));
+    if (!isPlainObject(parsed)) return null;
+    return parsed.planReview?.strategy === "native_first" ? "native_first" : null;
+  } catch {
+    return null;
+  }
+}
+
 export function saveOnboardingState(dataDir, patch = {}) {
   const current = loadOnboardingState(dataDir);
   const patchHasTrackers = Array.isArray(patch.trackers);

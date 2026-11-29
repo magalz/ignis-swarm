@@ -41,9 +41,9 @@ Only schema-validated identifiers, enums, and a 7-char hex SHA (or `unborn`/`non
 
 > **Refined in v1.3.0.** The hint now shows the plan's age and tells the agent to ask before resuming; both the hint and the alert give the recovery `archive` command. Current texts from `hooks/session-start.mjs`:
 >
-> - Active plan: `[ignis-swarm][Active Plan] <sliceId> (goal=<goalArchetype>, mode=<executionMode>, status=<status>, base=<shortBase>, age=<N>d). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason abandoned --cwd "<repository root>"`
+> - Active plan: `[ignis-swarm][Active Plan] <sliceId> (goal=<goalArchetype>, mode=<executionMode>, status=<status>, base=<shortBase>, age=<N>d). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run in this workspace: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason abandoned`
 >   The `, age=<N>d` part is left out when `updatedAt` is missing, does not parse, or lies in the future.
-> - Invalid or unreadable: `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --cwd "<repository root>"`
+> - Invalid or unreadable: `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "<plugin-root>/scripts/ignis-workspace.mjs" archive`
 
 ### 5. Git worktree isolation caveat
 Because `.ignis-swarm/` is untracked and local to a checkout, git worktrees do not share `.ignis-swarm/active/`. In `/swarm` or worktree-based workflows, the Coordinator must post the full pre-baked brief text verbatim into each worker's board dispatch rather than passing only a relative file path, and archival at slice completion must target the main checkout explicitly via `--cwd <main-checkout>`.
@@ -66,5 +66,5 @@ Because `.ignis-swarm/` is untracked and local to a checkout, git worktrees do n
 - **`replace` always archives:** `writeActiveManifest(..., { replace: true })` archives the prior active plan with `reason: "superseded"` even when the new manifest reuses the same `sliceId`, and the CLI reports it through `archivedPrevious`.
 - **Invalid manifests no longer block:** `archive` and `--replace` move a bad-JSON or schema-invalid active plan to `.ignis-swarm/archive/<stamp>-invalid`. A plain rewrite is refused with a message naming `node <plugin-root>/scripts/ignis-workspace.mjs archive` and `--replace` as the recovery commands.
 - **Missing plans are reported:** when nothing was archived, `archive` exits 1 and prints the resolved root; `--allow-missing` turns that into exit 0 with the same message, and `--json` returns `{ archived: false, root }`.
-- **Stable stored base:** `write-manifest --auto-git` keeps the stored `baseSha` and `branch` of the same `sliceId` when the input omits them, so rewriting a manifest does not move the slice's review diff base.
+- **Stable stored base:** `write-manifest --auto-git` keeps the stored `baseSha` and `branch` of the same `sliceId` when the input omits them, so rewriting a manifest does not move the slice's review diff base. Since v1.3.0 the same rule also covers `prepare` and `write-manifest --replace`, with or without `--auto-git` (see ADR-015).
 - **Help succeeds:** `--help` and `-h` print the usage and exit 0 with or without a command; a missing command without a help flag still exits 2.
