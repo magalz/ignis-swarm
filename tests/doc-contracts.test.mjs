@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
+import { validateManifest } from "../scripts/lib/workspace-state.mjs";
+import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -63,17 +65,83 @@ test("skills/ignis-plan contains all required archetypes, modes, and script anch
     "Bootstrap",
     "Build",
     "Investigate",
-    "Deep Review",
     "Split Gate",
     "Solo",
     "/swarm",
     "/boost",
     "/teamwork",
+    "prepare",
+    "planReviewVerdict",
+    "--stdin",
     "ignis-workspace.mjs",
     "run-plan-review.mjs",
   ];
   for (const anchor of requiredAnchors) {
     assert.ok(combined.includes(anchor), `skills/ignis-plan missing required anchor: ${anchor}`);
+  }
+});
+
+test("skills/ignis-plan no longer names removed features", () => {
+  const combined = [
+    readRepoFile("skills", "ignis-plan", "SKILL.md"),
+    readRepoFile("skills", "ignis-plan", "references", "goal-archetypes.md"),
+  ].join("\n");
+
+  for (const removed of [
+    "Deep Review",
+    "deep-review",
+    "native_first",
+    "--fallback",
+    "handoff",
+    "write-manifest",
+    "read-file",
+  ]) {
+    assert.ok(!combined.includes(removed), `skills/ignis-plan must not name removed feature: ${removed}`);
+  }
+  assert.doesNotMatch(combined, /\bMixed\b/, "skills/ignis-plan must not name the Mixed mode");
+});
+
+test("skills/ignis-plan manifest example is accepted by validateManifest", () => {
+  const content = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  const jsonBlocks = extractFencedBlocks(content, "json");
+  assert.equal(
+    jsonBlocks.length,
+    1,
+    "skills/ignis-plan/SKILL.md must contain exactly one fenced json manifest example"
+  );
+
+  const example = JSON.parse(jsonBlocks[0]);
+  for (const field of ["planPath", "briefPaths", "handoffPath"]) {
+    assert.ok(!(field in example), `skills/ignis-plan manifest example must not set ${field}`);
+  }
+
+  const manifest = validateManifest({ planPath: "plan.md", ...example });
+  assert.equal(manifest.status, "prepared");
+});
+
+test("skills/ignis-plan reviewer checklist matches PLAN_REVIEW_PROMPT", () => {
+  const content = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  for (const phrase of [
+    "internal consistency",
+    "contract ambiguity",
+    "wave collisions",
+    "file-ownership overlaps",
+    "edge cases",
+    "security risks",
+    "YAGNI violations",
+    "BDD testability",
+    "Status: PASS",
+    "Status: ISSUES",
+  ]) {
+    assert.ok(PLAN_REVIEW_PROMPT.includes(phrase), `PLAN_REVIEW_PROMPT must state: ${phrase}`);
+    assert.ok(content.includes(phrase), `skills/ignis-plan/SKILL.md reviewer checklist must state: ${phrase}`);
+  }
+});
+
+test("skills/ignis-investigate covers read-only audits", () => {
+  const content = readRepoFile("skills", "ignis-investigate", "SKILL.md");
+  for (const anchor of ["read-only", "file:line", "Critical", "Low"]) {
+    assert.ok(content.includes(anchor), `skills/ignis-investigate/SKILL.md missing audit anchor: ${anchor}`);
   }
 });
 
