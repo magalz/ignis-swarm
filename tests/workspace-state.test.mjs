@@ -10,6 +10,9 @@ import {
   ACTIVE_DIR,
   ARCHIVE_DIR,
   BRIEFS_DIR,
+  LEGACY_EXECUTION_MODES,
+  LEGACY_GOAL_ARCHETYPES,
+  LEGACY_PLAN_STATUSES,
   MANIFEST_FILE,
   SELF_IGNORE_CONTENT,
   VALID_EXECUTION_MODES,
@@ -20,6 +23,7 @@ import {
   WORKSPACE_STATE_DIR,
   archiveActivePlan,
   ensureWorkspaceStateDir,
+  prepareActivePlan,
   readActiveFile,
   readActiveManifest,
   resolveWorkspaceRoot,
@@ -59,10 +63,47 @@ function sampleManifest(overrides = {}) {
     trackerIds: ["AGYSWM-74"],
     planReviewVerdict: "PASS",
     planPath: "plan.md",
-    handoffPath: "handoff.md",
     briefPaths: ["briefs/w0.md"],
     ...overrides,
   };
+}
+
+const V120_MANIFEST = {
+  version: 1,
+  sliceId: "v1.2.0-adaptive-planning",
+  title: "Adaptive Planning, Ephemeral Workspace State, Plan Review & Multi-Mode Handoffs",
+  goalArchetype: "build",
+  executionMode: "swarm",
+  status: "archived",
+  modifiers: ["epic", "fix"],
+  baseSha: "c4520efb3e9167c6eb017cfa006af58d9319cc41",
+  branch: "feat/v1.2.0-adaptive-planning",
+  trackerIds: ["AGYSWM-72", "AGYSWM-73"],
+  planReviewVerdict: "ISSUES",
+  planPath: "plan.md",
+  handoffPath: "handoff.md",
+  briefPaths: ["briefs/T0.1.md", "briefs/T0.2.md"],
+  createdAt: "2026-11-28T14:03:00.000Z",
+  updatedAt: "2026-11-28T15:05:09.843Z",
+  archivedAt: "2026-11-28T15:05:09.843Z",
+  archiveReason: "completed",
+};
+
+const LEGACY_ACTIVE_MANIFEST = {
+  version: 1,
+  sliceId: "legacy-slice",
+  title: "Legacy adaptive plan",
+  goalArchetype: "deep-review",
+  executionMode: "mixed",
+  status: "completed",
+  planPath: "plan.md",
+  handoffPath: "handoff.md",
+  briefPaths: ["briefs/w0.md"],
+};
+
+function writeLegacyActiveManifest(dir, manifest = LEGACY_ACTIVE_MANIFEST) {
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 function trySymlink(target, linkPath, type) {
@@ -90,10 +131,13 @@ test("exports frozen constants and sets verbatim", () => {
   assert.equal(BRIEFS_DIR, "briefs");
   assert.equal(MANIFEST_FILE, "manifest.json");
   assert.equal(SELF_IGNORE_CONTENT, "*\n");
-  assert.deepEqual([...VALID_GOAL_ARCHETYPES], ["bootstrap", "build", "investigate", "deep-review"]);
+  assert.deepEqual([...VALID_GOAL_ARCHETYPES], ["bootstrap", "build", "investigate"]);
+  assert.deepEqual([...LEGACY_GOAL_ARCHETYPES], ["deep-review"]);
   assert.deepEqual([...VALID_MODIFIERS], ["fix", "refactor", "epic", "replan"]);
-  assert.deepEqual([...VALID_EXECUTION_MODES], ["solo", "swarm", "boost", "teamwork", "mixed"]);
-  assert.deepEqual([...VALID_PLAN_STATUSES], ["prepared", "in_progress", "completed", "archived"]);
+  assert.deepEqual([...VALID_EXECUTION_MODES], ["solo", "swarm", "boost", "teamwork"]);
+  assert.deepEqual([...LEGACY_EXECUTION_MODES], ["mixed"]);
+  assert.deepEqual([...VALID_PLAN_STATUSES], ["prepared", "in_progress", "archived"]);
+  assert.deepEqual([...LEGACY_PLAN_STATUSES], ["completed"]);
   assert.deepEqual([...VALID_PLAN_REVIEW_VERDICTS], ["PASS", "ISSUES", "SKIPPED"]);
 });
 
@@ -187,10 +231,43 @@ test("validateManifest rejects invalid sliceId, modifiers, title control chars, 
   }
   assert.throws(() => validateManifest(sampleManifest({ briefPaths: ["not-briefs/w0.md"] })), /briefs\//i);
 
-  const ok = validateManifest(sampleManifest({ baseSha: "unborn", handoffPath: null, planReviewVerdict: null }));
+  const ok = validateManifest(sampleManifest({ baseSha: "unborn", planReviewVerdict: null }));
   assert.equal(ok.version, 1);
   assert.equal(ok.baseSha, "unborn");
-  assert.equal(ok.handoffPath, null);
+  assert.equal("handoffPath" in ok, false);
+});
+
+test("validateManifest strict mode refuses legacy archetypes, modes, statuses, and handoffPath", () => {
+  assert.throws(
+    () => validateManifest(sampleManifest({ goalArchetype: "deep-review" })),
+    /goalArchetype must be one of: bootstrap, build, investigate/
+  );
+  assert.throws(
+    () => validateManifest(sampleManifest({ executionMode: "mixed" })),
+    /executionMode must be one of: solo, swarm, boost, teamwork/
+  );
+  assert.throws(
+    () => validateManifest(sampleManifest({ status: "completed" })),
+    /status must be one of: prepared, in_progress, archived/
+  );
+  assert.throws(
+    () => validateManifest(sampleManifest({ handoffPath: "handoff.md" })),
+    /handoffPath is no longer supported; remove it/
+  );
+
+  const legacy = validateManifest(
+    sampleManifest({
+      goalArchetype: "deep-review",
+      executionMode: "mixed",
+      status: "completed",
+      handoffPath: "handoff.md",
+    }),
+    { legacy: true }
+  );
+  assert.equal(legacy.goalArchetype, "deep-review");
+  assert.equal(legacy.executionMode, "mixed");
+  assert.equal(legacy.status, "completed");
+  assert.equal("handoffPath" in legacy, false);
 });
 
 test("writeActiveManifest enforces replace guard, preserves createdAt on same sliceId, and supersedes on replace", (t) => {
@@ -241,7 +318,7 @@ test("writeActiveManifest rejects status 'archived' and caller-supplied archived
   );
 });
 
-test("lifecycle transitions prepared -> in_progress -> completed -> archived and readActiveFile work end to end", (t) => {
+test("lifecycle transitions prepared -> in_progress -> archived and readActiveFile work end to end", (t) => {
   const dir = mkTemp("ignis-ws-lifecycle-");
   t.after(() => removeTree(dir));
 
@@ -262,10 +339,8 @@ test("lifecycle transitions prepared -> in_progress -> completed -> archived and
   const inProg = updateActiveStatus(dir, "in_progress");
   assert.equal(inProg.manifest.status, "in_progress");
 
-  const done = updateActiveStatus(dir, "completed");
-  assert.equal(done.manifest.status, "completed");
-
   assert.throws(() => updateActiveStatus(dir, "archived"), /status/i);
+  assert.throws(() => updateActiveStatus(dir, "completed"), /status/i);
 
   const arch = archiveActivePlan(dir, { reason: "completed" });
   assert.equal(arch.archived, true);
@@ -273,6 +348,250 @@ test("lifecycle transitions prepared -> in_progress -> completed -> archived and
   assert.equal(arch.manifest.archiveReason, "completed");
   assert.match(path.basename(arch.archiveDir), /^\d{8}T\d{6}Z-agyswm-74$/);
   assert.equal(readActiveManifest(dir), null);
+});
+
+test("a v1.2.0 manifest loads without error and archives", (t) => {
+  const dir = mkTemp("ignis-ws-v120-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), `${JSON.stringify(V120_MANIFEST, null, 2)}\n`);
+
+  const read = readActiveManifest(dir);
+  assert.equal(read.error, undefined);
+  assert.equal(read.manifest.sliceId, V120_MANIFEST.sliceId);
+  assert.equal("handoffPath" in read.manifest, false);
+
+  const res = archiveActivePlan(dir);
+  assert.equal(res.archived, true);
+  assert.equal(res.manifest.sliceId, V120_MANIFEST.sliceId);
+  assert.equal(res.manifest.goalArchetype, "build");
+  assert.equal(res.manifest.executionMode, "swarm");
+  assert.equal(res.manifest.status, "archived");
+  assert.equal("handoffPath" in res.manifest, false);
+});
+
+test("a legacy active manifest can be read, have its status updated, and be archived", (t) => {
+  const dir = mkTemp("ignis-ws-legacy-active-");
+  t.after(() => removeTree(dir));
+
+  writeLegacyActiveManifest(dir);
+
+  const read = readActiveManifest(dir);
+  assert.equal(read.error, undefined);
+  assert.equal(read.manifest.status, "completed");
+  assert.equal(read.manifest.executionMode, "mixed");
+  assert.equal(read.manifest.goalArchetype, "deep-review");
+  assert.equal("handoffPath" in read.manifest, false);
+
+  const updated = updateActiveStatus(dir, "in_progress");
+  assert.equal(updated.manifest.status, "in_progress");
+  const stored = JSON.parse(fs.readFileSync(updated.path, "utf8"));
+  assert.equal(stored.executionMode, "mixed");
+  assert.equal(stored.goalArchetype, "deep-review");
+  assert.equal("handoffPath" in stored, false);
+
+  assert.throws(() => updateActiveStatus(dir, "completed"), /status must be one of: prepared, in_progress/);
+
+  const archived = archiveActivePlan(dir);
+  assert.equal(archived.archived, true);
+  assert.equal(archived.manifest.status, "archived");
+  assert.equal(archived.manifest.executionMode, "mixed");
+  assert.equal(archived.manifest.goalArchetype, "deep-review");
+  assert.equal("handoffPath" in archived.manifest, false);
+});
+
+test("writeActiveManifest over a legacy manifest accepts a strict same-slice update and refuses legacy values", (t) => {
+  const dir = mkTemp("ignis-ws-legacy-write-");
+  t.after(() => removeTree(dir));
+
+  writeLegacyActiveManifest(dir);
+
+  const written = writeActiveManifest(dir, sampleManifest({ sliceId: "legacy-slice", title: "Strict update" }));
+  assert.equal(written.manifest.title, "Strict update");
+  assert.equal(written.manifest.executionMode, "swarm");
+  assert.equal(written.manifest.goalArchetype, "build");
+  assert.equal("handoffPath" in written.manifest, false);
+
+  assert.throws(
+    () => writeActiveManifest(dir, sampleManifest({ sliceId: "legacy-slice", executionMode: "mixed" })),
+    /executionMode/
+  );
+});
+
+test("prepareActivePlan writes the manifest, plan, briefs, and workspace state atomically", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-");
+  t.after(() => removeTree(dir));
+
+  const res = prepareActivePlan(dir, {
+    manifest: sampleManifest(),
+    planText: "# Plan\n",
+    briefs: [
+      { taskId: "T0.1", text: "# Brief 1\n" },
+      { taskId: "T0.2", text: "# Brief 2\n" },
+    ],
+  });
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  assert.equal(res.stateDir, stateDir);
+  assert.equal(res.path, path.join(activeDir, MANIFEST_FILE));
+  assert.equal(res.archivedPrevious, null);
+  assert.equal(res.manifest.planPath, "plan.md");
+  assert.deepEqual(res.manifest.briefPaths, ["briefs/T0.1.md", "briefs/T0.2.md"]);
+  assert.equal(res.manifest.status, "prepared");
+  assert.deepEqual(fs.readdirSync(activeDir).sort(), [BRIEFS_DIR, MANIFEST_FILE, "plan.md"]);
+  assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Plan\n");
+  assert.equal(fs.readFileSync(path.join(activeDir, BRIEFS_DIR, "T0.1.md"), "utf8"), "# Brief 1\n");
+  assert.equal(fs.readFileSync(path.join(activeDir, BRIEFS_DIR, "T0.2.md"), "utf8"), "# Brief 2\n");
+  assert.equal(fs.readFileSync(path.join(stateDir, ".gitignore"), "utf8"), SELF_IGNORE_CONTENT);
+  assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
+});
+
+test("prepareActivePlan replaces an empty active directory without archiving", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-empty-");
+  t.after(() => removeTree(dir));
+
+  ensureWorkspaceStateDir(dir);
+  const res = prepareActivePlan(dir, { manifest: sampleManifest(), planText: "# Plan\n" });
+
+  assert.equal(res.archivedPrevious, null);
+  const activeDir = path.join(dir, WORKSPACE_STATE_DIR, ACTIVE_DIR);
+  assert.deepEqual(fs.readdirSync(activeDir).sort(), [BRIEFS_DIR, MANIFEST_FILE, "plan.md"]);
+  assert.deepEqual(fs.readdirSync(path.join(activeDir, BRIEFS_DIR)), []);
+  assert.deepEqual(res.manifest.briefPaths, []);
+});
+
+test("prepareActivePlan archives a valid prior plan as superseded", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-supersede-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  writeActiveManifest(dir, sampleManifest({ sliceId: "old" }));
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Old plan\n");
+
+  const res = prepareActivePlan(dir, { manifest: sampleManifest({ sliceId: "new" }), planText: "# New plan\n" });
+
+  assert.equal(res.archivedPrevious.archived, true);
+  assert.equal(res.archivedPrevious.manifest.sliceId, "old");
+  assert.equal(res.archivedPrevious.manifest.status, "archived");
+  assert.equal(res.archivedPrevious.manifest.archiveReason, "superseded");
+  assert.equal(fs.readFileSync(path.join(res.archivedPrevious.archiveDir, "plan.md"), "utf8"), "# Old plan\n");
+  assert.equal(readActiveManifest(dir).manifest.sliceId, "new");
+  assert.deepEqual(fs.readdirSync(activeDir).sort(), [BRIEFS_DIR, MANIFEST_FILE, "plan.md"]);
+});
+
+test("prepareActivePlan archives an invalid manifest", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-invalid-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), "{not-json");
+
+  const res = prepareActivePlan(dir, { manifest: sampleManifest(), planText: "# Plan\n" });
+
+  assert.equal(res.archivedPrevious.archived, true);
+  assert.equal(res.archivedPrevious.invalid, true);
+  assert.equal(fs.existsSync(activeDir), true);
+  assert.equal(readActiveManifest(dir).manifest.sliceId, "agyswm-74");
+});
+
+test("prepareActivePlan moves stray active files into an invalid archive", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-stray-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  fs.writeFileSync(path.join(activeDir, "stray.txt"), "stray\n");
+
+  const res = prepareActivePlan(dir, { manifest: sampleManifest(), planText: "# Plan\n" });
+
+  const archiveRoot = path.join(dir, WORKSPACE_STATE_DIR, ARCHIVE_DIR);
+  const archiveDirs = fs.readdirSync(archiveRoot);
+  assert.equal(archiveDirs.length, 1);
+  assert.match(archiveDirs[0], /-invalid$/);
+  assert.equal(
+    fs.readFileSync(path.join(archiveRoot, archiveDirs[0], "stray.txt"), "utf8"),
+    "stray\n"
+  );
+  assert.equal(fs.existsSync(path.join(activeDir, "stray.txt")), false);
+  assert.equal(res.archivedPrevious.invalid, true);
+});
+
+test("prepareActivePlan validation failures leave the active plan and disk untouched", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-invalid-input-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  writeActiveManifest(dir, sampleManifest({ sliceId: "prior", title: "Prior" }));
+  fs.writeFileSync(path.join(activeDir, "plan.md"), "# Prior plan\n");
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const priorManifest = fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8");
+  const priorPlan = fs.readFileSync(path.join(activeDir, "plan.md"), "utf8");
+  const priorEntries = fs.readdirSync(stateDir).sort();
+
+  const cases = [
+    ["empty planText", /planText/, { manifest: sampleManifest(), planText: "" }],
+    [
+      "unsafe brief taskId",
+      /taskId/,
+      { manifest: sampleManifest(), planText: "# Plan\n", briefs: [{ taskId: "../x", text: "# Brief\n" }] },
+    ],
+    [
+      "case-insensitive duplicate brief ids",
+      /duplicate brief taskId/,
+      {
+        manifest: sampleManifest(),
+        planText: "# Plan\n",
+        briefs: [
+          { taskId: "T1", text: "# One\n" },
+          { taskId: "t1", text: "# Two\n" },
+        ],
+      },
+    ],
+    [
+      "input status in_progress",
+      /status must be "prepared"/,
+      { manifest: sampleManifest({ status: "in_progress" }), planText: "# Plan\n" },
+    ],
+    [
+      "input mode mixed",
+      /executionMode must be one of/,
+      { manifest: sampleManifest({ executionMode: "mixed" }), planText: "# Plan\n" },
+    ],
+    [
+      "input archivedAt",
+      /must not include archivedAt or archiveReason/,
+      { manifest: sampleManifest({ archivedAt: "2026-01-01T00:00:00.000Z" }), planText: "# Plan\n" },
+    ],
+  ];
+
+  for (const [name, pattern, args] of cases) {
+    assert.throws(() => prepareActivePlan(dir, args), pattern, name);
+    assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), priorManifest, name);
+    assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), priorPlan, name);
+    assert.deepEqual(fs.readdirSync(stateDir).sort(), priorEntries, name);
+    assert.equal(fs.readdirSync(stateDir).some((entry) => entry.startsWith(".staging-")), false, name);
+  }
+
+  assert.equal(readActiveManifest(dir).manifest.sliceId, "prior");
+});
+
+test("prepareActivePlan overrides input planPath and briefPaths", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-override-");
+  t.after(() => removeTree(dir));
+
+  const res = prepareActivePlan(dir, {
+    manifest: sampleManifest({ planPath: "other.md", briefPaths: ["briefs/other.md"] }),
+    planText: "# Plan\n",
+    briefs: [{ taskId: "T9", text: "# Brief 9\n" }],
+  });
+
+  assert.equal(res.manifest.planPath, "plan.md");
+  assert.deepEqual(res.manifest.briefPaths, ["briefs/T9.md"]);
+  const activeDir = path.join(dir, WORKSPACE_STATE_DIR, ACTIVE_DIR);
+  assert.deepEqual(fs.readdirSync(path.join(activeDir, BRIEFS_DIR)), ["T9.md"]);
+  assert.equal(fs.existsSync(path.join(activeDir, "other.md")), false);
 });
 
 test("symlink containment refuses symlinked .ignis-swarm, active, archive, manifest, and brief files", (t) => {
@@ -414,6 +733,8 @@ test("archiveActivePlan archives a schema-invalid manifest as invalid and leaves
   assert.match(path.basename(res.archiveDir), /^\d{8}T\d{6}Z-invalid(-\d+)?$/);
   assert.equal(fs.readFileSync(path.join(res.archiveDir, MANIFEST_FILE), "utf8"), badSchema);
   assert.equal(fs.readFileSync(path.join(res.archiveDir, "plan.md"), "utf8"), "# Plan\n");
+  assert.equal(fs.existsSync(activeDir), false);
+  assert.deepEqual(archiveActivePlan(dir), { archived: false });
 });
 
 test("two invalid archives get different archive directories", (t) => {
