@@ -302,13 +302,19 @@ export function readActiveManifest(cwd) {
     return { error: err instanceof Error ? err.message : String(err), path: manifestPath };
   }
 
+  let rawText;
   try {
-    const rawText = fs.readFileSync(manifestPath, "utf8");
+    rawText = fs.readFileSync(manifestPath, "utf8");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err), path: manifestPath };
+  }
+
+  try {
     const parsed = JSON.parse(rawText);
     const manifest = validateManifest(parsed);
     return { manifest, path: manifestPath, stateDir };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err), path: manifestPath };
+    return { error: err instanceof Error ? err.message : String(err), path: manifestPath, invalid: true };
   }
 }
 
@@ -326,22 +332,25 @@ export function writeActiveManifest(cwd, manifestInput, { replace = false } = {}
   let archivedPrevious = null;
 
   const existing = readActiveManifest(cwd);
-  if (existing) {
+  if (existing && replace) {
+    const archived = archiveActivePlan(cwd, { reason: "superseded" });
+    if (!archived.archived) {
+      throw new Error(`failed to archive prior active plan: ${archived.error ?? "unknown error"}`);
+    }
+    archivedPrevious = archived;
+    dirs = ensureWorkspaceStateDir(cwd);
+    manifestPath = path.join(dirs.activeDir, MANIFEST_FILE);
+  } else if (existing) {
     if (existing.error) {
-      throw new Error(`cannot overwrite invalid active manifest: ${existing.error}`);
+      const hint = existing.invalid
+        ? '; run "node scripts/ignis-workspace.mjs archive" to move it aside, or pass --replace'
+        : "";
+      throw new Error(`cannot overwrite invalid active manifest: ${existing.error}${hint}`);
     }
     if (existing.manifest.sliceId !== candidate.sliceId) {
-      if (!replace) {
-        throw new Error(`active plan "${existing.manifest.sliceId}" already exists; pass replace: true to supersede it`);
-      }
-      const archived = archiveActivePlan(cwd, { reason: "superseded" });
-      if (!archived.archived) {
-        throw new Error(`failed to archive prior active plan: ${archived.error ?? "unknown error"}`);
-      }
-      archivedPrevious = archived;
-      dirs = ensureWorkspaceStateDir(cwd);
-      manifestPath = path.join(dirs.activeDir, MANIFEST_FILE);
-    } else if (typeof existing.manifest.createdAt === "string") {
+      throw new Error(`active plan "${existing.manifest.sliceId}" already exists; pass replace: true to supersede it`);
+    }
+    if (typeof existing.manifest.createdAt === "string") {
       preservedCreatedAt = existing.manifest.createdAt;
     }
   }
@@ -431,9 +440,33 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
     assertContainedEntry(stateDir, ARCHIVE_DIR, "dir", `${WORKSPACE_STATE_DIR}/${ARCHIVE_DIR}`);
   }
 
-  const current = validateManifest(JSON.parse(fs.readFileSync(manifestPath, "utf8")));
+  let rawText;
+  try {
+    rawText = fs.readFileSync(manifestPath, "utf8");
+  } catch (err) {
+    return { archived: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  let current = null;
+  try {
+    current = validateManifest(JSON.parse(rawText));
+  } catch {
+    current = null;
+  }
+
   const now = new Date();
   const stamp = formatUtcStamp(now);
+
+  if (!current) {
+    const archiveDir = nextArchiveDir(archiveRoot, stamp, "invalid");
+    try {
+      renameWithRetry(activeDir, archiveDir);
+    } catch (err) {
+      return { archived: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    return { archived: true, archiveDir, manifest: null, invalid: true };
+  }
+
   const archiveDir = nextArchiveDir(archiveRoot, stamp, current.sliceId);
   const archivedManifest = validateManifest({
     ...current,

@@ -7,9 +7,10 @@ import {
   DEFAULT_MAX_PLAN_BYTES,
   PLAN_REVIEW_PROMPT,
   parseArgs,
+  readFdBounded,
   runPlanReview,
 } from "../scripts/run-plan-review.mjs";
-import { isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
+import { isolatedEnv, mkTemp, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-plan-review.mjs");
@@ -91,6 +92,19 @@ function parseOut(res) {
   return JSON.parse(res.stdout);
 }
 
+function withEmptyReadFd(fn) {
+  const dir = mkTemp("ignis-plan-read-");
+  const file = path.join(dir, "empty.txt");
+  fs.writeFileSync(file, "");
+  const fd = fs.openSync(file, "r");
+  try {
+    return fn(fd);
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function blindReviewDir(dataDir) {
   return path.join(dataDir, "blind-review");
 }
@@ -137,6 +151,117 @@ describe("plan-review runner: exports & prompt contract", () => {
     assert.match(PLAN_REVIEW_PROMPT, /BDD/i);
     assert.match(PLAN_REVIEW_PROMPT, /Status: PASS/);
     assert.match(PLAN_REVIEW_PROMPT, /Status: ISSUES/);
+  });
+});
+
+describe("plan-review runner: readFdBounded EAGAIN handling", () => {
+  const eagainError = () => Object.assign(new Error("EAGAIN"), { code: "EAGAIN" });
+  const failEagain = () => {
+    throw eagainError();
+  };
+
+  it("retries EAGAIN after the retry delay and returns the plan text", () => {
+    withEmptyReadFd((fd) => {
+      let reads = 0;
+      const sleeps = [];
+      const readSync = (fdArg, buf) => {
+        reads += 1;
+        if (reads <= 2) throw eagainError();
+        if (reads === 3) {
+          const data = Buffer.from("hello plan", "utf8");
+          data.copy(buf);
+          return data.length;
+        }
+        return 0;
+      };
+      const result = readFdBounded(fd, 1024, {
+        readSync,
+        sleep: (ms) => sleeps.push(ms),
+        now: () => 0,
+      });
+      assert.equal(result.planText, "hello plan");
+      assert.equal(result.planBytes, Buffer.byteLength("hello plan", "utf8"));
+      assert.deepEqual(sleeps, [20, 20]);
+    });
+  });
+
+  it("times out when EAGAIN persists past the deadline and stops reading", () => {
+    withEmptyReadFd((fd) => {
+      let reads = 0;
+      let clock = 0;
+      const readSync = () => {
+        reads += 1;
+        if (reads > 40) throw new Error("reader called past the deadline");
+        throw eagainError();
+      };
+      const options = {
+        readSync,
+        sleep: (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+        retryDelayMs: 20,
+        deadlineMs: 100,
+      };
+      assert.throws(() => readFdBounded(fd, 1024, options), /timed out/);
+      assert.ok(reads <= 10, `reader kept being called after the deadline (${reads} calls)`);
+    });
+  });
+
+  it("restarts the EAGAIN clock after a successful read", () => {
+    withEmptyReadFd((fd) => {
+      let clock = 0;
+      let step = 0;
+      const data = (text) => {
+        const bytes = Buffer.from(text, "utf8");
+        return (buf) => {
+          bytes.copy(buf);
+          return bytes.length;
+        };
+      };
+      const steps = [
+        failEagain,
+        failEagain,
+        failEagain,
+        data("part1"),
+        failEagain,
+        failEagain,
+        failEagain,
+        failEagain,
+        data("part2"),
+      ];
+      const readSync = (fdArg, buf) => {
+        const action = steps[step];
+        step += 1;
+        return action === undefined ? 0 : action(buf);
+      };
+      const result = readFdBounded(fd, 1024, {
+        readSync,
+        sleep: (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+        retryDelayMs: 20,
+        deadlineMs: 100,
+      });
+      assert.equal(result.planText, "part1part2");
+      assert.equal(result.planBytes, Buffer.byteLength("part1part2", "utf8"));
+    });
+  });
+
+  it("rethrows a non-EAGAIN read error unchanged", () => {
+    withEmptyReadFd((fd) => {
+      const failure = Object.assign(new Error("input read failed"), { code: "EIO" });
+      assert.throws(
+        () =>
+          readFdBounded(fd, 1024, {
+            readSync: () => {
+              throw failure;
+            },
+          }),
+        (err) => err === failure
+      );
+    });
   });
 });
 
@@ -472,7 +597,7 @@ describe("plan-review runner: routing matrix", () => {
         assert.equal(out.fallbackToNative, false);
         assert.equal(out.backend, "codex");
         assert.equal(out.model, null);
-        assert.equal(out.effort, "medium");
+        assert.equal(Object.hasOwn(out, "effort"), false);
         assert.equal(out.verdict, "PASS");
         const seen = captured(out.output);
         assert.equal(seen.stdin, `${PLAN_REVIEW_PROMPT}\n\n${planText}`);
@@ -482,6 +607,69 @@ describe("plan-review runner: routing matrix", () => {
         assert.equal(fs.existsSync(seen.cwd), false);
       },
       { planReview: planReviewConfig({ strategy: "disabled", headlessBackend: null }) }
+    );
+  });
+
+  it("explicit --backend codex ignores the configured claude model", async () => {
+    await withFixture(
+      async ({ run, planPath, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "codex", "--json"], {
+            IGNIS_CODEX_CMD: createEchoShim(shimDir, "codex-model"),
+          })
+        );
+        assert.equal(out.backend, "codex");
+        assert.equal(out.model, null);
+        assert.equal(captured(out.output).argv.includes("claude-opus-4-6"), false);
+      },
+      {
+        planReview: planReviewConfig({
+          headlessBackend: "claude",
+          headlessModel: "claude-opus-4-6",
+        }),
+      }
+    );
+  });
+
+  it("explicit --backend claude ignores the configured codex model and uses opus", async () => {
+    await withFixture(
+      async ({ run, planPath, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "claude", "--json"], {
+            IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-model"),
+          })
+        );
+        assert.equal(out.backend, "claude");
+        assert.equal(out.model, "opus");
+        assert.equal(captured(out.output).argv.includes("gpt-5-codex"), false);
+      },
+      {
+        planReview: planReviewConfig({
+          headlessBackend: "codex",
+          headlessModel: "gpt-5-codex",
+        }),
+      }
+    );
+  });
+
+  it("explicit --backend claude uses the configured claude model and keeps effort", async () => {
+    await withFixture(
+      async ({ run, planPath, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "claude", "--json"], {
+            IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-configured-model"),
+          })
+        );
+        assert.equal(out.backend, "claude");
+        assert.equal(out.model, "claude-opus-4-6");
+        assert.ok(Object.hasOwn(out, "effort"));
+      },
+      {
+        planReview: planReviewConfig({
+          headlessBackend: "claude",
+          headlessModel: "claude-opus-4-6",
+        }),
+      }
     );
   });
 
@@ -502,16 +690,14 @@ describe("plan-review runner: routing matrix", () => {
     });
   });
 
-  it("corrupt onboarding.json defaults to strategy=disabled", async () => {
+  it("corrupt onboarding.json reports the load error on the disabled path", async () => {
     await withFixture(async ({ run, dataDir, planPath }) => {
       fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{corrupt-json", "utf8");
       const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
-      assert.deepEqual(out, {
-        useNative: false,
-        skipped: true,
-        fallbackToNative: false,
-        reason: "strategy=disabled",
-      });
+      assert.equal(out.useNative, false);
+      assert.equal(out.skipped, true);
+      assert.equal(out.fallbackToNative, false);
+      assert.match(out.reason, /^strategy=disabled \(onboarding\.json unreadable: .+\)$/);
     });
   });
 

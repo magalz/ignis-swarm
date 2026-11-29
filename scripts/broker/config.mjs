@@ -4,7 +4,7 @@ import path from "node:path";
 import { isPlainObject, writePrivateFileAtomic } from "../lib/common.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
 
-export const BROKER_VERSION = "1.2.0";
+export const BROKER_VERSION = "1.2.1";
 
 export const DEFAULT_CONFIG = Object.freeze({
   requestTimeoutMs: 120_000,

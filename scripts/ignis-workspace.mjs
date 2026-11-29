@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { isMainModule } from "./lib/common.mjs";
+import { isMainModule, isPlainObject } from "./lib/common.mjs";
 import { gitEnv } from "./lib/git-changes.mjs";
 import {
   archiveActivePlan,
@@ -14,7 +14,7 @@ import {
   writeActiveManifest,
 } from "./lib/workspace-state.mjs";
 
-const BOOLEAN_FLAGS = new Set(["json", "stdin", "auto-git", "replace", "help"]);
+const BOOLEAN_FLAGS = new Set(["json", "stdin", "auto-git", "replace", "allow-missing", "help"]);
 const VALUE_FLAGS = new Set(["cwd", "file", "reason"]);
 const COMMAND_FLAGS = {
   init: new Set(["cwd", "json", "help"]),
@@ -22,7 +22,7 @@ const COMMAND_FLAGS = {
   "set-status": new Set(["cwd", "json", "help"]),
   "read-file": new Set(["cwd", "help"]),
   status: new Set(["cwd", "json", "help"]),
-  archive: new Set(["reason", "cwd", "json", "help"]),
+  archive: new Set(["reason", "cwd", "json", "allow-missing", "help"]),
 };
 
 const USAGE = [
@@ -33,7 +33,7 @@ const USAGE = [
   "  set-status <prepared|in_progress|completed> [--cwd <dir>] [--json]",
   "  read-file <rel-path> [--cwd <dir>]",
   "  status [--cwd <dir>] [--json]",
-  "  archive [--reason <text>] [--cwd <dir>] [--json]",
+  "  archive [--reason <text>] [--cwd <dir>] [--json] [--allow-missing]",
 ].join("\n");
 
 function parseFlags(argv) {
@@ -166,19 +166,34 @@ function cmdWriteManifest(flags) {
     throw new Error("write-manifest requires exactly one of --file <path> or --stdin");
   }
   const rawText = hasFile ? fs.readFileSync(path.resolve(flags.file), "utf8") : fs.readFileSync(0, "utf8");
-  const input = JSON.parse(rawText);
+  const source = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+  let input;
+  try {
+    input = JSON.parse(source);
+  } catch (err) {
+    throw new Error(`invalid manifest JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isPlainObject(input)) {
+    throw new Error("manifest input must be a JSON object");
+  }
   if (flags["auto-git"]) {
     const root = resolveWorkspaceRoot(cwd);
     const gitInfo = probeGit(root);
-    if (input.baseSha === undefined || input.baseSha === null) input.baseSha = gitInfo.baseSha;
-    if (input.branch === undefined || input.branch === null) input.branch = gitInfo.branch;
+    const active = flags.replace ? null : readActiveManifest(cwd);
+    const stored = active?.manifest && active.manifest.sliceId === input.sliceId ? active.manifest : null;
+    if (input.baseSha === undefined || input.baseSha === null) input.baseSha = stored?.baseSha ?? gitInfo.baseSha;
+    if (input.branch === undefined || input.branch === null) input.branch = stored?.branch ?? gitInfo.branch;
   }
   const result = writeActiveManifest(cwd, input, { replace: Boolean(flags.replace) });
-  output(Boolean(flags.json), result, [
+  const lines = [
     `sliceId: ${result.manifest.sliceId}`,
     `status: ${result.manifest.status}`,
     `path: ${result.path}`,
-  ]);
+  ];
+  if (result.archivedPrevious) {
+    lines.push(`archivedPrevious: ${result.archivedPrevious.archiveDir}`);
+  }
+  output(Boolean(flags.json), result, lines);
   return 0;
 }
 
@@ -248,9 +263,22 @@ function cmdArchive(flags) {
     }
     return 1;
   }
-  output(Boolean(flags.json), result, result.archived
-    ? [`archived: ${result.manifest.sliceId}`, `archiveDir: ${result.archiveDir}`, `reason: ${result.manifest.archiveReason}`]
-    : ["no active plan to archive"]);
+  if (!result.archived) {
+    const root = resolveWorkspaceRoot(cwd);
+    const payload = { archived: false, root };
+    const message = `no active plan to archive under ${root}`;
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    } else if (flags["allow-missing"]) {
+      process.stdout.write(`${message}\n`);
+    } else {
+      process.stderr.write(`${message}\n`);
+    }
+    return flags["allow-missing"] ? 0 : 1;
+  }
+  output(Boolean(flags.json), result, result.invalid
+    ? ["archived: invalid manifest", `archiveDir: ${result.archiveDir}`]
+    : [`archived: ${result.manifest.sliceId}`, `archiveDir: ${result.archiveDir}`, `reason: ${result.manifest.archiveReason}`]);
   return 0;
 }
 
@@ -259,7 +287,7 @@ export function main(argv = process.argv.slice(2)) {
   const command = positional[0];
   if (flags.help || !command) {
     process.stdout.write(`${USAGE}\n`);
-    return command ? 0 : 2;
+    return flags.help ? 0 : 2;
   }
   const rest = positional.slice(1);
   if (command in COMMAND_FLAGS) {
