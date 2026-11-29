@@ -803,47 +803,15 @@ test("session-start omits runner command for headless_always when headlessBacken
   });
 });
 
-test("session-start emits Phase 0 Plan Review notice for native_first with configured backend", () => {
+test("session-start emits no Phase 0 Plan Review notice for a stored native_first strategy", () => {
   withIso((iso) => {
-    const outClaude = planReviewMessage(iso, {
+    const out = planReviewMessage(iso, {
       strategy: "native_first",
       headlessBackend: "claude",
       headlessModel: null,
       effort: "medium",
     });
-    assert.equal(
-      sessionMessage(outClaude),
-      `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=claude/opus, effort=medium). Fallback runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path> --backend auto --fallback\`.`
-    );
-  });
-  withIso((iso) => {
-    const outCodex = planReviewMessage(iso, {
-      strategy: "native_first",
-      headlessBackend: "codex",
-      headlessModel: null,
-      effort: "low",
-    });
-    assert.equal(
-      sessionMessage(outCodex),
-      `[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=codex/config-default, effort=low). Fallback runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path> --backend auto --fallback\`.`
-    );
-  });
-});
-
-test("session-start omits runner command for native_first when headlessBackend is null", () => {
-  withIso((iso) => {
-    const out = planReviewMessage(iso, {
-      strategy: "native_first",
-      headlessBackend: null,
-      headlessModel: null,
-      effort: "medium",
-    });
-    const msg = sessionMessage(out);
-    assert.equal(
-      msg,
-      "[ignis-swarm][Phase 0 Plan Review] strategy=native_first (native subagent first; headless fallback=unconfigured)."
-    );
-    assert.equal(msg.includes("run-plan-review.mjs"), false);
+    assert.deepEqual(out, {});
   });
 });
 
@@ -858,7 +826,7 @@ for (const strategy of ["disabled", "native_subagent"]) {
   });
 }
 
-for (const strategy of ["headless_always", "native_first"]) {
+for (const strategy of ["headless_always"]) {
   test(`session-start emits no Phase 0 Plan Review notice for subagent when strategy=${strategy}`, () => {
     withIso((iso) => {
       assert.deepEqual(
