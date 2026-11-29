@@ -7,6 +7,8 @@ import { initGitRepo, isolatedEnv, mkTemp, runGit, runNode } from "./helpers.mjs
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "stop-gate.mjs");
 const LIB = "export function add(a, b) { return a + b; }\n";
+const ONLY = [".", "only"].join("");
+const SKIP = [".", "skip"].join("");
 
 function sandbox(t) {
   const iso = isolatedEnv();
@@ -73,7 +75,7 @@ test("stop-gate accepts an ADR INDEX that lists every ADR file", (t) => {
 test("stop-gate catches a skipped test added to a tracked file", (t) => {
   const box = sandbox(t);
   const repoDir = repoIn(box);
-  append(repoDir, "src/lib.js", "test.skip('skipped', () => {});\n");
+  append(repoDir, "src/lib.js", `test${SKIP}('skipped', () => {});\n`);
   const out = runStopGate(box, repoDir, { continuationActive: false }).out;
   assert.equal(out.decision, "continue");
   assert.match(out.reason, /src\/lib\.js: detected skipped test/);
@@ -82,7 +84,7 @@ test("stop-gate catches a skipped test added to a tracked file", (t) => {
 test("stop-gate flags a focused test in an untracked file", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box);
-  fs.writeFileSync(path.join(repo, "a.test.js"), "it.only('focused', () => {});\n");
+  fs.writeFileSync(path.join(repo, "a.test.js"), `it${ONLY}('focused', () => {});\n`);
 
   const { out } = runStopGate(box, repo);
   assert.equal(out.decision, "continue");
@@ -92,8 +94,8 @@ test("stop-gate flags a focused test in an untracked file", (t) => {
 test("stop-gate scans from the repository root when cwd is a subdirectory", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box, { "src/lib.js": LIB, "other/util.js": LIB });
-  append(repo, "src/lib.js", "test.skip('later', () => {});\n");
-  append(repo, "other/util.js", "it.only('elsewhere', () => {});\n");
+  append(repo, "src/lib.js", `test${SKIP}('later', () => {});\n`);
+  append(repo, "other/util.js", `it${ONLY}('elsewhere', () => {});\n`);
 
   const { out } = runStopGate(box, path.join(repo, "src"));
   assert.equal(out.decision, "continue");
@@ -118,7 +120,7 @@ test("stop-gate finds a shortcut next to a generated change larger than 1 MB", (
   const generated = Array.from({ length: 25_000 }, (_, i) => `  {"id": ${i}, "label": "generated-item-${i}", "ok": true},`).join("\n");
   assert.ok(Buffer.byteLength(generated) > 1_400_000, "the generated change must exceed 1.4 MB");
   fs.writeFileSync(path.join(repo, "data.json"), `[\n${generated}\n]\n`);
-  append(repo, "src/spec.test.js", "it.only('focused', () => {});\n");
+  append(repo, "src/spec.test.js", `it${ONLY}('focused', () => {});\n`);
 
   const { out } = runStopGate(box, repo);
   assert.equal(out.decision, "continue");
@@ -132,7 +134,7 @@ test("stop-gate flags a shortcut that is committed but not pushed", (t) => {
   runGit(box.root, ["init", "--bare", "--initial-branch=main", remote], { env: box.env });
   runGit(repo, ["remote", "add", "origin", remote], { env: box.env });
   runGit(repo, ["push", "-u", "origin", "main"], { env: box.env });
-  fs.writeFileSync(path.join(repo, "x.test.js"), "describe.only('suite', () => {});\n");
+  fs.writeFileSync(path.join(repo, "x.test.js"), `describe${ONLY}('suite', () => {});\n`);
   runGit(repo, ["add", "-A"], { env: box.env });
   runGit(repo, ["commit", "-m", "wip"], { env: box.env });
   assert.equal(runGit(repo, ["status", "--porcelain"], { env: box.env }), "");
@@ -152,7 +154,7 @@ test("stop-gate compares a branch without an upstream against origin/HEAD", (t) 
   const clone = path.join(box.root, "clone");
   runGit(box.root, ["clone", remote, clone], { env: box.env });
   runGit(clone, ["switch", "-c", "feature"], { env: box.env });
-  fs.writeFileSync(path.join(clone, "y.test.js"), "test.only('focused', () => {});\n");
+  fs.writeFileSync(path.join(clone, "y.test.js"), `test${ONLY}('focused', () => {});\n`);
   runGit(clone, ["add", "-A"], { env: box.env });
   runGit(clone, ["commit", "-m", "wip"], { env: box.env });
 
@@ -174,7 +176,7 @@ test("stop-gate does not flag iterator and collection skip calls", (t) => {
 test("stop-gate reads added lines that start with ++ as content, not as diff headers", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box);
-  append(repo, "src/lib.js", "++ b/notes.md\n++it.only('plus', () => {});\nit.only('plain', () => {});\n");
+  append(repo, "src/lib.js", `++ b/notes.md\n++it${ONLY}('plus', () => {});\nit${ONLY}('plain', () => {});\n`);
 
   const { out } = runStopGate(box, repo);
   assert.equal(out.decision, "continue");
@@ -186,7 +188,7 @@ test("stop-gate reads added lines that start with ++ as content, not as diff hea
 test("stop-gate stays silent when a continuation is already active", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box);
-  append(repo, "src/lib.js", "it.only('focused', () => {});\n");
+  append(repo, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
 
   assert.deepEqual(runStopGate(box, repo, { continuationActive: true }).out, {});
 });
@@ -195,7 +197,7 @@ test("stop-gate skips the diff scan outside a git repository without failing", (
   const box = sandbox(t);
   const plain = path.join(box.root, "plain");
   fs.mkdirSync(plain, { recursive: true });
-  fs.writeFileSync(path.join(plain, "a.test.js"), "it.only('focused', () => {});\n");
+  fs.writeFileSync(path.join(plain, "a.test.js"), `it${ONLY}('focused', () => {});\n`);
 
   const { out, stderr } = runStopGate(box, plain);
   assert.deepEqual(out, {});
@@ -233,37 +235,66 @@ test("stop-gate asks for a manual review when the working diff exceeds 64 MB", (
   assert.deepEqual(runStopGate(box, repo, { continuationActive: true }).out, {});
 });
 
-test("stop-gate exempts fixture patterns in tests/stop-gate.test.mjs and tests/hooks.test.mjs", (t) => {
+test("stop-gate flags fixture patterns in tests/stop-gate.test.mjs and tests/hooks.test.mjs", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box);
+  const fixtures = `it${ONLY}('fixture', () => {});\ntest${SKIP}('fixture', () => {});\n`;
   fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
-  fs.writeFileSync(
-    path.join(repo, "tests", "stop-gate.test.mjs"),
-    "it.only('fixture', () => {});\ntest.skip('fixture', () => {});\n"
-  );
-  fs.writeFileSync(
-    path.join(repo, "tests", "hooks.test.mjs"),
-    "it.only('fixture', () => {});\ntest.skip('fixture', () => {});\n"
-  );
+  fs.writeFileSync(path.join(repo, "tests", "stop-gate.test.mjs"), fixtures);
+  fs.writeFileSync(path.join(repo, "tests", "hooks.test.mjs"), fixtures);
 
-  assert.deepEqual(runStopGate(box, repo).out, {});
+  const { out } = runStopGate(box, repo);
+  assert.equal(out.decision, "continue");
+  assert.match(out.reason, /tests\/stop-gate\.test\.mjs/);
+  assert.match(out.reason, /tests\/hooks\.test\.mjs/);
 });
 
 test("stop-gate still flags shortcuts in other test files like tests/other.test.mjs", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box);
   fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
-  fs.writeFileSync(path.join(repo, "tests", "other.test.mjs"), "it.only('focused', () => {});\n");
+  fs.writeFileSync(path.join(repo, "tests", "other.test.mjs"), `it${ONLY}('focused', () => {});\n`);
 
   const { out } = runStopGate(box, repo);
   assert.equal(out.decision, "continue");
   assert.match(out.reason, /tests\/other\.test\.mjs: detected focused test/);
 });
 
-test("stop-gate stays silent on repeat continuations when executionNum > 1", (t) => {
+test("stop-gate reports unresolved issues on stderr after the second attempt in a turn", (t) => {
   const { box, repoDir } = repoWithUnindexedAdr(t);
-  assert.deepEqual(runStopGate(box, repoDir, { executionNum: 2 }).out, {});
-  assert.deepEqual(runStopGate(box, repoDir, { executionNum: 2, continuationActive: false }).out, {});
+  for (const extra of [{ executionNum: 2 }, { executionNum: 5 }, { continuationActive: true }]) {
+    const { out, stderr } = runStopGate(box, repoDir, extra);
+    assert.deepEqual(out, {});
+    assert.match(stderr, /not blocking again/);
+    assert.match(stderr, /ADR-001-cache\.md/);
+  }
+});
+
+test("stop-gate stays silent on a loop-break attempt with nothing unresolved", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  const { out, stderr } = runStopGate(box, repo, { executionNum: 2 });
+  assert.deepEqual(out, {});
+  assert.equal(stderr, "");
+});
+
+test("stop-gate reports a shortcut on stderr after the second attempt in a turn", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  append(repo, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+  const { out, stderr } = runStopGate(box, repo, { executionNum: 2 });
+  assert.deepEqual(out, {});
+  assert.match(stderr, /not blocking again/);
+  assert.match(stderr, /src\/lib\.js: detected focused test/);
+});
+
+test("stop-gate's own test source contains no banned literal", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
+  fs.copyFileSync(fileURLToPath(import.meta.url), path.join(repo, "tests", "stop-gate.test.mjs"));
+  const { out } = runStopGate(box, repo);
+  assert.deepEqual(out, {});
 });
 
 test("stop-gate still flags issues when executionNum is 0 or 1 without active continuation", (t) => {
