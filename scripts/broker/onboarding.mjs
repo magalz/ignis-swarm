@@ -18,7 +18,6 @@ const VALID_HEADLESS_BACKENDS = new Set(["claude", "codex"]);
 export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
   "disabled",
   "native_subagent",
-  "native_first",
   "headless_always",
 ]);
 export const VALID_PLAN_REVIEW_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
@@ -119,6 +118,9 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
   }
 
   let planReviewStrategy = raw.planReview?.strategy ?? base.planReview.strategy;
+  if (tolerantPlanReviewStrategy && planReviewStrategy === "native_first") {
+    planReviewStrategy = "native_subagent";
+  }
   if (!VALID_PLAN_REVIEW_STRATEGIES.has(planReviewStrategy)) {
     if (!tolerantPlanReviewStrategy) {
       throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);

@@ -250,15 +250,6 @@ export function runPlanReview(rawOpts) {
         reason: "strategy=native_subagent",
       };
     }
-    if (strategy === "native_first" && !opts.fallback) {
-      return {
-        useNative: true,
-        skipped: false,
-        fallbackToNative: false,
-        fallbackBackend: planReview.headlessBackend || null,
-        reason: "strategy=native_first",
-      };
-    }
     targetBackend = planReview.headlessBackend || null;
   }
 
