@@ -275,6 +275,26 @@ test("readProjectState refuses a symlinked project.json", (t) => {
   assert.match(message, /symlink|contain/i);
 });
 
+test("readProjectState and writeProjectState refuse a symlinked .ignis-swarm directory", (t) => {
+  const base = mkTemp("ignis-project-state-dir-symlink-");
+  t.after(() => removeTree(base));
+
+  const outside = path.join(base, "outside");
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, PROJECT_STATE_FILE), `${JSON.stringify(sampleState())}\n`);
+
+  const dir = path.join(base, "repo");
+  fs.mkdirSync(dir, { recursive: true });
+  if (!trySymlink(outside, path.join(dir, WORKSPACE_STATE_DIR), "dir")) {
+    assert.fail("the platform refused to create a directory symlink or junction");
+  }
+
+  const before = fs.readFileSync(path.join(outside, PROJECT_STATE_FILE), "utf8");
+  assert.throws(() => readProjectState(dir), /symlink|contain/i);
+  assert.throws(() => writeProjectState(dir, { setup: "done" }), /symlink|contain/i);
+  assert.equal(fs.readFileSync(path.join(outside, PROJECT_STATE_FILE), "utf8"), before);
+});
+
 test("listTrackedStateFiles lists a force-added state file and resolveProjectTrackers refuses it", (t) => {
   const base = mkTemp("ignis-project-tracked-");
   t.after(() => removeTree(base));
