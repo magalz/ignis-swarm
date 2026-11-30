@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +58,52 @@ function cliJson(iso, args, opts) {
 
 function makeRepo(iso, name, files = {}) {
   return initGitRepo(path.join(iso.dirs.root, name), { env: iso.env, files });
+}
+
+function makeStackRepo(iso, name = "repo") {
+  return makeRepo(iso, name, {
+    "package.json": `${JSON.stringify({ name: "fixture", scripts: { test: "node --test", build: "tsc -p ." } }, null, 2)}\n`,
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    ".github/workflows/ci.yml": "name: ci\non: push\njobs: {}\n",
+    "src/a.ts": "export const a = 1;\n",
+    "src/b.ts": "export const b = 2;\n",
+  });
+}
+
+const SAVE_STATE = {
+  setup: "done",
+  trackers: [{ kind: "github", mcpServer: null, ref: "o/r" }],
+  backlog: "tracker",
+};
+
+const TRACKED_STATE = {
+  version: 1,
+  setup: "done",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  brief: null,
+  fingerprint: null,
+  trackers: [],
+  backlog: "local",
+};
+
+function writeJsonFile(iso, value, name) {
+  const file = path.join(iso.dirs.root, name);
+  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+  return file;
+}
+
+function statePath(repo) {
+  return path.join(repo, ".ignis-swarm", "project.json");
+}
+
+function readState(repo) {
+  return JSON.parse(fs.readFileSync(statePath(repo), "utf8"));
+}
+
+function stateWithoutStamp(repo) {
+  const { updatedAt, ...rest } = readState(repo);
+  assert.match(updatedAt, ISO_STAMP);
+  return rest;
 }
 
 function writeBriefFile(iso, text, name = "brief.md") {
@@ -377,5 +424,313 @@ test("status uses the global tracker and mark-fresh needs an existing project st
     assert.equal(failed.status, 1);
     assert.match(failed.stderr, /project setup has not run here; use write-brief first/);
     assert.equal(fs.existsSync(path.join(repo, ".ignis-swarm", "project.json")), false);
+  });
+});
+
+test("detect reports the stack of the T2 fixture repository", () => {
+  withIso((iso) => {
+    const repo = makeStackRepo(iso);
+    const detected = cliJson(iso, ["detect", "--cwd", repo, "--json"]);
+    assert.deepEqual(detected.languages[0], { name: "TypeScript", files: 2 });
+    assert.ok(detected.packageManagers.includes("pnpm"), JSON.stringify(detected.packageManagers));
+    assert.ok(detected.ciFiles.includes(".github/workflows/ci.yml"), JSON.stringify(detected.ciFiles));
+    assert.deepEqual(detected.packageScripts, ["test", "build"]);
+  });
+});
+
+test("save --file stores the tracker and backlog choices", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const file = writeJsonFile(iso, SAVE_STATE, "save-state.json");
+
+    const res = cli(iso, ["save", "--file", file, "--cwd", repo]);
+    assert.equal(res.status, 0, res.stderr);
+    const state = readState(repo);
+    assert.equal(state.setup, "done");
+    assert.deepEqual(state.trackers, SAVE_STATE.trackers);
+    assert.equal(state.backlog, "tracker");
+
+    const status = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(status.trackerSource, "project");
+    assert.equal(status.backlog.destination, "tracker");
+  });
+});
+
+test("save refuses bad input and writes nothing", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const marker = ["marker", "value"].join("-");
+    const syntaxError = path.join(iso.dirs.root, "syntax-error.json");
+    fs.writeFileSync(syntaxError, `{\n  "setup": "done",\n  ${marker}\n}\n`);
+
+    const broken = cli(iso, ["save", "--file", syntaxError, "--cwd", repo]);
+    assert.equal(broken.status, 1, broken.stderr);
+    assert.match(broken.stderr, /invalid JSON at line \d+, column \d+/);
+    assert.equal(broken.stderr.includes(marker), false, broken.stderr);
+    assert.equal(fs.existsSync(statePath(repo)), false);
+
+    const good = writeJsonFile(iso, SAVE_STATE, "good-save.json");
+    const saved = cli(iso, ["save", "--file", good, "--cwd", repo]);
+    assert.equal(saved.status, 0, saved.stderr);
+    const before = fs.readFileSync(statePath(repo));
+
+    const fingerprintFile = writeJsonFile(iso, { ...SAVE_STATE, fingerprint: null }, "fingerprint-save.json");
+    const fingerprint = cli(iso, ["save", "--file", fingerprintFile, "--cwd", repo]);
+    assert.equal(fingerprint.status, 1, fingerprint.stderr);
+    assert.match(fingerprint.stderr, /save accepts only setup, brief, trackers and backlog/);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+
+    const both = cli(iso, ["save", "--file", good, "--stdin", "--cwd", repo], { input: "{}" });
+    assert.equal(both.status, 1, both.stderr);
+    assert.match(both.stderr, /save takes exactly one of --file and --stdin/);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+  });
+});
+
+test("skip records a skipped project setup", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    const res = cli(iso, ["skip", "--cwd", repo]);
+    assert.equal(res.status, 0, res.stderr);
+
+    const status = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(status.setup, "skipped");
+  });
+});
+
+test("backlog add, list and close keep the open count", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    const first = cli(iso, ["backlog", "add", "--title", "Defer the parser", "--source", "plan", "--cwd", repo]);
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(first.stdout.trim(), "B-1");
+
+    const second = cli(iso, ["backlog", "add", "--title", "Split the loader", "--source", "review", "--cwd", repo]);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(second.stdout.trim(), "B-2");
+
+    const listed = cliJson(iso, ["backlog", "list", "--cwd", repo, "--json"]);
+    assert.equal(listed.length, 2);
+    assert.deepEqual(listed.map((item) => item.id), ["B-1", "B-2"]);
+
+    const text = cli(iso, ["status", "--cwd", repo]);
+    assert.equal(text.status, 0, text.stderr);
+    assert.match(text.stdout, /^backlog: local \(2 open\)$/m);
+
+    const status = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(status.backlog.open, 2);
+
+    const closed = cli(iso, ["backlog", "close", "B-1", "--reason", "done", "--cwd", repo]);
+    assert.equal(closed.status, 0, closed.stderr);
+    assert.equal(closed.stdout.trim(), "B-1 closed as done");
+
+    const after = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(after.backlog.open, 1);
+
+    const moved = cli(iso, ["backlog", "close", "B-2", "--reason", "moved", "--cwd", repo]);
+    assert.equal(moved.status, 1, moved.stderr);
+    assert.match(moved.stderr, /ref is required/);
+  });
+});
+
+test("project state writers refuse a repository that tracks state or where git fails", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const seeded = cli(iso, ["backlog", "add", "--title", "Deferred work", "--source", "user", "--cwd", repo]);
+    assert.equal(seeded.status, 0, seeded.stderr);
+    assert.equal(seeded.stdout.trim(), "B-1");
+
+    const stateDir = path.join(repo, ".ignis-swarm");
+    fs.writeFileSync(statePath(repo), `${JSON.stringify(TRACKED_STATE, null, 2)}\n`);
+    runGit(repo, ["add", "-f", ".ignis-swarm/project.json"], { env: iso.env });
+    runGit(repo, ["commit", "-m", "track project state"], { env: iso.env });
+    const before = fs.readFileSync(statePath(repo));
+    const backlogFile = path.join(stateDir, "backlog.json");
+    const backlogBefore = fs.readFileSync(backlogFile);
+    const trackedPattern =
+      /git tracks files under \.ignis-swarm\/ \(or git failed\); project state is ignored and nothing was written/;
+
+    const file = writeJsonFile(iso, SAVE_STATE, "tracked-save.json");
+    const saved = cli(iso, ["save", "--file", file, "--cwd", repo]);
+    assert.equal(saved.status, 1, saved.stderr);
+    assert.match(saved.stderr, trackedPattern);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+
+    const added = cli(iso, ["backlog", "add", "--title", "Another item", "--source", "user", "--cwd", repo]);
+    assert.equal(added.status, 1, added.stderr);
+    assert.match(added.stderr, trackedPattern);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+    assert.deepEqual(fs.readFileSync(backlogFile), backlogBefore);
+
+    const skipped = cli(iso, ["skip", "--cwd", repo]);
+    assert.equal(skipped.status, 1, skipped.stderr);
+    assert.match(skipped.stderr, trackedPattern);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+
+    const closed = cli(iso, ["backlog", "close", "B-1", "--reason", "done", "--cwd", repo]);
+    assert.equal(closed.status, 1, closed.stderr);
+    assert.match(closed.stderr, trackedPattern);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+    assert.deepEqual(fs.readFileSync(backlogFile), backlogBefore);
+
+    const fresh = cli(iso, ["mark-fresh", "--cwd", repo]);
+    assert.equal(fresh.status, 1, fresh.stderr);
+    assert.match(fresh.stderr, trackedPattern);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+
+    const briefFile = writeBriefFile(iso, VALID_BRIEF, "tracked-brief.md");
+    const brief = cli(iso, ["write-brief", "--file", briefFile, "--location", "shared", "--cwd", repo]);
+    assert.equal(brief.status, 1, brief.stderr);
+    assert.match(brief.stderr, trackedPattern);
+    assert.deepEqual(fs.readFileSync(statePath(repo)), before);
+    assert.equal(fs.existsSync(path.join(repo, ".agents")), false);
+
+    const gitFailed = path.join(iso.dirs.root, "git-failed");
+    fs.mkdirSync(gitFailed, { recursive: true });
+    const missingGitDir = path.join(iso.dirs.root, "missing-gitdir").replaceAll("\\", "/");
+    fs.writeFileSync(path.join(gitFailed, ".git"), `gitdir: ${missingGitDir}\n`);
+    const failed = cli(iso, ["save", "--file", file, "--cwd", gitFailed]);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, trackedPattern);
+    assert.equal(fs.existsSync(statePath(gitFailed)), false);
+  });
+});
+
+test("save --stdin stores the same state as --file", () => {
+  withIso((iso) => {
+    const fileRepo = makeRepo(iso, "file-repo", { "package.json": '{"name":"fixture"}\n' });
+    const stdinRepo = makeRepo(iso, "stdin-repo", { "package.json": '{"name":"fixture"}\n' });
+
+    const file = writeJsonFile(iso, SAVE_STATE, "stdin-save.json");
+    const fromFile = cli(iso, ["save", "--file", file, "--cwd", fileRepo]);
+    assert.equal(fromFile.status, 0, fromFile.stderr);
+
+    const fromStdin = cli(iso, ["save", "--stdin", "--cwd", stdinRepo], {
+      input: `${JSON.stringify(SAVE_STATE)}\n`,
+    });
+    assert.equal(fromStdin.status, 0, fromStdin.stderr);
+
+    assert.deepEqual(stateWithoutStamp(stdinRepo), stateWithoutStamp(fileRepo));
+  });
+});
+
+test("write-brief refuses a directory as its brief file", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const dir = path.join(iso.dirs.root, "brief-dir");
+    fs.mkdirSync(dir);
+
+    const res = cli(iso, ["write-brief", "--file", dir, "--location", "shared", "--cwd", repo]);
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /cannot read .*not a regular file/);
+    assert.equal(fs.existsSync(statePath(repo)), false);
+  });
+});
+
+test("save --stdin refuses input over the 65536-byte cap", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    const res = cli(iso, ["save", "--stdin", "--cwd", repo], { input: "x".repeat(70000) });
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /exceeds 65536 bytes/);
+    assert.equal(fs.existsSync(statePath(repo)), false);
+  });
+});
+
+test("backlog list accepts only its own flags", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    const listed = cli(iso, ["backlog", "list", "--title", "x", "--cwd", repo]);
+    assert.equal(listed.status, 1, listed.stderr);
+    assert.match(listed.stderr, /Unknown flag: --title/);
+  });
+});
+
+test("backlog close takes exactly one positional id", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const seeded = cli(iso, ["backlog", "add", "--title", "Deferred work", "--source", "plan", "--cwd", repo]);
+    assert.equal(seeded.status, 0, seeded.stderr);
+    assert.equal(seeded.stdout.trim(), "B-1");
+
+    const closed = cli(iso, ["backlog", "close", "B-1", "extra", "--reason", "dropped", "--cwd", repo]);
+    assert.equal(closed.status, 1, closed.stderr);
+    assert.match(closed.stderr, /usage: ignis-project backlog/);
+  });
+});
+
+test("backlog add strips a leading BOM from the notes file", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const notesPath = path.join(iso.dirs.root, "notes.txt");
+    fs.writeFileSync(notesPath, `\uFEFFline one\nline two\n`);
+
+    const inserted = cli(iso, [
+      "backlog",
+      "add",
+      "--title",
+      "Deferred work",
+      "--source",
+      "plan",
+      "--notes-file",
+      notesPath,
+      "--cwd",
+      repo,
+    ]);
+    assert.equal(inserted.status, 0, inserted.stderr);
+    assert.equal(inserted.stdout.trim(), "B-1");
+
+    const [item] = cliJson(iso, ["backlog", "list", "--cwd", repo, "--json"]);
+    assert.equal(item.notes, "line one\nline two\n");
+  });
+});
+
+test("backlog prototype subcommands fail with the backlog usage line", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    for (const subcommand of ["constructor", "__proto__"]) {
+      const res = cli(iso, ["backlog", subcommand, "--cwd", repo]);
+      assert.equal(res.status, 1, res.stderr);
+      assert.match(res.stderr, /usage: ignis-project backlog add\|list\|close/, subcommand);
+      assert.equal(res.stderr.includes("is not a function"), false, res.stderr);
+    }
+  });
+});
+
+test("a top-level prototype command fails without a TypeError", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    const res = cli(iso, ["constructor", "--cwd", repo]);
+    assert.notEqual(res.status, 0, res.stderr);
+    assert.equal(res.stderr.includes("is not a function"), false, res.stderr);
+    assert.match(res.stderr, /unknown command: constructor/);
+  });
+});
+
+test("save --file refuses a FIFO without blocking", (t) => {
+  if (process.platform === "win32") {
+    t.skip("FIFOs are POSIX-only");
+    return;
+  }
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const fifo = path.join(iso.dirs.root, "save.fifo");
+    const made = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
+    if (made.error || made.status !== 0) {
+      t.skip("mkfifo is not available");
+      return;
+    }
+
+    const res = cli(iso, ["save", "--file", fifo, "--cwd", repo], { timeoutMs: 10000 });
+    assert.equal(res.timedOut, false, "save hung on the FIFO");
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /not a regular file/);
+    assert.equal(fs.existsSync(statePath(repo)), false);
   });
 });

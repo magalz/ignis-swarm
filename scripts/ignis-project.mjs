@@ -1,35 +1,70 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
-import { isMainModule } from "./lib/common.mjs";
-import { briefPathFor, isBriefTracked, MAX_BRIEF_BYTES, SHARED_BRIEF_PATH, writeBrief } from "./lib/project-brief.mjs";
-import { compareFingerprint, computeFingerprint } from "./lib/project-detect.mjs";
 import {
+  addBacklogItem,
+  closeBacklogItem,
+  countOpenBacklogItems,
+  listBacklogItems,
+} from "./lib/backlog.mjs";
+import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
+import { isMainModule, isPlainObject } from "./lib/common.mjs";
+import { briefPathFor, isBriefTracked, MAX_BRIEF_BYTES, SHARED_BRIEF_PATH, writeBrief } from "./lib/project-brief.mjs";
+import { compareFingerprint, computeFingerprint, detectProject } from "./lib/project-detect.mjs";
+import {
+  PROJECT_STATE_FILE,
   listTrackedStateFiles,
   readProjectState,
   resolveProjectTrackers,
   writeProjectState,
 } from "./lib/project-state.mjs";
-import { assertContainedEntry } from "./lib/workspace-state.mjs";
+import { WORKSPACE_STATE_DIR, assertContainedEntry, resolveWorkspaceRoot } from "./lib/workspace-state.mjs";
+import { parseJsonSafely } from "./broker/trust.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { loadOnboardingState } from "./broker/onboarding.mjs";
 
-const BOOLEAN_FLAGS = new Set(["json", "help"]);
-const VALUE_FLAGS = new Set(["cwd", "file", "location"]);
+const BOOLEAN_FLAGS = new Set(["json", "help", "stdin"]);
+const VALUE_FLAGS = new Set(["cwd", "file", "location", "title", "source", "notes-file", "status", "reason", "ref"]);
 const COMMAND_FLAGS = {
   "write-brief": new Set(["file", "location", "cwd", "json", "help"]),
   "mark-fresh": new Set(["cwd", "json", "help"]),
   status: new Set(["cwd", "json", "help"]),
+  detect: new Set(["cwd", "json", "help"]),
+  save: new Set(["file", "stdin", "cwd", "json", "help"]),
+  skip: new Set(["cwd", "json", "help"]),
 };
+const BACKLOG_FLAGS = {
+  add: new Set(["title", "source", "notes-file", "json", "cwd"]),
+  list: new Set(["status", "json", "cwd"]),
+  close: new Set(["reason", "ref", "json", "cwd"]),
+};
+const SAVE_MAX_BYTES = 65536;
+const NOTES_MAX_BYTES = 16384;
+const SAVE_KEYS = new Set(["setup", "brief", "trackers", "backlog"]);
+const TRACKED_STATE_ERROR =
+  "git tracks files under .ignis-swarm/ (or git failed); project state is ignored and nothing was written";
+const BACKLOG_USAGE = "usage: ignis-project backlog add|list|close [options]";
 
 const USAGE = [
   "usage: ignis-project <command> [options]",
   "commands:",
+  "  detect [--cwd <dir>] [--json]",
+  "  save (--file <path> | --stdin) [--cwd <dir>] [--json]",
+  "  skip [--cwd <dir>] [--json]",
+  "  backlog add --title <text> --source plan|review|swarm|user [--notes-file <path>] [--cwd <dir>] [--json]",
+  "  backlog list [--status open|done|dropped|moved|all] [--cwd <dir>] [--json]",
+  "  backlog close <id> --reason done|dropped|moved [--ref <text>] [--cwd <dir>] [--json]",
   "  write-brief --file <path> --location shared|local [--cwd <dir>] [--json]",
   "  mark-fresh [--cwd <dir>] [--json]",
   "  status [--cwd <dir>] [--json]",
 ].join("\n");
+
+function assertStateWritable(root) {
+  const tracked = listTrackedStateFiles(root);
+  if (tracked === null || tracked.length > 0) {
+    throw new Error(TRACKED_STATE_ERROR);
+  }
+}
 
 function briefExists(root, relPath) {
   const segments = relPath.split("/");
@@ -60,6 +95,28 @@ function formatTracker(tracker) {
   return parts.join(" ");
 }
 
+function listOrNone(values) {
+  return values.length === 0 ? "none" : values.join(", ");
+}
+
+function detectLines(detected) {
+  const languages =
+    detected.languages.length === 0
+      ? "none"
+      : detected.languages.map((entry) => `${entry.name} (${entry.files})`).join(", ");
+  const remote = detected.remote === null ? "none" : `${detected.remote.host} (${detected.remote.kind})`;
+  return [
+    `git: ${detected.git ? "yes" : "no"}`,
+    `empty: ${detected.empty ? "yes" : "no"}`,
+    `languages: ${languages}`,
+    `package managers: ${listOrNone(detected.packageManagers)}`,
+    `key files: ${listOrNone(detected.keyFiles)}`,
+    `ci files: ${listOrNone(detected.ciFiles)}`,
+    `package scripts: ${listOrNone(detected.packageScripts)}`,
+    `remote: ${remote}`,
+  ];
+}
+
 function statusLines(payload) {
   const lines = [`root: ${payload.root}`, `setup: ${payload.setup}`];
   if (payload.brief === null) {
@@ -80,12 +137,132 @@ function statusLines(payload) {
   }
   const trackers = payload.trackers.length === 0 ? "none" : payload.trackers.map(formatTracker).join("; ");
   lines.push(`trackers: ${trackers} (source: ${payload.trackerSource})`);
-  lines.push(
-    payload.backlog.tracker === null
-      ? `backlog: ${payload.backlog.destination}`
-      : `backlog: ${payload.backlog.destination} (${formatTracker(payload.backlog.tracker)})`
-  );
+  const open = payload.backlog.open === null ? "refused" : `${payload.backlog.open} open`;
+  const tracker = payload.backlog.tracker === null ? "" : ` (${formatTracker(payload.backlog.tracker)})`;
+  lines.push(`backlog: ${payload.backlog.destination} (${open})${tracker}`);
   return lines;
+}
+
+function readBoundedFile(filePath, maxBytes, label) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    const code = err instanceof Error && err.code ? err.code : "EUNKNOWN";
+    throw new Error(`cannot read ${filePath}: ${code}`);
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`cannot read ${filePath}: not a regular file`);
+    }
+    if (stat.size > maxBytes) {
+      throw new Error(`${label} exceeds ${maxBytes} bytes`);
+    }
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function stripBom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function cmdDetect(flags) {
+  const cwd = resolveCwd(flags);
+  const detected = detectProject(resolveWorkspaceRoot(cwd));
+  output(Boolean(flags.json), detected, detectLines(detected));
+  return 0;
+}
+
+function cmdSave(flags) {
+  const cwd = resolveCwd(flags);
+  assertStateWritable(resolveWorkspaceRoot(cwd));
+  const hasFile = flags.file !== undefined;
+  const hasStdin = flags.stdin === true;
+  if (hasFile === hasStdin) {
+    throw new Error("save takes exactly one of --file and --stdin");
+  }
+  const raw = hasFile
+    ? readBoundedFile(path.resolve(flags.file), SAVE_MAX_BYTES, "save input")
+    : fs.readFileSync(0, "utf8");
+  if (!hasFile && Buffer.byteLength(raw, "utf8") > SAVE_MAX_BYTES) {
+    throw new Error(`save input exceeds ${SAVE_MAX_BYTES} bytes`);
+  }
+  const text = stripBom(raw);
+  if (text.length === 0) {
+    throw new Error("save input is empty");
+  }
+  const input = parseJsonSafely(text);
+  if (!isPlainObject(input)) {
+    throw new Error("save input must be a JSON object");
+  }
+  for (const key of Object.keys(input)) {
+    if (!SAVE_KEYS.has(key)) {
+      throw new Error("save accepts only setup, brief, trackers and backlog");
+    }
+  }
+  const state = writeProjectState(cwd, input);
+  output(Boolean(flags.json), state, [
+    `saved ${WORKSPACE_STATE_DIR}/${PROJECT_STATE_FILE} (setup: ${state.setup}, trackers: ${state.trackers.length}, backlog: ${state.backlog})`,
+  ]);
+  return 0;
+}
+
+function cmdSkip(flags) {
+  const cwd = resolveCwd(flags);
+  const root = resolveWorkspaceRoot(cwd);
+  assertStateWritable(root);
+  const state = writeProjectState(cwd, { setup: "skipped" });
+  output(Boolean(flags.json), state, [`project setup skipped for ${root}`]);
+  return 0;
+}
+
+function cmdBacklogAdd(flags) {
+  const cwd = resolveCwd(flags);
+  assertStateWritable(resolveWorkspaceRoot(cwd));
+  const notes =
+    flags["notes-file"] === undefined
+      ? ""
+      : stripBom(readBoundedFile(path.resolve(flags["notes-file"]), NOTES_MAX_BYTES, "notes file"));
+  const item = addBacklogItem(cwd, { title: flags.title, notes, source: flags.source });
+  output(Boolean(flags.json), item, [item.id]);
+  return 0;
+}
+
+function cmdBacklogList(flags) {
+  const cwd = resolveCwd(flags);
+  const status = flags.status === undefined ? "open" : flags.status;
+  const items = listBacklogItems(cwd, { status });
+  const lines =
+    items.length === 0
+      ? [`no ${status} backlog items`]
+      : items.map((item) => `${item.id} [${item.status}] (${item.source}) ${item.title}`);
+  output(Boolean(flags.json), items, lines);
+  return 0;
+}
+
+function cmdBacklogClose(flags, positional) {
+  const cwd = resolveCwd(flags);
+  if (positional.length !== 3) {
+    throw new Error(BACKLOG_USAGE);
+  }
+  assertStateWritable(resolveWorkspaceRoot(cwd));
+  const item = closeBacklogItem(cwd, positional[2], { reason: flags.reason, ref: flags.ref });
+  output(Boolean(flags.json), item, [`${item.id} closed as ${item.status}`]);
+  return 0;
+}
+
+function cmdBacklog(flags, positional) {
+  const subcommand = positional[1];
+  if (!Object.hasOwn(BACKLOG_FLAGS, subcommand)) {
+    throw new Error(BACKLOG_USAGE);
+  }
+  assertAllowedFlags(BACKLOG_FLAGS, subcommand, flags);
+  if (subcommand === "add") return cmdBacklogAdd(flags);
+  if (subcommand === "list") return cmdBacklogList(flags);
+  return cmdBacklogClose(flags, positional);
 }
 
 function cmdWriteBrief(flags) {
@@ -96,13 +273,9 @@ function cmdWriteBrief(flags) {
   if (flags.location !== "shared" && flags.location !== "local") {
     throw new Error("write-brief --location must be shared or local");
   }
-  const filePath = path.resolve(flags.file);
-  const stat = fs.statSync(filePath);
-  if (stat.size > MAX_BRIEF_BYTES) {
-    throw new Error(`brief file exceeds ${MAX_BRIEF_BYTES} bytes`);
-  }
-  const text = fs.readFileSync(filePath, "utf8");
+  const text = readBoundedFile(path.resolve(flags.file), MAX_BRIEF_BYTES, "brief file");
   const { root } = readProjectState(cwd);
+  assertStateWritable(root);
   const files = computeFingerprint(root);
   const written = writeBrief(cwd, text, { location: flags.location });
   const state = writeProjectState(cwd, {
@@ -126,6 +299,7 @@ function cmdMarkFresh(flags) {
   if (current.state === null) {
     throw new Error("project setup has not run here; use write-brief first");
   }
+  assertStateWritable(current.root);
   const state = writeProjectState(cwd, {
     fingerprint: { recordedAt: new Date().toISOString(), files: computeFingerprint(current.root) },
   });
@@ -162,6 +336,7 @@ function cmdStatus(flags) {
     }
   }
 
+  const open = resolved.trackerSource === "refused" ? null : countOpenBacklogItems(cwd);
   const payload = {
     root: current.root,
     setup: resolved.setup,
@@ -169,7 +344,7 @@ function cmdStatus(flags) {
     stale,
     trackers: resolved.trackers,
     trackerSource: resolved.trackerSource,
-    backlog: { destination: resolved.backlog, tracker: resolved.backlogTracker },
+    backlog: { destination: resolved.backlog, tracker: resolved.backlogTracker, open },
   };
   output(Boolean(flags.json), payload, statusLines(payload));
   return 0;
@@ -185,9 +360,13 @@ export function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${USAGE}\n`);
     return flags.help ? 0 : 2;
   }
-  if (command in COMMAND_FLAGS) {
+  if (Object.hasOwn(COMMAND_FLAGS, command)) {
     assertAllowedFlags(COMMAND_FLAGS, command, flags);
   }
+  if (command === "detect") return cmdDetect(flags);
+  if (command === "save") return cmdSave(flags);
+  if (command === "skip") return cmdSkip(flags);
+  if (command === "backlog") return cmdBacklog(flags, positional);
   if (command === "write-brief") return cmdWriteBrief(flags);
   if (command === "mark-fresh") return cmdMarkFresh(flags);
   if (command === "status") return cmdStatus(flags);
