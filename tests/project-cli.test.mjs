@@ -27,7 +27,7 @@ const ISO_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const VALID_BRIEF = [
   "---",
   "trigger: always_on",
-  "description: Project conventions",
+  "description: Project facts for this repository, kept by ignis-swarm. Commands, conventions and constraints that are hard to discover.",
   "---",
   "",
   "# Project conventions",
@@ -75,6 +75,24 @@ function privateKeyHeader() {
 
 function briefWithBody(body) {
   return ["---", "trigger: always_on", "description: Test brief", "---", "", body, ""].join("\n");
+}
+
+function briefWithDescription(description) {
+  return ["---", "trigger: always_on", `description: ${description}`, "---", "", "# Body", ""].join("\n");
+}
+
+function tryDirectoryLink(target, linkPath) {
+  const types = process.platform === "win32" ? ["junction", "dir"] : ["dir"];
+  for (const type of types) {
+    try {
+      fs.symlinkSync(target, linkPath, type);
+      return true;
+    } catch (err) {
+      if (err?.code === "EPERM" || err?.code === "EACCES" || err?.code === "UNKNOWN") continue;
+      throw err;
+    }
+  }
+  return false;
 }
 
 test("write-brief writes the shared brief, records the fingerprint and status reports it", () => {
@@ -161,6 +179,22 @@ test("write-brief refuses an invalid brief and writes nothing", () => {
         pattern: /private key|certificate|begin/i,
         secret: header,
       },
+      {
+        name: "unquoted description with a colon",
+        text: briefWithDescription("Facts: commands"),
+        pattern: /frontmatter|quote/i,
+        forbidden: "Facts: commands",
+      },
+      {
+        name: "trigger without a space",
+        text: ["---", "trigger:always_on", "description: Test brief", "---", "", "# Body", ""].join("\n"),
+        pattern: /frontmatter|quote|duplicate/i,
+      },
+      {
+        name: "duplicate trigger",
+        text: ["---", "trigger: always_on", "trigger: always_on", "description: Test brief", "---", "", "# Body", ""].join("\n"),
+        pattern: /frontmatter|quote|duplicate/i,
+      },
     ];
 
     for (const [index, entry] of cases.entries()) {
@@ -182,9 +216,69 @@ test("write-brief refuses an invalid brief and writes nothing", () => {
       if (entry.secret) {
         assert.equal(res.stderr.includes(entry.secret), false, entry.name);
       }
+      if (entry.forbidden) {
+        assert.equal(res.stderr.includes(entry.forbidden), false, entry.name);
+      }
       assert.equal(fs.existsSync(path.join(repo, SHARED_BRIEF_PATH)), false, entry.name);
       assert.equal(fs.existsSync(path.join(repo, ".ignis-swarm", "project.json")), false, entry.name);
     }
+  });
+});
+
+test("write-brief accepts a quoted description containing a colon", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const text = briefWithDescription('"Facts: commands"');
+    const file = writeBriefFile(iso, text, "quoted-brief.md");
+
+    const res = cli(iso, ["write-brief", "--file", file, "--location", "shared", "--cwd", repo]);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.readFileSync(path.join(repo, SHARED_BRIEF_PATH), "utf8"), text);
+  });
+});
+
+test("write-brief writes no brief when the project state is invalid", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const stateDir = path.join(repo, ".ignis-swarm");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, "project.json"), "{bad");
+    const file = writeBriefFile(iso, VALID_BRIEF, "state-brief.md");
+
+    const res = cli(iso, ["write-brief", "--file", file, "--location", "shared", "--cwd", repo]);
+    assert.equal(res.status, 1, res.stderr);
+    assert.equal(fs.existsSync(path.join(repo, ".agents")), false);
+    assert.equal(fs.readFileSync(path.join(stateDir, "project.json"), "utf8"), "{bad");
+  });
+});
+
+test("write-brief strips a leading BOM from the written brief", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const file = writeBriefFile(iso, `\uFEFF${VALID_BRIEF}`, "bom-brief.md");
+
+    const res = cli(iso, ["write-brief", "--file", file, "--location", "shared", "--cwd", repo]);
+    assert.equal(res.status, 0, res.stderr);
+    const bytes = fs.readFileSync(path.join(repo, SHARED_BRIEF_PATH));
+    assert.equal(bytes.subarray(0, 3).toString("utf8"), "---");
+    assert.equal(bytes[0], 0x2d);
+  });
+});
+
+test("status reports a brief behind a linked folder as not existing", (t) => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const outside = path.join(iso.dirs.root, "outside-agents");
+    fs.mkdirSync(path.join(outside, "rules"), { recursive: true });
+    fs.writeFileSync(path.join(outside, "rules", "ignis-project.md"), VALID_BRIEF);
+    if (!tryDirectoryLink(outside, path.join(repo, ".agents"))) {
+      t.skip("the platform refused to create a directory link");
+      return;
+    }
+
+    const status = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(status.brief.path, SHARED_BRIEF_PATH);
+    assert.equal(status.brief.exists, false);
   });
 });
 
