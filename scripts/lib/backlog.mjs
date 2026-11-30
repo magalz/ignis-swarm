@@ -33,7 +33,11 @@ function emptyBacklog() {
 }
 
 function validateTimestamp(value, field) {
-  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
+  if (
+    typeof value !== "string" ||
+    Number.isNaN(Date.parse(value)) ||
+    new Date(value).toISOString() !== value
+  ) {
     throw new Error(`${field} must be an ISO timestamp string`);
   }
   return value;
@@ -96,31 +100,36 @@ function validateItem(raw, index) {
       throw new Error(`items[${index}] has unknown field ${boundedValue(key)}`);
     }
   }
-  if (typeof raw.id !== "string" || !ITEM_ID_RE.test(raw.id)) {
-    throw new Error(`items[${index}].id must match B-<n>`);
-  }
-  const status = validateStatus(raw.status);
-  const title = validateTitle(raw.title);
-  const notes = validateNotes(raw.notes);
-  const source = validateSource(raw.source);
-  const createdAt = validateTimestamp(raw.createdAt, "createdAt");
-  const updatedAt = validateTimestamp(raw.updatedAt, "updatedAt");
-  let closedAt = raw.closedAt;
-  if (status === "open") {
-    if (closedAt !== null) {
-      throw new Error("closedAt must be null when status is open");
+  try {
+    if (typeof raw.id !== "string" || !ITEM_ID_RE.test(raw.id)) {
+      throw new Error("id must match B-<n>");
     }
-  } else {
-    if (closedAt === null) {
-      throw new Error("closedAt must be an ISO timestamp when status is not open");
+    const status = validateStatus(raw.status);
+    const title = validateTitle(raw.title);
+    const notes = validateNotes(raw.notes);
+    const source = validateSource(raw.source);
+    const createdAt = validateTimestamp(raw.createdAt, "createdAt");
+    const updatedAt = validateTimestamp(raw.updatedAt, "updatedAt");
+    let closedAt = raw.closedAt;
+    if (status === "open") {
+      if (closedAt !== null) {
+        throw new Error("closedAt must be null when status is open");
+      }
+    } else {
+      if (closedAt === null) {
+        throw new Error("closedAt must be an ISO timestamp when status is not open");
+      }
+      closedAt = validateTimestamp(closedAt, "closedAt");
     }
-    closedAt = validateTimestamp(closedAt, "closedAt");
+    const ref = validateRef(raw.ref);
+    if (status === "moved" && ref === null) {
+      throw new Error("ref is required when status is moved");
+    }
+    return { id: raw.id, title, notes, source, status, createdAt, updatedAt, closedAt, ref };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`items[${index}].${message}`);
   }
-  const ref = validateRef(raw.ref);
-  if (status === "moved" && ref === null) {
-    throw new Error("ref is required when status is moved");
-  }
-  return { id: raw.id, title, notes, source, status, createdAt, updatedAt, closedAt, ref };
 }
 
 export function validateBacklog(raw) {
@@ -138,8 +147,8 @@ export function validateBacklog(raw) {
   if (!Array.isArray(raw.items)) {
     throw new Error("items must be an array");
   }
-  if (!Number.isInteger(raw.nextId) || raw.nextId < 1) {
-    throw new Error("nextId must be an integer of at least 1");
+  if (!Number.isSafeInteger(raw.nextId) || raw.nextId < 1) {
+    throw new Error("nextId must be a safe integer of at least 1");
   }
 
   const seen = new Set();
@@ -234,6 +243,9 @@ export function listBacklogItems(cwd, { status = "open" } = {}) {
 }
 
 export function closeBacklogItem(cwd, id, { reason, ref = null } = {}) {
+  if (typeof id !== "string") {
+    throw new Error("id must be a string");
+  }
   if (typeof reason !== "string" || !CLOSABLE_REASONS.has(reason)) {
     throw new Error(`reason must be one of: ${[...CLOSABLE_REASONS].join(", ")}`);
   }
@@ -242,7 +254,7 @@ export function closeBacklogItem(cwd, id, { reason, ref = null } = {}) {
     throw new Error("ref is required when reason is moved");
   }
 
-  const { path: backlogPath, backlog } = readBacklog(cwd);
+  const { backlog } = readBacklog(cwd);
   const index = backlog.items.findIndex((item) => item.id === id);
   if (index === -1) {
     throw new Error(`unknown backlog item: ${boundedValue(id)}`);
@@ -260,7 +272,9 @@ export function closeBacklogItem(cwd, id, { reason, ref = null } = {}) {
     items: backlog.items.map((entry, position) => (position === index ? item : entry)),
   });
 
-  assertContainedEntry(path.dirname(backlogPath), BACKLOG_FILE, "file", `${WORKSPACE_STATE_DIR}/${BACKLOG_FILE}`);
+  const { stateDir } = ensureStateDir(cwd);
+  const backlogPath = path.join(stateDir, BACKLOG_FILE);
+  assertContainedEntry(stateDir, BACKLOG_FILE, "file", `${WORKSPACE_STATE_DIR}/${BACKLOG_FILE}`);
   writePrivateFileAtomic(backlogPath, `${JSON.stringify(updated, null, 2)}\n`);
   return item;
 }
