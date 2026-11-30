@@ -32,7 +32,11 @@ const COMMAND_FLAGS = {
   detect: new Set(["cwd", "json", "help"]),
   save: new Set(["file", "stdin", "cwd", "json", "help"]),
   skip: new Set(["cwd", "json", "help"]),
-  backlog: new Set(["title", "source", "notes-file", "status", "reason", "ref", "cwd", "json", "help"]),
+};
+const BACKLOG_FLAGS = {
+  add: new Set(["title", "source", "notes-file", "json", "cwd"]),
+  list: new Set(["status", "json", "cwd"]),
+  close: new Set(["reason", "ref", "json", "cwd"]),
 };
 const SAVE_MAX_BYTES = 65536;
 const NOTES_MAX_BYTES = 16384;
@@ -140,20 +144,25 @@ function statusLines(payload) {
 }
 
 function readBoundedFile(filePath, maxBytes, label) {
-  let stat;
+  let fd;
   try {
-    stat = fs.statSync(filePath);
+    fd = fs.openSync(filePath, "r");
   } catch (err) {
     const code = err instanceof Error && err.code ? err.code : "EUNKNOWN";
     throw new Error(`cannot read ${filePath}: ${code}`);
   }
-  if (!stat.isFile()) {
-    throw new Error(`cannot read ${filePath}: EISDIR`);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`cannot read ${filePath}: not a regular file`);
+    }
+    if (stat.size > maxBytes) {
+      throw new Error(`${label} exceeds ${maxBytes} bytes`);
+    }
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
   }
-  if (stat.size > maxBytes) {
-    throw new Error(`${label} exceeds ${maxBytes} bytes`);
-  }
-  return fs.readFileSync(filePath, "utf8");
 }
 
 function stripBom(text) {
@@ -175,9 +184,13 @@ function cmdSave(flags) {
   if (hasFile === hasStdin) {
     throw new Error("save takes exactly one of --file and --stdin");
   }
-  const text = stripBom(
-    hasFile ? readBoundedFile(path.resolve(flags.file), SAVE_MAX_BYTES, "save input") : fs.readFileSync(0, "utf8")
-  );
+  const raw = hasFile
+    ? readBoundedFile(path.resolve(flags.file), SAVE_MAX_BYTES, "save input")
+    : fs.readFileSync(0, "utf8");
+  if (!hasFile && Buffer.byteLength(raw, "utf8") > SAVE_MAX_BYTES) {
+    throw new Error(`save input exceeds ${SAVE_MAX_BYTES} bytes`);
+  }
+  const text = stripBom(raw);
   if (text.length === 0) {
     throw new Error("save input is empty");
   }
@@ -212,7 +225,7 @@ function cmdBacklogAdd(flags) {
   const notes =
     flags["notes-file"] === undefined
       ? ""
-      : readBoundedFile(path.resolve(flags["notes-file"]), NOTES_MAX_BYTES, "notes file");
+      : stripBom(readBoundedFile(path.resolve(flags["notes-file"]), NOTES_MAX_BYTES, "notes file"));
   const item = addBacklogItem(cwd, { title: flags.title, notes, source: flags.source });
   output(Boolean(flags.json), item, [item.id]);
   return 0;
@@ -232,21 +245,18 @@ function cmdBacklogList(flags) {
 
 function cmdBacklogClose(flags, positional) {
   const cwd = resolveCwd(flags);
-  const id = positional[2];
-  if (typeof id !== "string" || id.length === 0) {
+  if (positional.length !== 3) {
     throw new Error(BACKLOG_USAGE);
   }
   assertStateWritable(resolveWorkspaceRoot(cwd));
-  const item = closeBacklogItem(cwd, id, {
-    reason: flags.reason,
-    ref: flags.ref === undefined ? null : flags.ref,
-  });
+  const item = closeBacklogItem(cwd, positional[2], { reason: flags.reason, ref: flags.ref });
   output(Boolean(flags.json), item, [`${item.id} closed as ${item.status}`]);
   return 0;
 }
 
 function cmdBacklog(flags, positional) {
   const subcommand = positional[1];
+  assertAllowedFlags(BACKLOG_FLAGS, subcommand, flags);
   if (subcommand === "add") return cmdBacklogAdd(flags);
   if (subcommand === "list") return cmdBacklogList(flags);
   if (subcommand === "close") return cmdBacklogClose(flags, positional);
@@ -261,12 +271,7 @@ function cmdWriteBrief(flags) {
   if (flags.location !== "shared" && flags.location !== "local") {
     throw new Error("write-brief --location must be shared or local");
   }
-  const filePath = path.resolve(flags.file);
-  const stat = fs.statSync(filePath);
-  if (stat.size > MAX_BRIEF_BYTES) {
-    throw new Error(`brief file exceeds ${MAX_BRIEF_BYTES} bytes`);
-  }
-  const text = fs.readFileSync(filePath, "utf8");
+  const text = readBoundedFile(path.resolve(flags.file), MAX_BRIEF_BYTES, "brief file");
   const { root } = readProjectState(cwd);
   assertStateWritable(root);
   const files = computeFingerprint(root);
