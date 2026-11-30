@@ -195,6 +195,21 @@ test("write-brief refuses an invalid brief and writes nothing", () => {
         text: ["---", "trigger: always_on", "trigger: always_on", "description: Test brief", "---", "", "# Body", ""].join("\n"),
         pattern: /frontmatter|quote|duplicate/i,
       },
+      {
+        name: "unquoted description ending with a colon",
+        text: briefWithDescription("Facts:"),
+        pattern: /frontmatter|quote/i,
+      },
+      {
+        name: "unquoted description starting with a flow indicator",
+        text: briefWithDescription("[a"),
+        pattern: /frontmatter|quote/i,
+      },
+      {
+        name: "unquoted description with a tab before a comment",
+        text: briefWithDescription("Facts\t#1"),
+        pattern: /frontmatter|quote/i,
+      },
     ];
 
     for (const [index, entry] of cases.entries()) {
