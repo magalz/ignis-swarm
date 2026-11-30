@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -80,6 +81,23 @@ test("validateProjectState returns a normalized copy of a valid state", () => {
   assert.deepEqual(validateProjectState(allKinds), allKinds);
 });
 
+test("validateProjectState keeps a __proto__ fingerprint path instead of dropping it", () => {
+  const files = Object.fromEntries([
+    ["__proto__", HEX64],
+    ["a.txt", HEX64],
+  ]);
+  const normalized = validateProjectState(sampleState({ fingerprint: { recordedAt: ISO, files } }));
+  assert.deepEqual(Object.keys(normalized.fingerprint.files).sort(), ["__proto__", "a.txt"]);
+  assert.equal(normalized.fingerprint.files["__proto__"], HEX64);
+  assert.equal(normalized.fingerprint.files["a.txt"], HEX64);
+});
+
+test("validateProjectState bounds echoed field values in error messages", () => {
+  const message = thrownMessage(() => validateProjectState(sampleState({ setup: "s".repeat(10_000) })));
+  assert.match(message, /setup/);
+  assert.ok(message.length < 300, `message was ${message.length} characters`);
+});
+
 test("validateProjectState refuses unknown top-level and nested keys with the field named", () => {
   const cases = [
     [sampleState({ extra: true }), /extra/],
@@ -99,6 +117,7 @@ test("validateProjectState refuses bad enum values with the field named", () => 
     [sampleState({ version: 2 }), /version/],
     [sampleState({ setup: "pending" }), /setup/],
     [sampleState({ updatedAt: "yesterday" }), /updatedAt/],
+    [sampleState({ updatedAt: "2026-02-30T12:00:00.000Z" }), /updatedAt/],
     [sampleState({ brief: { location: "global" } }), /brief\.location/],
     [sampleState({ backlog: "remote" }), /backlog/],
     [sampleState({ trackers: [{ kind: "jira", mcpServer: null, ref: null }] }), /trackers\[0\]\.kind/],
@@ -321,8 +340,8 @@ test("listTrackedStateFiles lists a force-added state file and resolveProjectTra
   });
 });
 
-test("listTrackedStateFiles returns an empty array with no tracked state files and null outside git", (t) => {
-  const base = mkTemp("ignis-project-untracked-");
+test("listTrackedStateFiles returns [] without a .git entry and null when git fails in a repository", (t) => {
+  const base = mkTemp("ignis-project-git-state-");
   t.after(() => removeTree(base));
 
   const repo = path.join(base, "repo");
@@ -331,7 +350,94 @@ test("listTrackedStateFiles returns an empty array with no tracked state files a
 
   const plain = path.join(base, "plain");
   fs.mkdirSync(plain);
-  assert.equal(listTrackedStateFiles(plain), null);
+  const plainTracked = listTrackedStateFiles(plain);
+  assert.deepEqual(plainTracked, []);
+  assert.equal(resolveProjectTrackers({ state: sampleState(), trackedFiles: plainTracked }).trackerSource, "project");
+
+  const broken = path.join(base, "broken");
+  fs.mkdirSync(broken);
+  fs.writeFileSync(path.join(broken, ".git"), "gitdir: ./missing\n");
+  const brokenTracked = listTrackedStateFiles(broken);
+  assert.equal(brokenTracked, null);
+  assert.deepEqual(
+    resolveProjectTrackers({
+      state: sampleState(),
+      globalTrackers: [{ kind: "linear", mcpServer: "linear-mcp" }],
+      trackedFiles: brokenTracked,
+    }),
+    {
+      setup: "pending",
+      trackers: [],
+      trackerSource: "refused",
+      backlog: "local",
+      backlogTracker: null,
+    }
+  );
+});
+
+test("listTrackedStateFiles catches case-variant .IGNIS-SWARM tracked files", (t) => {
+  const base = mkTemp("ignis-project-icase-");
+  t.after(() => removeTree(base));
+
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const variantDir = path.join(repo, ".IGNIS-SWARM");
+  fs.mkdirSync(variantDir, { recursive: true });
+  fs.writeFileSync(path.join(variantDir, PROJECT_STATE_FILE), `${JSON.stringify(sampleState(), null, 2)}\n`);
+  runGit(repo, ["add", "-f", ".IGNIS-SWARM/project.json"]);
+  runGit(repo, ["commit", "-m", "track case-variant project state"]);
+
+  const tracked = listTrackedStateFiles(repo);
+  assert.equal(tracked.length, 1);
+  assert.equal(tracked[0].toLowerCase(), ".ignis-swarm/project.json");
+  assert.deepEqual(resolveProjectTrackers({ state: sampleState(), trackedFiles: tracked }), {
+    setup: "pending",
+    trackers: [],
+    trackerSource: "refused",
+    backlog: "local",
+    backlogTracker: null,
+  });
+});
+
+test("listTrackedStateFiles keeps entries when git overflows the output buffer", (t) => {
+  const base = mkTemp("ignis-project-enobufs-");
+  t.after(() => removeTree(base));
+
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+
+  const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+    cwd: repo,
+    input: "overflow\n",
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(blob.status, 0, blob.stderr);
+  const sha = blob.stdout.trim();
+
+  const lines = Array.from(
+    { length: 6000 },
+    (_, index) => `100644 ${sha}\t.ignis-swarm/${"x".repeat(240)}-${index}\n`
+  ).join("");
+  const staged = spawnSync("git", ["update-index", "--add", "--index-info"], {
+    cwd: repo,
+    input: lines,
+    encoding: "utf8",
+    timeout: 120_000,
+    windowsHide: true,
+  });
+  assert.equal(staged.status, 0, staged.stderr);
+
+  const outputBytes = lines
+    .split("\n")
+    .filter(Boolean)
+    .reduce((total, line) => total + Buffer.byteLength(line.slice(line.indexOf("\t") + 1)) + 1, 0);
+  assert.ok(outputBytes > 1024 * 1024, `expected more than 1 MB of tracked paths, got ${outputBytes} bytes`);
+
+  const tracked = listTrackedStateFiles(repo);
+  assert.ok(Array.isArray(tracked), "expected tracked entries, got null");
+  assert.ok(tracked.length > 0, "expected the partial git output to be kept");
+  assert.ok(tracked.every((entry) => entry.toLowerCase().startsWith(".ignis-swarm/")));
 });
 
 test("resolveProjectTrackers falls back to global trackers for a missing or skipped project state", (t) => {
@@ -363,7 +469,7 @@ test("resolveProjectTrackers falls back to global trackers for a missing or skip
   const skipped = resolveProjectTrackers({
     state: sampleState({ setup: "skipped", trackers: [], backlog: "local" }),
     globalTrackers,
-    trackedFiles: null,
+    trackedFiles: [],
   });
   assert.deepEqual(skipped, {
     setup: "skipped",
@@ -373,7 +479,7 @@ test("resolveProjectTrackers falls back to global trackers for a missing or skip
     backlogTracker: null,
   });
 
-  assert.deepEqual(resolveProjectTrackers({ state: null, globalTrackers: [], trackedFiles: null }), {
+  assert.deepEqual(resolveProjectTrackers({ state: null, globalTrackers: [], trackedFiles: [] }), {
     setup: "pending",
     trackers: [],
     trackerSource: "none",
@@ -399,7 +505,7 @@ test("resolveProjectTrackers uses project trackers and resolves the backlog trac
   });
 
   const local = sampleState({ trackers, backlog: "local" });
-  assert.deepEqual(resolveProjectTrackers({ state: local, globalTrackers, trackedFiles: null }), {
+  assert.deepEqual(resolveProjectTrackers({ state: local, globalTrackers, trackedFiles: [] }), {
     setup: "done",
     trackers,
     trackerSource: "project",
@@ -436,5 +542,5 @@ test("resolveProjectTrackers refuses a project with tracked state files and neve
     resolveProjectTrackers({ state: null, globalTrackers, trackedFiles: [".ignis-swarm/project.json"] }),
     refused
   );
-  assert.equal(resolveProjectTrackers({ state, globalTrackers, trackedFiles: null }).trackerSource, "project");
+  assert.deepEqual(resolveProjectTrackers({ state, globalTrackers, trackedFiles: null }), refused);
 });

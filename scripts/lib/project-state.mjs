@@ -17,7 +17,12 @@ const TOP_LEVEL_KEYS = new Set(["version", "setup", "updatedAt", "brief", "finge
 const TRACKER_MCP_SERVER_RE = /^[^\s\x00-\x1f\x7f]{1,64}$/;
 const TRACKER_REF_RE = /^[^\x00-\x1f\x7f]{1,200}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
-const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const MAX_ECHO_LENGTH = 64;
+
+function echoValue(value) {
+  const text = String(value);
+  return JSON.stringify(text.length > MAX_ECHO_LENGTH ? `${text.slice(0, MAX_ECHO_LENGTH)}...` : text);
+}
 
 function fail(field, detail) {
   const suffix = detail === undefined ? "" : `: ${detail}`;
@@ -29,7 +34,7 @@ function unknownField(field) {
 }
 
 function isIsoTimestamp(value) {
-  return typeof value === "string" && ISO_TIMESTAMP_RE.test(value) && !Number.isNaN(Date.parse(value));
+  return typeof value === "string" && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 
 function validateBrief(raw) {
@@ -38,7 +43,7 @@ function validateBrief(raw) {
   for (const key of Object.keys(raw)) {
     if (key !== "location") unknownField(`brief.${key}`);
   }
-  if (raw.location !== "shared" && raw.location !== "local") fail("brief.location", String(raw.location));
+  if (raw.location !== "shared" && raw.location !== "local") fail("brief.location", echoValue(raw.location));
   return { location: raw.location };
 }
 
@@ -48,21 +53,21 @@ function validateFingerprint(raw) {
   for (const key of Object.keys(raw)) {
     if (key !== "recordedAt" && key !== "files") unknownField(`fingerprint.${key}`);
   }
-  if (!isIsoTimestamp(raw.recordedAt)) fail("fingerprint.recordedAt", String(raw.recordedAt));
+  if (!isIsoTimestamp(raw.recordedAt)) fail("fingerprint.recordedAt", echoValue(raw.recordedAt));
   if (!isPlainObject(raw.files)) fail("fingerprint.files", "expected an object");
 
-  const files = {};
+  const files = [];
   for (const [filePath, hash] of Object.entries(raw.files)) {
-    const field = `fingerprint.files[${JSON.stringify(filePath)}]`;
+    const field = `fingerprint.files[${echoValue(filePath)}]`;
     try {
       validateRelativeActivePath(filePath, field);
     } catch (err) {
       fail(field, err instanceof Error ? err.message : String(err));
     }
-    if (typeof hash !== "string" || !HEX64_RE.test(hash)) fail(field, String(hash));
-    files[filePath] = hash;
+    if (typeof hash !== "string" || !HEX64_RE.test(hash)) fail(field, echoValue(hash));
+    files.push([filePath, hash]);
   }
-  return { recordedAt: raw.recordedAt, files };
+  return { recordedAt: raw.recordedAt, files: Object.fromEntries(files) };
 }
 
 function validateTrackers(raw) {
@@ -76,7 +81,7 @@ function validateTrackers(raw) {
       if (key !== "kind" && key !== "mcpServer" && key !== "ref") unknownField(`${field}.${key}`);
     }
     if (typeof entry.kind !== "string" || !VALID_PROJECT_TRACKER_KINDS.has(entry.kind)) {
-      fail(`${field}.kind`, String(entry.kind));
+      fail(`${field}.kind`, echoValue(entry.kind));
     }
     if (entry.mcpServer !== null && (typeof entry.mcpServer !== "string" || !TRACKER_MCP_SERVER_RE.test(entry.mcpServer))) {
       fail(`${field}.mcpServer`);
@@ -94,15 +99,15 @@ export function validateProjectState(raw) {
     if (!TOP_LEVEL_KEYS.has(key)) unknownField(key);
   }
 
-  if (raw.version !== 1) fail("version", String(raw.version));
-  if (raw.setup !== "done" && raw.setup !== "skipped") fail("setup", String(raw.setup));
-  if (!isIsoTimestamp(raw.updatedAt)) fail("updatedAt", String(raw.updatedAt));
+  if (raw.version !== 1) fail("version", echoValue(raw.version));
+  if (raw.setup !== "done" && raw.setup !== "skipped") fail("setup", echoValue(raw.setup));
+  if (!isIsoTimestamp(raw.updatedAt)) fail("updatedAt", echoValue(raw.updatedAt));
 
   const brief = validateBrief(raw.brief);
   const fingerprint = validateFingerprint(raw.fingerprint);
   const trackers = validateTrackers(raw.trackers);
 
-  if (raw.backlog !== "local" && raw.backlog !== "tracker") fail("backlog", String(raw.backlog));
+  if (raw.backlog !== "local" && raw.backlog !== "tracker") fail("backlog", echoValue(raw.backlog));
   if (raw.backlog === "tracker" && trackers.length === 0) fail("backlog", "tracker requires at least one tracker");
 
   return {
@@ -126,25 +131,14 @@ export function readProjectState(cwd) {
     if (!stateStat) return { root, path: statePath, state: null };
     const fileStat = assertContainedEntry(stateDir, PROJECT_STATE_FILE, "file", `${WORKSPACE_STATE_DIR}/${PROJECT_STATE_FILE}`);
     if (!fileStat) return { root, path: statePath, state: null };
-  } catch (err) {
-    throw new Error(`${statePath}: ${err instanceof Error ? err.message : String(err)}`);
-  }
 
-  let text;
-  try {
-    text = fs.readFileSync(statePath, "utf8");
-  } catch (err) {
-    throw new Error(`${statePath}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    throw new Error(`${statePath}: invalid JSON`);
-  }
-
-  try {
+    const text = fs.readFileSync(statePath, "utf8");
+    let raw;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error("invalid JSON");
+    }
     return { root, path: statePath, state: validateProjectState(raw) };
   } catch (err) {
     throw new Error(`${statePath}: ${err instanceof Error ? err.message : String(err)}`);
@@ -175,18 +169,22 @@ export function writeProjectState(cwd, patch = {}) {
 }
 
 export function listTrackedStateFiles(root, { timeoutMs = 2000 } = {}) {
-  const result = spawnSync("git", ["ls-files", "-z", "--", WORKSPACE_STATE_DIR], {
+  if (!fs.existsSync(path.join(root, ".git"))) return [];
+  const result = spawnSync("git", ["ls-files", "-z", "--", ":(icase).ignis-swarm"], {
     cwd: root,
     encoding: "utf8",
     timeout: timeoutMs,
     windowsHide: true,
   });
+  const stdout = typeof result.stdout === "string" ? result.stdout : "";
+  const entries = stdout.split("\0").filter((entry) => entry.length > 0);
+  if (entries.length > 0) return entries;
   if (result.error || result.status !== 0) return null;
-  return result.stdout.split("\0").filter((entry) => entry.length > 0);
+  return [];
 }
 
 export function resolveProjectTrackers({ state, globalTrackers = [], trackedFiles = [] }) {
-  if (Array.isArray(trackedFiles) && trackedFiles.length > 0) {
+  if (trackedFiles === null || (Array.isArray(trackedFiles) && trackedFiles.length > 0)) {
     return { setup: "pending", trackers: [], trackerSource: "refused", backlog: "local", backlogTracker: null };
   }
 
