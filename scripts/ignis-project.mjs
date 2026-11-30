@@ -31,14 +31,12 @@ const USAGE = [
   "  status [--cwd <dir>] [--json]",
 ].join("\n");
 
-function briefExists(root, location) {
-  const segments = location === "local"
-    ? [[".ignis-swarm", "dir"], ["project-brief.md", "file"]]
-    : [[".agents", "dir"], ["rules", "dir"], ["ignis-project.md", "file"]];
+function briefExists(root, relPath) {
+  const segments = relPath.split("/");
   let dir = root;
   try {
-    for (const [name, kind] of segments) {
-      if (!assertContainedEntry(dir, name, kind, name)) return false;
+    for (const [index, name] of segments.entries()) {
+      if (!assertContainedEntry(dir, name, index === segments.length - 1 ? "file" : "dir", relPath)) return false;
       dir = path.join(dir, name);
     }
     return true;
@@ -156,7 +154,7 @@ function cmdStatus(flags) {
     brief = {
       location,
       path: relPath,
-      exists: briefExists(current.root, location),
+      exists: briefExists(current.root, relPath),
       tracked: isBriefTracked(current.root, relPath),
     };
     if (current.state?.fingerprint) {

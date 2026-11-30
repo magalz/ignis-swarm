@@ -38,7 +38,7 @@ function stripQuotes(value) {
 
 function validateValue(lineNumber, value) {
   if (value === "" || stripQuotes(value) !== value) return;
-  if (value[0] === '"' || value[0] === "'" || value[0] === "#" || value.includes(": ") || value.includes(" #")) {
+  if (/^["'#[\]{}&*!|>%@`]|:(\s|$)|\s#/.test(value)) {
     throw new Error(`brief frontmatter line ${lineNumber}: quote the value`);
   }
 }
