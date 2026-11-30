@@ -126,7 +126,7 @@ Execute the setup commands on the user's behalf based on their answers.
    ```bash
    node "<broker-cli>" onboarding --save-file <path-to-json>
    ```
-   Example with every accepted key (fill it from the answers):
+   Example with every key the wizard writes (fill it from the answers):
    ```json
    {
      "version": 1,
@@ -163,5 +163,5 @@ Execute the setup commands on the user's behalf based on their answers.
      node "<broker-cli>" onboarding --skip
      ```
    - Confirm what was configured in 2–3 lines.
-   - When the current folder is a project and `node "<broker-cli-dir>/ignis-project.mjs" status --json --cwd "<repo-dir>"` shows `setup: "pending"`, offer project setup by loading skill `ignis-project-setup` (now, later or never).
+   - When the current folder is a project and `node "<broker-cli-dir>/ignis-project.mjs" status --json --cwd "<repo-dir>"` shows `setup: "pending"`, load skill `ignis-project-setup`; its step 2 offers now, later or never.
    - Then resume the user's original request.

@@ -25,8 +25,10 @@ node "<cli>" status --json --cwd "<root>"
 Parse the JSON before doing or writing anything.
 
 - `trackerSource` is `"refused"`: stop. Tell the user that git tracks files under `.ignis-swarm/`, so the project state is ignored. Write nothing.
-- `setup` is `"done"` or `"skipped"`: stop unless the user asked to reconfigure. To reconfigure, go to step 6 with the current values.
-- **Short path.** `setup` is `"pending"`, and `brief.exists` and `brief.tracked` are both true: a teammate committed the brief. Skip steps 2 to 5. Ask only the tracker and backlog choice from step 6. Then run `save` with `{ "setup": "done", "brief": { "location": "shared" }, "trackers": [...], "backlog": ... }`, then run `node "<cli>" mark-fresh --cwd "<root>"`.
+- `setup` is `"done"` or `"skipped"`: stop unless the user asked to reconfigure.
+  - To reconfigure when a brief exists, go to step 6 with the current values, and run `write-brief` in step 8 only if the brief text changes.
+  - When `brief` is null (for example after an earlier skip), go to step 3.
+- **Short path.** `setup` is `"pending"`, and `brief.exists` and `brief.tracked` are both true: a teammate committed the brief. Skip steps 2 to 5. Ask only the tracker and backlog choice from step 6. Run step 7 when the chosen tracker needs a connection, then run `save` with `{ "setup": "done", "brief": { "location": "shared" }, "trackers": [...], "backlog": ... }`, then run `node "<cli>" mark-fresh --cwd "<root>"`. Skip step 8, so the committed brief is not rewritten. Then report and resume.
 
 ## Step 2 — Offer
 
@@ -61,7 +63,7 @@ Each fact is read from a file in step 4 or confirmed by the user. Never write a 
 ```markdown
 ---
 trigger: always_on
-description: Project facts for this repository, kept by ignis-swarm: commands, conventions and constraints that are hard to discover.
+description: Project facts for this repository, kept by ignis-swarm. Commands, conventions and constraints that are hard to discover.
 ---
 # Project brief
 
@@ -89,7 +91,7 @@ Choice 1 — the brief location:
 - `shared` is the default. It is committed, and Antigravity loads it in the App, CLI and IDE.
 - `local` is for a repository the user does not want to commit to. It is git-ignored, and `SessionStart` points the agent to it. Offer `local` only when `detect` reports `git: true`, because the pointer needs git.
 
-Choice 2 — the tracker and backlog destination: local backlog, GitHub, GitLab, Linear, ItsAPlan, or another MCP server.
+Choice 2 — the tracker and backlog destination: local backlog, GitHub, GitLab, Linear, ItsAPlan, or another MCP server. It is one choice (`is_multi_select: false`). A tracker entry is `{ "kind": "github"|"gitlab"|"linear"|"itsaplan"|"other", "mcpServer": <server name>|null, "ref": <string>|null }`: `ref` is GitHub `owner/repo`, GitLab `group/project`, the Linear team key, or ItsAPlan `team.KEY`; `mcpServer` is `null` for `gh` or `glab`. A local backlog saves `{ "trackers": [], "backlog": "local" }`.
 
 - Suggest from `detect.remote.kind`, from the CLIs found (check `gh --version` and `glab --version`), and from the MCP servers the probe lists:
   ```bash
@@ -117,7 +119,7 @@ The broker sends a static `Authorization: Bearer` header; it does not run an OAu
   node "<broker-cli>" add-http-mcp itsaplan <url> --auth-env ITSAPLAN_TOKEN
   ```
 - **GitHub and GitLab through `gh` or `glab`:** no registration; `mcpServer` is `null`.
-- **Another MCP server:** register it from the probe list, then use its server name as `mcpServer`.
+- **Another MCP server:** no registration; use its name from the probe list as `mcpServer`.
 - `add-http-mcp` registers a shared server (not per workspace).
 
 ## Step 8 — Write
@@ -141,6 +143,8 @@ For example:
 ```json
 { "trackers": [ { "kind": "github", "mcpServer": null, "ref": "owner/repo" } ], "backlog": "tracker" }
 ```
+
+The tracker entry shape and the local-backlog form are in step 6, choice 2.
 
 Shared location: offer to commit `.agents/rules/ignis-project.md` now. `/swarm` workers and blind reviews only see the brief once it is committed. Commit only on the user's yes.
 

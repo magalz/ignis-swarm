@@ -77,6 +77,28 @@ test("skills/ignis-project-setup keeps the brief rules, template and tracker reg
   );
 });
 
+test("the brief template frontmatter is strict YAML with only trigger and description", () => {
+  const content = readSkill(SETUP_SKILL);
+  const templates = extractFencedBlocks(content, "markdown").filter((block) => block.includes("# Project brief"));
+  assert.equal(templates.length, 1, `skills/${SETUP_SKILL}/SKILL.md must contain exactly one brief template`);
+
+  const frontmatter = templates[0].match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(frontmatter, "the brief template must start with frontmatter");
+
+  const entries = new Map();
+  for (const line of frontmatter[1].split("\n")) {
+    const separator = line.indexOf(":");
+    assert.notEqual(separator, -1, `the brief template frontmatter line has no key: ${line}`);
+    entries.set(line.slice(0, separator).trim(), line.slice(separator + 1).trim());
+  }
+  assert.deepEqual([...entries.keys()].sort(), ["description", "trigger"]);
+  for (const [key, value] of entries) {
+    assert.ok(!value.includes(": "), `the brief template ${key} must not contain ": "`);
+    assert.ok(!value.includes(" #"), `the brief template ${key} must not contain " #"`);
+  }
+  assert.equal(entries.get("trigger"), "always_on");
+});
+
 test("skills/ignis-onboarding numbers its questions Q1 to Q7 and drops the tracker question", () => {
   const content = readSkill(ONBOARDING_SKILL);
 
@@ -114,6 +136,10 @@ test("skills/ignis-onboarding hands project setup to the setup skill", () => {
   assert.ok(
     content.includes("ignis-project-setup"),
     `skills/${ONBOARDING_SKILL}/SKILL.md must name the ignis-project-setup skill`
+  );
+  assert.ok(
+    content.includes('ignis-project.mjs" status --json'),
+    `skills/${ONBOARDING_SKILL}/SKILL.md must check the project setup status`
   );
   assert.ok(
     !content.includes("add-http-mcp"),
