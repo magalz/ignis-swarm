@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isPlainObject, renameWithRetry, writePrivateFileAtomic } from "./common.mjs";
+import { CONTROL_CHARS_RE, isPlainObject, lstatOrNull, renameWithRetry, writePrivateFileAtomic } from "./common.mjs";
 
 export const WORKSPACE_STATE_DIR = ".ignis-swarm";
 export const ACTIVE_DIR = "active";
@@ -24,7 +24,6 @@ const UPDATABLE_STATUSES = new Set(["prepared", "in_progress"]);
 const SLICE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 function fold(p) {
@@ -33,15 +32,6 @@ function fold(p) {
 
 function sameDir(a, b) {
   return fold(a) === fold(b);
-}
-
-function lstatOrNull(target) {
-  try {
-    return fs.lstatSync(target);
-  } catch (err) {
-    if (err?.code === "ENOENT") return null;
-    throw err;
-  }
 }
 
 export function assertContainedEntry(parentDir, childName, kind, label) {

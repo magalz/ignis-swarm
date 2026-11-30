@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { lstatOrNull } from "./common.mjs";
 import { gitEnv } from "./git-changes.mjs";
 import { validateRelativeActivePath } from "./workspace-state.mjs";
 
@@ -10,6 +11,7 @@ const GIT_DEFAULT_MAX_BUFFER = 1024 * 1024;
 const SKIP_SUBDIRECTORIES = new Set(["node_modules", "vendor", "dist", "build", "target", "out", "coverage"]);
 const WORKFLOW_FILE_RE = /\.(yml|yaml)$/;
 const REQUIREMENTS_FILE_RE = /^requirements.*\.txt$/;
+const TOLERATED_LSTAT_CODES = ["ENOENT", "ENOTDIR", "EACCES", "EPERM"];
 
 const KEY_FILE_NAMES = new Set([
   "package.json",
@@ -106,22 +108,13 @@ const PACKAGE_MANAGER_FILES = [
   ["gradle", ["build.gradle", "build.gradle.kts"]],
 ];
 
-function lstatOrNull(target) {
-  try {
-    return fs.lstatSync(target);
-  } catch (err) {
-    if (err?.code === "ENOENT" || err?.code === "ENOTDIR" || err?.code === "EACCES" || err?.code === "EPERM") return null;
-    throw err;
-  }
-}
-
 function isRegularFile(target) {
-  const stat = lstatOrNull(target);
+  const stat = lstatOrNull(target, { missingCodes: TOLERATED_LSTAT_CODES });
   return Boolean(stat && stat.isFile());
 }
 
 function isRealDirectory(target) {
-  return Boolean(lstatOrNull(target)?.isDirectory());
+  return Boolean(lstatOrNull(target, { missingCodes: TOLERATED_LSTAT_CODES })?.isDirectory());
 }
 
 function readDirectoryNames(target, { allowPermissionDenied = false } = {}) {
@@ -155,8 +148,9 @@ function listFirstLevelDirectories(root) {
 
 function listCiKeyPaths(root) {
   const files = [];
-  const workflowDir = path.join(root, ".github", "workflows");
-  if (isRealDirectory(workflowDir)) {
+  const githubDir = path.join(root, ".github");
+  const workflowDir = path.join(githubDir, "workflows");
+  if (isRealDirectory(githubDir) && isRealDirectory(workflowDir)) {
     for (const name of readDirectoryNames(workflowDir, { allowPermissionDenied: true })) {
       if (WORKFLOW_FILE_RE.test(name) && resolveRegularFile(root, `.github/workflows/${name}`)) {
         files.push(`.github/workflows/${name}`);

@@ -3,7 +3,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isMainModule, isPlainObject, renameWithRetry, writePrivateFileAtomic } from "../scripts/lib/common.mjs";
+import {
+  CONTROL_CHARS_RE,
+  boundedEcho,
+  isIsoTimestamp,
+  isMainModule,
+  isPlainObject,
+  lstatOrNull,
+  renameWithRetry,
+  writePrivateFileAtomic,
+} from "../scripts/lib/common.mjs";
 import { mkTemp, removeTree, runNode } from "./helpers.mjs";
 
 const COMMON_URL = pathToFileURL(path.resolve(import.meta.dirname, "..", "scripts", "lib", "common.mjs")).href;
@@ -69,4 +78,53 @@ test("renameWithRetry moves a file and rethrows a non-retryable error at once", 
 
   assert.equal(fs.readFileSync(to, "utf8"), "x");
   assert.throws(() => renameWithRetry(path.join(dir, "missing"), to), { code: "ENOENT" });
+});
+
+test("CONTROL_CHARS_RE matches C0 controls, DEL and tab but not plain text", () => {
+  for (const value of ["\x00", "\x1f", "\x7f", "\t"]) assert.equal(CONTROL_CHARS_RE.test(value), true, JSON.stringify(value));
+  assert.equal(CONTROL_CHARS_RE.test("a b"), false);
+});
+
+test("isIsoTimestamp accepts only a round-tripping ISO timestamp", () => {
+  assert.equal(isIsoTimestamp("2026-11-30T12:00:00.000Z"), true);
+  for (const value of ["1", "Nov 30 2026", "2026-02-30T12:00:00.000Z", 123, null]) {
+    assert.equal(isIsoTimestamp(value), false, String(value));
+  }
+});
+
+test("boundedEcho quotes, truncates and escapes control characters", () => {
+  assert.equal(boundedEcho("ab"), '"ab"');
+  assert.equal(boundedEcho(5), '"5"');
+
+  const long = "a".repeat(100);
+  assert.equal(boundedEcho(long), JSON.stringify(`${long.slice(0, 64)}...`));
+
+  assert.equal(boundedEcho("a\nb"), '"a\\nb"');
+
+  const c1 = "\u009b";
+  const separator = "\u2028";
+  const escaped = boundedEcho(`${c1}${separator}`);
+  assert.equal(escaped, '"\\u009b\\u2028"');
+  assert.equal(escaped.includes(c1), false, "no raw C1 control is left");
+  assert.equal(escaped.includes(separator), false, "no raw line separator is left");
+});
+
+test("lstatOrNull returns null for missing paths and rethrows other errors", (t) => {
+  const dir = mkTemp("ignis-common-lstat-");
+  t.after(() => removeTree(dir));
+
+  assert.equal(lstatOrNull(path.join(dir, "missing")), null);
+
+  const file = path.join(dir, "plain");
+  fs.writeFileSync(file, "x");
+  assert.equal(lstatOrNull(file).isFile(), true);
+
+  const nested = path.join(file, "child");
+  if (process.platform === "win32") {
+    assert.equal(lstatOrNull(nested), null, "Windows reports ENOENT for a path under a regular file");
+    assert.throws(() => lstatOrNull(nested, { missingCodes: [] }), { code: "ENOENT" });
+  } else {
+    assert.throws(() => lstatOrNull(nested), { code: "ENOTDIR" });
+  }
+  assert.equal(lstatOrNull(nested, { missingCodes: ["ENOENT", "ENOTDIR"] }), null);
 });

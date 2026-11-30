@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { isPlainObject, writePrivateFileAtomic } from "./common.mjs";
+import { boundedEcho, isIsoTimestamp, isPlainObject, writePrivateFileAtomic } from "./common.mjs";
 import { gitEnv } from "./git-changes.mjs";
 import {
   WORKSPACE_STATE_DIR,
@@ -18,12 +18,6 @@ const TOP_LEVEL_KEYS = new Set(["version", "setup", "updatedAt", "brief", "finge
 const TRACKER_MCP_SERVER_RE = /^[^\s\x00-\x1f\x7f]{1,64}$/;
 const TRACKER_REF_RE = /^[^\x00-\x1f\x7f]{1,200}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
-const MAX_ECHO_LENGTH = 64;
-
-function echoValue(value) {
-  const text = String(value);
-  return JSON.stringify(text.length > MAX_ECHO_LENGTH ? `${text.slice(0, MAX_ECHO_LENGTH)}...` : text);
-}
 
 function fail(field, detail) {
   const suffix = detail === undefined ? "" : `: ${detail}`;
@@ -34,17 +28,13 @@ function unknownField(field) {
   throw new Error(`project.json: unknown field: ${field}`);
 }
 
-function isIsoTimestamp(value) {
-  return typeof value === "string" && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
-}
-
 function validateBrief(raw) {
   if (raw === null) return null;
   if (!isPlainObject(raw)) fail("brief", "expected null or an object");
   for (const key of Object.keys(raw)) {
     if (key !== "location") unknownField(`brief.${key}`);
   }
-  if (raw.location !== "shared" && raw.location !== "local") fail("brief.location", echoValue(raw.location));
+  if (raw.location !== "shared" && raw.location !== "local") fail("brief.location", boundedEcho(raw.location));
   return { location: raw.location };
 }
 
@@ -54,18 +44,18 @@ function validateFingerprint(raw) {
   for (const key of Object.keys(raw)) {
     if (key !== "recordedAt" && key !== "files") unknownField(`fingerprint.${key}`);
   }
-  if (!isIsoTimestamp(raw.recordedAt)) fail("fingerprint.recordedAt", echoValue(raw.recordedAt));
+  if (!isIsoTimestamp(raw.recordedAt)) fail("fingerprint.recordedAt", boundedEcho(raw.recordedAt));
   if (!isPlainObject(raw.files)) fail("fingerprint.files", "expected an object");
 
   const files = [];
   for (const [filePath, hash] of Object.entries(raw.files)) {
-    const field = `fingerprint.files[${echoValue(filePath)}]`;
+    const field = `fingerprint.files[${boundedEcho(filePath)}]`;
     try {
       validateRelativeActivePath(filePath, field);
     } catch (err) {
       fail(field, err instanceof Error ? err.message : String(err));
     }
-    if (typeof hash !== "string" || !HEX64_RE.test(hash)) fail(field, echoValue(hash));
+    if (typeof hash !== "string" || !HEX64_RE.test(hash)) fail(field, boundedEcho(hash));
     files.push([filePath, hash]);
   }
   return { recordedAt: raw.recordedAt, files: Object.fromEntries(files) };
@@ -82,7 +72,7 @@ function validateTrackers(raw) {
       if (key !== "kind" && key !== "mcpServer" && key !== "ref") unknownField(`${field}.${key}`);
     }
     if (typeof entry.kind !== "string" || !VALID_PROJECT_TRACKER_KINDS.has(entry.kind)) {
-      fail(`${field}.kind`, echoValue(entry.kind));
+      fail(`${field}.kind`, boundedEcho(entry.kind));
     }
     if (entry.mcpServer !== null && (typeof entry.mcpServer !== "string" || !TRACKER_MCP_SERVER_RE.test(entry.mcpServer))) {
       fail(`${field}.mcpServer`);
@@ -100,15 +90,15 @@ export function validateProjectState(raw) {
     if (!TOP_LEVEL_KEYS.has(key)) unknownField(key);
   }
 
-  if (raw.version !== 1) fail("version", echoValue(raw.version));
-  if (raw.setup !== "done" && raw.setup !== "skipped") fail("setup", echoValue(raw.setup));
-  if (!isIsoTimestamp(raw.updatedAt)) fail("updatedAt", echoValue(raw.updatedAt));
+  if (raw.version !== 1) fail("version", boundedEcho(raw.version));
+  if (raw.setup !== "done" && raw.setup !== "skipped") fail("setup", boundedEcho(raw.setup));
+  if (!isIsoTimestamp(raw.updatedAt)) fail("updatedAt", boundedEcho(raw.updatedAt));
 
   const brief = validateBrief(raw.brief);
   const fingerprint = validateFingerprint(raw.fingerprint);
   const trackers = validateTrackers(raw.trackers);
 
-  if (raw.backlog !== "local" && raw.backlog !== "tracker") fail("backlog", echoValue(raw.backlog));
+  if (raw.backlog !== "local" && raw.backlog !== "tracker") fail("backlog", boundedEcho(raw.backlog));
   if (raw.backlog === "tracker" && trackers.length === 0) fail("backlog", "tracker requires at least one tracker");
 
   return {
