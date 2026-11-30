@@ -39,11 +39,13 @@ In all routing modes:
 2. Require concrete proof (`file:line` + trace or read-only command output) for every `HIGH`/`MEDIUM` finding and post the verbatim verdict (`PASS | ISSUES`) onto the `/swarm` board.
 
 ### Reviewer B — `@acceptance-auditor` (Acceptance + Integration + Audit Compliance)
-Runs as an independent high-reasoning reviewer with full access to the approved plan, every tracker in `onboarding.json` `trackers` (if any), and `docs/{adr,bdr}/`:
+Runs as an independent high-reasoning reviewer with full access to the approved plan, the project's `trackers` from `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<repo root>"` (if any), and `docs/{adr,bdr}/`:
 
 - **Checklist:**
   1. Every planned task, issue, and checklist item in the slice is genuinely satisfied by code + passing behavioral tests.
   2. Cross-task integration seams across all tasks hold together end-to-end.
-  3. Every `[ADR]` / `[BDR]` flagged in the plan exists as its own file, is indexed in `INDEX.md`, and (when `trackers` is non-empty) is linked/commented on the relevant card(s).
+  3. Every `[ADR]` / `[BDR]` flagged in the plan exists as its own file, is indexed in `INDEX.md`, and (when `trackers` is non-empty and `trackerSource` is not `refused`) is linked/commented on the relevant card(s).
   4. If UI/web files changed, run `/browser` verification on the live flow.
   5. In **Critical Mode** (auth, concurrency, persistence/billing), run incremental mutation testing on the diff (`ignis-tdd-bdd`).
+
+The coordinator sends unfixed findings — `LOW`, or any finding the user defers — to the backlog: `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source review --cwd "<main checkout>"` for a local destination, or the confirmed batch from `skills/ignis-audit-docs/references/tracker-profiles.md` for a tracker destination.

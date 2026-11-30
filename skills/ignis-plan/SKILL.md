@@ -10,13 +10,16 @@ Run during `/plan` (recommended: high-reasoning planning tier) before execution.
 ## Step 1 — Silent Triage & Deterministic Discovery
 1. **Silent archetype detection:** Classify the request silently into one of the three archetypes in `references/goal-archetypes.md`: **Bootstrap**, **Build / Change** (with composable modifiers `+Fix`, `+Refactor`, `+Epic`, `+Replan`), or **Investigate**. The **Split Gate** is a stop, not an archetype.
    - Read `references/goal-archetypes.md` whenever classification is non-obvious or involves `Bootstrap`, `Investigate`, or `Split Gate`.
-   - Prompt the user **only** when intent is genuinely ambiguous or when the Split Gate triggers. On the Split Gate, propose the split and stop — **write no manifest**.
+   - Prompt the user **only** when intent is genuinely ambiguous or when the Split Gate triggers. On the Split Gate, propose the split and stop — **write no manifest** — and send the slices the user wants kept to the backlog (`--source plan` via `backlog add`, or the confirmed batch in `ignis-audit-docs/references/tracker-profiles.md` for a tracker).
    - On `Investigate` (read-only questions, root-cause forensics, whole-repository or large-change audits), delegate to `ignis-investigate` and do not continue to Steps 2–5. It normally needs no manifest; offer a follow-up `/plan` once the findings are confirmed.
 2. **Targeted codebase map:** Use targeted symbol search, caller/callee tracing, and connected code-intelligence MCPs (if available) to map dependencies and blast radius before broad file reads.
 3. **Existing decisions:** Read `docs/adr/INDEX.md` and `docs/bdr/INDEX.md` (if present). Open **only** the individual ADR/BDR files whose scope touches this slice.
-4. **Opt-in Memtrace & trackers:** Read `~/.ignis-broker/onboarding.json` (if present):
+4. **Opt-in Memtrace & trackers:**
+   - Read `~/.ignis-broker/onboarding.json` (if present) for `memtrace.enabled` only.
+   - Read the project's `trackers` and `trackerSource` from `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<repo root>"`.
    - Only when `memtrace.enabled === true`, query Memtrace for prior slice context, decisions, or recurring gotchas.
-   - Only when `trackers` is non-empty (see `ignis-audit-docs/references/tracker-profiles.md`), inspect the target epic/issues in every listed tracker. Otherwise work strictly from the user's request and repo docs.
+   - Only when `trackers` is non-empty and `trackerSource` is not `refused` (see `ignis-audit-docs/references/tracker-profiles.md`), inspect the target epic/issues in every listed tracker. For `trackerSource: "refused"`, use no tracker and tell the user that git tracks files under `.ignis-swarm/`. Otherwise work strictly from the user's request and repo docs.
+5. **Open backlog:** From the same `status --json` output, read `backlog`: for `destination: "local"`, list open items with `node "<plugin-root>/scripts/ignis-project.mjs" backlog list --cwd "<repo root>"`; for `destination: "tracker"`, read the open issues of `backlog.tracker` through its row in `ignis-audit-docs/references/tracker-profiles.md`. Mention the items related to this slice in the plan.
 
 ## Step 2 — Early Mode Selection (Before Full Plan Drafting)
 Read `references/mode-adaptation.md` for the mode catalog, the `paidPlan` rules, the selection procedure, and the mode-specific plan shapes; do not restate them here. Select the mode **before** drafting the full plan.
@@ -28,6 +31,7 @@ Draft the plan natively for the selected mode (see `references/mode-adaptation.m
 1. **Subtract-First & YAGNI Gate (Mandatory):** Explicitly list:
    - **Subtract first:** Dead code, obsolete adapters, duplicate validators, or unused flags to delete/simplify before adding code.
    - **Explicitly out of scope (YAGNI):** Speculative abstractions or future-proofing cut from this slice.
+   - **Keep cut work:** Send what the YAGNI gate cuts and the user wants kept to the backlog — `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source plan --cwd "<repo root>"` for a local destination, or the confirmed batch in `ignis-audit-docs/references/tracker-profiles.md` for a tracker.
 2. **Freeze interface contracts (when 2+ modules/workers interact):** Define exact types, signatures, CLI flags, schemas, and error variants upfront. Schedule **Wave 0** if shared contracts/scaffolding must land before parallel waves.
 3. **Mode-native body & verification:** Include observable BDD criteria (`Given / When / Then` + edge cases), verification commands, and `[ADR]` / `[BDR]` / `[PLAYBOOK]` audit flags. For `/swarm`, decompose into non-colliding waves of nuclear tasks (1–3 files, exclusive file ownership, model tier per `ignis-swarm/references/model-routing.md`). Cross-reference `ignis-bug-fix` for `+Fix` and `ignis-audit-docs` for doc audits.
 4. **Quote the evidence:** Cite every fact the plan relies on as a `file:line` reference, plus command output or an ADR/BDR record where relevant. A plan reviewer sees only the plan text, never the repository.
@@ -58,7 +62,7 @@ Apply valid fixes to the same draft file, append a concise **Plan Review Delta**
 
 ## Step 5 — Phase 0.5 Prep (Strictly AFTER Explicit User Approval)
 Execute Phase 0.5 **only after explicit user approval**, while still at high reasoning effort:
-1. **Opt-in tracker sync:** If `onboarding.json` `trackers` is non-empty (`ignis-audit-docs/references/tracker-profiles.md`), create/update the epic, tasks, and checklists in every listed tracker.
+1. **Opt-in tracker sync:** When `status --json` returns a non-empty `trackers` list with `trackerSource` other than `refused` (`ignis-audit-docs/references/tracker-profiles.md`), create/update the epic, tasks, and checklists in every listed tracker.
 2. **Safe preflight & branch creation:** Create or switch to the approved feature branch (if part of the plan) so `branch` and `baseSha` capture the clean base commit (for a new slice; a same-slice replan that moves to another branch sets `branch` in its manifest).
 3. **Phase 0.5 boundary (strict):** Production code scaffolding stays in **Wave 0** under TDD + `@verifier`. Only non-code `.ignis-swarm/` workspace state and explicitly approved `Bootstrap` structural files (`AGENTS.md`, `docs/adr/INDEX.md`, `docs/bdr/INDEX.md`) may be written here.
 4. **Prepare the active plan:**
