@@ -33,7 +33,7 @@ test("plugin inventory counts match filesystem and README.md", () => {
     .readdirSync(path.join(ROOT, "agents"), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"));
 
-  assert.equal(skillDirs.length, 10);
+  assert.equal(skillDirs.length, 11);
   assert.equal(agentFiles.length, 4);
 
   const readme = readRepoFile("README.md");
