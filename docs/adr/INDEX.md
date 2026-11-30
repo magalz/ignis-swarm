@@ -20,5 +20,6 @@
 | ADR-016 | One Closure Step for Every Execution Mode and Single-Source Launch Payloads | Accepted | [ADR-016-one-closure-all-execution-modes.md](ADR-016-one-closure-all-execution-modes.md) | 2026-11-29 |
 | ADR-017 | Project Brief in Native Rules, Deterministic Freshness and a Four-Step Closure | Accepted | [ADR-017-project-brief-in-native-rules.md](ADR-017-project-brief-in-native-rules.md) | 2026-11-30 |
 | ADR-018 | Per-Project Tracker Binding and a Local Backlog | Accepted | [ADR-018-per-project-trackers-and-backlog.md](ADR-018-per-project-trackers-and-backlog.md) | 2026-11-30 |
+| ADR-019 | Opt-In, Token-Minimal Plugin Update Alerts | Accepted | [ADR-019-opt-in-plugin-update-alerts.md](ADR-019-opt-in-plugin-update-alerts.md) | 2026-11-30 |
 
-ADR-017 refines ADR-010 and ADR-016, and ADR-018 refines the tracker part of ADR-004; the later ADR wins where they differ.
+ADR-017 refines ADR-010 and ADR-016, ADR-018 refines the tracker part of ADR-004, and ADR-019 extends ADR-004 and updates the wizard numbering in ADR-018; the later ADR wins where they differ.
