@@ -15,6 +15,8 @@ Read these bundled references as needed:
 
 ## Phase 1: Wave Dispatch
 Run `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`. When `brief.location` is `"shared"`, `brief.exists` is true and `brief.tracked` is false, warn the user that workers and blind reviews will not see the brief until it is committed, and offer to commit it. Do not block on the answer.
+When `brief.location` is `"local"`, workers do not see the brief because their worktrees have no `.ignis-swarm/`; put the brief facts the task needs into each worker brief.
+With the shared location, the edited brief is committed with the slice.
 1. If `.ignis-swarm/active/manifest.json` exists:
    - Mark the active plan in progress: `node "<plugin-root>/scripts/ignis-workspace.mjs" set-status in_progress --cwd "<main-checkout>"`
    - Read each pre-baked brief with a plain file read of `<main-checkout>/.ignis-swarm/active/briefs/<task-id>.md`, fill the template in [brief-template.md](./references/brief-template.md) with its fields, and **post the full brief on the `/swarm` board** when spawning the worker. **Critical:** `workspace: "share"` and `"branch"` worktrees do **not** inherit git-ignored `.ignis-swarm/` files, so **never tell workers to read `.ignis-swarm/active/` from disk**.
@@ -39,6 +41,7 @@ Once the final coding wave passes `@verifier`:
 - Spawn `@doc-auditor` following `ignis-audit-docs` to:
   1. Write 1 file per `[ADR]` and `[BDR]` flagged in the plan/diff (`docs/adr/`, `docs/bdr/`) + update `INDEX.md`.
   2. Only when `status --json` `trackers` is non-empty (strictly opt-in), mirror/link each ADR/BDR in every tracker of that list and post a concise decision audit comment on affected cards.
+- After the ADR/BDR files are written, refresh the project brief (closure step 2): first read `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`, and skip this step when that command fails, when `brief` is null, or when `brief.exists` is false. When this slice changed what the brief states, edit the file at `brief.path` and save it with `node "<plugin-root>/scripts/ignis-project.mjs" write-brief --file <edited copy> --location <brief.location> --cwd "<main-checkout>"`; otherwise, when `stale` counts any change, run `node "<plugin-root>/scripts/ignis-project.mjs" mark-fresh --cwd "<main-checkout>"`.
 
 ## Phase 4: 3-Lens Final Slice Audit
 Spawn the final audit per `ignis-review` Level 2:
@@ -47,10 +50,9 @@ Spawn the final audit per `ignis-review` Level 2:
 
 ## Phase 5: Closure & Hard Compaction Checkpoint
 1. Fix any proven `HIGH`/`MEDIUM` findings from Phase 4 and re-verify.
-2. Refresh the project brief before archiving (closure step 2): run `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`. When this slice changed what the brief states, edit it and save it with `write-brief --file <brief> --location <its location>`; otherwise, when `status` reports it stale, run `mark-fresh` (same `--cwd`).
-3. Send worker follow-ups and unfixed findings to the backlog. When `backlog.destination` is `local`, run `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <title> --source swarm --cwd "<main-checkout>"`. For a tracker, collect them into one batch that names the tracker kind and `ref`, and create it after the user confirms. Only the coordinator writes the backlog, because a worktree's `.ignis-swarm/` is deleted with it.
-4. If `.ignis-swarm/active/manifest.json` exists, archive the active plan from the main checkout:
+2. Send worker follow-ups to the backlog. When `backlog.destination` is `local`, run `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title "<title>" --source swarm --cwd "<main-checkout>"`. For a tracker, create one batch after the user confirms, naming `backlog.tracker`, the tracker kind and its `ref`, as `skills/ignis-audit-docs/references/tracker-profiles.md` describes. Unfixed Phase 4 findings go to the backlog once, as `ignis-review` says (`--source review`). Only the coordinator writes the backlog, because a worktree's `.ignis-swarm/` is deleted with it.
+3. If `.ignis-swarm/active/manifest.json` exists, archive the active plan from the main checkout:
    `node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<main-checkout>"`
    (`--cwd` **must** target the main checkout, never a worker's linked worktree, because `.ignis-swarm/` is git-ignored and lives only in the main checkout.)
-5. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
-6. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).
+4. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
+5. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).

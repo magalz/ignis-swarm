@@ -19,7 +19,7 @@
 - Record **why** in auditable files (**1 file per decision + `INDEX.md`**):
   - Technical decisions → `docs/adr/ADR-NNN-slug.md` + `docs/adr/INDEX.md`
   - Business rules → `docs/bdr/BDR-NNN-slug.md` + `docs/bdr/INDEX.md`
-- Mirror/link decisions in every tracker from `node "<plugin-root>/scripts/ignis-project.mjs" status --json` `trackers`; `trackerSource` `"refused"` means no tracker is used (see `skills/ignis-audit-docs/references/tracker-profiles.md`).
+- Mirror/link decisions in every tracker from `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"` `trackers`; when `trackerSource` is `"refused"`, tell the user that git tracks files under `.ignis-swarm/` and use no tracker (see `skills/ignis-audit-docs/references/tracker-profiles.md`).
 - `.ignis-swarm/` is git-ignored and machine-local: `active/` (ephemeral plan state), `project.json` (setup, fingerprint, trackers, backlog destination), `backlog.json` (local backlog) and `project-brief.md` (local brief). It never replaces committed `docs/adr/`, `docs/bdr/`, or `AGENTS.md`.
 - The shared project brief lives at `.agents/rules/ignis-project.md` and is loaded natively.
 

@@ -409,13 +409,33 @@ test("rules/AGENTS.md points at project setup, status and machine-local files", 
 test("skills/ignis-swarm reads project trackers and brief, and routes follow-ups to the backlog", () => {
   const skill = readRepoFile("skills", "ignis-swarm", "SKILL.md");
 
-  for (const anchor of ["status --json", "backlog add", "mark-fresh"]) {
+  for (const anchor of [
+    "status --json",
+    "backlog add",
+    "mark-fresh",
+    "--source review",
+    "--source swarm",
+  ]) {
     assert.ok(skill.includes(anchor), `skills/ignis-swarm/SKILL.md must mention: ${anchor}`);
   }
   assert.doesNotMatch(
     skill,
     /onboarding\.json[^\n]*trackers/,
     "skills/ignis-swarm/SKILL.md must read trackers from status --json, not onboarding.json"
+  );
+
+  const phase3Index = skill.indexOf("## Phase 3");
+  const phase4Index = skill.indexOf("## Phase 4");
+  const firstBriefWrite = Math.min(
+    ...[skill.indexOf("mark-fresh"), skill.indexOf("write-brief")].filter((index) => index !== -1)
+  );
+  assert.ok(
+    phase3Index !== -1 &&
+      phase4Index !== -1 &&
+      Number.isFinite(firstBriefWrite) &&
+      firstBriefWrite > phase3Index &&
+      firstBriefWrite < phase4Index,
+    "skills/ignis-swarm/SKILL.md must refresh the project brief inside Phase 3, before Phase 4"
   );
 });
 
