@@ -44,7 +44,7 @@ function lstatOrNull(target) {
   }
 }
 
-function assertContainedEntry(parentDir, childName, kind, label) {
+export function assertContainedEntry(parentDir, childName, kind, label) {
   const childPath = path.join(parentDir, childName);
   const stat = lstatOrNull(childPath);
   if (!stat) return null;
@@ -66,7 +66,7 @@ function assertContainedEntry(parentDir, childName, kind, label) {
   return stat;
 }
 
-function ensureContainedDir(parentDir, childName, label) {
+export function ensureContainedDir(parentDir, childName, label) {
   const childPath = path.join(parentDir, childName);
   const existing = assertContainedEntry(parentDir, childName, "dir", label);
   if (!existing) {
@@ -76,7 +76,7 @@ function ensureContainedDir(parentDir, childName, label) {
   return childPath;
 }
 
-function validateRelativeActivePath(value, fieldName, { requireBriefsPrefix = false } = {}) {
+export function validateRelativeActivePath(value, fieldName, { requireBriefsPrefix = false } = {}) {
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(`${fieldName} must be a non-empty POSIX relative path`);
   }
@@ -135,7 +135,7 @@ export function resolveWorkspaceRoot(cwd) {
   }
 }
 
-function ensureStateDir(cwd) {
+export function ensureStateDir(cwd) {
   const root = resolveWorkspaceRoot(cwd);
   const stateDir = ensureContainedDir(root, WORKSPACE_STATE_DIR, WORKSPACE_STATE_DIR);
   const gitignorePath = path.join(stateDir, ".gitignore");
