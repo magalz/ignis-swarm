@@ -64,7 +64,7 @@ test("tracker-profiles.md maps the gitlab profile and backlog creation", () => {
     lines.some((line) => line.startsWith("| Add a backlog item")),
     "tracker-profiles.md must have an 'Add a backlog item' table row"
   );
-  assert.ok(content.includes("ref"), "tracker-profiles.md must name the entry's ref");
+  assert.ok(content.includes("-R <ref>"), "tracker-profiles.md must name the entry's ref");
 
   assert.ok(
     content.includes(

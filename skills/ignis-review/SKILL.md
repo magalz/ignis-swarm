@@ -48,4 +48,4 @@ Runs as an independent high-reasoning reviewer with full access to the approved 
   4. If UI/web files changed, run `/browser` verification on the live flow.
   5. In **Critical Mode** (auth, concurrency, persistence/billing), run incremental mutation testing on the diff (`ignis-tdd-bdd`).
 
-Unfixed findings — `LOW`, or any finding the user defers — go to the backlog: `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source review --cwd "<main checkout>"` for a local destination, or the confirmed batch from `skills/ignis-audit-docs/references/tracker-profiles.md` for a tracker destination.
+The coordinator sends unfixed findings — `LOW`, or any finding the user defers — to the backlog: `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source review --cwd "<main checkout>"` for a local destination, or the confirmed batch from `skills/ignis-audit-docs/references/tracker-profiles.md` for a tracker destination.

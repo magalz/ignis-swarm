@@ -35,5 +35,5 @@ Phase 0 classifies every `/plan` request into one of **3 archetypes** plus the *
 
 ## 4. Split Gate
 - **When:** The prompt bundles several unrelated goals (e.g., "redesign auth, migrate DB, and fix CSS bugs"), spans independent repos/domains, or exceeds what a single slice can verify cleanly.
-- **Action:** Stop before drafting a monolithic plan. Propose 2–N crisp, independently verifiable slices in recommended execution order and ask the user via `ask_question` which slice to plan first. Send the unchosen slices the user wants kept to the backlog (`ignis-project.mjs backlog add --source plan`, or the confirmed batch for a tracker).
+- **Action:** Stop before drafting a monolithic plan. Propose 2–N crisp, independently verifiable slices in recommended execution order and ask the user via `ask_question` which slice to plan first. Send the unchosen slices the user wants kept to the backlog (`node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source plan --cwd "<repo root>"` for a local destination, or the confirmed batch in `ignis-audit-docs/references/tracker-profiles.md` for a tracker).
 - **Manifest rule:** The Split Gate never writes a manifest. Do not run `prepare` until the user selects a slice and approves its plan.
