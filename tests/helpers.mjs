@@ -336,3 +336,14 @@ export function writeOnboardingState(dataDir, state = {}) {
   fs.writeFileSync(file, JSON.stringify(merged, null, 2), "utf8");
   return file;
 }
+
+export function extractFencedBlocks(markdown, lang) {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const pattern = new RegExp(`^[ \\t]*\`\`\`${lang}[ \\t]*\\n([\\s\\S]*?)\\n[ \\t]*\`\`\`[ \\t]*$`, "gm");
+  const blocks = [];
+  let match;
+  while ((match = pattern.exec(normalized)) !== null) {
+    blocks.push(match[1]);
+  }
+  return blocks;
+}

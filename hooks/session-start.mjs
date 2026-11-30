@@ -6,12 +6,23 @@ import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { loadOnboardingState, probeEnvironment, storedLegacyPlanReviewStrategy } from "../scripts/broker/onboarding.mjs";
-import { isMainModule } from "../scripts/lib/common.mjs";
-import { readActiveManifest, resolveWorkspaceRoot } from "../scripts/lib/workspace-state.mjs";
+import { CONTROL_CHARS_RE, isMainModule } from "../scripts/lib/common.mjs";
+import { readActiveManifest, resolveWorkspaceRoot, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
+import { PROJECT_STATE_FILE, listTrackedStateFiles, readProjectState } from "../scripts/lib/project-state.mjs";
+import { BACKLOG_FILE, countOpenBacklogItems } from "../scripts/lib/backlog.mjs";
+import { compareFingerprint } from "../scripts/lib/project-detect.mjs";
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
+const PROJECT_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-project.mjs");
+const PROJECT_BRIEF_FILE = "project-brief.md";
+const PROJECT_STATE_TRACKED_ALERT =
+  "[ignis-swarm][Project State Alert] git tracks files under .ignis-swarm/; project state is ignored.";
+const PROJECT_BRIEF_POINTER =
+  "[ignis-swarm][Project Brief] Read .ignis-swarm/project-brief.md before planning or editing.";
+const PROJECT_BACKLOG_ALERT =
+  "[ignis-swarm][Project State Alert] .ignis-swarm/backlog.json is invalid or unreadable.";
 const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
 const PLAN_REVIEW_DOWNGRADE_NOTICE = `[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose headless_always or to keep the native review.`;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
@@ -59,6 +70,92 @@ function findDecisionIndexHint(cwd) {
   if (fs.existsSync(path.join(cwd, "docs", "bdr", "INDEX.md"))) found.push("docs/bdr/INDEX.md");
   if (found.length === 0) return null;
   return `[ignis-swarm] Decision indexes detected (${found.join(", ")}). Check relevant ADRs/BDRs before planning or modifying architecture.`;
+}
+
+function isRegularFile(target) {
+  try {
+    return fs.lstatSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function buildProjectNotices(cwd, onboardingDone) {
+  const root = resolveWorkspaceRoot(cwd);
+  const stateDir = path.join(root, WORKSPACE_STATE_DIR);
+  const projectPath = path.join(stateDir, PROJECT_STATE_FILE);
+  const briefPath = path.join(stateDir, PROJECT_BRIEF_FILE);
+  const backlogPath = path.join(stateDir, BACKLOG_FILE);
+
+  const hasProjectState = fs.existsSync(projectPath);
+  const hasBrief = fs.existsSync(briefPath);
+  const hasBacklog = fs.existsSync(backlogPath);
+
+  let tracked = null;
+  if (hasProjectState || hasBrief || hasBacklog) {
+    tracked = listTrackedStateFiles(root, { timeoutMs: 1500 });
+  }
+  if (Array.isArray(tracked) && tracked.length > 0) {
+    return [PROJECT_STATE_TRACKED_ALERT];
+  }
+
+  let state = null;
+  let fingerprintDiff = null;
+  let stateInvalid = false;
+  try {
+    state = readProjectState(cwd).state;
+    if (state?.fingerprint) {
+      fingerprintDiff = compareFingerprint(root, state.fingerprint.files);
+    }
+  } catch {
+    stateInvalid = true;
+  }
+
+  const notices = [];
+  const cwdSuffix = CONTROL_CHARS_RE.test(root) || root.includes('"') ? "" : ` --cwd "${root}"`;
+  if (stateInvalid) {
+    notices.push(
+      `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status${cwdSuffix}`
+    );
+  } else {
+    if (onboardingDone && !hasProjectState) {
+      notices.push(
+        `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json${cwdSuffix}`
+      );
+    }
+    if (fingerprintDiff) {
+      const changed = fingerprintDiff.changed + fingerprintDiff.added + fingerprintDiff.removed;
+      if (changed > 0) {
+        notices.push(
+          `[ignis-swarm][Project Brief] ${changed} key files changed since the brief was last checked. Offer to refresh it; the list: node "${PROJECT_CLI}" status --json${cwdSuffix}`
+        );
+      }
+    }
+    if (
+      state?.brief?.location === "local" &&
+      Array.isArray(tracked) &&
+      tracked.length === 0 &&
+      fs.existsSync(path.join(root, ".git")) &&
+      isRegularFile(briefPath)
+    ) {
+      notices.push(PROJECT_BRIEF_POINTER);
+    }
+  }
+
+  if (hasBacklog && Array.isArray(tracked) && tracked.length === 0) {
+    try {
+      const open = countOpenBacklogItems(cwd);
+      if (open > 0) {
+        notices.push(
+          `[ignis-swarm][Backlog] ${open} open items in the local backlog. List them before planning: node "${PROJECT_CLI}" backlog list${cwdSuffix}`
+        );
+      }
+    } catch {
+      notices.push(PROJECT_BACKLOG_ALERT);
+    }
+  }
+
+  return notices;
 }
 
 function killChild(child) {
@@ -323,6 +420,13 @@ async function main() {
     checks.push(track("broker", checkBrokerWarning(cwd, home, dataDir)));
   }
 
+  let projectNotices = [];
+  if (interactive) {
+    try {
+      projectNotices = buildProjectNotices(cwd, onboardingDone);
+    } catch {}
+  }
+
   let onboardingNotice = null;
   if (!onboardingDone && interactive) {
     try {
@@ -343,6 +447,7 @@ async function main() {
 
   const messages = [
     onboardingNotice,
+    ...projectNotices,
     memtrace,
     planReviewNotice,
     routingNotice,

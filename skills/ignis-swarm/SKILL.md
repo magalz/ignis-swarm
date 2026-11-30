@@ -14,6 +14,8 @@ Read these bundled references as needed:
 - [compaction-checkpoints.md](./references/compaction-checkpoints.md) — hard checkpoints + active threshold protocol
 
 ## Phase 1: Wave Dispatch
+Run `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`. When `brief.location` is `"shared"`, `brief.exists` is true and `brief.tracked` is false, warn the user that workers and blind reviews will not see the brief until it is committed, and offer to commit it. Do not block on the answer.
+When `brief.location` is `"local"`, workers do not see the brief because their worktrees have no `.ignis-swarm/`; put the brief facts the task needs into each worker brief.
 1. If `.ignis-swarm/active/manifest.json` exists:
    - Mark the active plan in progress: `node "<plugin-root>/scripts/ignis-workspace.mjs" set-status in_progress --cwd "<main-checkout>"`
    - Read each pre-baked brief with a plain file read of `<main-checkout>/.ignis-swarm/active/briefs/<task-id>.md`, fill the template in [brief-template.md](./references/brief-template.md) with its fields, and **post the full brief on the `/swarm` board** when spawning the worker. **Critical:** `workspace: "share"` and `"branch"` worktrees do **not** inherit git-ignored `.ignis-swarm/` files, so **never tell workers to read `.ignis-swarm/active/` from disk**.
@@ -28,7 +30,7 @@ Read these bundled references as needed:
 3. **Escalation rules:**
    - A mechanical worker returns logic `ISSUES` → respawn/switch task to the standard coding tier.
    - A coding worker fails the same verification gate twice → invoke **`attack-the-premise`**: stop patching, write down the shared premise, and spawn a **Cache-Preserving Escalation Subagent** (see [model-routing.md](./references/model-routing.md)) with only the tight failure bundle instead of pausing the user to switch Coordinator effort. Fix the plan/contract before retrying; reserve human pause for slice-level **Replans** that require scope approval.
-4. Update issue status/checklists in every tracker of `onboarding.json` `trackers` (if any) as each wave completes.
+4. Update issue status/checklists in every tracker of `status --json` `trackers` (none when `trackerSource` is `"refused"`) as each wave completes.
 
 ## Wave Boundary: Compaction Check
 At the end of **every wave**, follow [compaction-checkpoints.md](./references/compaction-checkpoints.md). The `PostInvocation` hook `hooks/compaction-watch.mjs` counts transcript growth since the last `CHECKPOINT` line and, on interactive sessions, injects a `[ignis-swarm][Compaction Checkpoint]` message once the threshold is passed. When it does, pause at the wave boundary (never mid-task), tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload as a copyable block (never `<placeholder>` text, never a block starting with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort`).
@@ -37,17 +39,19 @@ At the end of **every wave**, follow [compaction-checkpoints.md](./references/co
 Once the final coding wave passes `@verifier`:
 - Spawn `@doc-auditor` following `ignis-audit-docs` to:
   1. Write 1 file per `[ADR]` and `[BDR]` flagged in the plan/diff (`docs/adr/`, `docs/bdr/`) + update `INDEX.md`.
-  2. Only when `onboarding.json` `trackers` is non-empty (strictly opt-in), mirror/link each ADR/BDR in every tracker of that list and post a concise decision audit comment on affected cards.
+  2. Only when `status --json` `trackers` is non-empty (strictly opt-in), mirror/link each ADR/BDR in every tracker of that list and post a concise decision audit comment on affected cards.
+- After the ADR/BDR files are written, refresh the project brief (closure step 2): first read `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`, and skip this step when that command fails, when `brief` is null, when `brief.location` is null, or when `brief.exists` is false. When this slice changed what the brief states, edit a copy of the file at `brief.path` and save it with `node "<plugin-root>/scripts/ignis-project.mjs" write-brief --file <edited copy> --location <brief.location> --cwd "<main-checkout>"`; otherwise, when `stale` counts any change, run `node "<plugin-root>/scripts/ignis-project.mjs" mark-fresh --cwd "<main-checkout>"`. With the shared location, commit the edited brief with the slice.
 
 ## Phase 4: 3-Lens Final Slice Audit
 Spawn the final audit per `ignis-review` Level 2:
 1. **`@blind-edge-hunter`** — route via `reviewRouting.strategy` as defined in [ignis-review](../ignis-review/SKILL.md) ("Phase 4 Review Routing"). Pass **only** the git diff scope; never pass plans or issue-tracker notes (its tools and access are limited as `agents/blind-edge-hunter.md` states).
-2. **`@acceptance-auditor`** — independent high-reasoning reviewer with full access to the plan, `trackers` (if any), and `docs/{adr,bdr}/`.
+2. **`@acceptance-auditor`** — independent high-reasoning reviewer with full access to the plan, `status --json` `trackers` (none when `trackerSource` is `"refused"`), and `docs/{adr,bdr}/`.
 
 ## Phase 5: Closure & Hard Compaction Checkpoint
 1. Fix any proven `HIGH`/`MEDIUM` findings from Phase 4 and re-verify.
-2. If `.ignis-swarm/active/manifest.json` exists, archive the active plan from the main checkout:
+2. Send worker follow-ups to the backlog. When `backlog.destination` is `local`, run `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title "<title>" --source swarm --cwd "<main-checkout>"`. For a tracker, create one batch after the user confirms, naming `backlog.tracker`, the tracker kind and its `ref`, as `skills/ignis-audit-docs/references/tracker-profiles.md` describes. Unfixed Phase 4 findings go to the backlog once, as `ignis-review` says (`--source review`). Only the coordinator writes the backlog, because a worktree's `.ignis-swarm/` is deleted with it.
+3. If `.ignis-swarm/active/manifest.json` exists, archive the active plan from the main checkout:
    `node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<main-checkout>"`
    (`--cwd` **must** target the main checkout, never a worker's linked worktree, because `.ignis-swarm/` is git-ignored and lives only in the main checkout.)
-3. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
-4. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).
+4. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
+5. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).

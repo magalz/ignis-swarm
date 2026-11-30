@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveWindowsExecutable } from "./adapters.mjs";
-import { isPlainObject, writePrivateFileAtomic } from "../lib/common.mjs";
+import { isPlainObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./config.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
 
@@ -373,7 +373,7 @@ function firstInputError(input) {
 }
 
 export function parseOnboardingInput(text) {
-  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const source = stripBom(text);
   if (source.trim() === "") throw new Error("onboarding input is empty");
   const input = parseJsonSafely(source);
   if (!isPlainObject(input)) throw new Error("onboarding input must be a JSON object");

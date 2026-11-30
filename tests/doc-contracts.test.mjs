@@ -6,22 +6,12 @@ import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
 import { validateManifest } from "../scripts/lib/workspace-state.mjs";
 import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
+import { extractFencedBlocks } from "./helpers.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
 function readRepoFile(...segments) {
   return fs.readFileSync(path.join(ROOT, ...segments), "utf8");
-}
-
-function extractFencedBlocks(markdown, lang) {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  const pattern = new RegExp(`^[ \\t]*\`\`\`${lang}[ \\t]*\\n([\\s\\S]*?)\\n[ \\t]*\`\`\`[ \\t]*$`, "gm");
-  const blocks = [];
-  let match;
-  while ((match = pattern.exec(normalized)) !== null) {
-    blocks.push(match[1]);
-  }
-  return blocks;
 }
 
 test("plugin inventory counts match filesystem and README.md", () => {
@@ -33,7 +23,7 @@ test("plugin inventory counts match filesystem and README.md", () => {
     .readdirSync(path.join(ROOT, "agents"), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"));
 
-  assert.equal(skillDirs.length, 10);
+  assert.equal(skillDirs.length, 11);
   assert.equal(agentFiles.length, 4);
 
   const readme = readRepoFile("README.md");
@@ -336,10 +326,30 @@ test("mode-adaptation.md defines four modes, paidPlan meaning, teamwork integrit
     "mode-adaptation.md must define /boost, /teamwork and Solo launch payloads"
   );
   for (const block of workBlocks) {
+    assert.ok(block.includes("ignis-project.mjs"), `launch payload must include the brief refresh step: ${block}`);
+    assert.ok(
+      block.includes("brief.location is null"),
+      `launch payload must skip brief refresh when brief.location is null: ${block}`
+    );
     assert.ok(block.includes("ignis-review"), `launch payload must include the review step: ${block}`);
     assert.ok(
       block.includes("archive --reason completed --cwd"),
       `launch payload must include the archive step: ${block}`
+    );
+
+    const closureMarkers = [
+      "ADR/BDR",
+      "ignis-project.mjs",
+      "ignis-review",
+      "archive --reason completed",
+    ];
+    const closurePositions = closureMarkers.map((marker) => block.indexOf(marker));
+    assert.ok(
+      closurePositions.every(
+        (position, index) =>
+          position !== -1 && (index === 0 || position > closurePositions[index - 1])
+      ),
+      `launch payload closure must run ADR/BDR, brief refresh, review, archive in that order: ${block}`
     );
   }
 
@@ -374,6 +384,53 @@ test("skills/ignis-plan says a replan of the same slice keeps its base", () => {
   assert.ok(
     replanBullet,
     "skills/ignis-plan/references/goal-archetypes.md +Replan bullet must mention sliceId"
+  );
+});
+
+test("rules/AGENTS.md points at project setup, status and machine-local files", () => {
+  const rules = readRepoFile("rules", "AGENTS.md");
+
+  for (const anchor of [
+    "ignis-project-setup",
+    "status --json",
+    "backlog.json",
+    ".agents/rules/ignis-project.md",
+  ]) {
+    assert.ok(rules.includes(anchor), `rules/AGENTS.md must mention: ${anchor}`);
+  }
+});
+
+test("skills/ignis-swarm reads project trackers and brief, and routes follow-ups to the backlog", () => {
+  const skill = readRepoFile("skills", "ignis-swarm", "SKILL.md");
+
+  for (const anchor of [
+    "status --json",
+    "`brief.location` is null",
+    "backlog add",
+    "mark-fresh",
+    "--source review",
+    "--source swarm",
+  ]) {
+    assert.ok(skill.includes(anchor), `skills/ignis-swarm/SKILL.md must mention: ${anchor}`);
+  }
+  assert.doesNotMatch(
+    skill,
+    /onboarding\.json[^\n]*trackers/,
+    "skills/ignis-swarm/SKILL.md must read trackers from status --json, not onboarding.json"
+  );
+
+  const phase3Index = skill.indexOf("## Phase 3");
+  const phase4Index = skill.indexOf("## Phase 4");
+  const firstBriefWrite = Math.min(
+    ...[skill.indexOf("mark-fresh"), skill.indexOf("write-brief")].filter((index) => index !== -1)
+  );
+  assert.ok(
+    phase3Index !== -1 &&
+      phase4Index !== -1 &&
+      Number.isFinite(firstBriefWrite) &&
+      firstBriefWrite > phase3Index &&
+      firstBriefWrite < phase4Index,
+    "skills/ignis-swarm/SKILL.md must refresh the project brief inside Phase 3, before Phase 4"
   );
 });
 
