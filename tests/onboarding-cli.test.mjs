@@ -1093,3 +1093,19 @@ test("parseOnboardingInput accepts valid planReview and executionModes and rejec
     /unknown key.*executionModes\.foo/
   );
 });
+
+test("onboarding --save-file without tracker or trackers keeps the stored global tracker", () => {
+  withIso((iso) => {
+    const stored = { kind: "linear", mcpServer: "linear" };
+    writeOnboardingState(iso.dirs.brokerData, { trackers: [stored], tracker: stored });
+    const input = path.join(iso.dirs.root, "partial.json");
+    fs.writeFileSync(input, JSON.stringify({ memtrace: { enabled: true } }));
+
+    onbJson(iso, ["--save-file", input]);
+
+    const loaded = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(loaded.trackers, [stored]);
+    assert.deepEqual(loaded.tracker, stored);
+    assert.deepEqual(loaded.memtrace, { enabled: true });
+  });
+});
