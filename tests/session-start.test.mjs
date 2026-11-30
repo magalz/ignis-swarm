@@ -45,7 +45,7 @@ function withIso(fn) {
   }
 }
 
-function projectDir(iso, { markers = ["package.json"], adr = false, name = "proj" } = {}) {
+function projectDir(iso, { markers = ["package.json"], adr = false, name = "proj", projectState = true } = {}) {
   const dir = path.join(iso.dirs.root, name);
   fs.mkdirSync(dir, { recursive: true });
   for (const marker of markers) {
@@ -56,6 +56,7 @@ function projectDir(iso, { markers = ["package.json"], adr = false, name = "proj
     fs.mkdirSync(path.join(dir, "docs", "adr"), { recursive: true });
     fs.writeFileSync(path.join(dir, "docs", "adr", "INDEX.md"), "| ID | File |\n|---|---|\n");
   }
+  if (projectState) writeProjectState(dir, { setup: "done" });
   return dir;
 }
 
@@ -586,6 +587,7 @@ test("session-start resolves Active Plan hint in a greenfield directory containi
     writeOnboardingState(iso.dirs.brokerData);
     const dir = path.join(iso.dirs.root, "greenfield-only-state");
     fs.mkdirSync(dir, { recursive: true });
+    writeProjectState(dir, { setup: "done" });
     writeManifestFixture(dir, {
       sliceId: "greenfield-1",
       goalArchetype: "bootstrap",
@@ -637,6 +639,7 @@ test("session-start resolves Active Plan hint in a linked worktree with a .git f
     const worktreeDir = path.join(iso.dirs.root, "wt-feature");
     fs.mkdirSync(worktreeDir, { recursive: true });
     fs.writeFileSync(path.join(worktreeDir, ".git"), "gitdir: ../main/.git/worktrees/wt-feature\n");
+    writeProjectState(worktreeDir, { setup: "done" });
     writeManifestFixture(worktreeDir, { sliceId: "wt-slice", status: "prepared" });
     const msg = sessionMessage(runHook(iso, { cwd: worktreeDir, lastUserInput: "resume" }));
     assert.equal(
@@ -799,7 +802,7 @@ test("session-start emits static Active Plan Alert on corrupt JSON without leaki
 test("session-start emits static Active Plan Alert on symlinked .ignis-swarm directory", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
-    const dir = projectDir(iso, { markers: [".git"] });
+    const dir = projectDir(iso, { markers: [".git"], projectState: false });
     const outside = path.join(iso.dirs.root, "outside-state");
     fs.mkdirSync(path.join(outside, "active"), { recursive: true });
     fs.writeFileSync(
@@ -816,7 +819,7 @@ test("session-start emits static Active Plan Alert on symlinked .ignis-swarm dir
     );
     fs.symlinkSync(outside, path.join(dir, ".ignis-swarm"), process.platform === "win32" ? "junction" : "dir");
     const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
-    assert.equal(msg, ACTIVE_PLAN_ALERT);
+    assert.equal(msg, [invalidProjectNotice(dir), ACTIVE_PLAN_ALERT].join("\n"));
     assert.equal(msg.includes("evil-slice"), false);
     assert.equal(msg.includes(TITLE_SENTINEL), false);
   });
@@ -1051,7 +1054,7 @@ function projectMessage(iso, dir, payload = {}) {
 test("session-start offers project setup once onboarding is done and project.json is absent", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
-    const dir = projectDir(iso);
+    const dir = projectDir(iso, { projectState: false });
     assert.equal(projectMessage(iso, dir), setupNotice(dir));
 
     writeOnboardingState(iso.dirs.brokerData, { completed: false, skipped: false });
