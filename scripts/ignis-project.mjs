@@ -11,6 +11,7 @@ import {
   resolveProjectTrackers,
   writeProjectState,
 } from "./lib/project-state.mjs";
+import { assertContainedEntry } from "./lib/workspace-state.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { loadOnboardingState } from "./broker/onboarding.mjs";
 
@@ -30,13 +31,17 @@ const USAGE = [
   "  status [--cwd <dir>] [--json]",
 ].join("\n");
 
-function resolveFile(root, relPath) {
-  return path.join(root, ...relPath.split("/"));
-}
-
-function regularFileExists(root, relPath) {
+function briefExists(root, location) {
+  const segments = location === "local"
+    ? [[".ignis-swarm", "dir"], ["project-brief.md", "file"]]
+    : [[".agents", "dir"], ["rules", "dir"], ["ignis-project.md", "file"]];
+  let dir = root;
   try {
-    return fs.lstatSync(resolveFile(root, relPath)).isFile();
+    for (const [name, kind] of segments) {
+      if (!assertContainedEntry(dir, name, kind, name)) return false;
+      dir = path.join(dir, name);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -99,11 +104,13 @@ function cmdWriteBrief(flags) {
     throw new Error(`brief file exceeds ${MAX_BRIEF_BYTES} bytes`);
   }
   const text = fs.readFileSync(filePath, "utf8");
+  const { root } = readProjectState(cwd);
+  const files = computeFingerprint(root);
   const written = writeBrief(cwd, text, { location: flags.location });
   const state = writeProjectState(cwd, {
     setup: "done",
     brief: { location: flags.location },
-    fingerprint: { recordedAt: new Date().toISOString(), files: computeFingerprint(written.root) },
+    fingerprint: { recordedAt: new Date().toISOString(), files },
   });
   const result = {
     root: written.root,
@@ -149,7 +156,7 @@ function cmdStatus(flags) {
     brief = {
       location,
       path: relPath,
-      exists: regularFileExists(current.root, relPath),
+      exists: briefExists(current.root, location),
       tracked: isBriefTracked(current.root, relPath),
     };
     if (current.state?.fingerprint) {

@@ -36,6 +36,13 @@ function stripQuotes(value) {
   return value;
 }
 
+function validateValue(lineNumber, value) {
+  if (value === "" || stripQuotes(value) !== value) return;
+  if (value[0] === '"' || value[0] === "'" || value[0] === "#" || value.includes(": ") || value.includes(" #")) {
+    throw new Error(`brief frontmatter line ${lineNumber}: quote the value`);
+  }
+}
+
 function validateFrontmatter(lines) {
   if (lines[0] !== "---") {
     throw new Error("brief frontmatter must start with ---");
@@ -52,10 +59,11 @@ function validateFrontmatter(lines) {
   }
 
   const values = {};
+  const seen = new Set();
   for (let index = 1; index < closing; index += 1) {
     const line = lines[index];
     if (line.trim() === "") continue;
-    const match = /^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$/.exec(line);
+    const match = /^([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$/.exec(line);
     if (!match) {
       throw new Error(`brief frontmatter line ${index + 1}: expected key: value`);
     }
@@ -63,14 +71,19 @@ function validateFrontmatter(lines) {
     if (!ALLOWED_KEYS.has(key)) {
       throw new Error(`brief frontmatter line ${index + 1}: unknown key`);
     }
-    values[key] = match[2];
+    if (seen.has(key)) {
+      throw new Error(`brief frontmatter line ${index + 1}: duplicate key`);
+    }
+    seen.add(key);
+    const value = (match[2] ?? "").trim();
+    validateValue(index + 1, value);
+    values[key] = value;
   }
 
-  if (values.trigger === undefined || values.trigger.trim() !== "always_on") {
+  if (values.trigger !== "always_on") {
     throw new Error("brief frontmatter: trigger must be always_on");
   }
-  const description = stripQuotes(values.description === undefined ? "" : values.description.trim());
-  if (description.trim().length === 0) {
+  if (stripQuotes(values.description ?? "").trim().length === 0) {
     throw new Error("brief frontmatter: description must not be empty");
   }
 }
@@ -100,22 +113,22 @@ export function validateBriefText(text) {
       }
     }
   }
-  return text;
+  return source;
 }
 
 export function writeBrief(cwd, text, { location }) {
-  validateBriefText(text);
+  const cleanText = validateBriefText(text);
   const relPath = briefPathFor(location);
   const root = resolveWorkspaceRoot(cwd);
   if (location === "shared") {
     const agentsDir = ensureContainedDir(root, ".agents", ".agents");
     const rulesDir = ensureContainedDir(agentsDir, "rules", SHARED_RULES_DIR);
     assertContainedEntry(rulesDir, "ignis-project.md", "file", SHARED_BRIEF_PATH);
-    writePrivateFileAtomic(path.join(rulesDir, "ignis-project.md"), text);
+    writePrivateFileAtomic(path.join(rulesDir, "ignis-project.md"), cleanText);
   } else {
     const { stateDir } = ensureStateDir(cwd);
     assertContainedEntry(stateDir, "project-brief.md", "file", LOCAL_BRIEF_PATH);
-    writePrivateFileAtomic(path.join(stateDir, "project-brief.md"), text);
+    writePrivateFileAtomic(path.join(stateDir, "project-brief.md"), cleanText);
   }
   return { root, location, path: relPath };
 }
