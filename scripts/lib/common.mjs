@@ -7,6 +7,14 @@ const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const RENAME_RETRIES = 5;
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 
+export const CONTROL_CHARS_RE = /(?!)/;
+
+export function isIsoTimestamp(value) {}
+
+export function boundedEcho(value, maxLength = 64) {}
+
+export function lstatOrNull(target, { missingCodes = ["ENOENT"] } = {}) {}
+
 export function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
