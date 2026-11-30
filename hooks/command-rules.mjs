@@ -13,6 +13,7 @@ const WORK_REASON = "ignis-swarm requires explicit user confirmation before anal
 
 const DELETE_ROOT_REASON = "Blocked by ignis-swarm: destructive root/home deletion command.";
 const TRUST_REASON = "ignis-swarm requires explicit user confirmation before trusting a repository-local broker config.";
+const UPDATE_INSTALL_REASON = "ignis-swarm requires explicit user confirmation before installing a plugin update.";
 
 const ROOT_TARGET = /^(?:[A-Za-z]:[\\/]*(?:\*(?:\.\*)?)?|[\\/]+\*?)$/;
 const HOME_TARGET = /^(?:~|\$HOME|\$\{HOME\}|\$env:(?:USERPROFILE|HOME))(?:[\\/]+\*?)?$/i;
@@ -581,6 +582,11 @@ function trustsBrokerConfig(args) {
   return broker !== -1 && args[broker + 1]?.cmp === "trust";
 }
 
+function installsPluginUpdate(args) {
+  const updater = args.findIndex(({ names }) => names.includes("ignis-update.mjs"));
+  return updater !== -1 && args.slice(updater + 1).some(({ cmp }) => cmp.toLowerCase() === "install");
+}
+
 function evaluateSegment(segment, depth) {
   const { words, docs, strings, pipe } = segment;
   let verdict = null;
@@ -599,6 +605,7 @@ function evaluateSegment(segment, depth) {
   const operands = words.slice(start + 1).filter((word) => !word.partial);
   if (deletesRoot(names, operands)) return deny(DELETE_ROOT_REASON);
   if (names.includes("node") && trustsBrokerConfig(words.slice(start + 1))) decided(forceAsk(TRUST_REASON));
+  if (names.includes("node") && installsPluginUpdate(words.slice(start + 1))) decided(forceAsk(UPDATE_INSTALL_REASON));
   if (names.includes("git")) return strongest(verdict, evaluateGit(words.slice(start + 1), depth));
   if (names.includes("find") && decidedAll(findScripts(words.slice(start + 1)))) return verdict;
   if (names.some((name) => EXPRESSION_COMMANDS.has(name))) {
