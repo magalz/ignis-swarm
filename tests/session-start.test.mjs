@@ -5,15 +5,31 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
-import { ensureWorkspaceStateDir, MANIFEST_FILE, writeActiveManifest } from "../scripts/lib/workspace-state.mjs";
+import {
+  ensureWorkspaceStateDir,
+  MANIFEST_FILE,
+  WORKSPACE_STATE_DIR,
+  writeActiveManifest,
+} from "../scripts/lib/workspace-state.mjs";
+import { PROJECT_STATE_FILE, writeProjectState } from "../scripts/lib/project-state.mjs";
+import { addBacklogItem } from "../scripts/lib/backlog.mjs";
+import { computeFingerprint } from "../scripts/lib/project-detect.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
-import { BROKER_ENTRY as BROKER_CLI, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
+import {
+  BROKER_ENTRY as BROKER_CLI,
+  initGitRepo,
+  isolatedEnv,
+  runGit,
+  runNode,
+  writeOnboardingState,
+} from "./helpers.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK = path.join(PLUGIN_ROOT, "hooks", "session-start.mjs");
 const RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
 const PLAN_REVIEW_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
 const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
+const PROJECT_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-project.mjs");
 const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
 
 const ADR_HINT =
@@ -29,7 +45,7 @@ function withIso(fn) {
   }
 }
 
-function projectDir(iso, { markers = ["package.json"], adr = false, name = "proj" } = {}) {
+function projectDir(iso, { markers = ["package.json"], adr = false, name = "proj", projectState = true } = {}) {
   const dir = path.join(iso.dirs.root, name);
   fs.mkdirSync(dir, { recursive: true });
   for (const marker of markers) {
@@ -40,6 +56,7 @@ function projectDir(iso, { markers = ["package.json"], adr = false, name = "proj
     fs.mkdirSync(path.join(dir, "docs", "adr"), { recursive: true });
     fs.writeFileSync(path.join(dir, "docs", "adr", "INDEX.md"), "| ID | File |\n|---|---|\n");
   }
+  if (projectState) writeProjectState(dir, { setup: "done" });
   return dir;
 }
 
@@ -570,6 +587,7 @@ test("session-start resolves Active Plan hint in a greenfield directory containi
     writeOnboardingState(iso.dirs.brokerData);
     const dir = path.join(iso.dirs.root, "greenfield-only-state");
     fs.mkdirSync(dir, { recursive: true });
+    writeProjectState(dir, { setup: "done" });
     writeManifestFixture(dir, {
       sliceId: "greenfield-1",
       goalArchetype: "bootstrap",
@@ -621,6 +639,7 @@ test("session-start resolves Active Plan hint in a linked worktree with a .git f
     const worktreeDir = path.join(iso.dirs.root, "wt-feature");
     fs.mkdirSync(worktreeDir, { recursive: true });
     fs.writeFileSync(path.join(worktreeDir, ".git"), "gitdir: ../main/.git/worktrees/wt-feature\n");
+    writeProjectState(worktreeDir, { setup: "done" });
     writeManifestFixture(worktreeDir, { sliceId: "wt-slice", status: "prepared" });
     const msg = sessionMessage(runHook(iso, { cwd: worktreeDir, lastUserInput: "resume" }));
     assert.equal(
@@ -783,7 +802,7 @@ test("session-start emits static Active Plan Alert on corrupt JSON without leaki
 test("session-start emits static Active Plan Alert on symlinked .ignis-swarm directory", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
-    const dir = projectDir(iso, { markers: [".git"] });
+    const dir = projectDir(iso, { markers: [".git"], projectState: false });
     const outside = path.join(iso.dirs.root, "outside-state");
     fs.mkdirSync(path.join(outside, "active"), { recursive: true });
     fs.writeFileSync(
@@ -800,7 +819,7 @@ test("session-start emits static Active Plan Alert on symlinked .ignis-swarm dir
     );
     fs.symlinkSync(outside, path.join(dir, ".ignis-swarm"), process.platform === "win32" ? "junction" : "dir");
     const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
-    assert.equal(msg, ACTIVE_PLAN_ALERT);
+    assert.equal(msg, [invalidProjectNotice(dir), ACTIVE_PLAN_ALERT].join("\n"));
     assert.equal(msg.includes("evil-slice"), false);
     assert.equal(msg.includes(TITLE_SENTINEL), false);
   });
@@ -1002,5 +1021,181 @@ test("the downgrade notice stops after onboarding is saved again", () => {
     saveOnboardingState(iso.dirs.brokerData, {});
     const after = sessionText(runHook(iso, { cwd: dir, lastUserInput: "hi" }));
     assert.equal(after.includes("still stores the removed strategy"), false);
+  });
+});
+
+const TRACKED_STATE_ALERT =
+  "[ignis-swarm][Project State Alert] git tracks files under .ignis-swarm/; project state is ignored.";
+const LOCAL_BRIEF_POINTER =
+  "[ignis-swarm][Project Brief] Read .ignis-swarm/project-brief.md before planning or editing.";
+const INVALID_BACKLOG_ALERT =
+  "[ignis-swarm][Project State Alert] .ignis-swarm/backlog.json is invalid or unreadable.";
+
+function setupNotice(root) {
+  return `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json --cwd "${root}"`;
+}
+
+function staleBriefNotice(count, root) {
+  return `[ignis-swarm][Project Brief] ${count} key files changed since the brief was last checked. Offer to refresh it; the list: node "${PROJECT_CLI}" status --json --cwd "${root}"`;
+}
+
+function backlogCountNotice(count, root) {
+  return `[ignis-swarm][Backlog] ${count} open items in the local backlog. List them before planning: node "${PROJECT_CLI}" backlog list --cwd "${root}"`;
+}
+
+function invalidProjectNotice(root) {
+  return `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status --cwd "${root}"`;
+}
+
+function projectMessage(iso, dir, payload = {}) {
+  return sessionText(runHook(iso, { cwd: dir, lastUserInput: "hi", ...payload }));
+}
+
+test("session-start offers project setup once onboarding is done and project.json is absent", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { projectState: false });
+    assert.equal(projectMessage(iso, dir), setupNotice(dir));
+
+    writeOnboardingState(iso.dirs.brokerData, { completed: false, skipped: false });
+    const pending = projectMessage(iso, dir);
+    assert.match(pending, FIRST_RUN);
+    assert.equal(pending.includes("[ignis-swarm][Project Setup]"), false);
+  });
+});
+
+test("session-start shows no project notices to a subagent", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    writeProjectState(dir, {
+      setup: "done",
+      brief: { location: "local" },
+      fingerprint: { recordedAt: "2026-01-01T00:00:00.000Z", files: computeFingerprint(dir) },
+    });
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
+    fs.writeFileSync(path.join(dir, "package.json"), '{"changed":true}\n');
+    addBacklogItem(dir, { title: "Open item", source: "plan" });
+
+    assert.equal(projectMessage(iso, dir).includes("[ignis-swarm][Project Brief]"), true);
+    assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: "audit", isSubagent: true }), {});
+  });
+});
+
+test("session-start counts changed key files without naming them", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    writeProjectState(dir, {
+      setup: "done",
+      fingerprint: { recordedAt: "2026-01-01T00:00:00.000Z", files: computeFingerprint(dir) },
+    });
+    fs.writeFileSync(path.join(dir, "package.json"), '{"changed":true}\n');
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg, staleBriefNotice(1, dir));
+    assert.equal(msg.includes("package.json"), false);
+  });
+});
+
+test("session-start points at a local brief and counts the open backlog", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = path.join(iso.dirs.root, "proj");
+    initGitRepo(dir, { files: { "package.json": "{}" } });
+    writeProjectState(dir, { setup: "done", brief: { location: "local" } });
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
+    addBacklogItem(dir, { title: "First open item", source: "plan" });
+    addBacklogItem(dir, { title: "Second open item", source: "review" });
+    assert.equal(projectMessage(iso, dir), [LOCAL_BRIEF_POINTER, backlogCountNotice(2, dir)].join("\n"));
+  });
+});
+
+test("session-start shows only the tracked-state alert when git tracks .ignis-swarm files", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = path.join(iso.dirs.root, "tracked-project");
+    initGitRepo(dir, { files: { "package.json": "{}" } });
+    writeProjectState(dir, {
+      setup: "done",
+      brief: { location: "local" },
+      fingerprint: { recordedAt: "2026-01-01T00:00:00.000Z", files: {} },
+    });
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
+    runGit(dir, ["add", "-f", `${WORKSPACE_STATE_DIR}/project.json`, `${WORKSPACE_STATE_DIR}/project-brief.md`]);
+    runGit(dir, ["commit", "-m", "track project state"]);
+    assert.equal(projectMessage(iso, dir), TRACKED_STATE_ALERT);
+  });
+});
+
+test("session-start alerts about an invalid project.json without echoing its content", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    fs.mkdirSync(path.join(dir, WORKSPACE_STATE_DIR), { recursive: true });
+    const marker = "PROJECT_STATE_SENTINEL_DO_NOT_LEAK";
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, PROJECT_STATE_FILE), `{ "broken": "${marker}"`);
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg, invalidProjectNotice(dir));
+    assert.equal(msg.includes(marker), false);
+  });
+});
+
+test("session-start alerts about an invalid backlog.json without echoing its content", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    writeProjectState(dir, { setup: "done" });
+    const marker = "BACKLOG_SENTINEL_DO_NOT_LEAK";
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "backlog.json"), `{ "broken": "${marker}"`);
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg, INVALID_BACKLOG_ALERT);
+    assert.equal(msg.includes(marker), false);
+  });
+});
+
+test("session-start does not point at a local brief without a git repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    writeProjectState(dir, { setup: "done", brief: { location: "local" } });
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg.includes(LOCAL_BRIEF_POINTER), false);
+    assert.equal(msg, "");
+  });
+});
+
+for (const [label, makeGit] of [
+  ["an empty directory", (dir) => fs.mkdirSync(path.join(dir, ".git"))],
+  ["an empty file", (dir) => fs.writeFileSync(path.join(dir, ".git"), "")],
+]) {
+  test(`session-start keeps the stale brief notice but no pointer when .git is ${label}`, () => {
+    withIso((iso) => {
+      writeOnboardingState(iso.dirs.brokerData);
+      const dir = projectDir(iso);
+      writeProjectState(dir, {
+        setup: "done",
+        brief: { location: "local" },
+        fingerprint: { recordedAt: "2026-01-01T00:00:00.000Z", files: computeFingerprint(dir) },
+      });
+      fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
+      fs.writeFileSync(path.join(dir, "package.json"), '{"changed":true}\n');
+      makeGit(dir);
+      const msg = projectMessage(iso, dir);
+      assert.equal(msg, staleBriefNotice(1, dir));
+      assert.equal(msg.includes(LOCAL_BRIEF_POINTER), false);
+    });
+  });
+}
+
+test("session-start alerts to an invalid project.json before an open backlog item", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    addBacklogItem(dir, { title: "One open item", source: "plan" });
+    const marker = "INVALID_ORDER_SENTINEL_DO_NOT_LEAK";
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, PROJECT_STATE_FILE), `{ "broken": "${marker}"`);
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg, [invalidProjectNotice(dir), backlogCountNotice(1, dir)].join("\n"));
   });
 });
