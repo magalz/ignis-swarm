@@ -421,7 +421,7 @@ test("install stops live broker daemon, runs from os.tmpdir() with GitHub target
     afterInstallPluginJson: JSON.stringify({ name: "ignis-swarm", version: "1.5.0" }),
   });
 
-  const res = runNode(UPDATE_CLI, ["install", "--json"], {
+  const res = await runNodeAsync(UPDATE_CLI, ["install", "--json"], {
     env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
     cwd: pluginRoot,
   });
