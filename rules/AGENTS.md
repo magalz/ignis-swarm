@@ -31,7 +31,7 @@
 - Final `@acceptance-auditor`: Independent Pro / high-reasoning review tier; `@blind-edge-hunter`: routed per `reviewRouting.strategy` (see `skills/ignis-review/SKILL.md` and `skills/ignis-swarm/references/model-routing.md`)
 
 ## 5. Triggers → On-Demand Skills
-- First-run setup / reconfiguring MCP broker or opt-in integrations → read `ignis-onboarding`
+- First-run setup / reconfiguring MCP broker, update alerts, or opt-in integrations → read `ignis-onboarding`
 - No project setup yet, or the user asks to set up or reconfigure the project brief, tracker or backlog → read `ignis-project-setup`
 - Planning an epic/slice or `/plan` → read `ignis-plan`
 - Running a `/swarm` slice in waves → read `ignis-swarm`

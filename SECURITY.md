@@ -62,8 +62,16 @@ A `.agents/ignis-broker.json` can start processes, so it is untrusted by default
 
 ### Command guard (`hooks/command-rules.mjs`)
 - **Denied:** `--no-verify` (and `commit -n`) or a `core.hooksPath` override on `commit`, `push`, `merge`, `rebase` and `cherry-pick`, plain force-pushes (`--force`, `-f` or a `+refspec`) whose refspec names `main` or `master`, and deleting those branches remotely, `git reset --hard`, and deleting a filesystem root or home directory.
-- **Asks you first (`force_ask`):** other force-pushes (including a bare `git push --force`, and `--force-with-lease` or `--force-if-includes` to any branch, `main` included) and mirror pushes, `git clean` with force, `node ... ignis-broker.mjs trust`, and command lines nested or large enough that the parser stops analysing them.
+- **Asks you first (`force_ask`):** other force-pushes (including a bare `git push --force`, and `--force-with-lease` or `--force-if-includes` to any branch, `main` included) and mirror pushes, `git clean` with force, `node ... ignis-broker.mjs trust`, `node ... ignis-update.mjs install`, and command lines nested or large enough that the parser stops analysing them.
 - **Limits.** The guard reads the command words of the text the agent sends, through shells, `-c` payloads, pipes and a set of interpreters' expressions. It is not a sandbox: it does not watch what a program does once it runs, it cannot see a command assembled at run time or inside a script file, and a tool it does not know can still do harm. Treat it as a guardrail against common mistakes, not a security boundary against a hostile agent.
+
+### Update checks and upgrades
+- **Opt-in by default.** `updateAlerts.enabled` defaults to `false` in `~/.ignis-broker/onboarding.json`. When disabled, `SessionStart` makes no network request and injects no update notice.
+- **Environment kill switch.** Setting `IGNIS_DISABLE_UPDATE_CHECK=1` (or `true`) disables all update checks and alerts regardless of saved onboarding preferences.
+- **Bounded `HEAD`-only version check.** When enabled, `scripts/lib/update-check.mjs` sends a `HEAD` request (`redirect: "manual"`) to the GitHub releases endpoint and parses only a strict `MAJOR.MINOR.PATCH` semver from the `Location` redirect header. No response body is read, and no release notes or untrusted remote text are ever injected into `SessionStart`.
+- **Confirmation required for upgrades.** Running `node ... ignis-update.mjs install` always triggers a confirmation prompt (`force_ask`) from the command guard so an agent cannot install or upgrade the plugin without explicit user approval.
+- **Local checkout guard & daemon shutdown.** `ignis-update.mjs install` refuses to run when the plugin root is a local git checkout (`.git` present) to protect developer working trees, and stops the local `ignis-broker` daemon before invoking `agy plugin install`.
+- **Marketplace `source` validation.** When `agy plugin list` reports a Marketplace installation, `ignis-update.mjs` validates the `source` slug strictly against `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/` before passing `ignis-swarm@<source>` to `agy plugin install`.
 
 ### Blind review isolation
 - Headless Claude Code reviews run with the diff on standard input, no tools (`--tools ""`), no setting sources (`--setting-sources ""`), slash commands disabled, `--strict-mcp-config` with an empty MCP config, and no session persistence, so the reviewer sees only the diff. Codex CLI runs use `--sandbox read-only`; its flags have not been verified against every release.

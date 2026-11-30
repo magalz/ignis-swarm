@@ -204,6 +204,7 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
     assert.equal(typeof parsed.planReview?.strategy, "string");
     assert.ok("paidPlan" in (parsed.executionModes || {}));
     assert.equal(typeof parsed.reviewRouting?.strategy, "string");
+    assert.equal(typeof parsed.updateAlerts?.enabled, "boolean");
   }
 });
 

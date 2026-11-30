@@ -35,6 +35,7 @@ const STATE_KEYS = new Set([
   "compaction",
   "planReview",
   "executionModes",
+  "updateAlerts",
 ]);
 
 export function onboardingPath(dataDir) {
@@ -66,6 +67,9 @@ export function defaultOnboardingState() {
     },
     executionModes: {
       paidPlan: null,
+    },
+    updateAlerts: {
+      enabled: false,
     },
   };
 }
@@ -186,6 +190,9 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
           ? raw.executionModes.paidPlan
           : null,
     },
+    updateAlerts: {
+      enabled: Boolean(raw.updateAlerts?.enabled),
+    },
   };
 }
 
@@ -252,6 +259,10 @@ export function saveOnboardingState(dataDir, patch = {}) {
       ...(patch.executionModes && typeof patch.executionModes === "object"
         ? patch.executionModes
         : {}),
+    },
+    updateAlerts: {
+      ...current.updateAlerts,
+      ...(isPlainObject(patch.updateAlerts) ? patch.updateAlerts : {}),
     },
   };
 
@@ -367,6 +378,12 @@ function firstInputError(input) {
       input.executionModes,
       "executionModes",
       [["paidPlan", (v) => v === null || isBoolean(v), "a boolean or null"]],
+      true
+    ) ||
+    validateSection(
+      input.updateAlerts,
+      "updateAlerts",
+      [["enabled", isBoolean, "a boolean"]],
       true
     )
   );

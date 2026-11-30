@@ -34,6 +34,7 @@ const FORCE_PUSH = "confirmation before any force push";
 const CLEAN_FORCE = "before `git clean -f`";
 const DELETE_ROOT = "destructive root/home deletion";
 const TRUST = "before trusting a repository-local broker config";
+const UPDATE_INSTALL = "ignis-swarm requires explicit user confirmation before installing a plugin update.";
 const DELETE_MAIN = "Blocked by ignis-swarm: deleting main/master on a remote is forbidden.";
 const MIRROR = "before `git push --mirror`";
 
@@ -338,6 +339,27 @@ const ROWS = [
   ["node trust", null],
   ["echo node scripts/ignis-broker.mjs trust", null],
   ["cat scripts/ignis-broker.mjs trust", null],
+
+  ["node scripts/ignis-update.mjs install", "force_ask", UPDATE_INSTALL],
+  ['node "C:\\Program Files\\ignis swarm\\scripts\\ignis-update.mjs" install --json', "force_ask", UPDATE_INSTALL],
+  ["node scripts/ignis-update.mjs --json install", "force_ask", UPDATE_INSTALL],
+  ["node.exe scripts/ignis-update.mjs install", "force_ask", UPDATE_INSTALL],
+  ["bash -c 'node scripts/ignis-update.mjs install'", "force_ask", UPDATE_INSTALL],
+  ["node scripts/ignis-update.mjs INSTALL", "force_ask", UPDATE_INSTALL],
+  ["node --no-warnings scripts/ignis-update.mjs install", "force_ask", UPDATE_INSTALL],
+  ["FOO=1 node scripts/ignis-update.mjs install", "force_ask", UPDATE_INSTALL],
+  ["sudo node scripts/ignis-update.mjs install", "force_ask", UPDATE_INSTALL],
+  ["cd x && node scripts/ignis-update.mjs install", "force_ask", UPDATE_INSTALL],
+  ["node scripts/ignis-update.mjs install; rm -rf /", "deny", DELETE_ROOT],
+  ["node scripts/ignis-update.mjs status", null],
+  ["node scripts/ignis-update.mjs check", null],
+  ["node scripts/ignis-update.mjs snooze", null],
+  ["node scripts/ignis-update.mjs skip 1.5.0", null],
+  ["node scripts/ignis-update.mjs enable", null],
+  ["node scripts/ignis-update.mjs disable", null],
+  ["node scripts/ignis-update.mjs", null],
+  ["node scripts/other.mjs install", null],
+  ["echo node scripts/ignis-update.mjs install", null],
 
   ["bash -c -- 'git reset --hard'", "deny", RESET_HARD],
   ['sh -c -- "git push -f origin main"', "deny", FORCE_MAIN],
@@ -727,6 +749,18 @@ for (const command of ["git push origin --delete main", "git push origin -d mast
   });
 }
 
+for (const command of [
+  "node scripts/ignis-update.mjs install",
+  'node "C:\\Program Files\\ignis swarm\\scripts\\ignis-update.mjs" install --json',
+  "node scripts/ignis-update.mjs --json install",
+  "node.exe scripts/ignis-update.mjs install",
+  "bash -c 'node scripts/ignis-update.mjs install'",
+]) {
+  test(`evaluateCommand asks before ${JSON.stringify(command)} with the exact update install reason`, () => {
+    assert.deepEqual(evaluateCommand(command), { decision: "force_ask", reason: UPDATE_INSTALL });
+  });
+}
+
 function nestShell(command, depth) {
   let nested = command;
   for (let level = 0; level < depth; level += 1) {
@@ -784,6 +818,7 @@ for (const command of [
   "git push -f origin feature/main-fix",
   "git clean -fdx",
   "node scripts/ignis-broker.mjs trust",
+  "node scripts/ignis-update.mjs install",
 ]) {
   test(`pre-tool-use asks before ${JSON.stringify(command)}`, () => {
     const out = runCommand(command);
@@ -792,7 +827,7 @@ for (const command of [
   });
 }
 
-for (const command of ["npm test", 'echo "git reset --hard"', "git commit -m \"don't use --no-verify\""]) {
+for (const command of ["npm test", 'echo "git reset --hard"', "git commit -m \"don't use --no-verify\"", "node scripts/ignis-update.mjs status"]) {
   test(`pre-tool-use allows ${JSON.stringify(command)}`, () => {
     assert.deepEqual(runCommand(command), { decision: "allow" });
   });

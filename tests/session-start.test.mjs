@@ -1,6 +1,8 @@
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
@@ -16,6 +18,13 @@ import { addBacklogItem } from "../scripts/lib/backlog.mjs";
 import { computeFingerprint } from "../scripts/lib/project-detect.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import {
+  readInstalledVersion,
+  readUpdateState,
+  SESSION_CHECK_TIMEOUT_MS,
+  updateStatePath,
+  writeUpdateState,
+} from "../scripts/lib/update-check.mjs";
+import {
   BROKER_ENTRY as BROKER_CLI,
   initGitRepo,
   isolatedEnv,
@@ -30,6 +39,8 @@ const RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
 const PLAN_REVIEW_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
 const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
 const PROJECT_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-project.mjs");
+const UPDATE_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-update.mjs");
+const INSTALLED_VERSION = readInstalledVersion(PLUGIN_ROOT);
 const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
 
 const ADR_HINT =
@@ -1209,5 +1220,320 @@ test("session-start skips the backlog count notice when git fails in a git repos
     fs.writeFileSync(path.join(dir, ".git"), "");
     const msg = projectMessage(iso, dir);
     assert.equal(msg.includes("[ignis-swarm][Backlog]"), false, msg);
+  });
+});
+
+async function withIsoAsync(fn) {
+  const iso = isolatedEnv();
+  try {
+    return await fn(iso);
+  } finally {
+    iso.cleanup();
+  }
+}
+
+function runHookAsyncTimed(iso, payload, extraEnv = {}, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const started = performance.now();
+    const child = spawn(process.execPath, [HOOK], {
+      env: { ...iso.env, ...extraEnv },
+      cwd: iso.dirs.root,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      const elapsedMs = performance.now() - started;
+      try {
+        assert.equal(timedOut, false, "the hook timed out");
+        assert.equal(status, 0, stderr);
+        resolve({ out: JSON.parse(stdout.trim()), elapsedMs });
+      } catch (err) {
+        reject(err);
+      }
+    });
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
+async function runHookAsync(iso, payload, extraEnv, timeoutMs) {
+  return (await runHookAsyncTimed(iso, payload, extraEnv, timeoutMs)).out;
+}
+
+async function withUpdateServer(handler, fn) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url });
+    handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const url = `http://127.0.0.1:${port}/releases/latest`;
+  try {
+    return await fn({ url, requests });
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+function redirectToTag(tag) {
+  return (_req, res) => {
+    res.writeHead(302, { Location: `/magalz/ignis-swarm/releases/tag/${tag}` });
+    res.end();
+  };
+}
+
+function expectedUpdateNotice(latestVersion) {
+  return (
+    `[ignis-swarm][Update Available] ignis-swarm ${INSTALLED_VERSION} -> ${latestVersion} (https://github.com/magalz/ignis-swarm/releases/tag/v${latestVersion}). ` +
+    `Finish the user's request first, then add a 1-line note about this update and call ask_question (is_multi_select: false, neutral options) with: ` +
+    `"Install now", "Remind me tomorrow", "Skip v${latestVersion}", "Disable update alerts". ` +
+    `Based on the choice, run: node "${UPDATE_CLI}" install | snooze | skip ${latestVersion} | disable`
+  );
+}
+
+test("session-start makes no update request and injects no update notice when onboarding.json is absent", async () => {
+  await withIsoAsync(async (iso) => {
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 0);
+      assert.equal(sessionText(out).includes("[ignis-swarm][Update Available]"), false);
+    });
+  });
+});
+
+test("session-start makes no update request and injects no notice when updateAlerts.enabled is false", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: false } });
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 0);
+      assert.deepEqual(out, {});
+    });
+  });
+});
+
+test("session-start checks once via HEAD, caches update-state.json, and emits the exact compact notice when updateAlerts.enabled is true", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { completed: true, updateAlerts: { enabled: true } });
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const first = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, "HEAD");
+      assert.equal(sessionMessage(first), expectedUpdateNotice("9.9.9"));
+
+      const stored = readUpdateState(iso.dirs.brokerData);
+      assert.equal(stored.exists, true);
+      assert.equal(stored.invalid, false);
+      assert.equal(stored.state.latestVersion, "9.9.9");
+      assert.ok(stored.state.lastCheckedAt);
+      assert.equal(stored.state.lastErrorAt, null);
+
+      const second = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 1);
+      assert.equal(sessionMessage(second), expectedUpdateNotice("9.9.9"));
+    });
+  });
+});
+
+test("session-start emits the update notice even when onboarding is not completed and appends it at the end", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { completed: false, skipped: false, updateAlerts: { enabled: true } });
+    const dir = projectDir(iso, { adr: true });
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, "HEAD");
+      const lines = sessionMessage(out).split("\n");
+      assert.match(lines[0], FIRST_RUN);
+      assert.equal(lines[lines.length - 1], expectedUpdateNotice("9.9.9"));
+    });
+  });
+});
+
+for (const [label, extra] of [
+  ["isSubagent", { lastUserInput: "audit", isSubagent: true }],
+  ["parentConversationId", { lastUserInput: "audit", parentConversationId: "parent-1" }],
+  ["missing user input", {}],
+]) {
+  test(`session-start skips update check for non-interactive payload (${label})`, async () => {
+    await withIsoAsync(async (iso) => {
+      writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+      const dir = projectDir(iso);
+      await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+        const out = await runHookAsync(iso, { cwd: dir, ...extra }, { IGNIS_UPDATE_URL: url });
+        assert.equal(requests.length, 0);
+        assert.deepEqual(out, {});
+      });
+    });
+  });
+}
+
+test("session-start skips update check when IGNIS_DISABLE_UPDATE_CHECK=1", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(
+        iso,
+        { cwd: dir, lastUserInput: "hello" },
+        { IGNIS_UPDATE_URL: url, IGNIS_DISABLE_UPDATE_CHECK: "1" }
+      );
+      assert.equal(requests.length, 0);
+      assert.deepEqual(out, {});
+    });
+  });
+});
+
+test("session-start skips update check and notice when snoozeUntil is active", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+    writeUpdateState(iso.dirs.brokerData, {
+      version: 1,
+      lastCheckedAt: null,
+      lastErrorAt: null,
+      latestVersion: "9.9.9",
+      snoozeUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      skippedVersions: [],
+    });
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 0);
+      assert.deepEqual(out, {});
+    });
+  });
+});
+
+test("session-start injects no notice when the latest version is skipped", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+    writeUpdateState(iso.dirs.brokerData, {
+      version: 1,
+      lastCheckedAt: null,
+      lastErrorAt: null,
+      latestVersion: null,
+      snoozeUntil: null,
+      skippedVersions: ["9.9.9"],
+    });
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 1);
+      assert.deepEqual(out, {});
+    });
+  });
+});
+
+for (const [label, tag] of [
+  ["older release", "v1.3.0"],
+  ["equal release", `v${INSTALLED_VERSION}`],
+]) {
+  test(`session-start injects no notice for an ${label} (${tag})`, async () => {
+    await withIsoAsync(async (iso) => {
+      writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+      const dir = projectDir(iso);
+      await withUpdateServer(redirectToTag(tag), async ({ url, requests }) => {
+        const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.equal(requests.length, 1);
+        assert.deepEqual(out, {});
+        const stored = readUpdateState(iso.dirs.brokerData);
+        assert.equal(stored.state.latestVersion, tag.slice(1));
+      });
+    });
+  });
+}
+
+test("session-start bounds a hung update server, records lastErrorAt, and backs off on immediate retry", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+    const dir = projectDir(iso);
+    await withUpdateServer(
+      () => {},
+      async ({ url, requests }) => {
+        const first = await runHookAsyncTimed(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.deepEqual(first.out, {});
+        assert.equal(requests.length, 1);
+        assert.ok(
+          first.elapsedMs < SESSION_CHECK_TIMEOUT_MS + 2500,
+          `hung update check took ${Math.round(first.elapsedMs)} ms`
+        );
+
+        const stored = readUpdateState(iso.dirs.brokerData);
+        assert.equal(stored.exists, true);
+        assert.equal(stored.invalid, false);
+        assert.ok(stored.state.lastErrorAt);
+
+        const second = await runHookAsyncTimed(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.deepEqual(second.out, {});
+        assert.equal(requests.length, 1);
+      }
+    );
+  });
+});
+
+test("session-start fails open without overwriting corrupt update-state.json", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+    const stateFile = updateStatePath(iso.dirs.brokerData);
+    const corruptContent = "{ corrupt update state";
+    fs.writeFileSync(stateFile, corruptContent, "utf8");
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 0);
+      assert.deepEqual(out, {});
+      assert.equal(fs.readFileSync(stateFile, "utf8"), corruptContent);
+    });
+  });
+});
+
+test("session-start fails open without overwriting symlinked update-state.json", async (t) => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+    const outsideTarget = path.join(iso.dirs.root, "outside-update-state.json");
+    const targetContent = '{"sentinel":"do-not-overwrite"}\n';
+    fs.writeFileSync(outsideTarget, targetContent, "utf8");
+    const stateFile = updateStatePath(iso.dirs.brokerData);
+    try {
+      fs.symlinkSync(outsideTarget, stateFile, "file");
+    } catch (err) {
+      if (err?.code === "EPERM" || err?.code === "EACCES") {
+        t.skip("file symlink creation requires elevated privileges");
+        return;
+      }
+      throw err;
+    }
+    const dir = projectDir(iso);
+    await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
+      const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+      assert.equal(requests.length, 0);
+      assert.deepEqual(out, {});
+      assert.equal(fs.lstatSync(stateFile).isSymbolicLink(), true);
+      assert.equal(fs.readFileSync(outsideTarget, "utf8"), targetContent);
+    });
   });
 });
