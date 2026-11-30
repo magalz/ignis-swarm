@@ -112,21 +112,22 @@ function buildProjectNotices(cwd, onboardingDone) {
   }
 
   const notices = [];
+  const cwdSuffix = /[\x00-\x1f\x7f"]/.test(root) ? "" : ` --cwd "${root}"`;
   if (stateInvalid) {
     notices.push(
-      `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status --cwd "${root}"`
+      `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status${cwdSuffix}`
     );
   } else {
     if (onboardingDone && !hasProjectState) {
       notices.push(
-        `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json --cwd "${root}"`
+        `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json${cwdSuffix}`
       );
     }
     if (fingerprintDiff) {
       const changed = fingerprintDiff.changed + fingerprintDiff.added + fingerprintDiff.removed;
       if (changed > 0) {
         notices.push(
-          `[ignis-swarm][Project Brief] ${changed} key files changed since the brief was last checked. Offer to refresh it; the list: node "${PROJECT_CLI}" status --json --cwd "${root}"`
+          `[ignis-swarm][Project Brief] ${changed} key files changed since the brief was last checked. Offer to refresh it; the list: node "${PROJECT_CLI}" status --json${cwdSuffix}`
         );
       }
     }
@@ -134,6 +135,7 @@ function buildProjectNotices(cwd, onboardingDone) {
       state?.brief?.location === "local" &&
       Array.isArray(tracked) &&
       tracked.length === 0 &&
+      fs.existsSync(path.join(root, ".git")) &&
       isRegularFile(briefPath)
     ) {
       notices.push(PROJECT_BRIEF_POINTER);
@@ -145,7 +147,7 @@ function buildProjectNotices(cwd, onboardingDone) {
       const open = countOpenBacklogItems(cwd);
       if (open > 0) {
         notices.push(
-          `[ignis-swarm][Backlog] ${open} open items in the local backlog. List them before planning: node "${PROJECT_CLI}" backlog list --cwd "${root}"`
+          `[ignis-swarm][Backlog] ${open} open items in the local backlog. List them before planning: node "${PROJECT_CLI}" backlog list${cwdSuffix}`
         );
       }
     } catch {
