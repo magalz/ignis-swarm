@@ -63,6 +63,17 @@ function thrownMessage(fn) {
   assert.fail("expected the call to throw");
 }
 
+function withEnv(name, value, fn) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  try {
+    return fn();
+  } finally {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  }
+}
+
 test("exports the project state constants verbatim", () => {
   assert.equal(PROJECT_STATE_FILE, "project.json");
   assert.deepEqual([...VALID_PROJECT_TRACKER_KINDS], ["github", "gitlab", "linear", "itsaplan", "other"]);
@@ -397,6 +408,54 @@ test("listTrackedStateFiles catches case-variant .IGNIS-SWARM tracked files", (t
     backlog: "local",
     backlogTracker: null,
   });
+});
+
+test("listTrackedStateFiles refuses when GIT_LITERAL_PATHSPECS disables the case-insensitive pathspec", (t) => {
+  const base = mkTemp("ignis-project-literal-pathspecs-");
+  t.after(() => removeTree(base));
+
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const variantDir = path.join(repo, ".IGNIS-SWARM");
+  fs.mkdirSync(variantDir, { recursive: true });
+  fs.writeFileSync(path.join(variantDir, PROJECT_STATE_FILE), `${JSON.stringify(sampleState(), null, 2)}\n`);
+  runGit(repo, ["add", "-f", ".IGNIS-SWARM/project.json"]);
+  runGit(repo, ["commit", "-m", "track case-variant project state"]);
+
+  const tracked = withEnv("GIT_LITERAL_PATHSPECS", "1", () => listTrackedStateFiles(repo));
+  assert.ok(
+    tracked === null || (Array.isArray(tracked) && tracked.length > 0),
+    `expected null or a non-empty list, got ${JSON.stringify(tracked)}`
+  );
+  assert.deepEqual(resolveProjectTrackers({ state: sampleState(), trackedFiles: tracked }), {
+    setup: "pending",
+    trackers: [],
+    trackerSource: "refused",
+    backlog: "local",
+    backlogTracker: null,
+  });
+});
+
+test("listTrackedStateFiles ignores an inherited GIT_INDEX_FILE", (t) => {
+  const base = mkTemp("ignis-project-index-file-");
+  t.after(() => removeTree(base));
+
+  const repo = path.join(base, "repo");
+  initGitRepo(repo, { files: { "README.md": "hello\n" } });
+  const stateDir = path.join(repo, WORKSPACE_STATE_DIR);
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(stateDir, ".gitignore"), "*\n");
+  fs.writeFileSync(projectStatePath(repo), `${JSON.stringify(sampleState(), null, 2)}\n`);
+  runGit(repo, ["add", "-f", `${WORKSPACE_STATE_DIR}/${PROJECT_STATE_FILE}`]);
+  runGit(repo, ["commit", "-m", "track project state"]);
+
+  const emptyIndex = path.join(base, "empty-index");
+  fs.writeFileSync(emptyIndex, "");
+  const tracked = withEnv("GIT_INDEX_FILE", emptyIndex, () => listTrackedStateFiles(repo));
+
+  assert.ok(Array.isArray(tracked), `expected a list, got ${JSON.stringify(tracked)}`);
+  assert.equal(tracked.length, 1);
+  assert.equal(tracked[0].toLowerCase(), ".ignis-swarm/project.json");
 });
 
 test("listTrackedStateFiles keeps entries when git overflows the output buffer", (t) => {
