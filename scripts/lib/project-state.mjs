@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isPlainObject, writePrivateFileAtomic } from "./common.mjs";
+import { gitEnv } from "./git-changes.mjs";
 import {
   WORKSPACE_STATE_DIR,
   assertContainedEntry,
@@ -170,8 +171,9 @@ export function writeProjectState(cwd, patch = {}) {
 
 export function listTrackedStateFiles(root, { timeoutMs = 2000 } = {}) {
   if (!fs.existsSync(path.join(root, ".git"))) return [];
-  const result = spawnSync("git", ["ls-files", "-z", "--", ":(icase).ignis-swarm"], {
+  const result = spawnSync("git", ["--icase-pathspecs", "ls-files", "-z", "--", WORKSPACE_STATE_DIR], {
     cwd: root,
+    env: gitEnv(),
     encoding: "utf8",
     timeout: timeoutMs,
     windowsHide: true,
