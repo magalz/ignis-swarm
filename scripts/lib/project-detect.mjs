@@ -110,7 +110,7 @@ function lstatOrNull(target) {
   try {
     return fs.lstatSync(target);
   } catch (err) {
-    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return null;
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR" || err?.code === "EACCES" || err?.code === "EPERM") return null;
     throw err;
   }
 }
@@ -120,23 +120,8 @@ function isRegularFile(target) {
   return Boolean(stat && stat.isFile());
 }
 
-function isRegularFileToleratingPermission(target) {
-  try {
-    return isRegularFile(target);
-  } catch (err) {
-    if (err?.code === "EACCES" || err?.code === "EPERM") return false;
-    throw err;
-  }
-}
-
 function isRealDirectory(target) {
-  try {
-    const stat = lstatOrNull(target);
-    return Boolean(stat && stat.isDirectory());
-  } catch (err) {
-    if (err?.code === "EACCES" || err?.code === "EPERM") return false;
-    throw err;
-  }
+  return Boolean(lstatOrNull(target)?.isDirectory());
 }
 
 function readDirectoryNames(target, { allowPermissionDenied = false } = {}) {
@@ -164,26 +149,21 @@ function listKeyNamesIn(dir, options) {
 function listFirstLevelDirectories(root) {
   return readDirectoryNames(root).filter((name) => {
     if (name.startsWith(".") || SKIP_SUBDIRECTORIES.has(name)) return false;
-    const stat = lstatOrNull(path.join(root, name));
-    return Boolean(stat && stat.isDirectory());
+    return isRealDirectory(path.join(root, name));
   });
 }
 
 function listCiKeyPaths(root) {
   const files = [];
-  const githubDir = path.join(root, ".github");
-  const workflowDir = path.join(githubDir, "workflows");
-  if (isRealDirectory(githubDir) && isRealDirectory(workflowDir)) {
+  const workflowDir = path.join(root, ".github", "workflows");
+  if (isRealDirectory(workflowDir)) {
     for (const name of readDirectoryNames(workflowDir, { allowPermissionDenied: true })) {
-      if (WORKFLOW_FILE_RE.test(name) && isRegularFileToleratingPermission(path.join(workflowDir, name))) {
+      if (WORKFLOW_FILE_RE.test(name) && resolveRegularFile(root, `.github/workflows/${name}`)) {
         files.push(`.github/workflows/${name}`);
       }
     }
   }
-  const circleciDir = path.join(root, ".circleci");
-  if (isRealDirectory(circleciDir) && isRegularFileToleratingPermission(path.join(circleciDir, "config.yml"))) {
-    files.push(".circleci/config.yml");
-  }
+  if (resolveRegularFile(root, ".circleci/config.yml")) files.push(".circleci/config.yml");
   return files;
 }
 
@@ -259,12 +239,10 @@ function validateFingerprintPath(value, fieldName) {
 function resolveRegularFile(root, relPath) {
   const segments = relPath.split("/");
   for (let i = 1; i < segments.length; i += 1) {
-    const stat = lstatOrNull(resolveIn(root, segments.slice(0, i).join("/")));
-    if (!stat || !stat.isDirectory()) return null;
+    if (!isRealDirectory(resolveIn(root, segments.slice(0, i).join("/")))) return null;
   }
   const target = resolveIn(root, relPath);
-  const stat = lstatOrNull(target);
-  return stat && stat.isFile() ? target : null;
+  return isRegularFile(target) ? target : null;
 }
 
 function runGit(root, args, timeoutMs, maxBuffer = GIT_DEFAULT_MAX_BUFFER) {

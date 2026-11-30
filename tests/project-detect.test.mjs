@@ -311,6 +311,31 @@ test("listKeyFiles tolerates an unreadable first-level directory", (t) => {
   }
 });
 
+test("listKeyFiles skips a first-level folder that cannot be traversed", (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("POSIX read-without-execute permissions are required");
+    return;
+  }
+  const root = makeRoot(t, {
+    "package.json": '{"name":"root"}\n',
+    "pkg/package.json": '{"name":"pkg"}\n',
+  });
+  const pkg = path.join(root, "pkg");
+  fs.chmodSync(pkg, 0o444);
+  try {
+    let files;
+    try {
+      files = listKeyFiles(root);
+    } catch (err) {
+      assert.fail(`listKeyFiles threw: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    assert.ok(files.includes("package.json"), JSON.stringify(files));
+    assert.equal(files.includes("pkg/package.json"), false);
+  } finally {
+    fs.chmodSync(pkg, 0o755);
+  }
+});
+
 test("detectProject keeps a user fragment out of an scp-like origin host", (t) => {
   const base = mkTemp("ignis-project-detect-remote-user-");
   t.after(() => removeTree(base));
