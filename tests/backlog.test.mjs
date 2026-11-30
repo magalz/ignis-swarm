@@ -67,6 +67,24 @@ function itemIds(items) {
   return items.map((item) => item.id);
 }
 
+function trySymlink(target, linkPath, type) {
+  try {
+    fs.symlinkSync(target, linkPath, type);
+    return true;
+  } catch (err) {
+    if (process.platform === "win32" && type === "dir") {
+      try {
+        fs.symlinkSync(target, linkPath, "junction");
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (err?.code === "EPERM" || err?.code === "EACCES") return false;
+    throw err;
+  }
+}
+
 test("exports the backlog file name and the valid source and status sets", () => {
   assert.equal(BACKLOG_FILE, "backlog.json");
   assert.deepEqual([...VALID_BACKLOG_SOURCES], ["plan", "review", "swarm", "user"]);
@@ -163,6 +181,43 @@ test("validateBacklog enforces ids, nextId, closedAt, and ref", () => {
   assert.equal(validateBacklog(withItem({ ref: null })).items[0].ref, null);
 });
 
+test("validateBacklog accepts timestamps only when they round-trip through ISO", () => {
+  assert.throws(() => validateBacklog(withItem({ createdAt: "1" })), /createdAt/i);
+  assert.throws(() => validateBacklog(withItem({ updatedAt: "Nov 30 2026" })), /updatedAt/i);
+  assert.throws(
+    () => validateBacklog(withItem({ status: "done", closedAt: "2026-02-30T12:00:00.000Z" })),
+    /closedAt/i
+  );
+});
+
+test("item field errors name the item path", () => {
+  const twoItems = (second) => ({
+    version: 1,
+    nextId: 3,
+    items: [sampleItem(), sampleItem({ id: "B-2", ...second })],
+  });
+
+  assert.match(thrownMessage(() => validateBacklog(twoItems({ title: "" }))), /items\[1\]\.title/);
+  assert.match(thrownMessage(() => validateBacklog(twoItems({ closedAt: CREATED_AT }))), /items\[1\]\.closedAt/);
+  assert.match(thrownMessage(() => validateBacklog(twoItems({ notes: "bell\u0001char" }))), /items\[1\]\.notes/);
+});
+
+test("nextId must be a safe integer and closeBacklogItem refuses a non-string id with an Error", (t) => {
+  assert.throws(() => validateBacklog(sampleBacklog({ nextId: 2 ** 53 + 5 })), /nextId/i);
+
+  const dir = mkTemp("ignis-backlog-close-id-");
+  t.after(() => removeTree(dir));
+  addBacklogItem(dir, { title: "Close me", source: "plan" });
+
+  for (const badId of [42, 1n]) {
+    assert.throws(
+      () => closeBacklogItem(dir, badId, { reason: "done" }),
+      (err) => err instanceof Error && !(err instanceof TypeError)
+    );
+  }
+  assert.equal(countOpenBacklogItems(dir), 1);
+});
+
 test("two adds get B-1 and B-2 in order; closing B-1 done leaves B-2 open", (t) => {
   const dir = mkTemp("ignis-backlog-add-");
   t.after(() => removeTree(dir));
@@ -241,6 +296,7 @@ test("add refuses an empty title, a line break, or a title over 200 characters w
 
   for (const title of ["", "line one\nline two", "a".repeat(201)]) {
     assert.throws(() => addBacklogItem(dir, { title, source: "plan" }), /title/i);
+    assert.equal(fs.existsSync(stateDirFor(dir)), false);
     assert.equal(fs.existsSync(backlogPathFor(dir)), false);
     assert.deepEqual(readBacklog(dir).backlog, { version: 1, nextId: 1, items: [] });
   }
@@ -317,4 +373,50 @@ test("closeBacklogItem refuses an unknown id, a closed item, and an invalid reas
   assert.equal(closed.status, "dropped");
   assert.throws(() => closeBacklogItem(dir, "B-1", { reason: "done" }), /open/i);
   assert.equal(countOpenBacklogItems(dir), 0);
+});
+
+test("closeBacklogItem restores .ignis-swarm/.gitignore and a refused close creates nothing", (t) => {
+  const dir = mkTemp("ignis-backlog-close-state-");
+  t.after(() => removeTree(dir));
+  addBacklogItem(dir, { title: "Close me", source: "plan" });
+  const gitignorePath = path.join(stateDirFor(dir), ".gitignore");
+  fs.rmSync(gitignorePath);
+  assert.equal(fs.existsSync(gitignorePath), false);
+
+  closeBacklogItem(dir, "B-1", { reason: "done" });
+
+  assert.equal(fs.existsSync(gitignorePath), true);
+  assert.equal(fs.readFileSync(gitignorePath, "utf8"), "*\n");
+
+  fs.rmSync(gitignorePath);
+  assert.throws(() => closeBacklogItem(dir, "B-1", { reason: "done" }), /open/i);
+  assert.equal(fs.existsSync(gitignorePath), false);
+
+  const emptyDir = mkTemp("ignis-backlog-close-empty-");
+  t.after(() => removeTree(emptyDir));
+  assert.throws(() => closeBacklogItem(emptyDir, "B-1", { reason: "done" }), /unknown|not found/i);
+  assert.equal(fs.existsSync(stateDirFor(emptyDir)), false);
+});
+
+test("readBacklog and addBacklogItem refuse a symlinked .ignis-swarm and write nothing outside", (t) => {
+  const base = mkTemp("ignis-backlog-symlink-");
+  t.after(() => removeTree(base));
+
+  const outside = path.join(base, "outside");
+  fs.mkdirSync(outside, { recursive: true });
+  const outsideFile = path.join(outside, BACKLOG_FILE);
+  const outsideText = `${JSON.stringify({ version: 1, nextId: 1, items: [] })}\n`;
+  fs.writeFileSync(outsideFile, outsideText);
+
+  const dir = path.join(base, "repo");
+  fs.mkdirSync(dir, { recursive: true });
+  if (!trySymlink(outside, path.join(dir, WORKSPACE_STATE_DIR), "dir")) {
+    t.skip("the platform refused to create a directory symlink or junction");
+    return;
+  }
+
+  assert.throws(() => readBacklog(dir), /symlink|contain/i);
+  assert.throws(() => addBacklogItem(dir, { title: "Blocked", source: "plan" }), /symlink|contain/i);
+  assert.equal(fs.readFileSync(outsideFile, "utf8"), outsideText);
+  assert.deepEqual(fs.readdirSync(outside), [BACKLOG_FILE]);
 });
