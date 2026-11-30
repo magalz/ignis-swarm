@@ -26,7 +26,7 @@ Parse the JSON before doing or writing anything.
 
 - `trackerSource` is `"refused"`: stop. Tell the user that git tracks files under `.ignis-swarm/`, so the project state is ignored. Write nothing.
 - `setup` is `"done"` or `"skipped"`: stop unless the user asked to reconfigure.
-  - To reconfigure when a brief exists, go to step 6 with the current values, and run `write-brief` in step 8 only if the brief text changes.
+  - To reconfigure when a brief exists, go to step 6 with the current values, and run `write-brief` in step 8 only if the brief text or its location changes.
   - When `brief` is null (for example after an earlier skip), go to step 3.
 - **Short path.** `setup` is `"pending"`, and `brief.exists` and `brief.tracked` are both true: a teammate committed the brief. Skip steps 2 to 5. Ask only the tracker and backlog choice from step 6. Run step 7 when the chosen tracker needs a connection, then run `save` with `{ "setup": "done", "brief": { "location": "shared" }, "trackers": [...], "backlog": ... }`, then run `node "<cli>" mark-fresh --cwd "<root>"`. Skip step 8, so the committed brief is not rewritten. Then report and resume.
 
