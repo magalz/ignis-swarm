@@ -15,13 +15,18 @@ import { assertContainedEntry } from "./lib/workspace-state.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { loadOnboardingState } from "./broker/onboarding.mjs";
 
-const BOOLEAN_FLAGS = new Set(["json", "help"]);
-const VALUE_FLAGS = new Set(["cwd", "file", "location"]);
+const BOOLEAN_FLAGS = new Set(["json", "help", "stdin"]);
+const VALUE_FLAGS = new Set(["cwd", "file", "location", "title", "source", "notes-file", "status", "ref"]);
 const COMMAND_FLAGS = {
   "write-brief": new Set(["file", "location", "cwd", "json", "help"]),
   "mark-fresh": new Set(["cwd", "json", "help"]),
   status: new Set(["cwd", "json", "help"]),
+  detect: new Set(["cwd", "json", "help"]),
+  save: new Set(["file", "stdin", "cwd", "json", "help"]),
+  skip: new Set(["cwd", "json", "help"]),
+  backlog: new Set(["title", "source", "notes-file", "status", "ref", "cwd", "json", "help"]),
 };
+const PENDING_COMMANDS = new Set(["detect", "save", "skip", "backlog"]);
 
 const USAGE = [
   "usage: ignis-project <command> [options]",
@@ -187,6 +192,9 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (command in COMMAND_FLAGS) {
     assertAllowedFlags(COMMAND_FLAGS, command, flags);
+  }
+  if (PENDING_COMMANDS.has(command)) {
+    throw new Error(`${command}: not implemented`);
   }
   if (command === "write-brief") return cmdWriteBrief(flags);
   if (command === "mark-fresh") return cmdMarkFresh(flags);
