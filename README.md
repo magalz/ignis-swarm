@@ -107,7 +107,7 @@ node <plugin-root>/scripts/ignis-project.mjs status --json
 | :--- | :--- | :--- |
 | **1. Plan** | `/plan <feature or slice goal>` | Loads `ignis-plan` (Phase 0): silent three-archetype triage plus the `Split Gate`, early mode selection (`Solo`, `/swarm`, `/boost`, `/teamwork`), YAGNI gate, frozen contracts, optional 1-pass `run-plan-review.mjs`, and post-approval Phase 0.5 `.ignis-swarm/active/` creation via `ignis-workspace.mjs prepare`. |
 | **2. Compact** | Run `/compact` via the slash menu with the slim `Preserve: ...` pointer payload *(from Phase 0)* | Compacts the conversation cleanly while pointing to `.ignis-swarm/active/manifest.json`, real branch, `baseSha`, and tracker IDs. |
-| **3. Execute** | Run `/swarm` *(or `/boost`, `/teamwork`, or continue in `Solo`)* via the slash menu with the payload-only launch block | Executes the approved plan natively in the chosen mode. For `/swarm`, loads `ignis-swarm` to read pre-baked briefs from `.ignis-swarm/active/`, dispatch waves, verify each task, write ADRs/BDRs, run the 3-lens final audit, and archive `.ignis-swarm/active/`. |
+| **3. Execute** | Run `/swarm` *(or `/boost`, `/teamwork`, or continue in `Solo`)* via the slash menu with the payload-only launch block | Executes the approved plan natively in the chosen mode. For `/swarm`, loads `ignis-swarm` to read pre-baked briefs from `.ignis-swarm/active/`, dispatch waves, verify each task, write ADRs/BDRs, refresh the project brief, run the 3-lens final audit, and archive `.ignis-swarm/active/`. |
 
 > [!IMPORTANT]
 > **Handoffs are payload-only:** pasting text that starts with `/compact`, `/swarm`, `/boost`, `/teamwork`, or `/effort` sends plain text and does not trigger the command; pick the command from the slash menu and paste only the payload.
@@ -122,6 +122,7 @@ Call these directly whenever you don't need a full multi-wave slice:
 | Command | When to use it |
 | :--- | :--- |
 | **`/ignis-onboarding`** | First-run setup or reconfiguring MCP broker servers, Memtrace, or `reviewRouting`. |
+| **`/ignis-project-setup`** | Detect the project stack, confirm the project brief, and bind per-project trackers and backlog. |
 | **`/ignis-bug-fix`** | Standalone bugs or regressions: failing repro test first (Red), root-cause trace, `attack-the-premise` after 2 failed attempts, minimal fix, runtime proof. |
 | **`/ignis-investigate`** | Read-only architectural questions or incident forensics (optionally parallelized), separating **Observed**, **Inferred**, and **Unknown** facts. |
 | **`/ignis-benchmark`** | Methodological audit (*"Explain the Number"*) before trusting or reporting any latency, throughput, memory, or speedup claim. |
@@ -149,7 +150,7 @@ flowchart LR
     P0["Phase 0: /plan\n3 Archetypes + Split Gate · Mode Select\nYAGNI · Optional Plan Review\nPhase 0.5 .ignis-swarm/active/"]
     HO["Pointer Handoff\nSlim /compact + payload\nMode Launch + payload"]
     P12["Phases 1-2: /swarm Waves\nPre-Baked 5-Field Briefs\nBDD+TDD · @verifier · Escalation"]
-    P3["Phase 3: @doc-auditor\n1-File ADRs/BDRs\nINDEX.md · Brief Refresh · Opt-In Sync"]
+    P3["Phase 3: @doc-auditor\n1-File ADRs/BDRs · INDEX.md\nCoordinator: Brief Refresh · Opt-In Sync"]
     P4["Phase 4: 3-Lens Audit\nblind-edge-hunter (diff-only)\n@acceptance-auditor"]
     P5["Phase 5: Closure\nArchive .ignis-swarm/active/\nSummary & Final /compact"]
 
@@ -158,7 +159,7 @@ flowchart LR
 
 1. **Phase 0 (`/plan` + Post-Approval Phase 0.5):** Silently classifies the request into 1 of 3 archetypes (`Bootstrap`, `Build / Change` + modifiers, `Investigate`) or stops at the `Split Gate`, selects the execution mode early (`Solo`, `/swarm`, `/boost`, or `/teamwork`), maps callers/callees and `docs/{adr,bdr}/INDEX.md`, enforces `subtract-before-you-add` and YAGNI, freezes shared contracts (Wave 0), and optionally runs a 1-pass pre-proposal review via `scripts/run-plan-review.mjs`. After explicit user approval, Phase 0.5 creates ephemeral `.ignis-swarm/active/` (`manifest.json`, `plan.md`, and `/swarm` worker briefs) in one atomic `prepare` step via `scripts/ignis-workspace.mjs`.
 2. **Phases 1–2 (`/swarm` Coordinator + Workers):** Marks the active plan `in_progress` (`ignis-workspace.mjs set-status`), reads pre-baked briefs and posts them verbatim onto the `/swarm` board (since linked git worktrees don't inherit git-ignored `.ignis-swarm/`), runs at Balanced / `medium` effort when briefs are pre-baked, pairs waves with `@verifier` (Red → Green proof, scope check, anti-mock check, factual coverage), delegates 2× gate failures (`attack-the-premise`) to a fresh-context high-reasoning escalation subagent (never `fork: "coordinator"`), and pauses for `/compact` at wave boundaries when context pressure rises.
-3. **Phase 3 (`@doc-auditor`):** Writes 1 file per `[ADR]`/`[BDR]` decision, updates `INDEX.md`, refreshes the project brief (or runs `mark-fresh`) so the four-step closure runs in the same order in every mode, and optionally mirrors links/comments into your connected issue tracker.
+3. **Phase 3 (`@doc-auditor`):** `@doc-auditor` writes 1 file per `[ADR]`/`[BDR]` decision and updates `INDEX.md`; the coordinator then refreshes the project brief (or runs `mark-fresh`) so the four-step closure runs in the same order in every mode, and optionally mirrors links/comments into your connected issue tracker.
 4. **Phase 4 (3-Lens Final Audit):** Combines **`blind-edge-hunter`** (reviews the diff only: `grep_search`, `find_by_name` and `run_command` limited to `git diff`, no file viewer, `inheritMcp: false`, `model: pro`; or headless Claude/Codex via `scripts/run-blind-review.mjs`, which reads the committed, staged, unstaged and untracked non-ignored diff from stdin) with **`@acceptance-auditor`** (full access to plan, tracker, and ADRs/BDRs).
 5. **Phase 5 (Closure):** Fixes proven `HIGH`/`MEDIUM` findings, archives `.ignis-swarm/active/` from the main checkout via `scripts/ignis-workspace.mjs archive --reason completed`, reports observed coverage and audit verdicts, and emits a pre-filled post-slice `/compact` checkpoint.
 

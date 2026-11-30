@@ -38,7 +38,7 @@ The brief holds only facts an agent cannot cheaply discover: purpose, commands, 
 
 - **Size:** at most 8,192 bytes (8 KB), below the 24 KB rules cap, so the rule stays cheap to load.
 - **Frontmatter:** the file starts with YAML frontmatter holding only `trigger` and `description`. `trigger` must be exactly `always_on`; `description` must be non-empty.
-- **YAML-safe values:** an unquoted value that starts with a YAML indicator, contains `: ` or ` #`, or ends with `:` is refused, because a strict rules loader could otherwise drop the brief. The template was amended after review for exactly this: its description no longer contains a second `: `. A quoted `always_on` is also refused, which is stricter than YAML and matches the brief.
+- **YAML-safe values:** an unquoted value that starts with one of `` " ' # [ ] { } & * ! | > % @ ` `` is refused; so is one containing `: ` or ` #`, or ending with `:`, because a strict rules loader could otherwise drop the brief. The template was amended after review for exactly this: its description no longer contains a second `: `. A quoted `always_on` is also refused, which is stricter than YAML and matches the brief.
 - **Secret-pattern guard:** the validator refuses a line matching a private-key or certificate header, an AWS key, a GitHub token (`ghp_` or `github_pat_`), a GitLab token (`glpat-`), a Slack token (`xox[abprs]-`) or an OpenAI-style key (`sk-`). The patterns are a guard, not a guarantee; the setup skill also forbids copying values from `.env` or config files, and names a variable instead of its value.
 
 ### 4. Fingerprint staleness
@@ -72,7 +72,7 @@ The new notices keep ADR-010 §4: interactive main sessions only, fixed text, co
 - **Tracked state:** if git tracks any file under `.ignis-swarm/`, a static alert says the project state is ignored. If git fails inside a git repository, the tracked state is unknown: there is no brief pointer, and trackers are refused.
 - **Backlog:** the open local count, printed only when it is above zero.
 - **Invalid files:** a `project.json` or `backlog.json` that does not validate produces a static alert naming the file and never echoes its content.
-- **Workspace root:** added to a notice as `--cwd "<root>"` only when the root contains no quote or control character. Otherwise the command omits `--cwd`.
+- **Workspace root:** added to a notice as `--cwd "<root>"` only when the root contains no double quote or control character. Otherwise the command omits `--cwd`.
 
 ### 8. Implementation notes
 The implementation is authoritative where the phase plan and this record differ. `detect` also reports `git`, and it treats a repository with no tracked files as empty; the key-file list includes `bun.lock`, `settings.gradle` and `settings.gradle.kts`; the brief validator strips a leading UTF-8 BOM; and the stale count is the sum of `changed`, `added` and `removed`.

@@ -19,7 +19,7 @@ Work deferred along the way had no durable home either. Findings that were not f
 
 ## Options Considered
 1. **Keep the tracker global only (rejected):** one binding for every project, so a `ref` that belongs to one repository is wrong for the next, and setup per project is impossible.
-2. **Add a local SQLite tracker (rejected):** U1 dropped it. It is overkill for a short backlog, adds a storage format and a dependency, and duplicates what the project's issue tracker already does.
+2. **Add a local SQLite tracker (rejected):** U1 dropped it. It is overkill for a short backlog, adds a storage format, and duplicates what the project's issue tracker already does.
 3. **A per-project binding in machine-local state plus a local JSON backlog (chosen):** each project names its own tracker, a cloned repository cannot redirect it, and a JSON file covers projects with no tracker.
 
 ## Decision
@@ -30,9 +30,9 @@ The trackers, the backlog destination and the brief location live in `.ignis-swa
 `save` takes only `setup`, `brief`, `trackers` and `backlog`. `version`, `updatedAt` and `fingerprint` are written by the CLI and refused from input, so a caller cannot forge the bookkeeping.
 
 ### 2. A tracked or unknown state is refused
-`listTrackedStateFiles` runs one git command inside the workspace root with the case-insensitive pathspec `:(icase).ignis-swarm`, so `.ignis-swarm/` spelled in any letter case is found. It returns the entries even when the output buffer overflows. It returns an empty list when the root has no `.git` entry, and `null` only when git failed and printed nothing.
+`listTrackedStateFiles` runs `git --icase-pathspecs ls-files -z -- .ignis-swarm` with `env: gitEnv()`, so `.ignis-swarm/` spelled in any letter case is found. The plan's `:(icase)` pathspec was replaced because `GIT_LITERAL_PATHSPECS=1` turns pathspec magic into a literal path and would hide tracked files; the global `--icase-pathspecs` flag makes git fail in that case, so the result is null and the state is refused. It returns the entries even when the output buffer overflows. It returns an empty list when the root has no `.git` entry, and `null` only when git failed and printed nothing.
 
-If any file under `.ignis-swarm/` is tracked, or the tracked state is unknown (`null`), `trackerSource` is `refused`: no trackers are used, the backlog destination is `local`, and no brief pointer is shown. A cloned repository therefore cannot plant a `project.json` or a `project-brief.md` and point the agent at someone else's tracker. A failed git command fails closed instead of quietly trusting the file.
+If any file under `.ignis-swarm/` is tracked, or the tracked state is unknown (`null`), `trackerSource` is `refused`: no trackers are used, the backlog destination is `local`, and no brief pointer is shown. A cloned git repository therefore cannot plant a `project.json` or a `project-brief.md` and point the agent at someone else's tracker. A failed git command fails closed instead of quietly trusting the file.
 
 ### 3. Writing commands refuse in that state
 Every command that writes project state refuses when the tracked state is non-empty or unknown: `write-brief`, `mark-fresh`, `save`, `skip`, `backlog add` and `backlog close`. A clone cannot get its committed state rewritten, and a git failure never turns into a write.
@@ -56,13 +56,13 @@ A backlog item whose destination is a tracker is proposed to the user as one bat
 The coordinator writes the backlog from the main checkout. A `/swarm` worker reports a follow-up on the board and never writes `.ignis-swarm/backlog.json` itself, because a worktree's `.ignis-swarm/` is deleted with the worktree.
 
 ### 8. The global wizard and GitLab
-The global wizard drops the tracker question and renumbers to Q1-Q5 plus the conditional Batch 2 Q6-Q7, covering the MCP broker, Memtrace, blind review routing, the plan tier and Phase 0 plan review. It ends by checking the project setup status and offering `ignis-project-setup` when setup is pending.
+The global wizard drops the tracker question and renumbers to Q1-Q5 plus the conditional Batch 2 Q6-Q7, covering the MCP broker, Memtrace, blind review routing, the plan tier and Phase 0 plan review. It ends by checking the project setup status and offering `ignis-project-setup` when setup is pending. The renumbering also shifts older references: ADR-006 decision 7's "Batch 1 Q4" is now Q3. ADR-006 itself is not edited.
 
 GitLab becomes a project tracker kind next to GitHub, Linear, ItsAPlan and other: the `glab` CLI when `mcpServer` is `null`, or a GitLab MCP server otherwise. `skills/ignis-audit-docs/references/tracker-profiles.md` has a `gitlab` column. The legacy global list keeps its existing kinds.
 
 ## Consequences
 - **Positive:** each project binds its own tracker and backlog, a cloned repository cannot redirect the binding, and deferred work has a durable local home with no new dependency. Projects without setup keep the v1.3.0 behavior.
-- **Negative / Risks:** the binding is machine-local, so a teammate or a fresh clone starts `pending`; a committed shared brief shortens that path, but the teammate still chooses the tracker. The local backlog is not shared and is lost with the checkout. External issues need a confirmation round, and a tracker outage delays them until they fall back locally. Only the coordinator can persist follow-ups from `/swarm`. Unknown tracked state refuses trackers until git works again.
+- **Negative / Risks:** the binding is machine-local, so a teammate or a fresh clone starts `pending`; a committed shared brief shortens that path, but the teammate still chooses the tracker. The local backlog is not shared and is lost with the checkout. External issues need a confirmation round, and a tracker outage delays them until they fall back locally. In a folder without a `.git` entry (for example an unpacked archive), `.ignis-swarm/project.json` is trusted, so its trackers apply; the external-issue confirmation that names the tracker kind and `ref` is the safeguard. Only the coordinator can persist follow-ups from `/swarm`. Unknown tracked state refuses trackers until git works again.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/project-state.mjs` (schema, `listTrackedStateFiles`, `resolveProjectTrackers`, `writeProjectState`), `scripts/lib/backlog.mjs` (schema, add, list, close), `scripts/ignis-project.mjs` (`status`, `save`, `skip`, `backlog add`, `backlog list`, `backlog close`), `skills/ignis-audit-docs/references/tracker-profiles.md` (tracker columns, backlog row, confirmation rule), `skills/ignis-onboarding/SKILL.md` (Q1-Q5 + Q6-Q7, project setup offer)
