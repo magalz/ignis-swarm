@@ -16,7 +16,6 @@ Read these bundled references as needed:
 ## Phase 1: Wave Dispatch
 Run `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`. When `brief.location` is `"shared"`, `brief.exists` is true and `brief.tracked` is false, warn the user that workers and blind reviews will not see the brief until it is committed, and offer to commit it. Do not block on the answer.
 When `brief.location` is `"local"`, workers do not see the brief because their worktrees have no `.ignis-swarm/`; put the brief facts the task needs into each worker brief.
-With the shared location, the edited brief is committed with the slice.
 1. If `.ignis-swarm/active/manifest.json` exists:
    - Mark the active plan in progress: `node "<plugin-root>/scripts/ignis-workspace.mjs" set-status in_progress --cwd "<main-checkout>"`
    - Read each pre-baked brief with a plain file read of `<main-checkout>/.ignis-swarm/active/briefs/<task-id>.md`, fill the template in [brief-template.md](./references/brief-template.md) with its fields, and **post the full brief on the `/swarm` board** when spawning the worker. **Critical:** `workspace: "share"` and `"branch"` worktrees do **not** inherit git-ignored `.ignis-swarm/` files, so **never tell workers to read `.ignis-swarm/active/` from disk**.
@@ -41,7 +40,7 @@ Once the final coding wave passes `@verifier`:
 - Spawn `@doc-auditor` following `ignis-audit-docs` to:
   1. Write 1 file per `[ADR]` and `[BDR]` flagged in the plan/diff (`docs/adr/`, `docs/bdr/`) + update `INDEX.md`.
   2. Only when `status --json` `trackers` is non-empty (strictly opt-in), mirror/link each ADR/BDR in every tracker of that list and post a concise decision audit comment on affected cards.
-- After the ADR/BDR files are written, refresh the project brief (closure step 2): first read `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`, and skip this step when that command fails, when `brief` is null, or when `brief.exists` is false. When this slice changed what the brief states, edit the file at `brief.path` and save it with `node "<plugin-root>/scripts/ignis-project.mjs" write-brief --file <edited copy> --location <brief.location> --cwd "<main-checkout>"`; otherwise, when `stale` counts any change, run `node "<plugin-root>/scripts/ignis-project.mjs" mark-fresh --cwd "<main-checkout>"`.
+- After the ADR/BDR files are written, refresh the project brief (closure step 2): first read `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`, and skip this step when that command fails, when `brief` is null, or when `brief.exists` is false. When this slice changed what the brief states, edit a copy of the file at `brief.path` and save it with `node "<plugin-root>/scripts/ignis-project.mjs" write-brief --file <edited copy> --location <brief.location> --cwd "<main-checkout>"`; otherwise, when `stale` counts any change, run `node "<plugin-root>/scripts/ignis-project.mjs" mark-fresh --cwd "<main-checkout>"`. With the shared location, commit the edited brief with the slice.
 
 ## Phase 4: 3-Lens Final Slice Audit
 Spawn the final audit per `ignis-review` Level 2:
