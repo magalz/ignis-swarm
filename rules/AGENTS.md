@@ -19,8 +19,9 @@
 - Record **why** in auditable files (**1 file per decision + `INDEX.md`**):
   - Technical decisions → `docs/adr/ADR-NNN-slug.md` + `docs/adr/INDEX.md`
   - Business rules → `docs/bdr/BDR-NNN-slug.md` + `docs/bdr/INDEX.md`
-- Mirror/link decisions in every tracker listed in `trackers` of `onboarding.json` (see `skills/ignis-audit-docs/references/tracker-profiles.md`).
-- `.ignis-swarm/active/` is strictly ephemeral workspace scratchpad state (self-ignored); it never replaces committed `docs/adr/`, `docs/bdr/`, or `AGENTS.md`.
+- Mirror/link decisions in every tracker from `node "<plugin-root>/scripts/ignis-project.mjs" status --json` `trackers`; `trackerSource` `"refused"` means no tracker is used (see `skills/ignis-audit-docs/references/tracker-profiles.md`).
+- `.ignis-swarm/` is git-ignored and machine-local: `active/` (ephemeral plan state), `project.json` (setup, fingerprint, trackers, backlog destination), `backlog.json` (local backlog) and `project-brief.md` (local brief). It never replaces committed `docs/adr/`, `docs/bdr/`, or `AGENTS.md`.
+- The shared project brief lives at `.agents/rules/ignis-project.md` and is loaded natively.
 
 ## 4. Model Routing (Antigravity Capability Tiers)
 - `@coordinator` is the main session: the agent the user talks to, which runs `/plan` and `/swarm`, dispatches workers and subagents, and judges their reports. It does not write production code during a swarm.
@@ -31,6 +32,7 @@
 
 ## 5. Triggers → On-Demand Skills
 - First-run setup / reconfiguring MCP broker or opt-in integrations → read `ignis-onboarding`
+- No project setup yet, or the user asks to set up or reconfigure the project brief, tracker or backlog → read `ignis-project-setup`
 - Planning an epic/slice or `/plan` → read `ignis-plan`
 - Running a `/swarm` slice in waves → read `ignis-swarm`
 - Calling managed MCPs via resilient broker → read `ignis-broker`
@@ -41,7 +43,7 @@
 - Parallel read-only investigation → read `ignis-investigate`
 - Performance measurement or speedup claim → read `ignis-benchmark`
 
-> **Plan → Execute Handoff:** After an approved `/plan`, tell the user in prose to run `/compact` and the chosen execution mode manually: `/swarm`, `/boost` and `/teamwork` are launched by the user from the slash menu; `Solo` continues in the conversation. On the Solo fast path (no Phase 0.5, so no active plan) do not ask for `/compact` and give no payload: nothing was saved to resume from. Otherwise give copyable fenced blocks holding the payload only (`Preserve: ...` / `Execute the approved plan...`). Never put slash commands inside fenced blocks (pasted, they are plain text and do not trigger). Agents cannot launch slash commands or `/effort` themselves. Every mode ends with the same closure, in order: the ADR/BDR files the plan flagged are written and indexed, `ignis-review` runs scaled to the change, and the active plan is archived (when one exists). `/swarm` does this in its Phases 3 to 5; the other modes do it as the last step of their launch payload.
+> **Plan → Execute Handoff:** After an approved `/plan`, tell the user in prose to run `/compact` and the chosen execution mode manually: `/swarm`, `/boost` and `/teamwork` are launched by the user from the slash menu; `Solo` continues in the conversation. On the Solo fast path (no Phase 0.5, so no active plan) do not ask for `/compact` and give no payload: nothing was saved to resume from. Otherwise give copyable fenced blocks holding the payload only (`Preserve: ...` / `Execute the approved plan...`). Never put slash commands inside fenced blocks (pasted, they are plain text and do not trigger). Agents cannot launch slash commands or `/effort` themselves. Every mode ends with the same closure, in order: (1) the ADR/BDR files the plan flagged are written and indexed; (2) the project brief is refreshed when the project has one (edited and saved with `write-brief` when this slice changed it, otherwise `mark-fresh` when the project `status` reports it stale); (3) `ignis-review` runs scaled to the change; (4) the active plan is archived (when one exists). `/swarm` does this in its Phases 3 to 5; the other modes do it as the last step of their launch payload.
 
 ## 6. Board Report Contract
 Every worker/verifier report on `/swarm` must end with:
