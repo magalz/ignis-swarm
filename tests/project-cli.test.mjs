@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -685,5 +686,51 @@ test("backlog add strips a leading BOM from the notes file", () => {
 
     const [item] = cliJson(iso, ["backlog", "list", "--cwd", repo, "--json"]);
     assert.equal(item.notes, "line one\nline two\n");
+  });
+});
+
+test("backlog prototype subcommands fail with the backlog usage line", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    for (const subcommand of ["constructor", "__proto__"]) {
+      const res = cli(iso, ["backlog", subcommand, "--cwd", repo]);
+      assert.equal(res.status, 1, res.stderr);
+      assert.match(res.stderr, /usage: ignis-project backlog add\|list\|close/, subcommand);
+      assert.equal(res.stderr.includes("is not a function"), false, res.stderr);
+    }
+  });
+});
+
+test("a top-level prototype command fails without a TypeError", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+
+    const res = cli(iso, ["constructor", "--cwd", repo]);
+    assert.notEqual(res.status, 0, res.stderr);
+    assert.equal(res.stderr.includes("is not a function"), false, res.stderr);
+    assert.match(res.stderr, /unknown command: constructor/);
+  });
+});
+
+test("save --file refuses a FIFO without blocking", (t) => {
+  if (process.platform === "win32") {
+    t.skip("FIFOs are POSIX-only");
+    return;
+  }
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const fifo = path.join(iso.dirs.root, "save.fifo");
+    const made = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
+    if (made.error || made.status !== 0) {
+      t.skip("mkfifo is not available");
+      return;
+    }
+
+    const res = cli(iso, ["save", "--file", fifo, "--cwd", repo], { timeoutMs: 10000 });
+    assert.equal(res.timedOut, false, "save hung on the FIFO");
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /not a regular file/);
+    assert.equal(fs.existsSync(statePath(repo)), false);
   });
 });
