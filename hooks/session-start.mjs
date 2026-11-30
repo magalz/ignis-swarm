@@ -11,11 +11,24 @@ import { readActiveManifest, resolveWorkspaceRoot, WORKSPACE_STATE_DIR } from ".
 import { PROJECT_STATE_FILE, listTrackedStateFiles, readProjectState } from "../scripts/lib/project-state.mjs";
 import { BACKLOG_FILE, countOpenBacklogItems } from "../scripts/lib/backlog.mjs";
 import { compareFingerprint } from "../scripts/lib/project-detect.mjs";
+import {
+  applyCheckResult,
+  fetchLatestVersion,
+  isUpdateCheckDisabledByEnv,
+  PLUGIN_REPO_URL,
+  readInstalledVersion,
+  readUpdateState,
+  SESSION_CHECK_TIMEOUT_MS,
+  shouldNotifyUpdate,
+  shouldRefreshCache,
+  writeUpdateState,
+} from "../scripts/lib/update-check.mjs";
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
 const PROJECT_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-project.mjs");
+const UPDATE_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-update.mjs");
 const PROJECT_BRIEF_FILE = "project-brief.md";
 const PROJECT_STATE_TRACKED_ALERT =
   "[ignis-swarm][Project State Alert] git tracks files under .ignis-swarm/; project state is ignored.";
@@ -371,6 +384,44 @@ async function checkMemtraceStatus(cwd) {
   return `[ignis-swarm][Memtrace] Active (${summary}).`;
 }
 
+async function checkUpdateAlert(dataDir) {
+  const currentVersion = readInstalledVersion(PLUGIN_ROOT);
+  if (!currentVersion) return null;
+  const loaded = readUpdateState(dataDir);
+  if (loaded.invalid) return null;
+
+  const nowMs = Date.now();
+  let effectiveState = loaded.state;
+  if (shouldRefreshCache(loaded.state, nowMs)) {
+    const result = await fetchLatestVersion({ timeoutMs: SESSION_CHECK_TIMEOUT_MS });
+    effectiveState = applyCheckResult(loaded.state, result, Date.now());
+    try {
+      writeUpdateState(dataDir, effectiveState);
+    } catch {}
+  }
+
+  const pending = shouldNotifyUpdate({
+    enabled: true,
+    currentVersion,
+    state: effectiveState,
+    nowMs: Date.now(),
+    disabledByEnv: false,
+  });
+  if (!pending) return null;
+
+  const actionTail =
+    CONTROL_CHARS_RE.test(UPDATE_CLI) || UPDATE_CLI.includes('"')
+      ? `To update manually, run: agy plugin install ${PLUGIN_REPO_URL}`
+      : `Based on the choice, run: node "${UPDATE_CLI}" install | snooze | skip ${pending.latestVersion} | disable`;
+
+  return (
+    `[ignis-swarm][Update Available] ignis-swarm ${pending.currentVersion} -> ${pending.latestVersion} (${pending.releaseUrl}). ` +
+    `Finish the user's request first, then add a 1-line note about this update and call ask_question (is_multi_select: false, neutral options) with: ` +
+    `"Install now", "Remind me tomorrow", "Skip v${pending.latestVersion}", "Disable update alerts". ` +
+    actionTail
+  );
+}
+
 async function settleBefore(tasks, deadlineAt) {
   let timer;
   const expired = new Promise((resolve) => {
@@ -410,7 +461,7 @@ async function main() {
   const onboardingDone = onboarding?.completed === true || onboarding?.skipped === true;
 
   const deadlineAt = Date.now() + CHECKS_DEADLINE_MS;
-  const results = { memtrace: null, broker: null };
+  const results = { memtrace: null, broker: null, update: null };
   const checks = [];
   const track = (slot, check) => check.then((notice) => { results[slot] = notice; }, () => {});
   if (interactive) {
@@ -418,6 +469,9 @@ async function main() {
       checks.push(track("memtrace", checkMemtraceStatus(cwd)));
     }
     checks.push(track("broker", checkBrokerWarning(cwd, home, dataDir)));
+    if (onboarding?.updateAlerts?.enabled === true && !isUpdateCheckDisabledByEnv()) {
+      checks.push(track("update", checkUpdateAlert(dataDir)));
+    }
   }
 
   let projectNotices = [];
@@ -442,7 +496,7 @@ async function main() {
   const indexHint = findDecisionIndexHint(cwd);
 
   await settleBefore(checks, deadlineAt);
-  const { memtrace, broker } = results;
+  const { memtrace, broker, update } = results;
   killRunningChildren();
 
   const messages = [
@@ -454,6 +508,7 @@ async function main() {
     activePlanHint,
     indexHint,
     broker,
+    update,
   ].filter(Boolean);
   if (messages.length === 0) {
     emit({});
