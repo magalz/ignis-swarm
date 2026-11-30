@@ -120,6 +120,11 @@ test("lstatOrNull returns null for missing paths and rethrows other errors", (t)
   assert.equal(lstatOrNull(file).isFile(), true);
 
   const nested = path.join(file, "child");
-  assert.throws(() => lstatOrNull(nested), { code: "ENOTDIR" });
+  if (process.platform === "win32") {
+    assert.equal(lstatOrNull(nested), null, "Windows reports ENOENT for a path under a regular file");
+    assert.throws(() => lstatOrNull(nested, { missingCodes: [] }), { code: "ENOENT" });
+  } else {
+    assert.throws(() => lstatOrNull(nested), { code: "ENOTDIR" });
+  }
   assert.equal(lstatOrNull(nested, { missingCodes: ["ENOENT", "ENOTDIR"] }), null);
 });

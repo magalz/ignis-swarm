@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isPlainObject, writePrivateFileAtomic } from "./common.mjs";
+import { CONTROL_CHARS_RE, boundedEcho, isIsoTimestamp, isPlainObject, writePrivateFileAtomic } from "./common.mjs";
 import {
   WORKSPACE_STATE_DIR,
   assertContainedEntry,
@@ -20,24 +20,14 @@ const ITEM_ID_RE = /^B-([1-9]\d*)$/;
 const MAX_TITLE_LENGTH = 200;
 const MAX_NOTES_LENGTH = 4000;
 const MAX_REF_LENGTH = 200;
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const NOTES_CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
-
-function boundedValue(value) {
-  const text = JSON.stringify(value);
-  return (text === undefined ? String(value) : text).slice(0, 64);
-}
 
 function emptyBacklog() {
   return { version: BACKLOG_VERSION, nextId: 1, items: [] };
 }
 
 function validateTimestamp(value, field) {
-  if (
-    typeof value !== "string" ||
-    Number.isNaN(Date.parse(value)) ||
-    new Date(value).toISOString() !== value
-  ) {
+  if (!isIsoTimestamp(value)) {
     throw new Error(`${field} must be an ISO timestamp string`);
   }
   return value;
@@ -97,7 +87,7 @@ function validateItem(raw, index) {
   }
   for (const key of Object.keys(raw)) {
     if (!ITEM_FIELDS.has(key)) {
-      throw new Error(`items[${index}] has unknown field ${boundedValue(key)}`);
+      throw new Error(`items[${index}] has unknown field ${boundedEcho(key)}`);
     }
   }
   try {
@@ -138,7 +128,7 @@ export function validateBacklog(raw) {
   }
   for (const key of Object.keys(raw)) {
     if (!BACKLOG_FIELDS.has(key)) {
-      throw new Error(`backlog has unknown field ${boundedValue(key)}`);
+      throw new Error(`backlog has unknown field ${boundedEcho(key)}`);
     }
   }
   if (raw.version !== BACKLOG_VERSION) {
@@ -157,7 +147,7 @@ export function validateBacklog(raw) {
   for (let index = 0; index < raw.items.length; index += 1) {
     const item = validateItem(raw.items[index], index);
     if (seen.has(item.id)) {
-      throw new Error(`duplicate item id ${boundedValue(item.id)}`);
+      throw new Error(`duplicate item id ${boundedEcho(item.id)}`);
     }
     seen.add(item.id);
     maxIdNumber = Math.max(maxIdNumber, Number(ITEM_ID_RE.exec(item.id)[1]));
@@ -257,11 +247,11 @@ export function closeBacklogItem(cwd, id, { reason, ref = null } = {}) {
   const { backlog } = readBacklog(cwd);
   const index = backlog.items.findIndex((item) => item.id === id);
   if (index === -1) {
-    throw new Error(`unknown backlog item: ${boundedValue(id)}`);
+    throw new Error(`unknown backlog item: ${boundedEcho(id)}`);
   }
   const current = backlog.items[index];
   if (current.status !== "open") {
-    throw new Error(`backlog item ${boundedValue(id)} is not open (status ${boundedValue(current.status)})`);
+    throw new Error(`backlog item ${boundedEcho(id)} is not open (status ${boundedEcho(current.status)})`);
   }
 
   const now = new Date().toISOString();
