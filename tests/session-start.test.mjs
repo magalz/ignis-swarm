@@ -1151,3 +1151,50 @@ test("session-start alerts about an invalid backlog.json without echoing its con
     assert.equal(msg.includes(marker), false);
   });
 });
+
+test("session-start does not point at a local brief without a git repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    writeProjectState(dir, { setup: "done", brief: { location: "local" } });
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg.includes(LOCAL_BRIEF_POINTER), false);
+    assert.equal(msg, "");
+  });
+});
+
+for (const [label, makeGit] of [
+  ["an empty directory", (dir) => fs.mkdirSync(path.join(dir, ".git"))],
+  ["an empty file", (dir) => fs.writeFileSync(path.join(dir, ".git"), "")],
+]) {
+  test(`session-start keeps the stale brief notice but no pointer when .git is ${label}`, () => {
+    withIso((iso) => {
+      writeOnboardingState(iso.dirs.brokerData);
+      const dir = projectDir(iso);
+      writeProjectState(dir, {
+        setup: "done",
+        brief: { location: "local" },
+        fingerprint: { recordedAt: "2026-01-01T00:00:00.000Z", files: computeFingerprint(dir) },
+      });
+      fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
+      fs.writeFileSync(path.join(dir, "package.json"), '{"changed":true}\n');
+      makeGit(dir);
+      const msg = projectMessage(iso, dir);
+      assert.equal(msg, staleBriefNotice(1, dir));
+      assert.equal(msg.includes(LOCAL_BRIEF_POINTER), false);
+    });
+  });
+}
+
+test("session-start alerts to an invalid project.json before an open backlog item", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    addBacklogItem(dir, { title: "One open item", source: "plan" });
+    const marker = "INVALID_ORDER_SENTINEL_DO_NOT_LEAK";
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, PROJECT_STATE_FILE), `{ "broken": "${marker}"`);
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg, [invalidProjectNotice(dir), backlogCountNotice(1, dir)].join("\n"));
+  });
+});
