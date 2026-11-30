@@ -10,6 +10,7 @@ import {
   loadOnboardingState,
   parseOnboardingInput,
   probeEnvironment,
+  saveOnboardingInput,
   saveOnboardingState,
   storedLegacyPlanReviewStrategy,
 } from "../scripts/broker/onboarding.mjs";
@@ -263,6 +264,7 @@ test("onboarding --get on a fresh install returns the defaults", () => {
       effort: "medium",
     });
     assert.deepEqual(initial.executionModes, { paidPlan: null });
+    assert.deepEqual(initial.updateAlerts, { enabled: false });
   });
 });
 
@@ -500,6 +502,9 @@ const REJECTED = [
   ["executionModes not an object", { executionModes: "paid" }, /executionModes.*object/],
   ["executionModes.paidPlan not a boolean or null", { executionModes: { paidPlan: "yes" } }, /executionModes\.paidPlan/],
   ["executionModes unknown nested key", { executionModes: { foo: 1 } }, /unknown key.*executionModes\.foo/],
+  ["updateAlerts not an object", { updateAlerts: true }, /updateAlerts.*object/],
+  ["updateAlerts.enabled not a boolean", { updateAlerts: { enabled: "yes" } }, /updateAlerts\.enabled.*boolean/],
+  ["updateAlerts unknown nested key", { updateAlerts: { enabled: true, extra: 1 } }, /unknown key.*updateAlerts\.extra/],
 ];
 
 for (const [label, bad, pattern] of REJECTED) {
@@ -1107,5 +1112,103 @@ test("onboarding --save-file without tracker or trackers keeps the stored global
     assert.deepEqual(loaded.trackers, [stored]);
     assert.deepEqual(loaded.tracker, stored);
     assert.deepEqual(loaded.memtrace, { enabled: true });
+  });
+});
+
+test("loadOnboardingState normalizes a v1.4.0 file lacking updateAlerts to { enabled: false }", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        completed: true,
+        skipped: false,
+        completedAt: "2026-04-01T00:00:00.000Z",
+        brokerManagedServers: ["linear"],
+        tracker: { kind: "linear", mcpServer: "linear" },
+        trackers: [{ kind: "linear", mcpServer: "linear" }],
+        memtrace: { enabled: true },
+        reviewRouting: {
+          strategy: "antigravity_first",
+          headlessBackend: "codex",
+          headlessModel: "gpt-6.2-sol",
+          effort: "high",
+        },
+        compaction: { transcriptThresholdKb: 550 },
+        planReview: {
+          strategy: "native_subagent",
+          headlessBackend: null,
+          headlessModel: null,
+          effort: "medium",
+        },
+        executionModes: { paidPlan: true },
+      })
+    );
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.updateAlerts, { enabled: false });
+    assert.equal(state.completed, true);
+    assert.deepEqual(state.memtrace, { enabled: true });
+    assert.deepEqual(state.executionModes, { paidPlan: true });
+  });
+});
+
+test("parseOnboardingInput and saveOnboardingInput persist updateAlerts.enabled and preserve unrelated fields", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData, {
+      completed: true,
+      memtrace: { enabled: false },
+      tracker: { kind: "linear", mcpServer: "linear" },
+      trackers: [{ kind: "linear", mcpServer: "linear" }],
+      executionModes: { paidPlan: true },
+    });
+
+    const parsed = parseOnboardingInput(JSON.stringify({ updateAlerts: { enabled: true } }));
+    assert.deepEqual(parsed, { updateAlerts: { enabled: true } });
+
+    const saved = saveOnboardingInput(iso.dirs.brokerData, parsed);
+    assert.deepEqual(saved.updateAlerts, { enabled: true });
+    assert.deepEqual(saved.tracker, { kind: "linear", mcpServer: "linear" });
+    assert.deepEqual(saved.executionModes, { paidPlan: true });
+
+    const onDisk = JSON.parse(fs.readFileSync(stateFile(iso), "utf8"));
+    assert.deepEqual(onDisk.updateAlerts, { enabled: true });
+    assert.deepEqual(onDisk.tracker, { kind: "linear", mcpServer: "linear" });
+    assert.deepEqual(onDisk.executionModes, { paidPlan: true });
+
+    const patched = saveOnboardingInput(
+      iso.dirs.brokerData,
+      parseOnboardingInput(JSON.stringify({ memtrace: { enabled: true } }))
+    );
+    assert.deepEqual(patched.memtrace, { enabled: true });
+    assert.deepEqual(patched.updateAlerts, { enabled: true });
+    assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).updateAlerts, { enabled: true });
+  });
+});
+
+test("parseOnboardingInput rejects non-boolean updateAlerts.enabled and unknown updateAlerts keys", () => {
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ updateAlerts: { enabled: "yes" } })),
+    /updateAlerts\.enabled.*boolean/
+  );
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ updateAlerts: { enabled: true, extra: 1 } })),
+    /unknown key.*updateAlerts\.extra/
+  );
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ updateAlerts: null })),
+    /updateAlerts.*object/
+  );
+});
+
+test("saveOnboardingState preserves updateAlerts when patched with an empty or non-plain-object updateAlerts", () => {
+  withIso((iso) => {
+    saveOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: true } });
+    assert.deepEqual(saveOnboardingState(iso.dirs.brokerData, { updateAlerts: {} }).updateAlerts, { enabled: true });
+    assert.deepEqual(saveOnboardingState(iso.dirs.brokerData, { updateAlerts: null }).updateAlerts, { enabled: true });
+    assert.deepEqual(saveOnboardingState(iso.dirs.brokerData, { updateAlerts: [] }).updateAlerts, { enabled: true });
+    assert.deepEqual(saveOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: false } }).updateAlerts, {
+      enabled: false,
+    });
   });
 });
