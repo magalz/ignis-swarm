@@ -18,3 +18,7 @@
 | ADR-014 | Three Plan-Review Strategies and an Inert `--fallback` Flag | Accepted | [ADR-014-three-plan-review-strategies.md](ADR-014-three-plan-review-strategies.md) | 2026-11-29 |
 | ADR-015 | Atomic Active-Plan Creation with `prepare` | Accepted | [ADR-015-atomic-plan-creation-with-prepare.md](ADR-015-atomic-plan-creation-with-prepare.md) | 2026-11-29 |
 | ADR-016 | One Closure Step for Every Execution Mode and Single-Source Launch Payloads | Accepted | [ADR-016-one-closure-all-execution-modes.md](ADR-016-one-closure-all-execution-modes.md) | 2026-11-29 |
+| ADR-017 | Project Brief in Native Rules, Deterministic Freshness and a Four-Step Closure | Accepted | [ADR-017-project-brief-in-native-rules.md](ADR-017-project-brief-in-native-rules.md) | 2026-11-30 |
+| ADR-018 | Per-Project Tracker Binding and a Local Backlog | Accepted | [ADR-018-per-project-trackers-and-backlog.md](ADR-018-per-project-trackers-and-backlog.md) | 2026-11-30 |
+
+ADR-017 refines ADR-016, and ADR-018 refines the tracker part of ADR-004; the later ADR wins where they differ.
