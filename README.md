@@ -19,11 +19,11 @@
   <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" /></a>
 </p>
 
-<p align="center">
+<div align="center">
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db)](https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme)
 
-</p>
+</div>
 
 ---
 
