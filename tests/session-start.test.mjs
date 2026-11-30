@@ -1100,7 +1100,8 @@ test("session-start counts changed key files without naming them", () => {
 test("session-start points at a local brief and counts the open backlog", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
-    const dir = projectDir(iso);
+    const dir = path.join(iso.dirs.root, "proj");
+    initGitRepo(dir, { files: { "package.json": "{}" } });
     writeProjectState(dir, { setup: "done", brief: { location: "local" } });
     fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "project-brief.md"), "local brief\n");
     addBacklogItem(dir, { title: "First open item", source: "plan" });
