@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
 import { isMainModule, isPlainObject } from "./lib/common.mjs";
 import { gitEnv } from "./lib/git-changes.mjs";
 import {
@@ -38,58 +39,6 @@ const USAGE = [
   "  status [--cwd <dir>] [--json]",
   "  archive [--reason <text>] [--cwd <dir>] [--json] [--allow-missing]",
 ].join("\n");
-
-function parseFlags(argv) {
-  const positional = [];
-  const flags = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "-h") {
-      flags.help = true;
-      continue;
-    }
-    if (arg.startsWith("--")) {
-      const eq = arg.indexOf("=");
-      if (eq !== -1) {
-        const key = arg.slice(2, eq);
-        const val = arg.slice(eq + 1);
-        if (!BOOLEAN_FLAGS.has(key) && !VALUE_FLAGS.has(key)) {
-          throw new Error(`Unknown flag: --${key}`);
-        }
-        flags[key] = BOOLEAN_FLAGS.has(key) ? val !== "false" && val !== "0" : val;
-        continue;
-      }
-      const key = arg.slice(2);
-      if (BOOLEAN_FLAGS.has(key)) {
-        flags[key] = true;
-        continue;
-      }
-      if (!VALUE_FLAGS.has(key)) {
-        throw new Error(`Unknown flag: --${key}`);
-      }
-      const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
-        flags[key] = next;
-        i += 1;
-      } else {
-        throw new Error(`Flag --${key} requires a value`);
-      }
-    } else {
-      positional.push(arg);
-    }
-  }
-  return { positional, flags };
-}
-
-function assertAllowedFlags(command, flags) {
-  const allowed = COMMAND_FLAGS[command];
-  if (!allowed) return;
-  for (const key of Object.keys(flags)) {
-    if (!allowed.has(key)) {
-      throw new Error(`Unknown flag: --${key}`);
-    }
-  }
-}
 
 function probeGit(cwd) {
   const env = { ...gitEnv(), LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" };
@@ -133,18 +82,6 @@ function probeGit(cwd) {
   }
 
   return { baseSha, branch };
-}
-
-function output(asJson, value, lines) {
-  if (asJson) {
-    process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-  } else {
-    process.stdout.write(`${lines.join("\n")}\n`);
-  }
-}
-
-function resolveCwd(flags) {
-  return path.resolve(typeof flags.cwd === "string" ? flags.cwd : process.cwd());
 }
 
 function cmdInit(flags) {
@@ -377,7 +314,10 @@ function cmdArchive(flags) {
 }
 
 export function main(argv = process.argv.slice(2)) {
-  const { positional, flags } = parseFlags(argv);
+  const { positional, flags } = parseFlags(argv, {
+    booleanFlags: BOOLEAN_FLAGS,
+    valueFlags: VALUE_FLAGS,
+  });
   const command = positional[0];
   if (flags.help || !command) {
     process.stdout.write(`${USAGE}\n`);
@@ -385,7 +325,7 @@ export function main(argv = process.argv.slice(2)) {
   }
   const rest = positional.slice(1);
   if (command in COMMAND_FLAGS) {
-    assertAllowedFlags(command, flags);
+    assertAllowedFlags(COMMAND_FLAGS, command, flags);
   }
   if (command === "init") return cmdInit(flags);
   if (command === "write-manifest") return cmdWriteManifest(flags);
