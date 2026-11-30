@@ -85,6 +85,13 @@ test("ignis-plan lists the backlog and sends cut work to it", () => {
   for (const anchor of ["backlog list", "backlog add", "--source plan"]) {
     assert.ok(plan.includes(anchor), `skills/ignis-plan/SKILL.md must contain ${anchor}`);
   }
+  const backlogLine = plan.split("\n").find((line) => line.includes("**Open backlog:**"));
+  assert.ok(backlogLine, "skills/ignis-plan/SKILL.md must keep the Open backlog line");
+  assert.match(
+    backlogLine,
+    /refused/i,
+    "skills/ignis-plan/SKILL.md Open backlog step must skip reading when trackerSource is refused"
+  );
 
   const lines = plan.split("\n");
   const yagniIndex = lines.findIndex((line) => line.includes("Explicitly out of scope (YAGNI)"));

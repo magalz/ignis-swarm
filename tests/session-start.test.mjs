@@ -1199,3 +1199,15 @@ test("session-start alerts to an invalid project.json before an open backlog ite
     assert.equal(msg, [invalidProjectNotice(dir), backlogCountNotice(1, dir)].join("\n"));
   });
 });
+
+test("session-start skips the backlog count notice when git fails in a git repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    writeProjectState(dir, { setup: "done" });
+    addBacklogItem(dir, { title: "Hidden item", source: "plan" });
+    fs.writeFileSync(path.join(dir, ".git"), "");
+    const msg = projectMessage(iso, dir);
+    assert.equal(msg.includes("[ignis-swarm][Backlog]"), false, msg);
+  });
+});

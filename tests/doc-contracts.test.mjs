@@ -6,22 +6,12 @@ import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
 import { validateManifest } from "../scripts/lib/workspace-state.mjs";
 import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
+import { extractFencedBlocks } from "./helpers.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
 function readRepoFile(...segments) {
   return fs.readFileSync(path.join(ROOT, ...segments), "utf8");
-}
-
-function extractFencedBlocks(markdown, lang) {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  const pattern = new RegExp(`^[ \\t]*\`\`\`${lang}[ \\t]*\\n([\\s\\S]*?)\\n[ \\t]*\`\`\`[ \\t]*$`, "gm");
-  const blocks = [];
-  let match;
-  while ((match = pattern.exec(normalized)) !== null) {
-    blocks.push(match[1]);
-  }
-  return blocks;
 }
 
 test("plugin inventory counts match filesystem and README.md", () => {
@@ -337,6 +327,10 @@ test("mode-adaptation.md defines four modes, paidPlan meaning, teamwork integrit
   );
   for (const block of workBlocks) {
     assert.ok(block.includes("ignis-project.mjs"), `launch payload must include the brief refresh step: ${block}`);
+    assert.ok(
+      block.includes("brief.location is null"),
+      `launch payload must skip brief refresh when brief.location is null: ${block}`
+    );
     assert.ok(block.includes("ignis-review"), `launch payload must include the review step: ${block}`);
     assert.ok(
       block.includes("archive --reason completed --cwd"),
@@ -411,6 +405,7 @@ test("skills/ignis-swarm reads project trackers and brief, and routes follow-ups
 
   for (const anchor of [
     "status --json",
+    "`brief.location` is null",
     "backlog add",
     "mark-fresh",
     "--source review",

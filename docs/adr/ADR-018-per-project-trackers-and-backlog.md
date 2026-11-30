@@ -34,8 +34,8 @@ The trackers, the backlog destination and the brief location live in `.ignis-swa
 
 If any file under `.ignis-swarm/` is tracked, or the tracked state is unknown (`null`), `trackerSource` is `refused`: no trackers are used, the backlog destination is `local`, and no brief pointer is shown. A cloned git repository therefore cannot plant a `project.json` or a `project-brief.md` and point the agent at someone else's tracker. A failed git command fails closed instead of quietly trusting the file.
 
-### 3. Writing commands refuse in that state
-Every command that writes project state refuses when the tracked state is non-empty or unknown: `write-brief`, `mark-fresh`, `save`, `skip`, `backlog add` and `backlog close`. A clone cannot get its committed state rewritten, and a git failure never turns into a write.
+### 3. Project state commands refuse in that state
+Every command that writes project state, plus `backlog list`, refuses when the tracked state is non-empty or unknown: `write-brief`, `mark-fresh`, `save`, `skip`, `backlog add`, `backlog list` and `backlog close`. A clone cannot get its committed state rewritten, untrusted tracked backlog items are never read, and a git failure never turns into a write or a read.
 
 ### 4. Back-compat with the global binding
 A project without setup (`pending`) or with setup `skipped` keeps using the global `onboarding.json` `trackers`, as in v1.3.0. Those entries apply as `{ kind, mcpServer, ref: null }`; when they are empty the source is `none`. A project with setup `done` uses only its own binding, even when that binding is empty, so an empty project list does not fall back to the global one.

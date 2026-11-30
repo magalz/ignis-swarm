@@ -11,6 +11,7 @@ import {
   isPlainObject,
   lstatOrNull,
   renameWithRetry,
+  stripBom,
   writePrivateFileAtomic,
 } from "../scripts/lib/common.mjs";
 import { mkTemp, removeTree, runNode } from "./helpers.mjs";
@@ -127,4 +128,11 @@ test("lstatOrNull returns null for missing paths and rethrows other errors", (t)
     assert.throws(() => lstatOrNull(nested), { code: "ENOTDIR" });
   }
   assert.equal(lstatOrNull(nested, { missingCodes: ["ENOENT", "ENOTDIR"] }), null);
+});
+
+test("stripBom removes a single leading UTF-8 BOM only", () => {
+  assert.equal(stripBom("\ufeffhello"), "hello");
+  assert.equal(stripBom("\ufeff\ufeffhello"), "\ufeffhello");
+  assert.equal(stripBom("hello"), "hello");
+  assert.equal(stripBom(""), "");
 });

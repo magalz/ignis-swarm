@@ -734,3 +734,66 @@ test("save --file refuses a FIFO without blocking", (t) => {
     assert.equal(fs.existsSync(statePath(repo)), false);
   });
 });
+
+test("write-brief refuses quoted frontmatter descriptions with unescaped internal quotes and accepts valid escapes", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const badCases = [
+      ["single-unescaped", "description: 'Don't break prod'"],
+      ["double-unescaped", 'description: "Say "hi""'],
+      ["double-dangling-backslash", 'description: "Ends with \\"'],
+    ];
+    for (const [label, descLine] of badCases) {
+      const file = writeBriefFile(iso, `---\ntrigger: always_on\n${descLine}\n---\n# Project brief\n`, `${label}.md`);
+      const res = cli(iso, ["write-brief", "--file", file, "--location", "shared", "--cwd", repo]);
+      assert.equal(res.status, 1, `${label}: ${res.stdout}`);
+      assert.match(res.stderr, /invalid (single|double)-quoted value/, label);
+      assert.equal(fs.existsSync(path.join(repo, SHARED_BRIEF_PATH)), false, label);
+    }
+
+    const goodCases = [
+      ["single-escaped", "description: 'It''s valid: ok'"],
+      ["double-escaped", 'description: "Say \\"hi\\" and \\\\ path"'],
+    ];
+    for (const [label, descLine] of goodCases) {
+      const file = writeBriefFile(iso, `---\ntrigger: always_on\n${descLine}\n---\n# Project brief\n`, `${label}.md`);
+      const res = cli(iso, ["write-brief", "--file", file, "--location", "shared", "--cwd", repo]);
+      assert.equal(res.status, 0, `${label}: ${res.stderr}`);
+    }
+  });
+});
+
+test("backlog list refuses when .ignis-swarm is tracked by git or when git fails", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const seeded = cli(iso, ["backlog", "add", "--title", "Untrusted item", "--source", "plan", "--cwd", repo]);
+    assert.equal(seeded.status, 0, seeded.stderr);
+    runGit(repo, ["add", "-f", ".ignis-swarm/backlog.json"]);
+    runGit(repo, ["commit", "-m", "track backlog"]);
+
+    const listed = cli(iso, ["backlog", "list", "--cwd", repo]);
+    assert.equal(listed.status, 1, listed.stdout);
+    assert.match(listed.stderr, /git tracks files under \.ignis-swarm\/ \(or git failed\); project state is ignored/);
+    assert.equal(listed.stdout.includes("Untrusted item"), false);
+
+    const broken = path.join(iso.dirs.root, "broken-git");
+    fs.mkdirSync(path.join(broken, ".ignis-swarm"), { recursive: true });
+    fs.writeFileSync(path.join(broken, ".git"), "gitdir: /nonexistent\n");
+    const failed = cli(iso, ["backlog", "list", "--cwd", broken]);
+    assert.equal(failed.status, 1, failed.stdout);
+    assert.match(failed.stderr, /git tracks files under \.ignis-swarm\/ \(or git failed\); project state is ignored/);
+  });
+});
+
+test("backlog add and backlog list reject unexpected extra positional arguments", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const added = cli(iso, ["backlog", "add", "extra", "--title", "Deferred", "--source", "plan", "--cwd", repo]);
+    assert.equal(added.status, 1, added.stdout);
+    assert.match(added.stderr, /usage: ignis-project backlog/);
+
+    const listed = cli(iso, ["backlog", "list", "extra", "--cwd", repo]);
+    assert.equal(listed.status, 1, listed.stdout);
+    assert.match(listed.stderr, /usage: ignis-project backlog/);
+  });
+});

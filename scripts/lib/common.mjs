@@ -15,6 +15,10 @@ export function isIsoTimestamp(value) {
   return typeof value === "string" && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 
+export function stripBom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 export function boundedEcho(value, maxLength = 64) {
   const text = String(value);
   const bounded = text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;

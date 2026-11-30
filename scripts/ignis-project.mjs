@@ -8,7 +8,7 @@ import {
   listBacklogItems,
 } from "./lib/backlog.mjs";
 import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
-import { isMainModule, isPlainObject } from "./lib/common.mjs";
+import { isMainModule, isPlainObject, stripBom } from "./lib/common.mjs";
 import { briefPathFor, isBriefTracked, MAX_BRIEF_BYTES, SHARED_BRIEF_PATH, writeBrief } from "./lib/project-brief.mjs";
 import { compareFingerprint, computeFingerprint, detectProject } from "./lib/project-detect.mjs";
 import {
@@ -43,6 +43,8 @@ const NOTES_MAX_BYTES = 16384;
 const SAVE_KEYS = new Set(["setup", "brief", "trackers", "backlog"]);
 const TRACKED_STATE_ERROR =
   "git tracks files under .ignis-swarm/ (or git failed); project state is ignored and nothing was written";
+const TRACKED_READ_ERROR =
+  "git tracks files under .ignis-swarm/ (or git failed); project state is ignored";
 const BACKLOG_USAGE = "usage: ignis-project backlog add|list|close [options]";
 
 const USAGE = [
@@ -59,10 +61,10 @@ const USAGE = [
   "  status [--cwd <dir>] [--json]",
 ].join("\n");
 
-function assertStateWritable(root) {
+function assertStateWritable(root, message = TRACKED_STATE_ERROR) {
   const tracked = listTrackedStateFiles(root);
   if (tracked === null || tracked.length > 0) {
-    throw new Error(TRACKED_STATE_ERROR);
+    throw new Error(message);
   }
 }
 
@@ -165,10 +167,6 @@ function readBoundedFile(filePath, maxBytes, label) {
   }
 }
 
-function stripBom(text) {
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-}
-
 function cmdDetect(flags) {
   const cwd = resolveCwd(flags);
   const detected = detectProject(resolveWorkspaceRoot(cwd));
@@ -219,8 +217,11 @@ function cmdSkip(flags) {
   return 0;
 }
 
-function cmdBacklogAdd(flags) {
+function cmdBacklogAdd(flags, positional) {
   const cwd = resolveCwd(flags);
+  if (positional.length !== 2) {
+    throw new Error(BACKLOG_USAGE);
+  }
   assertStateWritable(resolveWorkspaceRoot(cwd));
   const notes =
     flags["notes-file"] === undefined
@@ -231,8 +232,12 @@ function cmdBacklogAdd(flags) {
   return 0;
 }
 
-function cmdBacklogList(flags) {
+function cmdBacklogList(flags, positional) {
   const cwd = resolveCwd(flags);
+  if (positional.length !== 2) {
+    throw new Error(BACKLOG_USAGE);
+  }
+  assertStateWritable(resolveWorkspaceRoot(cwd), TRACKED_READ_ERROR);
   const status = flags.status === undefined ? "open" : flags.status;
   const items = listBacklogItems(cwd, { status });
   const lines =
@@ -260,8 +265,8 @@ function cmdBacklog(flags, positional) {
     throw new Error(BACKLOG_USAGE);
   }
   assertAllowedFlags(BACKLOG_FLAGS, subcommand, flags);
-  if (subcommand === "add") return cmdBacklogAdd(flags);
-  if (subcommand === "list") return cmdBacklogList(flags);
+  if (subcommand === "add") return cmdBacklogAdd(flags, positional);
+  if (subcommand === "list") return cmdBacklogList(flags, positional);
   return cmdBacklogClose(flags, positional);
 }
 

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
-import { isMainModule, isPlainObject } from "./lib/common.mjs";
+import { isMainModule, isPlainObject, stripBom } from "./lib/common.mjs";
 import { gitEnv } from "./lib/git-changes.mjs";
 import {
   archiveActivePlan,
@@ -99,7 +99,7 @@ function cmdInit(flags) {
 }
 
 function parseManifestInput(rawText) {
-  const source = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+  const source = stripBom(rawText);
   let input;
   try {
     input = JSON.parse(source);
@@ -324,7 +324,7 @@ export function main(argv = process.argv.slice(2)) {
     return flags.help ? 0 : 2;
   }
   const rest = positional.slice(1);
-  if (command in COMMAND_FLAGS) {
+  if (Object.hasOwn(COMMAND_FLAGS, command)) {
     assertAllowedFlags(COMMAND_FLAGS, command, flags);
   }
   if (command === "init") return cmdInit(flags);

@@ -43,7 +43,7 @@ export function parseFlags(argv, { booleanFlags, valueFlags }) {
 }
 
 export function assertAllowedFlags(commandFlags, command, flags) {
-  const allowed = commandFlags[command];
+  const allowed = Object.hasOwn(commandFlags, command) ? commandFlags[command] : null;
   if (!allowed) return;
   for (const key of Object.keys(flags)) {
     if (!allowed.has(key)) {

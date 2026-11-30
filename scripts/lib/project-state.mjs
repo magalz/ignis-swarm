@@ -55,6 +55,7 @@ function validateFingerprint(raw) {
     } catch (err) {
       fail(field, err instanceof Error ? err.message : String(err));
     }
+    if (filePath.split("/").length > 3) fail(field, "must not be deeper than 3 path segments");
     if (typeof hash !== "string" || !HEX64_RE.test(hash)) fail(field, boundedEcho(hash));
     files.push([filePath, hash]);
   }

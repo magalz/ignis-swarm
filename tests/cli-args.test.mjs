@@ -55,4 +55,6 @@ test("assertAllowedFlags refuses a flag outside the command's set", () => {
   );
   assert.doesNotThrow(() => assertAllowedFlags(COMMAND_FLAGS, "init", { cwd: "dir" }));
   assert.doesNotThrow(() => assertAllowedFlags(COMMAND_FLAGS, "unknown", { manifest: "x" }));
+  assert.doesNotThrow(() => assertAllowedFlags(COMMAND_FLAGS, "toString", { cwd: "dir" }));
+  assert.doesNotThrow(() => assertAllowedFlags(COMMAND_FLAGS, "constructor", { cwd: "dir" }));
 });

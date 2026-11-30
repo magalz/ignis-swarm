@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { extractFencedBlocks } from "./helpers.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SETUP_SKILL = "ignis-project-setup";
@@ -11,17 +12,6 @@ function readSkill(name) {
   const file = path.join(ROOT, "skills", name, "SKILL.md");
   assert.ok(fs.existsSync(file), `skills/${name}/SKILL.md must exist`);
   return fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-}
-
-function extractFencedBlocks(markdown, lang) {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  const pattern = new RegExp(`^[ \\t]*\`\`\`${lang}[ \\t]*\\n([\\s\\S]*?)\\n[ \\t]*\`\`\`[ \\t]*$`, "gm");
-  const blocks = [];
-  let match;
-  while ((match = pattern.exec(normalized)) !== null) {
-    blocks.push(match[1]);
-  }
-  return blocks;
 }
 
 test("skills/ignis-project-setup frontmatter names the skill and the CLI commands it drives", () => {
@@ -144,5 +134,17 @@ test("skills/ignis-onboarding hands project setup to the setup skill", () => {
   assert.ok(
     !content.includes("add-http-mcp"),
     `skills/${ONBOARDING_SKILL}/SKILL.md must not register MCP trackers itself`
+  );
+});
+
+test("skills/ignis-project-setup handles reconfigure after skip and missing brief cleanly", () => {
+  const content = readSkill(SETUP_SKILL);
+  assert.ok(
+    content.includes("`brief.exists` is false"),
+    `skills/${SETUP_SKILL}/SKILL.md must route to step 3 when brief.exists is false`
+  );
+  assert.ok(
+    content.includes('"setup": "done"'),
+    `skills/${SETUP_SKILL}/SKILL.md must set setup to done when reconfiguring without write-brief`
   );
 });

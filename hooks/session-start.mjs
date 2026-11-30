@@ -6,7 +6,7 @@ import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { loadOnboardingState, probeEnvironment, storedLegacyPlanReviewStrategy } from "../scripts/broker/onboarding.mjs";
-import { isMainModule } from "../scripts/lib/common.mjs";
+import { CONTROL_CHARS_RE, isMainModule } from "../scripts/lib/common.mjs";
 import { readActiveManifest, resolveWorkspaceRoot, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
 import { PROJECT_STATE_FILE, listTrackedStateFiles, readProjectState } from "../scripts/lib/project-state.mjs";
 import { BACKLOG_FILE, countOpenBacklogItems } from "../scripts/lib/backlog.mjs";
@@ -112,7 +112,7 @@ function buildProjectNotices(cwd, onboardingDone) {
   }
 
   const notices = [];
-  const cwdSuffix = /[\x00-\x1f\x7f"]/.test(root) ? "" : ` --cwd "${root}"`;
+  const cwdSuffix = CONTROL_CHARS_RE.test(root) || root.includes('"') ? "" : ` --cwd "${root}"`;
   if (stateInvalid) {
     notices.push(
       `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status${cwdSuffix}`
@@ -142,7 +142,7 @@ function buildProjectNotices(cwd, onboardingDone) {
     }
   }
 
-  if (hasBacklog) {
+  if (hasBacklog && Array.isArray(tracked) && tracked.length === 0) {
     try {
       const open = countOpenBacklogItems(cwd);
       if (open > 0) {

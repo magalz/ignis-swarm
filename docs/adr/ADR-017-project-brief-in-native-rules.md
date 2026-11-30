@@ -56,7 +56,7 @@ ADR-016's order becomes four steps in every mode:
 
 The Solo fast path has no active plan and closes in three steps: the ADR/BDR files, the brief refresh and the review.
 
-The brief step reads `ignis-project.mjs status --json` first. It is skipped when the command fails, when `brief` is null, or when `brief.exists` is false. When the slice changed what the brief states, the agent edits a copy of the file at `brief.path` and saves it with `write-brief`; otherwise, when `stale` reports any change, it runs `mark-fresh`. Editing a copy means a refused brief writes nothing.
+The brief step reads `ignis-project.mjs status --json` first. It is skipped when the command fails, when `brief` is null, when `brief.location` is null, or when `brief.exists` is false. When the slice changed what the brief states, the agent edits a copy of the file at `brief.path` and saves it with `write-brief`; otherwise, when `stale` reports any change, it runs `mark-fresh`. Editing a copy means a refused brief writes nothing.
 
 ### 6. `/swarm` runs the same closure
 `/swarm` refreshes the brief at the end of Phase 3, before its Phase 4 review, so every mode runs the closure in the same order. Phase 1 warns when the shared brief is untracked.

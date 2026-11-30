@@ -603,3 +603,16 @@ test("resolveProjectTrackers refuses a project with tracked state files and neve
   );
   assert.deepEqual(resolveProjectTrackers({ state, globalTrackers, trackedFiles: null }), refused);
 });
+
+test("validateProjectState refuses fingerprint.files paths deeper than 3 segments", () => {
+  const deep = sampleState({
+    fingerprint: {
+      recordedAt: "2026-11-30T12:00:00.000Z",
+      files: { "a/b/c/package.json": "a".repeat(64) },
+    },
+  });
+  assert.throws(
+    () => validateProjectState(deep),
+    /fingerprint\.files\["a\/b\/c\/package\.json"\].*3 path segments/
+  );
+});

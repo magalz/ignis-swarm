@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { writePrivateFileAtomic } from "./common.mjs";
+import { stripBom, writePrivateFileAtomic } from "./common.mjs";
 import { gitEnv } from "./git-changes.mjs";
 import {
   assertContainedEntry,
@@ -36,8 +36,35 @@ function stripQuotes(value) {
   return value;
 }
 
+function validateQuotedValue(lineNumber, value) {
+  const quote = value[0];
+  const inner = value.slice(1, -1);
+  if (quote === "'") {
+    if (inner.replaceAll("''", "").includes("'")) {
+      throw new Error(`brief frontmatter line ${lineNumber}: invalid single-quoted value`);
+    }
+    return;
+  }
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === "\\") {
+      if (i + 1 >= inner.length) {
+        throw new Error(`brief frontmatter line ${lineNumber}: invalid double-quoted value`);
+      }
+      i += 1;
+      continue;
+    }
+    if (inner[i] === '"') {
+      throw new Error(`brief frontmatter line ${lineNumber}: invalid double-quoted value`);
+    }
+  }
+}
+
 function validateValue(lineNumber, value) {
-  if (value === "" || stripQuotes(value) !== value) return;
+  if (value === "") return;
+  if (stripQuotes(value) !== value) {
+    validateQuotedValue(lineNumber, value);
+    return;
+  }
   if (/^["'#[\]{}&*!|>%@`]|:(\s|$)|\s#/.test(value)) {
     throw new Error(`brief frontmatter line ${lineNumber}: quote the value`);
   }
@@ -98,7 +125,7 @@ export function validateBriefText(text) {
   if (typeof text !== "string") {
     throw new Error("brief must be a string");
   }
-  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const source = stripBom(text);
   if (Buffer.byteLength(source, "utf8") > MAX_BRIEF_BYTES) {
     throw new Error(`brief exceeds ${MAX_BRIEF_BYTES} bytes`);
   }
