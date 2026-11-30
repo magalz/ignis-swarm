@@ -146,7 +146,7 @@ function statusLines(payload) {
 function readBoundedFile(filePath, maxBytes, label) {
   let fd;
   try {
-    fd = fs.openSync(filePath, "r");
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   } catch (err) {
     const code = err instanceof Error && err.code ? err.code : "EUNKNOWN";
     throw new Error(`cannot read ${filePath}: ${code}`);
@@ -256,11 +256,13 @@ function cmdBacklogClose(flags, positional) {
 
 function cmdBacklog(flags, positional) {
   const subcommand = positional[1];
+  if (!Object.hasOwn(BACKLOG_FLAGS, subcommand)) {
+    throw new Error(BACKLOG_USAGE);
+  }
   assertAllowedFlags(BACKLOG_FLAGS, subcommand, flags);
   if (subcommand === "add") return cmdBacklogAdd(flags);
   if (subcommand === "list") return cmdBacklogList(flags);
-  if (subcommand === "close") return cmdBacklogClose(flags, positional);
-  throw new Error(BACKLOG_USAGE);
+  return cmdBacklogClose(flags, positional);
 }
 
 function cmdWriteBrief(flags) {
@@ -358,7 +360,7 @@ export function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${USAGE}\n`);
     return flags.help ? 0 : 2;
   }
-  if (command in COMMAND_FLAGS) {
+  if (Object.hasOwn(COMMAND_FLAGS, command)) {
     assertAllowedFlags(COMMAND_FLAGS, command, flags);
   }
   if (command === "detect") return cmdDetect(flags);
