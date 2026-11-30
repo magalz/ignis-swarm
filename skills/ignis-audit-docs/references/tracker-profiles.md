@@ -15,7 +15,7 @@
 
 For `Add a backlog item`, use the `none` cell when `backlog.destination` is `local`, and only the column of `backlog.tracker` when it is `tracker`.
 
-When a tracker call fails, add the item to the local backlog with `backlog add` and tell the user.
+When creating a backlog issue fails, add the item to the local backlog with `backlog add` and tell the user.
 
 For `other`, use the tools of the entry's `mcpServer` that match each action; skip an action that has no tool.
 
