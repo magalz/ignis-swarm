@@ -188,8 +188,10 @@ test("e2e CLI lazy-starts daemon, imports MCPs with summary list, and mcp-bridge
 
   bridge.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
   const listResp = await nextLine("tools/list");
-  assert.equal(listResp.result.tools.length, 4);
-  for (const tool of listResp.result.tools) {
+  assert.equal(listResp.result.tools.length, 13);
+  const brokerTools = listResp.result.tools.filter((tool) => tool.name.startsWith("broker_"));
+  assert.equal(brokerTools.length, 4);
+  for (const tool of brokerTools) {
     assert.deepEqual(tool.annotations, EXPECTED_ANNOTATIONS[tool.name], `wire ${tool.name} annotations`);
   }
 

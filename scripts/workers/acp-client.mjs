@@ -1,0 +1,656 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import {
+  buildWorkerChildEnv,
+  redactSecretValues,
+  validateWorkerModel,
+  VALID_PERMISSION_MODES,
+} from "./constants.mjs";
+import { BROKER_VERSION } from "../broker/config.mjs";
+import { killProcessTree, resolvePlatformCommand } from "../broker/adapters.mjs";
+import { detectCli } from "../broker/onboarding.mjs";
+
+const ACP_PROTOCOL_VERSION = 1;
+const STDERR_RING_LIMIT = 200;
+const READ_KINDS = new Set(["read", "search", "think"]);
+const WRITE_KINDS = new Set(["edit", "write", "delete", "move"]);
+const EXECUTE_KINDS = new Set(["execute", "bash", "shell", "terminal"]);
+const NETWORK_KINDS = new Set(["fetch", "network", "web", "http"]);
+const PATH_INPUT_KEYS = [
+  "path",
+  "file_path",
+  "filePath",
+  "targetPath",
+  "target_path",
+  "destination",
+  "dest",
+  "old_path",
+  "new_path",
+];
+
+function extractText(content) {
+  if (typeof content === "string") return content;
+  if (!content || typeof content !== "object") return "";
+  if (Array.isArray(content)) {
+    return content.map(extractText).join("");
+  }
+  if (typeof content.text === "string") return content.text;
+  if (content.content !== undefined) return extractText(content.content);
+  return "";
+}
+
+function normalizeUsage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const inputTokens = Number(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens ?? 0) || 0;
+  const outputTokens = Number(raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens ?? 0) || 0;
+  const cachedReadTokens =
+    Number(raw.cachedReadTokens ?? raw.cached_read_tokens ?? raw.prompt_cache_hit_tokens ?? 0) || 0;
+  const totalTokens = Number(raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens) || 0;
+  return {
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    totalTokens,
+  };
+}
+
+function hasAvailableMode(modes, modeId) {
+  const list = modes?.availableModes;
+  if (!Array.isArray(list)) return false;
+  return list.some(
+    (entry) => entry === modeId || (entry && typeof entry === "object" && entry.id === modeId),
+  );
+}
+
+function resolveCanonicalPath(targetPath) {
+  let current = path.resolve(targetPath);
+  const missing = [];
+  while (!fs.existsSync(current)) {
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return null;
+    } catch {
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    missing.push(path.basename(current));
+    current = parent;
+  }
+  try {
+    const realBase = fs.existsSync(current) ? fs.realpathSync(current) : current;
+    return missing.length > 0 ? path.join(realBase, ...missing.reverse()) : realBase;
+  } catch {
+    return null;
+  }
+}
+
+function isPathInsideCwd(cwd, targetPath) {
+  if (typeof cwd !== "string" || !cwd.trim()) return false;
+  if (typeof targetPath !== "string" || !targetPath.trim()) return false;
+  const canonicalCwd = resolveCanonicalPath(cwd);
+  if (!canonicalCwd) return false;
+  const rawTarget = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(canonicalCwd, targetPath);
+  const canonicalTarget = resolveCanonicalPath(rawTarget);
+  if (!canonicalTarget) return false;
+  const cwdCmp = process.platform === "win32" ? canonicalCwd.toLowerCase() : canonicalCwd;
+  const targetCmp = process.platform === "win32" ? canonicalTarget.toLowerCase() : canonicalTarget;
+  const rel = path.relative(cwdCmp, targetCmp);
+  if (rel === "") return true;
+  if (path.isAbsolute(rel)) return false;
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || rel.startsWith("../")) return false;
+  return true;
+}
+
+function collectPermissionPaths(params) {
+  const paths = [];
+  const pushIfString = (val) => {
+    if (typeof val === "string" && val.trim()) paths.push(val.trim());
+  };
+  const scanLocations = (locs) => {
+    if (!Array.isArray(locs)) return;
+    for (const loc of locs) {
+      if (typeof loc === "string") pushIfString(loc);
+      else if (loc && typeof loc === "object") pushIfString(loc.path);
+    }
+  };
+  const scanInput = (obj) => {
+    if (!obj || typeof obj !== "object") return;
+    for (const key of PATH_INPUT_KEYS) {
+      pushIfString(obj[key]);
+    }
+    if (Array.isArray(obj.paths)) {
+      for (const p of obj.paths) pushIfString(p);
+    }
+  };
+
+  scanLocations(params?.toolCall?.locations);
+  scanLocations(params?.locations);
+  scanInput(params?.toolCall?.rawInput);
+  scanInput(params);
+  return paths;
+}
+
+function evaluatePermissionDecision({ permissionMode, sandbox, cwd, params }) {
+  const rawKind = String(params?.toolCall?.kind ?? params?.kind ?? "").trim().toLowerCase();
+
+  if (permissionMode === "full") {
+    return { allow: true, kind: rawKind || "any", reason: "full permission mode" };
+  }
+
+  if (READ_KINDS.has(rawKind)) {
+    return { allow: true, kind: rawKind, reason: "read permission allowed" };
+  }
+
+  if (WRITE_KINDS.has(rawKind)) {
+    const targetPaths = collectPermissionPaths(params);
+    if (targetPaths.length === 0) {
+      return { allow: false, kind: rawKind, reason: "write target path missing" };
+    }
+    const allInside = targetPaths.every((target) => isPathInsideCwd(cwd, target));
+    return {
+      allow: allInside,
+      kind: rawKind,
+      reason: allInside ? "workspace-scoped write allowed" : "out-of-workspace write denied",
+    };
+  }
+
+  if (EXECUTE_KINDS.has(rawKind)) {
+    return {
+      allow: Boolean(sandbox),
+      kind: rawKind,
+      reason: sandbox ? "sandboxed execute allowed" : "unsandboxed execute denied",
+    };
+  }
+
+  if (NETWORK_KINDS.has(rawKind)) {
+    return { allow: false, kind: rawKind, reason: "network/fetch denied" };
+  }
+
+  return { allow: false, kind: rawKind || "unknown", reason: "unsupported permission kind denied" };
+}
+
+function selectPermissionOption(options, allow) {
+  const list = Array.isArray(options) ? options : [];
+  const matcher = allow
+    ? (opt) =>
+        String(opt?.kind || "").toLowerCase().startsWith("allow") ||
+        /\ballow\b/i.test(String(opt?.optionId || "")) ||
+        /\ballow\b/i.test(String(opt?.name || ""))
+    : (opt) =>
+        String(opt?.kind || "").toLowerCase().startsWith("reject") ||
+        String(opt?.kind || "").toLowerCase().startsWith("deny") ||
+        /\b(?:reject|deny)\b/i.test(String(opt?.optionId || "")) ||
+        /\b(?:reject|deny)\b/i.test(String(opt?.name || ""));
+
+  const selected = list.find((opt) => opt && typeof opt.optionId === "string" && matcher(opt));
+  if (selected) {
+    return { outcome: { outcome: "selected", optionId: selected.optionId } };
+  }
+  return { outcome: { outcome: "cancelled" } };
+}
+
+function buildCliArgs(permissionMode, sandbox) {
+  if (permissionMode === "full") {
+    return ["acp", "--dangerously-skip-permissions", "--disable-telemetry"];
+  }
+  if (permissionMode === "sandbox") {
+    return ["acp", "--sandbox", "--disable-telemetry"];
+  }
+  return ["acp", ...(sandbox ? ["--sandbox"] : []), "--disable-telemetry"];
+}
+
+function resolveSpawnTarget(rawCmd, cliArgs, env) {
+  if (/\.(mjs|cjs|js)$/i.test(rawCmd)) {
+    return {
+      command: process.execPath,
+      args: [rawCmd, ...cliArgs],
+      options: { shell: false },
+    };
+  }
+
+  const hasPathSep = rawCmd.includes("/") || rawCmd.includes("\\");
+  let resolvedCmd = rawCmd;
+  if (!hasPathSep) {
+    const detected = detectCli(rawCmd);
+    if (!detected.available) {
+      const err = new Error(`CLI binary not found: ${rawCmd}`);
+      err.code = "ENOENT";
+      throw err;
+    }
+    resolvedCmd = detected.path || rawCmd;
+  }
+
+  return resolvePlatformCommand(resolvedCmd, cliArgs, env);
+}
+
+export class AcpWorkerClient {
+  constructor({
+    workerId,
+    cwd,
+    model,
+    gatewayUrl,
+    gatewayToken,
+    permissionMode = "accept-edits",
+    sandbox = true,
+    agyCmd = null,
+    startupTimeoutMs = 30_000,
+    onEvent = () => {},
+    onExit = () => {},
+  } = {}) {
+    validateWorkerModel(model);
+    if (typeof permissionMode !== "string" || !VALID_PERMISSION_MODES.has(permissionMode)) {
+      throw new Error(`Invalid permission mode: ${String(permissionMode)}`);
+    }
+
+    this.workerId = typeof workerId === "string" && workerId.trim() ? workerId.trim() : "worker";
+    this.cwd = path.resolve(cwd || process.cwd());
+    this.model = model;
+    this.gatewayUrl = gatewayUrl;
+    this.gatewayToken = gatewayToken;
+    this.permissionMode = permissionMode;
+    this.sandbox = Boolean(sandbox);
+    this.agyCmd = typeof agyCmd === "string" && agyCmd.trim() ? agyCmd.trim() : null;
+    this.startupTimeoutMs =
+      typeof startupTimeoutMs === "number" && Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
+        ? startupTimeoutMs
+        : 30_000;
+    this.onEvent = typeof onEvent === "function" ? onEvent : () => {};
+    this.onExit = typeof onExit === "function" ? onExit : () => {};
+
+    this.sessionId = null;
+    this.proc = null;
+    this._outRl = null;
+    this._errRl = null;
+    this._nextId = 1;
+    this._seq = 0;
+    this._pending = new Map();
+    this._stderrRing = [];
+    this._alive = false;
+    this._started = false;
+    this._closing = false;
+    this._exitNotified = false;
+    this._activePrompt = null;
+    this._secrets = typeof gatewayToken === "string" && gatewayToken ? [gatewayToken] : [];
+  }
+
+  _redact(text) {
+    return redactSecretValues(String(text ?? ""), this._secrets);
+  }
+
+  _emit(type, data) {
+    const event = {
+      seq: ++this._seq,
+      ts: new Date().toISOString(),
+      type,
+      data,
+    };
+    try {
+      this.onEvent(event);
+    } catch {}
+  }
+
+  _notifyExit(info) {
+    if (this._exitNotified) return;
+    this._exitNotified = true;
+    try {
+      this.onExit(info);
+    } catch {}
+  }
+
+  _failAll(err) {
+    this._alive = false;
+    for (const [, entry] of this._pending) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    this._pending.clear();
+  }
+
+  _write(message, callback) {
+    const stdin = this.proc?.stdin;
+    if (!stdin || !this._alive || stdin.destroyed || !stdin.writable) {
+      callback?.(new Error("ACP worker stdin is not writable"));
+      return;
+    }
+    try {
+      stdin.write(`${JSON.stringify(message)}\n`, callback);
+    } catch (err) {
+      callback?.(err);
+    }
+  }
+
+  _notify(method, params) {
+    this._write({ jsonrpc: "2.0", method, params });
+  }
+
+  _request(method, params, timeoutMs = null) {
+    return new Promise((resolve, reject) => {
+      if (!this._alive || !this.proc?.stdin) {
+        reject(new Error("ACP worker process is not alive"));
+        return;
+      }
+      const id = this._nextId++;
+      const timer =
+        typeof timeoutMs === "number" && timeoutMs > 0
+          ? setTimeout(() => {
+              if (this._pending.delete(id)) {
+                reject(new Error(`ACP request "${method}" timed out after ${timeoutMs}ms`));
+              }
+            }, timeoutMs)
+          : null;
+
+      this._pending.set(id, { resolve, reject, timer });
+      this._write({ jsonrpc: "2.0", id, method, params }, (err) => {
+        if (err && this._pending.delete(id)) {
+          if (timer) clearTimeout(timer);
+          reject(new Error(this._redact(`ACP stdin write error: ${err.message}`)));
+        }
+      });
+    });
+  }
+
+  _handleSessionUpdate(params) {
+    const update = params?.update && typeof params.update === "object" ? params.update : params || {};
+    const kind = String(update.sessionUpdate ?? update.type ?? "");
+
+    if (kind === "agent_thought_chunk") {
+      this._emit("thought", { text: extractText(update.content ?? update) });
+      return;
+    }
+
+    if (kind === "agent_message_chunk") {
+      const text = extractText(update.content ?? update);
+      if (this._activePrompt) {
+        this._activePrompt.text += text;
+      }
+      this._emit("message", { text });
+      return;
+    }
+
+    if (kind === "tool_call") {
+      this._emit("tool_call", {
+        toolCallId: update.toolCallId ?? null,
+        title: update.title ?? "",
+        kind: update.kind ?? null,
+        status: update.status ?? "pending",
+        locations: Array.isArray(update.locations) ? update.locations : [],
+        rawInput: update.rawInput ?? null,
+      });
+      return;
+    }
+
+    if (kind === "tool_call_update") {
+      this._emit("tool_update", {
+        toolCallId: update.toolCallId ?? null,
+        title: update.title ?? null,
+        kind: update.kind ?? null,
+        status: update.status ?? null,
+        content: update.content ?? null,
+        locations: update.locations ?? null,
+        rawOutput: update.rawOutput ?? null,
+      });
+      return;
+    }
+
+    if (kind === "usage_update" || kind === "usage" || update.usage) {
+      const usage = normalizeUsage(update.usage ?? update);
+      if (usage && this._activePrompt) {
+        this._activePrompt.usage = usage;
+      }
+      this._emit("usage", usage || {});
+      return;
+    }
+
+    if (kind === "error") {
+      this._emit("error", {
+        message: this._redact(update.message ?? (extractText(update.content) || "ACP error")),
+      });
+      return;
+    }
+
+    this._emit("info", update);
+  }
+
+  _handleServerRequest(msg) {
+    if (msg.method === "session/request_permission") {
+      const decision = evaluatePermissionDecision({
+        permissionMode: this.permissionMode,
+        sandbox: this.sandbox,
+        cwd: this.cwd,
+        params: msg.params,
+      });
+      const result = selectPermissionOption(msg.params?.options, decision.allow);
+      this._emit("info", {
+        event: "permission",
+        decision: decision.allow ? "allow" : "deny",
+        kind: decision.kind,
+        reason: decision.reason,
+        optionId: result.outcome?.optionId ?? null,
+      });
+      this._write({ jsonrpc: "2.0", id: msg.id, result });
+      return;
+    }
+
+    this._write({
+      jsonrpc: "2.0",
+      id: msg.id,
+      error: { code: -32601, message: `Method not found: ${msg.method}` },
+    });
+  }
+
+  _handleStdoutLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+
+    if ("method" in msg) {
+      if (msg.id !== undefined && msg.id !== null) {
+        this._handleServerRequest(msg);
+      } else if (msg.method === "session/update") {
+        this._handleSessionUpdate(msg.params);
+      }
+      return;
+    }
+
+    if (this._pending.has(msg.id)) {
+      const entry = this._pending.get(msg.id);
+      this._pending.delete(msg.id);
+      if (entry.timer) clearTimeout(entry.timer);
+      if (msg.error) {
+        entry.reject(new Error(this._redact(msg.error.message || "ACP JSON-RPC error")));
+      } else {
+        entry.resolve(msg.result ?? null);
+      }
+    }
+  }
+
+  async start() {
+    if (this._started) {
+      throw new Error("ACP worker client has already been started");
+    }
+    this._started = true;
+    this._closing = false;
+    this._exitNotified = false;
+
+    const rawCmd = this.agyCmd || (process.env.IGNIS_AGY_CMD || "").trim() || "agy";
+    const cliArgs = buildCliArgs(this.permissionMode, this.sandbox);
+    const childEnv = buildWorkerChildEnv({
+      baseEnv: process.env,
+      gatewayUrl: this.gatewayUrl,
+      gatewayToken: this.gatewayToken,
+    });
+    const spawnTarget = resolveSpawnTarget(rawCmd, cliArgs, process.env);
+
+    this.proc = spawn(spawnTarget.command, spawnTarget.args, {
+      cwd: this.cwd,
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      detached: process.platform !== "win32",
+      ...spawnTarget.options,
+    });
+    this._alive = true;
+
+    this.proc.on("error", (err) => {
+      const safeErr = new Error(this._redact(`ACP spawn error: ${err.message}`));
+      this._failAll(safeErr);
+      this._notifyExit({ code: null, signal: null, error: safeErr });
+    });
+
+    this.proc.stdin?.on("error", (err) => {
+      if (this._closing) return;
+      const safeErr = new Error(this._redact(`ACP stdin error: ${err.message}`));
+      this._failAll(safeErr);
+    });
+
+    if (this.proc.stderr) {
+      this._errRl = readline.createInterface({ input: this.proc.stderr });
+      this._errRl.on("line", (line) => {
+        this._stderrRing.push(this._redact(line));
+        if (this._stderrRing.length > STDERR_RING_LIMIT) {
+          this._stderrRing.shift();
+        }
+      });
+    }
+
+    if (this.proc.stdout) {
+      this._outRl = readline.createInterface({ input: this.proc.stdout });
+      this._outRl.on("line", (line) => this._handleStdoutLine(line));
+    }
+
+    this.proc.on("close", (code, signal) => {
+      const tail = this._stderrRing.slice(-5).join(" | ");
+      const baseMsg = `ACP worker exited (code=${code}, signal=${signal})`;
+      const fullMsg = tail ? `${baseMsg}; stderr: ${tail}` : baseMsg;
+      const exitErr = new Error(this._redact(fullMsg));
+      this._failAll(exitErr);
+      this._notifyExit({ code, signal, error: this._closing ? null : exitErr });
+    });
+
+    try {
+      await this._request(
+        "initialize",
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientCapabilities: {},
+          clientInfo: { name: "ignis-swarm", version: BROKER_VERSION },
+        },
+        this.startupTimeoutMs,
+      );
+
+      const sessionRes = await this._request(
+        "session/new",
+        {
+          cwd: this.cwd,
+          mcpServers: [],
+        },
+        this.startupTimeoutMs,
+      );
+
+      if (!sessionRes || typeof sessionRes.sessionId !== "string" || !sessionRes.sessionId) {
+        throw new Error("ACP session/new returned no sessionId");
+      }
+      this.sessionId = sessionRes.sessionId;
+
+      await this._request(
+        "session/set_model",
+        {
+          sessionId: this.sessionId,
+          modelId: this.model,
+        },
+        this.startupTimeoutMs,
+      );
+
+      if (
+        this.permissionMode === "accept-edits" &&
+        hasAvailableMode(sessionRes.modes, "accept-edits")
+      ) {
+        try {
+          await this._request(
+            "session/set_mode",
+            {
+              sessionId: this.sessionId,
+              modeId: "accept-edits",
+            },
+            this.startupTimeoutMs,
+          );
+        } catch (err) {
+          this._emit("info", {
+            event: "set_mode_rejected",
+            modeId: "accept-edits",
+            message: this._redact(err.message),
+          });
+        }
+      }
+    } catch (err) {
+      await this.close();
+      throw new Error(this._redact(err.message));
+    }
+  }
+
+  async prompt(text) {
+    if (!this._alive || !this.sessionId) {
+      throw new Error("ACP worker client is not started");
+    }
+    if (this._activePrompt) {
+      throw new Error("ACP prompt already in flight");
+    }
+
+    const state = { text: "", usage: null };
+    this._activePrompt = state;
+    try {
+      const res = await this._request("session/prompt", {
+        sessionId: this.sessionId,
+        prompt: [{ type: "text", text: String(text ?? "") }],
+      });
+      const stopReason = typeof res?.stopReason === "string" ? res.stopReason : "end_turn";
+      const usage = normalizeUsage(res?.usage) ?? state.usage ?? null;
+      const finalText = state.text || extractText(res?.content ?? res?.text ?? "");
+      return { stopReason, usage, text: finalText };
+    } finally {
+      if (this._activePrompt === state) {
+        this._activePrompt = null;
+      }
+    }
+  }
+
+  async cancel() {
+    if (!this._alive || !this.sessionId) return;
+    this._notify("session/cancel", { sessionId: this.sessionId });
+  }
+
+  async close() {
+    this._closing = true;
+    this._failAll(new Error("ACP worker client closed"));
+
+    const proc = this.proc;
+    const pid = proc?.pid;
+    this.proc = null;
+
+    try {
+      this._outRl?.close();
+    } catch {}
+    try {
+      this._errRl?.close();
+    } catch {}
+    this._outRl = null;
+    this._errRl = null;
+
+    try {
+      proc?.stdin?.end();
+    } catch {}
+
+    if (pid && proc?.exitCode === null && !proc?.killed) {
+      await killProcessTree(pid);
+    }
+  }
+}

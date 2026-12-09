@@ -6,6 +6,12 @@ import { resolveWindowsExecutable } from "./adapters.mjs";
 import { isPlainObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./config.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
+import {
+  DEFAULT_MAX_WORKERS,
+  MAX_WORKERS_LIMIT,
+  VALID_WORKER_MODELS,
+  resolveDeepSeekApiKey,
+} from "../workers/constants.mjs";
 
 const VALID_TRACKER_KINDS = new Set(["none", "linear", "itsaplan", "github", "other"]);
 const VALID_REVIEW_STRATEGIES = new Set([
@@ -15,6 +21,7 @@ const VALID_REVIEW_STRATEGIES = new Set([
 ]);
 
 const VALID_HEADLESS_BACKENDS = new Set(["claude", "codex"]);
+const VALID_WORKER_PROVIDERS = new Set(["deepseek"]);
 export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
   "disabled",
   "native_subagent",
@@ -36,6 +43,7 @@ const STATE_KEYS = new Set([
   "planReview",
   "executionModes",
   "updateAlerts",
+  "workers",
 ]);
 
 export function onboardingPath(dataDir) {
@@ -70,6 +78,14 @@ export function defaultOnboardingState() {
     },
     updateAlerts: {
       enabled: false,
+    },
+    workers: {
+      enabled: false,
+      provider: "deepseek",
+      defaultModel: "deepseek-chat",
+      reasoningModel: "deepseek-reasoner",
+      maxWorkers: DEFAULT_MAX_WORKERS,
+      sandbox: true,
     },
   };
 }
@@ -193,6 +209,37 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     updateAlerts: {
       enabled: Boolean(raw.updateAlerts?.enabled),
     },
+    workers: {
+      enabled:
+        typeof raw.workers?.enabled === "boolean"
+          ? raw.workers.enabled
+          : base.workers.enabled,
+      provider:
+        typeof raw.workers?.provider === "string" &&
+        VALID_WORKER_PROVIDERS.has(raw.workers.provider)
+          ? raw.workers.provider
+          : base.workers.provider,
+      defaultModel:
+        typeof raw.workers?.defaultModel === "string" &&
+        VALID_WORKER_MODELS.has(raw.workers.defaultModel)
+          ? raw.workers.defaultModel
+          : base.workers.defaultModel,
+      reasoningModel:
+        typeof raw.workers?.reasoningModel === "string" &&
+        VALID_WORKER_MODELS.has(raw.workers.reasoningModel)
+          ? raw.workers.reasoningModel
+          : base.workers.reasoningModel,
+      maxWorkers:
+        Number.isInteger(raw.workers?.maxWorkers) &&
+        raw.workers.maxWorkers >= 1 &&
+        raw.workers.maxWorkers <= MAX_WORKERS_LIMIT
+          ? raw.workers.maxWorkers
+          : base.workers.maxWorkers,
+      sandbox:
+        typeof raw.workers?.sandbox === "boolean"
+          ? raw.workers.sandbox
+          : base.workers.sandbox,
+    },
   };
 }
 
@@ -263,6 +310,10 @@ export function saveOnboardingState(dataDir, patch = {}) {
     updateAlerts: {
       ...current.updateAlerts,
       ...(isPlainObject(patch.updateAlerts) ? patch.updateAlerts : {}),
+    },
+    workers: {
+      ...current.workers,
+      ...(isPlainObject(patch.workers) ? patch.workers : {}),
     },
   };
 
@@ -384,6 +435,23 @@ function firstInputError(input) {
       input.updateAlerts,
       "updateAlerts",
       [["enabled", isBoolean, "a boolean"]],
+      true
+    ) ||
+    validateSection(
+      input.workers,
+      "workers",
+      [
+        ["enabled", isBoolean, "a boolean"],
+        ["provider", (v) => VALID_WORKER_PROVIDERS.has(v), oneOf(VALID_WORKER_PROVIDERS)],
+        ["defaultModel", (v) => VALID_WORKER_MODELS.has(v), oneOf(VALID_WORKER_MODELS)],
+        ["reasoningModel", (v) => VALID_WORKER_MODELS.has(v), oneOf(VALID_WORKER_MODELS)],
+        [
+          "maxWorkers",
+          (v) => Number.isInteger(v) && v >= 1 && v <= MAX_WORKERS_LIMIT,
+          `an integer between 1 and ${MAX_WORKERS_LIMIT}`,
+        ],
+        ["sandbox", isBoolean, "a boolean"],
+      ],
       true
     )
   );
@@ -541,8 +609,12 @@ export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
       claude: detectCli("claude"),
       codex: detectCli("codex"),
       memtrace: detectCli("memtrace"),
+      agy: detectCli("agy"),
     },
     codex: probeCodexModels(codexHome),
     localBrokerConfig: probeLocalBrokerConfig(dataDir, cwd),
+    workers: {
+      deepseekKeySet: Boolean(resolveDeepSeekApiKey(home)),
+    },
   };
 }

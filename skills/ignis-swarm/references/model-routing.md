@@ -48,3 +48,9 @@ Instead, keep the Coordinator on its current model/effort and spawn a **fresh-co
 | :--- | :--- | :--- |
 | **`@blind-edge-hunter`** *(100% blind — ONLY `git diff`, zero plan or tracker)* | Native `blind-edge-hunter` subagent (`inheritMcp: false`, read-only tools) runs **Gemini Pro** (`model: pro`), not Claude Opus; choose the cross-family reviewers (Claude Opus / Codex Sol) when you want a different model family, and they run only via `scripts/run-blind-review.mjs` | Routed by `reviewRouting.strategy`; see "Phase 4 Review Routing" in `skills/ignis-review/SKILL.md` |
 | **`@acceptance-auditor`** *(full access to plan, issue tracker, and ADRs/BDRs)* | Independent acceptance & integration reviewer | `model: pro` / highest reasoning tier |
+
+## 5. Opt-In DeepSeek Direct API ACP Workers
+When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json`, you can optionally route coding or reasoning tasks to DeepSeek Direct API workers (`deepseek-chat` for standard/mechanical tasks, `deepseek-reasoner` for deeper reasoning) running over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, using your own `DEEPSEEK_API_KEY` through the broker's localhost loopback gateway):
+- **Broker MCP tools:** `worker_board` (renders the Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
+- **Standalone CLI:** `scripts/ignis-workers.mjs` (`gateway`, `status`, `spawn`, `send`, `cancel`, `diff`, `stop`).
+- **Cost display:** All USD cost figures shown in worker status or the side panel are estimates (`Est. USD`) derived from published token rates, not billing invoices.

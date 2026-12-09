@@ -89,13 +89,13 @@ test("the brief template frontmatter is strict YAML with only trigger and descri
   assert.equal(entries.get("trigger"), "always_on");
 });
 
-test("skills/ignis-onboarding numbers its questions Q1 to Q8 and drops the tracker question", () => {
+test("skills/ignis-onboarding numbers its questions Q1 to Q9 and drops the tracker question", () => {
   const content = readSkill(ONBOARDING_SKILL);
 
-  for (let n = 1; n <= 8; n += 1) {
+  for (let n = 1; n <= 9; n += 1) {
     assert.ok(content.includes(`Q${n}`), `skills/${ONBOARDING_SKILL}/SKILL.md must contain Q${n}`);
   }
-  assert.ok(!content.includes("Q9"), `skills/${ONBOARDING_SKILL}/SKILL.md must not contain Q9`);
+  assert.ok(!content.includes("Q10"), `skills/${ONBOARDING_SKILL}/SKILL.md must not contain Q10`);
 
   const trackerLines = content
     .split("\n")

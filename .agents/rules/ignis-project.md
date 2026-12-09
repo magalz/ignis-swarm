@@ -1,0 +1,40 @@
+---
+trigger: always_on
+description: Project facts for this repository, kept by ignis-swarm. Commands, conventions and constraints that are hard to discover.
+---
+# Project brief
+
+## Purpose
+`ignis-swarm` is a zero-dependency, cross-platform Google Antigravity plugin implementing an adaptive `/plan` and contract-driven `/swarm` engineering workflow (also supporting `Solo`, `/boost`, and `/teamwork`), with BDD+TDD verification, 1-file ADR/BDR decision trails, blind diff review, lifecycle hooks, a local MCP broker daemon (`ignis-swarm_broker`), and opt-in DeepSeek Direct API ACP workers with a custom Ignis Workers MCP App side panel (`ui://ignis-swarm/workers.html`).
+
+## Commands
+- Full test suite: `node --test --test-timeout=180000 tests/*.test.mjs`
+- Strict plugin validation (0 errors, 0 warnings): `agy plugin validate --strict .`
+- Zero inline comments check (CI gate): `node .github/scripts/check-comments.mjs hooks scripts`
+- Broker diagnostics: `node scripts/ignis-broker.mjs status` and `node scripts/ignis-broker.mjs discover-mcp`
+- DeepSeek ACP workers CLI: `node scripts/ignis-workers.mjs gateway --dry-run` and `node scripts/ignis-workers.mjs status`
+
+## Layout (non-obvious locations only)
+- `hooks/` and `hooks.json`: lifecycle hooks (`SessionStart`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) and `hooks/command-rules.mjs` command guard.
+- `scripts/`: zero-dependency Node.js ESM CLIs (`ignis-broker.mjs`, `ignis-workers.mjs`, `ignis-update.mjs`, `ignis-workspace.mjs`, `ignis-project.mjs`, `run-blind-review.mjs`, `run-plan-review.mjs`), `scripts/lib/`, `scripts/broker/`, and `scripts/workers/`.
+- `ui/workers-panel.html`: single-file, zero-dependency SEP-1865 MCP App side panel served by `ignis-swarm_broker` at `ui://ignis-swarm/workers.html`.
+- `agents/`, `rules/`, `skills/`: Antigravity plugin components validated by `agy plugin validate --strict .`.
+- `docs/adr/INDEX.md`: accepted Architecture Decision Records (1 file per decision).
+- `.github/scripts/check-comments.mjs`: enforces zero inline comments across `hooks/` and `scripts/`.
+
+## Conventions
+- Pure Node.js ESM built-ins (`node:*`) with zero external dependencies and no `npm install` step.
+- BDD + TDD: failing behavioral test first; assert observable behavior and mock only external boundaries.
+- Zero narrative inline `//` comments in `.mjs`/`.js` files (enforced in CI for `hooks/` and `scripts/`); document architectural rationale in `docs/adr/ADR-NNN-slug.md` + `docs/adr/INDEX.md`.
+- Minimal, single-slice PRs (YAGNI).
+
+## Constraints
+- Minimum runtime is Node.js >= 22 (CI matrix: Node 22 & 24 on Ubuntu and Windows; Node 24 on macOS).
+- Cross-platform parity (macOS, Linux, Windows) across `hooks/`, `scripts/ignis-broker.mjs`, `scripts/ignis-workers.mjs`, `scripts/ignis-update.mjs`, `scripts/broker/*`, `scripts/workers/*`, and `scripts/run-blind-review.mjs` (handle `.cmd`/`.bat` shims, `path.join`, and case-insensitive paths).
+- Security boundaries (`SECURITY.md`): localhost-only broker and DeepSeek gateway with timing-safe Bearer auth; `${VAR}` expansion is global-only (never in repo-local `.agents/ignis-broker.json`); local broker configs require explicit SHA-256 trust; strict allowlisted child env for `agy acp` workers; forbidden `permissionMode: "full"` + `isolation: "shared"`; zero `innerHTML` and fixed-template `ui/message` in `ui/workers-panel.html`; secret redaction must hold across errors, probe output, and audit logs.
+- Never report security vulnerabilities in public issues or PRs.
+
+## Delivery
+- Primary branch: `main` (`https://github.com/magalz/ignis-swarm`).
+- Issue tracker and backlog: ItsAPlan (`ignis-dev.AGYSWM`).
+- PRs target `main` and require all CI matrix cells, `check-comments.mjs`, `agy plugin validate`, and maintainer approval.

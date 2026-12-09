@@ -1,0 +1,658 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES } from "../scripts/workers/constants.mjs";
+import { WorkerPool } from "../scripts/workers/pool.mjs";
+
+function makeTempDir(prefix = "ignis-pool-test-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function makeFakeGatewayFactory(tracker = {}) {
+  tracker.created = 0;
+  tracker.started = 0;
+  tracker.closed = 0;
+  tracker.instances = [];
+
+  return (opts) => {
+    tracker.created += 1;
+    let running = false;
+    let requests = 0;
+    const instance = {
+      opts,
+      url: "http://127.0.0.1:43210",
+      port: 43210,
+      token: "gw-secret-token-123456",
+      async start() {
+        tracker.started += 1;
+        running = true;
+        return { url: this.url, port: this.port, token: this.token };
+      },
+      async close() {
+        tracker.closed += 1;
+        running = false;
+      },
+      stats() {
+        return {
+          running,
+          url: this.url,
+          port: this.port,
+          requests,
+          reasoningCacheSize: 2,
+          reasoningCacheHits: 1,
+          reasoningCacheMisses: 0,
+        };
+      },
+      bumpRequests(n = 1) {
+        requests += n;
+      },
+    };
+    tracker.instances.push(instance);
+    return instance;
+  };
+}
+
+function makeFakeWorktreeOps(tracker = {}) {
+  tracker.created = [];
+  tracker.diffed = [];
+  tracker.applied = [];
+  tracker.removed = [];
+  tracker.existing = new Set();
+  tracker.nextDiff = null;
+
+  return {
+    createWorktree({ dataDir, repoRoot, workerId }) {
+      const worktreePath = path.join(dataDir, "worktrees", "repo-hash", workerId);
+      if (tracker.existing.has(worktreePath)) {
+        throw new Error(`Worktree already exists: ${worktreePath}`);
+      }
+      tracker.existing.add(worktreePath);
+      const record = { worktreePath, repoRoot: path.resolve(repoRoot), baseSha: "abc1234" };
+      tracker.created.push({ workerId, ...record });
+      return record;
+    },
+    diffWorktree({ worktreePath, baseSha, maxBytes }) {
+      tracker.diffed.push({ worktreePath, baseSha, maxBytes });
+      if (typeof tracker.nextDiff === "function") {
+        return tracker.nextDiff({ worktreePath, baseSha, maxBytes });
+      }
+      if (tracker.nextDiff) {
+        return { ...tracker.nextDiff };
+      }
+      const patch = "diff --git a/src/a.mjs b/src/a.mjs\n+export const a = 1;\n";
+      return {
+        files: [{ path: "src/a.mjs", status: "M" }],
+        stat: " src/a.mjs | 1 +\n 1 file changed, 1 insertion(+)",
+        patch,
+        truncated: false,
+        bytes: Buffer.byteLength(patch, "utf8"),
+      };
+    },
+    applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff" }) {
+      tracker.applied.push({ repoRoot, worktreePath, baseSha, mode });
+      if (mode === "diff") {
+        const d = this.diffWorktree({ worktreePath, baseSha });
+        return { ok: true, mode: "diff", ...d };
+      }
+      return {
+        ok: true,
+        mode,
+        baseDrifted: false,
+        files: [{ path: "src/a.mjs", status: "M" }],
+      };
+    },
+    removeWorktree({ worktreePath }) {
+      tracker.removed.push(worktreePath);
+      tracker.existing.delete(worktreePath);
+    },
+  };
+}
+
+function makeFakeAcpFactory(tracker = {}) {
+  tracker.clients = new Map();
+  tracker.spawnCount = 0;
+
+  return (opts) => {
+    tracker.spawnCount += 1;
+    let promptDeferred = null;
+    let seq = 0;
+    const client = {
+      opts,
+      started: false,
+      closed: false,
+      cancelled: 0,
+      prompts: [],
+      async start() {
+        this.started = true;
+      },
+      prompt(text) {
+        this.prompts.push(text);
+        if (tracker.autoResolve) {
+          const result = tracker.autoResolve(this, text);
+          return Promise.resolve(result);
+        }
+        return new Promise((resolve, reject) => {
+          promptDeferred = { resolve, reject };
+        });
+      },
+      emit(type, data) {
+        opts.onEvent?.({
+          seq: ++seq,
+          ts: new Date().toISOString(),
+          type,
+          data,
+        });
+      },
+      resolvePrompt(result) {
+        const d = promptDeferred;
+        promptDeferred = null;
+        d?.resolve(result);
+      },
+      rejectPrompt(err) {
+        const d = promptDeferred;
+        promptDeferred = null;
+        d?.reject(err);
+      },
+      triggerExit(info) {
+        opts.onExit?.(info);
+      },
+      async cancel() {
+        this.cancelled += 1;
+        if (promptDeferred) {
+          const d = promptDeferred;
+          promptDeferred = null;
+          d.resolve({ stopReason: "cancelled", usage: null, text: "" });
+        }
+      },
+      async close() {
+        this.closed = true;
+        if (promptDeferred) {
+          const d = promptDeferred;
+          promptDeferred = null;
+          d.reject(new Error("ACP worker client closed"));
+        }
+      },
+    };
+    tracker.clients.set(opts.workerId, client);
+    return client;
+  };
+}
+
+describe("WorkerPool", () => {
+  it("fails immediately without creating a worktree or starting gateway when DEEPSEEK_API_KEY is missing", async () => {
+    const tmp = makeTempDir();
+    try {
+      const gwTracker = {};
+      const wtTracker = {};
+      const acpTracker = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: {},
+        gatewayFactory: makeFakeGatewayFactory(gwTracker),
+        worktreeOps: makeFakeWorktreeOps(wtTracker),
+        acpFactory: makeFakeAcpFactory(acpTracker),
+      });
+
+      await assert.rejects(
+        () => pool.spawn({ id: "w1", task: "Implement feature", cwd: tmp }),
+        /DEEPSEEK_API_KEY not configured in environment or ~\/\.ignis-broker\/\.env/,
+      );
+      assert.equal(gwTracker.created, 0);
+      assert.equal(wtTracker.created.length, 0);
+      assert.equal(acpTracker.spawnCount, 0);
+      assert.equal(pool.hasActiveWorkers(), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("lazy-starts one shared gateway, tracks lifecycle states, ring buffer (250), usage/cost, multi-turn send, cancel, diff, and stop", async () => {
+    const tmp = makeTempDir();
+    try {
+      const gwTracker = {};
+      const wtTracker = {};
+      const acpTracker = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-test-secret-key" },
+        gatewayFactory: makeFakeGatewayFactory(gwTracker),
+        worktreeOps: makeFakeWorktreeOps(wtTracker),
+        acpFactory: makeFakeAcpFactory(acpTracker),
+      });
+
+      assert.equal(gwTracker.created, 0);
+      assert.equal(pool.hasActiveWorkers(), false);
+
+      const spawned = await pool.spawn({
+        id: "worker-1",
+        task: "First turn",
+        model: "deepseek-reasoner",
+        cwd: tmp,
+        isolation: "worktree",
+        permissionMode: "accept-edits",
+        wait: false,
+      });
+
+      assert.equal(gwTracker.created, 1);
+      assert.equal(gwTracker.started, 1);
+      assert.equal(spawned.id, "worker-1");
+      assert.equal(spawned.state, "working");
+      assert.equal(spawned.turns, 1);
+      assert.equal(pool.hasActiveWorkers(), true);
+
+      const client1 = acpTracker.clients.get("worker-1");
+      assert.ok(client1);
+
+      for (let i = 1; i <= 300; i += 1) {
+        client1.emit("tool_call", { index: i, tokenLeak: "gw-secret-token-123456" });
+      }
+
+      const stMid = await pool.status({ id: "worker-1", includeEvents: true });
+      assert.equal(stMid.events.length, MAX_EVENTS_PER_WORKER);
+      assert.equal(stMid.events[0].data.index, 51);
+      assert.equal(stMid.events[stMid.events.length - 1].data.index, 300);
+      assert.equal(stMid.events[0].data.tokenLeak, "***");
+
+      client1.resolvePrompt({
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 1200,
+          cachedReadTokens: 400,
+          outputTokens: 300,
+          totalTokens: 1500,
+        },
+        text: "Turn 1 complete",
+      });
+      await new Promise((r) => setImmediate(r));
+
+      const stAfterTurn1 = await pool.status({ id: "worker-1", includeEvents: false });
+      assert.equal(stAfterTurn1.state, "waiting");
+      assert.equal(stAfterTurn1.turns, 1);
+      assert.equal(stAfterTurn1.lastResponsePreview, "Turn 1 complete");
+      assert.equal(stAfterTurn1.usage.inputTokens, 1200);
+      assert.equal(stAfterTurn1.usage.cachedReadTokens, 400);
+      assert.equal(stAfterTurn1.usage.outputTokens, 300);
+      assert.equal(stAfterTurn1.usage.totalTokens, 1500);
+      assert.ok(stAfterTurn1.usage.estimatedCostUsd > 0);
+      assert.equal(pool.hasActiveWorkers(), true);
+
+      const sendPromise = pool.send({ id: "worker-1", message: "Second turn", wait: true });
+      await new Promise((r) => setImmediate(r));
+      assert.equal((await pool.status({ id: "worker-1" })).state, "working");
+
+      client1.resolvePrompt({
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 800,
+          cachedReadTokens: 200,
+          outputTokens: 100,
+          totalTokens: 900,
+        },
+        text: "Turn 2 complete",
+      });
+      const turn2 = await sendPromise;
+      assert.equal(turn2.state, "waiting");
+      assert.equal(turn2.turns, 2);
+      assert.equal(turn2.usage.inputTokens, 2000);
+      assert.equal(turn2.usage.cachedReadTokens, 600);
+      assert.equal(turn2.usage.outputTokens, 400);
+      assert.equal(turn2.usage.totalTokens, 2400);
+
+      await pool.send({ id: "worker-1", message: "Third turn to cancel", wait: false });
+      await pool.cancel({ id: "worker-1" });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(client1.cancelled, 1);
+      assert.equal((await pool.status({ id: "worker-1" })).state, "waiting");
+
+      const diffRes = await pool.diff({ id: "worker-1", mode: "diff" });
+      assert.equal(diffRes.ok, true);
+      assert.equal(diffRes.mode, "diff");
+
+      const checkRes = await pool.diff({ id: "worker-1", mode: "check" });
+      assert.equal(checkRes.ok, true);
+      assert.equal(checkRes.mode, "check");
+
+      const applyRes = await pool.diff({ id: "worker-1", mode: "apply" });
+      assert.equal(applyRes.ok, true);
+      assert.equal(applyRes.mode, "apply");
+
+      await pool.spawn({
+        id: "worker-2",
+        task: "Second worker shares gateway",
+        cwd: tmp,
+        isolation: "shared",
+        permissionMode: "accept-edits",
+        wait: false,
+      });
+      assert.equal(gwTracker.created, 1);
+      assert.equal(gwTracker.started, 1);
+
+      const stoppedKept = await pool.stop({ id: "worker-1", removeWorktree: false });
+      assert.equal(stoppedKept.state, "stopped");
+      assert.equal(client1.closed, true);
+      assert.equal(wtTracker.removed.length, 0);
+
+      await assert.rejects(
+        () => pool.spawn({ id: "worker-1", task: "Reuse with existing worktree", cwd: tmp, isolation: "worktree" }),
+        /worktree/i,
+      );
+
+      const stoppedRemoved = await pool.stop({ id: "worker-1", removeWorktree: true });
+      assert.equal(stoppedRemoved.worktreeRemoved, true);
+      assert.equal(wtTracker.removed.length, 1);
+
+      const respawned = await pool.spawn({
+        id: "worker-1",
+        task: "Reuse after worktree removed",
+        cwd: tmp,
+        isolation: "worktree",
+      });
+      assert.equal(respawned.state, "working");
+
+      await pool.shutdown();
+      assert.equal(gwTracker.closed, 1);
+      assert.equal(pool.hasActiveWorkers(), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces maxWorkers, input validation, and active ID uniqueness", async () => {
+    const tmp = makeTempDir();
+    try {
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        maxWorkers: 2,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: makeFakeGatewayFactory(),
+        worktreeOps: makeFakeWorktreeOps(),
+        acpFactory: makeFakeAcpFactory(),
+      });
+
+      await assert.rejects(
+        () => pool.spawn({ id: "BAD ID!", task: "x", cwd: tmp }),
+        /Invalid worker ID/,
+      );
+      await assert.rejects(
+        () => pool.spawn({ id: "w1", task: "x", model: "gpt-4", cwd: tmp }),
+        /Invalid worker model/,
+      );
+      await assert.rejects(
+        () => pool.spawn({ id: "w1", task: "x", permissionMode: "full", isolation: "shared", cwd: tmp }),
+        /cannot be combined/,
+      );
+
+      await pool.spawn({ id: "w1", task: "Task 1", cwd: tmp, isolation: "shared" });
+      await assert.rejects(
+        () => pool.spawn({ id: "w1", task: "Duplicate", cwd: tmp, isolation: "shared" }),
+        /already exists/i,
+      );
+
+      await pool.spawn({ id: "w2", task: "Task 2", cwd: tmp, isolation: "shared" });
+      await assert.rejects(
+        () => pool.spawn({ id: "w3", task: "Task 3", cwd: tmp, isolation: "shared" }),
+        /maxWorkers|maximum/i,
+      );
+
+      await pool.shutdown();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds snapshot() deterministically to <= 512 KiB while preserving the frozen schema", async () => {
+    const tmp = makeTempDir();
+    try {
+      const gwTracker = {};
+      const wtTracker = {};
+      const acpTracker = {};
+      const worktreeOps = makeFakeWorktreeOps(wtTracker);
+      const hugePatch = "a".repeat(300 * 1024);
+      wtTracker.nextDiff = ({ maxBytes }) => {
+        const cap = Number.isFinite(maxBytes) ? maxBytes : hugePatch.length;
+        const truncated = hugePatch.length > cap;
+        return {
+          files: [{ path: "big.txt", status: "M" }],
+          stat: " big.txt | 10000 +++",
+          patch: truncated ? hugePatch.slice(0, cap) : hugePatch,
+          truncated,
+          bytes: hugePatch.length,
+        };
+      };
+
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: makeFakeGatewayFactory(gwTracker),
+        worktreeOps,
+        acpFactory: makeFakeAcpFactory(acpTracker),
+      });
+
+      await pool.spawn({ id: "big-w", task: "Generate huge events", cwd: tmp, isolation: "worktree" });
+      const client = acpTracker.clients.get("big-w");
+      for (let i = 0; i < 150; i += 1) {
+        client.emit("tool_update", {
+          i,
+          payload: "x".repeat(10_000),
+          extra: "y".repeat(4_000),
+        });
+      }
+
+      const snap = await pool.snapshot({ selectedId: "big-w" });
+      const serialized = JSON.stringify(snap);
+      const byteLen = Buffer.byteLength(serialized, "utf8");
+
+      assert.ok(byteLen <= MAX_SNAPSHOT_BYTES, `Expected <= ${MAX_SNAPSHOT_BYTES}, got ${byteLen}`);
+      assert.equal(snap.version, 1);
+      assert.equal(typeof snap.generatedAt, "string");
+      assert.equal(snap.gateway.running, true);
+      assert.equal(typeof snap.totals.active, "number");
+      assert.equal(typeof snap.totals.working, "number");
+      assert.equal(typeof snap.totals.waiting, "number");
+      assert.equal(snap.selectedId, "big-w");
+      assert.equal(snap.workers.length, 1);
+      assert.equal("events" in snap.workers[0], false);
+      assert.equal("diff" in snap.workers[0], false);
+      assert.equal(snap.selected.id, "big-w");
+      assert.ok(snap.selected.events.length > 0 && snap.selected.events.length < 100);
+      assert.equal(snap.selected.events[snap.selected.events.length - 1].data.i, 149);
+      for (const ev of snap.selected.events) {
+        assert.ok(Buffer.byteLength(ev.data.payload, "utf8") <= 4096);
+        assert.ok(Buffer.byteLength(ev.data.extra, "utf8") <= 4096);
+      }
+      assert.ok(snap.selected.diff);
+      assert.equal(snap.selected.diff.truncated, true);
+
+      await pool.shutdown();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("shutdown() closes all ACP clients and gateway while preserving unremoved worktrees on disk", async () => {
+    const tmp = makeTempDir();
+    try {
+      const gwTracker = {};
+      const wtTracker = {};
+      const acpTracker = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: makeFakeGatewayFactory(gwTracker),
+        worktreeOps: makeFakeWorktreeOps(wtTracker),
+        acpFactory: makeFakeAcpFactory(acpTracker),
+      });
+
+      await pool.spawn({ id: "w1", task: "Work 1", cwd: tmp, isolation: "worktree" });
+      await pool.spawn({ id: "w2", task: "Work 2", cwd: tmp, isolation: "worktree" });
+
+      await pool.shutdown();
+
+      assert.equal(acpTracker.clients.get("w1").closed, true);
+      assert.equal(acpTracker.clients.get("w2").closed, true);
+      assert.equal(gwTracker.closed, 1);
+      assert.equal(wtTracker.removed.length, 0);
+      assert.equal(wtTracker.existing.size, 2);
+      assert.equal(pool.hasActiveWorkers(), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("handles concurrent spawns with a single shared gateway and enforces maxWorkers", async () => {
+    const tmp = makeTempDir();
+    try {
+      const gwTracker = {};
+      const acpTracker = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        maxWorkers: 2,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: (opts) => {
+          const base = makeFakeGatewayFactory(gwTracker)(opts);
+          const origStart = base.start.bind(base);
+          base.start = async () => {
+            await new Promise((r) => setTimeout(r, 15));
+            return origStart();
+          };
+          return base;
+        },
+        worktreeOps: makeFakeWorktreeOps(),
+        acpFactory: makeFakeAcpFactory(acpTracker),
+      });
+
+      const results = await Promise.allSettled([
+        pool.spawn({ id: "c1", task: "Task 1", cwd: tmp, isolation: "shared" }),
+        pool.spawn({ id: "c2", task: "Task 2", cwd: tmp, isolation: "shared" }),
+        pool.spawn({ id: "c3", task: "Task 3", cwd: tmp, isolation: "shared" }),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === "fulfilled");
+      const rejected = results.filter((r) => r.status === "rejected");
+      assert.equal(fulfilled.length, 2);
+      assert.equal(rejected.length, 1);
+      assert.match(rejected[0].reason.message, /Maximum concurrent workers/);
+      assert.equal(gwTracker.created, 1);
+      assert.equal(gwTracker.started, 1);
+
+      await pool.shutdown();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("avoids double-counting usage between live usage events and prompt completion, and handles .env key lookup", async () => {
+    const tmp = makeTempDir();
+    try {
+      fs.writeFileSync(path.join(tmp, ".env"), "DEEPSEEK_API_KEY=sk-from-dotenv\n", "utf8");
+      const acpTracker = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: {},
+        gatewayFactory: makeFakeGatewayFactory(),
+        worktreeOps: makeFakeWorktreeOps(),
+        acpFactory: makeFakeAcpFactory(acpTracker),
+      });
+
+      await pool.spawn({ id: "u1", task: "Compute", cwd: tmp, isolation: "shared" });
+      const client = acpTracker.clients.get("u1");
+      client.emit("usage", {
+        inputTokens: 500,
+        cachedReadTokens: 100,
+        outputTokens: 200,
+        totalTokens: 700,
+      });
+
+      const mid = await pool.status({ id: "u1", includeEvents: false });
+      assert.equal(mid.usage.inputTokens, 500);
+      assert.equal(mid.usage.outputTokens, 200);
+
+      client.resolvePrompt({
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 500,
+          cachedReadTokens: 100,
+          outputTokens: 200,
+          totalTokens: 700,
+        },
+        text: "Done",
+      });
+      await new Promise((r) => setImmediate(r));
+
+      const after = await pool.status({ id: "u1", includeEvents: false });
+      assert.equal(after.usage.inputTokens, 500);
+      assert.equal(after.usage.outputTokens, 200);
+      assert.equal(after.usage.totalTokens, 700);
+
+      const allStatus = await pool.status();
+      assert.equal(allStatus.workers.length, 1);
+      assert.equal(allStatus.totals.totalTokens, 700);
+      assert.equal(allStatus.totals.waiting, 1);
+
+      await pool.shutdown();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid send/diff operations and marks worker error on unexpected ACP exit or startup failure", async () => {
+    const tmp = makeTempDir();
+    try {
+      const acpTracker = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-secret-xyz" },
+        gatewayFactory: makeFakeGatewayFactory(),
+        worktreeOps: makeFakeWorktreeOps(),
+        acpFactory: (opts) => {
+          const client = makeFakeAcpFactory(acpTracker)(opts);
+          if (opts.workerId === "fail-start") {
+            client.start = async () => {
+              throw new Error("boom with sk-secret-xyz");
+            };
+          }
+          return client;
+        },
+      });
+
+      await assert.rejects(
+        () => pool.spawn({ id: "fail-start", task: "Start fails", cwd: tmp, isolation: "shared" }),
+        /boom with \*\*\*/,
+      );
+      const failedStatus = await pool.status({ id: "fail-start", includeEvents: false });
+      assert.equal(failedStatus.state, "error");
+      assert.equal(failedStatus.lastError, "boom with ***");
+      assert.equal(pool.hasActiveWorkers(), false);
+
+      await pool.spawn({ id: "shared-w", task: "Work", cwd: tmp, isolation: "shared" });
+      await assert.rejects(
+        () => pool.send({ id: "shared-w", message: "Too early" }),
+        /cannot accept messages in state "working"/,
+      );
+      await assert.rejects(
+        () => pool.diff({ id: "shared-w", mode: "diff" }),
+        /does not use worktree isolation/,
+      );
+
+      const sharedClient = acpTracker.clients.get("shared-w");
+      sharedClient.triggerExit({ code: 1, signal: null, error: new Error("crash sk-secret-xyz") });
+      const crashedStatus = await pool.status({ id: "shared-w", includeEvents: false });
+      assert.equal(crashedStatus.state, "error");
+      assert.equal(crashedStatus.lastError, "crash ***");
+
+      await pool.shutdown();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

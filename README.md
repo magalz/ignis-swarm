@@ -82,17 +82,18 @@ When enabled, `SessionStart` checks for newer stable releases at most once every
 
 On your first interactive session in a project workspace, `ignis-swarm` prompts you to run **`/ignis-onboarding`** (you can also run it any time to reconfigure). Subagents and `/swarm` workers never receive onboarding prompts.
 
-The wizard probes your environment (with secrets redacted), briefs you neutrally before every question (no default labels), and configures 6 areas across Batch 1 (Q1–Q6) + conditional Batch 2 (Q7–Q8), saved to `~/.ignis-broker/onboarding.json`:
+The wizard probes your environment (with secrets redacted), briefs you neutrally before every question (no default labels), and configures 7 areas across Batch 1 (Q1–Q7) + conditional Batch 2 (Q8–Q9), saved to `~/.ignis-broker/onboarding.json`:
 
 1. **Managed MCP Servers (Q1)** — Selectively register discovered MCP servers into `ignis-broker` without modifying your existing `~/.gemini/config/mcp_config.json`.
 2. **Opt-In Memtrace (Q2)** — Optionally enable Memtrace code-intelligence health checks and broker integration (disabled by default).
-3. **Phase 4 Blind Review Routing (`reviewRouting`, Q3 + Q7–Q8)** — Q3 asks whether to use another model family (Claude Code CLI or Codex CLI) as blind reviewer; "No" saves `antigravity_gemini_only`. If "Yes", Batch 2 Q7 picks routing priority and Q8 picks the CLI backend (`claude` Opus / `codex` Sol) with an optional smoke test:
+3. **Phase 4 Blind Review Routing (`reviewRouting`, Q3 + Q8–Q9)** — Q3 asks whether to use another model family (Claude Code CLI or Codex CLI) as blind reviewer; "No" saves `antigravity_gemini_only`. If "Yes", Batch 2 Q8 picks routing priority and Q9 picks the CLI backend (`claude` Opus / `codex` Sol) with an optional smoke test:
    - `antigravity_gemini_only` — Uses only the bundled Antigravity `blind-edge-hunter` subagent (zero external CLIs required).
    - `antigravity_first` — Uses `blind-edge-hunter` (Gemini Pro, not Claude Opus) first, falling back to a headless external CLI (`claude` Opus or `codex` Sol) if native quota runs out.
    - `headless_always` — Runs `scripts/run-blind-review.mjs` directly, falling back to native only if the external CLI fails (`fallbackToNative: true`). `PreToolUse` (`run_command|invoke_subagent`) blocks premature native `blind-edge-hunter` calls, and `SessionStart` injects `[ignis-swarm][Phase 4 Review Routing]` with the resolved script path.
 4. **Antigravity Plan Tier (`executionModes.paidPlan`, Q4)** — Record whether the paid modes (`/boost`, `/teamwork`) are available: `true` means they are available, `false` means they are not available on the user's plan, and `null` means the plan tier is not recorded.
-5. **Opt-In Phase 0 Plan Review (`planReview`, Q5 + Q8)** — Configure optional 1-pass pre-proposal plan review via `scripts/run-plan-review.mjs` (`disabled`, `native_subagent`, or `headless_always`; default `effort: "medium"`, bounded 512 KiB plan input, Claude `--tools ""` / Codex isolated empty temp `cwd`). Q8 also picks the CLI backend when Q5 is `headless_always`. Upgrading from v1.2.x: the "native subagent first, external CLI as fallback" strategy is gone. A stored value of it loads as `native_subagent` and no longer falls back to the external CLI; choose `headless_always` if you want the CLI.
+5. **Opt-In Phase 0 Plan Review (`planReview`, Q5 + Q9)** — Configure optional 1-pass pre-proposal plan review via `scripts/run-plan-review.mjs` (`disabled`, `native_subagent`, or `headless_always`; default `effort: "medium"`, bounded 512 KiB plan input, Claude `--tools ""` / Codex isolated empty temp `cwd`). Q9 also picks the CLI backend when Q5 is `headless_always`. Upgrading from v1.2.x: the "native subagent first, external CLI as fallback" strategy is gone. A stored value of it loads as `native_subagent` and no longer falls back to the external CLI; choose `headless_always` if you want the CLI.
 6. **Opt-In Update Alerts (`updateAlerts`, Q6)** — Optionally check for newer `ignis-swarm` releases at session start (off by default, at most once every 24 hours via a bounded `HEAD` redirect check; no network request when off). Manage alerts or upgrade with `scripts/ignis-update.mjs`.
+7. **Opt-In DeepSeek ACP Workers (`workers`, Q7)** — Optionally enable DeepSeek Direct API workers (`deepseek-chat`, `deepseek-reasoner`) running over unmodified `agy acp` with your own `DEEPSEEK_API_KEY` (off by default, zero OAuth extraction).
 
 Issue trackers and the backlog are no longer global: the wizard ends by checking the project's setup status and offering `ignis-project-setup` when setup is pending.
 
@@ -204,6 +205,14 @@ How the broker behaves:
 - **Working directory.** A stdio server without a `cwd` starts in the broker data directory (the daemon's working directory); a `perWorkspace` server without one starts in the workspace's repository root.
 - **Lifecycle.** `stop` waits for the daemon and fails, naming its pid, if it survives. The daemon is started with `--data-dir <dir>`, and the broker hard-kills only a daemon that serves the same data dir. A daemon started by an older version has no `--data-dir`: it is asked to shut down, and if it ignores that, stop it by hand once. An explicit `restart` stops busy servers at once. A config change lets in-flight calls finish first. The daemon exits after `idleTimeoutSecs` (default 900) without traffic.
 - **Errors mask known secrets.** In errors the broker returns, including fallback errors, expanded `${VAR}` values, header values, URL credentials and query values, and every stdio `env` value are replaced with `***` when they are 4 or more characters long. `import-mcp --dry-run`, `trust` and `onboarding --probe` print server configs with every `env` and header value as `***REDACTED***` and URLs without credentials or query; `discover-mcp` prints only server names and flags.
+
+### Opt-In DeepSeek ACP Workers & Ignis Workers Side Panel
+When enabled via `/ignis-onboarding` (Q7) with your own `DEEPSEEK_API_KEY`, the existing `ignis-swarm_broker` MCP server also powers opt-in DeepSeek Direct API workers (`deepseek-chat` and `deepseek-reasoner`) over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through a `127.0.0.1` loopback gateway with per-run ephemeral Bearer auth):
+
+- **Worker MCP tools (`ignis-swarm_broker`):** `worker_board`, `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
+- **Ignis Workers MCP App side panel (`ui://ignis-swarm/workers.html`):** Opened via `worker_board`, showing live worker states, streaming activity, worktree diffs, and safe interactive controls with zero external URLs and zero `innerHTML`.
+- **Standalone CLI (`scripts/ignis-workers.mjs`):** Run `node scripts/ignis-workers.mjs <gateway|status|spawn|send|cancel|diff|stop>` directly from any terminal.
+- **Cost transparency:** All USD figures reported in worker status and the side panel are estimates (`Est. USD`), not billing invoices. See [SECURITY.md](SECURITY.md) for isolation and sandbox boundaries.
 
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |
