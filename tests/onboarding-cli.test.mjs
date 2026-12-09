@@ -265,6 +265,14 @@ test("onboarding --get on a fresh install returns the defaults", () => {
     });
     assert.deepEqual(initial.executionModes, { paidPlan: null });
     assert.deepEqual(initial.updateAlerts, { enabled: false });
+    assert.deepEqual(initial.workers, {
+      enabled: false,
+      provider: "deepseek",
+      defaultModel: "deepseek-chat",
+      reasoningModel: "deepseek-reasoner",
+      maxWorkers: 4,
+      sandbox: true,
+    });
   });
 });
 
@@ -505,6 +513,17 @@ const REJECTED = [
   ["updateAlerts not an object", { updateAlerts: true }, /updateAlerts.*object/],
   ["updateAlerts.enabled not a boolean", { updateAlerts: { enabled: "yes" } }, /updateAlerts\.enabled.*boolean/],
   ["updateAlerts unknown nested key", { updateAlerts: { enabled: true, extra: 1 } }, /unknown key.*updateAlerts\.extra/],
+  ["workers not an object", { workers: true }, /workers.*object/],
+  ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
+  ["workers.provider not deepseek", { workers: { provider: "openai" } }, /workers\.provider.*deepseek/],
+  ["workers.defaultModel not a valid worker model", { workers: { defaultModel: "gpt-4" } }, /workers\.defaultModel.*one of/],
+  ["workers.reasoningModel not a valid worker model", { workers: { reasoningModel: "o3" } }, /workers\.reasoningModel.*one of/],
+  ["workers.maxWorkers above limit", { workers: { maxWorkers: 9 } }, /workers\.maxWorkers/],
+  ["workers.maxWorkers below 1", { workers: { maxWorkers: 0 } }, /workers\.maxWorkers/],
+  ["workers.maxWorkers non-integer", { workers: { maxWorkers: 2.5 } }, /workers\.maxWorkers/],
+  ["workers.maxWorkers non-number", { workers: { maxWorkers: "4" } }, /workers\.maxWorkers/],
+  ["workers.sandbox not a boolean", { workers: { sandbox: "true" } }, /workers\.sandbox.*boolean/],
+  ["workers unknown nested key", { workers: { enabled: true, extra: 1 } }, /unknown key.*workers\.extra/],
 ];
 
 for (const [label, bad, pattern] of REJECTED) {
@@ -1210,5 +1229,181 @@ test("saveOnboardingState preserves updateAlerts when patched with an empty or n
     assert.deepEqual(saveOnboardingState(iso.dirs.brokerData, { updateAlerts: { enabled: false } }).updateAlerts, {
       enabled: false,
     });
+  });
+});
+
+test("legacy onboarding.json without workers loads and validates with default workers config", () => {
+  withIso((iso) => {
+    const legacy = {
+      version: 1,
+      completed: true,
+      skipped: false,
+      completedAt: "2026-04-01T00:00:00.000Z",
+      brokerManagedServers: ["linear"],
+      tracker: { kind: "linear", mcpServer: "linear" },
+      trackers: [{ kind: "linear", mcpServer: "linear" }],
+      memtrace: { enabled: true },
+      reviewRouting: {
+        strategy: "antigravity_first",
+        headlessBackend: "codex",
+        headlessModel: "gpt-6.2-sol",
+        effort: "high",
+      },
+      compaction: { transcriptThresholdKb: 550 },
+      planReview: {
+        strategy: "native_subagent",
+        headlessBackend: null,
+        headlessModel: null,
+        effort: "medium",
+      },
+      executionModes: { paidPlan: true },
+      updateAlerts: { enabled: false },
+    };
+    const parsed = parseOnboardingInput(JSON.stringify(legacy));
+    assert.equal(parsed.workers, undefined);
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(stateFile(iso), JSON.stringify(legacy));
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.workers, {
+      enabled: false,
+      provider: "deepseek",
+      defaultModel: "deepseek-chat",
+      reasoningModel: "deepseek-reasoner",
+      maxWorkers: 4,
+      sandbox: true,
+    });
+  });
+});
+
+test("parseOnboardingInput and saveOnboardingInput persist workers config and preserve untouched fields on partial patch", () => {
+  withIso((iso) => {
+    const parsed = parseOnboardingInput(
+      JSON.stringify({
+        workers: {
+          enabled: true,
+          provider: "deepseek",
+          defaultModel: "deepseek-chat",
+          reasoningModel: "deepseek-reasoner",
+          maxWorkers: 6,
+          sandbox: false,
+        },
+      })
+    );
+    const saved = saveOnboardingInput(iso.dirs.brokerData, parsed);
+    assert.deepEqual(saved.workers, {
+      enabled: true,
+      provider: "deepseek",
+      defaultModel: "deepseek-chat",
+      reasoningModel: "deepseek-reasoner",
+      maxWorkers: 6,
+      sandbox: false,
+    });
+
+    const patched = saveOnboardingInput(
+      iso.dirs.brokerData,
+      parseOnboardingInput(JSON.stringify({ workers: { maxWorkers: 2 } }))
+    );
+    assert.deepEqual(patched.workers, {
+      enabled: true,
+      provider: "deepseek",
+      defaultModel: "deepseek-chat",
+      reasoningModel: "deepseek-reasoner",
+      maxWorkers: 2,
+      sandbox: false,
+    });
+  });
+});
+
+test("parseOnboardingInput rejects invalid workers values and unknown keys", () => {
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ workers: { maxWorkers: 9 } })),
+    /workers\.maxWorkers/
+  );
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ workers: { defaultModel: "gpt-4" } })),
+    /workers\.defaultModel/
+  );
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ workers: { unknownFlag: true } })),
+    /unknown key.*workers\.unknownFlag/
+  );
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ workers: null })),
+    /workers.*object/
+  );
+});
+
+test("loadOnboardingState normalizes invalid stored workers fields back to defaults", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        workers: {
+          enabled: "yes",
+          provider: "openai",
+          defaultModel: "gpt-4",
+          reasoningModel: "o3",
+          maxWorkers: 9,
+          sandbox: "nope",
+          extraKey: 123,
+        },
+      })
+    );
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.workers, {
+      enabled: false,
+      provider: "deepseek",
+      defaultModel: "deepseek-chat",
+      reasoningModel: "deepseek-reasoner",
+      maxWorkers: 4,
+      sandbox: true,
+    });
+  });
+});
+
+test("onboarding --probe reports clis.agy and workers.deepseekKeySet false when unset", () => {
+  withIso((iso) => {
+    const emptyBin = path.join(iso.dirs.root, "empty-bin-agy");
+    fs.mkdirSync(emptyBin);
+    const mcpPath = writeMcpConfig(iso, {});
+    const env = { ...iso.env, PATH: emptyBin };
+    delete env.DEEPSEEK_API_KEY;
+    const probed = cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env });
+    assert.deepEqual(probed.clis.agy, { available: false, path: null });
+    assert.deepEqual(probed.workers, { deepseekKeySet: false });
+  });
+});
+
+test("onboarding --probe reports workers.deepseekKeySet true from env without leaking the secret", () => {
+  withIso((iso) => {
+    const secret = ["sk", "ds", "env", String(process.pid), String(Date.now())].join("-");
+    const mcpPath = writeMcpConfig(iso, {});
+    const res = cli(iso, ["onboarding", "--probe", "--from", mcpPath], {
+      env: { ...iso.env, DEEPSEEK_API_KEY: secret },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.includes(secret), false);
+    assert.equal(res.stderr.includes(secret), false);
+    const probed = JSON.parse(res.stdout);
+    assert.deepEqual(probed.workers, { deepseekKeySet: true });
+    assert.equal(typeof probed.clis.agy.available, "boolean");
+  });
+});
+
+test("onboarding --probe reports workers.deepseekKeySet true from brokerHome .env without leaking the secret", () => {
+  withIso((iso) => {
+    const secret = ["sk", "ds", "dotenv", String(process.pid), String(Date.now())].join("-");
+    fs.writeFileSync(path.join(iso.dirs.brokerHome, ".env"), `DEEPSEEK_API_KEY=${secret}\n`);
+    const mcpPath = writeMcpConfig(iso, {});
+    const env = { ...iso.env };
+    delete env.DEEPSEEK_API_KEY;
+    const res = cli(iso, ["onboarding", "--probe", "--from", mcpPath], { env });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.includes(secret), false);
+    assert.equal(res.stderr.includes(secret), false);
+    const probed = JSON.parse(res.stdout);
+    assert.deepEqual(probed.workers, { deepseekKeySet: true });
   });
 });

@@ -1,0 +1,290 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { VALID_DIFF_MODES, MAX_DIFF_PREVIEW_BYTES, validateWorkerId } from "./constants.mjs";
+import { gitEnv, gitToplevel, headSha } from "../lib/git-changes.mjs";
+
+const FULL_PATCH_MAX_BUFFER = 64 * 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const NUL = Buffer.from([0]);
+const SLASH = 0x2f;
+const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+
+function runGit(cwd, args, { env, input, timeoutMs = DEFAULT_TIMEOUT_MS, maxBuffer = FULL_PATCH_MAX_BUFFER, extraEnv } = {}) {
+  return spawnSync("git", ["-c", "core.quotePath=false", ...args], {
+    cwd,
+    env: { ...gitEnv(env), LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0", ...extraEnv },
+    input,
+    timeout: timeoutMs,
+    maxBuffer,
+    windowsHide: true,
+  });
+}
+
+function gitError(res, action) {
+  if (res.error) {
+    return `git ${action}: ${res.error.message}`;
+  }
+  if (res.status !== 0) {
+    const detail = res.stderr?.toString("utf8").trim() || `exit ${res.signal ?? res.status}`;
+    return `git ${action} failed (exit ${res.status}): ${detail}`;
+  }
+  return null;
+}
+
+function firstLine(res) {
+  return res.stdout.toString("utf8").replace(/\r?\n[\s\S]*$/, "");
+}
+
+function splitNul(buffer) {
+  const parts = [];
+  let start = 0;
+  for (let end = buffer.indexOf(0, start); end !== -1; end = buffer.indexOf(0, start)) {
+    if (end > start) parts.push(buffer.subarray(start, end));
+    start = end + 1;
+  }
+  if (start < buffer.length) parts.push(buffer.subarray(start));
+  return parts;
+}
+
+function parseNameStatusZ(buffer) {
+  const parts = splitNul(buffer).map((buf) => buf.toString("utf8"));
+  const files = [];
+  let i = 0;
+  while (i < parts.length) {
+    const status = parts[i++];
+    if (!status) continue;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      i++;
+      const newPath = parts[i++];
+      if (newPath) files.push({ path: newPath, status });
+    } else {
+      const filePath = parts[i++];
+      if (filePath) files.push({ path: filePath, status });
+    }
+  }
+  return files;
+}
+
+function removeDirQuiet(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  } catch {
+    return;
+  }
+}
+
+function resolveCanonicalPath(targetPath) {
+  let current = path.resolve(targetPath);
+  const missing = [];
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    missing.push(path.basename(current));
+    current = parent;
+  }
+  const realBase = fs.existsSync(current) ? fs.realpathSync(current) : current;
+  return missing.length > 0 ? path.join(realBase, ...missing.reverse()) : realBase;
+}
+
+function isStrictlyInside(rootDir, targetPath) {
+  const canonRoot = resolveCanonicalPath(rootDir);
+  const canonTarget = resolveCanonicalPath(targetPath);
+  const rootCmp = process.platform === "win32" ? canonRoot.toLowerCase() : canonRoot;
+  const targetCmp = process.platform === "win32" ? canonTarget.toLowerCase() : canonTarget;
+  const rel = path.relative(rootCmp, targetCmp);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function repoHashFor(canonicalRepoRoot) {
+  const key = process.platform === "win32" ? canonicalRepoRoot.toLowerCase() : canonicalRepoRoot;
+  return createHash("sha256").update(key).digest("hex").slice(0, 16);
+}
+
+function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, env }) {
+  if (typeof worktreePath !== "string" || !worktreePath.trim()) {
+    throw new Error("worktreePath must be a non-empty string");
+  }
+  let scratch = null;
+  try {
+    const listed = runGit(worktreePath, ["ls-files", "--others", "--exclude-standard", "-z"], { env });
+    const listErr = gitError(listed, "ls-files");
+    if (listErr) throw new Error(listErr);
+    const entries = splitNul(listed.stdout).filter((entry) => entry[entry.length - 1] !== SLASH);
+
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-wt-index-"));
+    const indexCopy = path.join(scratch, "index");
+    const located = runGit(worktreePath, ["rev-parse", "--git-path", "index"], { env });
+    const locateErr = gitError(located, "rev-parse --git-path index");
+    if (locateErr) throw new Error(locateErr);
+    const realIndex = path.resolve(worktreePath, firstLine(located));
+    if (fs.existsSync(realIndex)) {
+      const stat = fs.statSync(realIndex);
+      fs.copyFileSync(realIndex, indexCopy);
+      fs.utimesSync(indexCopy, stat.atime, stat.mtime);
+    }
+
+    const indexEnv = { GIT_INDEX_FILE: indexCopy };
+    if (entries.length > 0) {
+      const added = runGit(worktreePath, ["add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"], {
+        env,
+        input: Buffer.concat(entries.flatMap((entry) => [entry, NUL])),
+        extraEnv: { ...indexEnv, GIT_LITERAL_PATHSPECS: "1" },
+      });
+      const addErr = gitError(added, "add -N");
+      if (addErr) throw new Error(addErr);
+    }
+
+    const nameStatusRes = runGit(
+      worktreePath,
+      ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--name-status", "-z", baseRef, "--"],
+      { env, extraEnv: indexEnv },
+    );
+    const nameStatusErr = gitError(nameStatusRes, "diff --name-status");
+    if (nameStatusErr) throw new Error(nameStatusErr);
+    const files = parseNameStatusZ(nameStatusRes.stdout);
+
+    const statRes = runGit(
+      worktreePath,
+      ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", baseRef, "--"],
+      { env, extraEnv: indexEnv },
+    );
+    const statErr = gitError(statRes, "diff --stat");
+    if (statErr) throw new Error(statErr);
+    const stat = statRes.stdout.toString("utf8").trimEnd();
+
+    const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, "--binary", baseRef, "--"], {
+      env,
+      extraEnv: indexEnv,
+    });
+    const diffErr = gitError(diffRes, "diff --binary");
+    if (diffErr) throw new Error(diffErr);
+
+    const patchBuf = diffRes.stdout;
+    const bytes = patchBuf.length;
+    const truncated = Number.isFinite(maxBytes) && bytes > maxBytes;
+    const patch = truncated ? patchBuf.subarray(0, maxBytes).toString("utf8") : patchBuf.toString("utf8");
+
+    return { files, stat, patch, patchBuf, truncated, bytes };
+  } finally {
+    if (scratch) removeDirQuiet(scratch);
+  }
+}
+
+export function worktreeRootDir(dataDir) {
+  if (typeof dataDir !== "string" || !dataDir.trim()) {
+    throw new Error("dataDir must be a non-empty string");
+  }
+  return path.join(dataDir, "worktrees");
+}
+
+export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
+  validateWorkerId(workerId);
+  const rootDir = worktreeRootDir(dataDir);
+  if (typeof repoRoot !== "string" || !repoRoot.trim()) {
+    throw new Error("repoRoot must be a non-empty string");
+  }
+
+  const cleanEnv = gitEnv(env);
+  const top = gitToplevel(repoRoot, { env: cleanEnv });
+  if (top.notGit) {
+    throw new Error(`Not a git repository: ${repoRoot}`);
+  }
+  if (top.error || !top.root) {
+    throw new Error(top.error?.message || `Unable to resolve git repository: ${repoRoot}`);
+  }
+
+  const resolvedRepoRoot = resolveCanonicalPath(top.root);
+  const baseSha = headSha(resolvedRepoRoot, { env: cleanEnv });
+  if (baseSha === "unborn") {
+    throw new Error(`Cannot create worktree for repository with unborn HEAD: ${resolvedRepoRoot}`);
+  }
+
+  const repoHash = repoHashFor(resolvedRepoRoot);
+  const worktreePath = path.join(rootDir, repoHash, workerId);
+  if (fs.existsSync(worktreePath)) {
+    throw new Error(`Worktree already exists: ${worktreePath}`);
+  }
+
+  fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+  const added = runGit(resolvedRepoRoot, ["worktree", "add", "--detach", worktreePath, "HEAD"], { env: cleanEnv });
+  const addErr = gitError(added, "worktree add");
+  if (addErr) {
+    throw new Error(addErr);
+  }
+
+  return { worktreePath, repoRoot: resolvedRepoRoot, baseSha };
+}
+
+export function diffWorktree({ worktreePath, baseSha, maxBytes = MAX_DIFF_PREVIEW_BYTES, env } = {}) {
+  const { files, stat, patch, truncated, bytes } = collectWorktreeDiff({
+    worktreePath,
+    baseRef: baseSha || "HEAD",
+    maxBytes,
+    env,
+  });
+  return { files, stat, patch, truncated, bytes };
+}
+
+export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", env } = {}) {
+  if (typeof mode !== "string" || !VALID_DIFF_MODES.has(mode)) {
+    throw new Error(`Invalid diff mode: ${String(mode)}`);
+  }
+
+  if (mode === "diff") {
+    const diffResult = diffWorktree({ worktreePath, baseSha, env });
+    return { ok: true, mode: "diff", ...diffResult };
+  }
+
+  const cleanEnv = gitEnv(env);
+  const { files, patchBuf } = collectWorktreeDiff({
+    worktreePath,
+    baseRef: baseSha || "HEAD",
+    maxBytes: Infinity,
+    env: cleanEnv,
+  });
+
+  const currentHeadSha = headSha(repoRoot, { env: cleanEnv });
+  const baseDrifted = typeof baseSha === "string" && baseSha.length > 0 ? currentHeadSha !== baseSha : false;
+
+  if (patchBuf.length === 0) {
+    return { ok: true, mode, baseDrifted, files };
+  }
+
+  const checkRes = runGit(repoRoot, ["apply", "--check", "--binary"], { env: cleanEnv, input: patchBuf });
+  const checkErr = gitError(checkRes, "apply --check --binary");
+  if (checkErr) {
+    return { ok: false, mode, baseDrifted, error: checkErr };
+  }
+
+  if (mode === "check") {
+    return { ok: true, mode: "check", baseDrifted, files };
+  }
+
+  const applyRes = runGit(repoRoot, ["apply", "--binary"], { env: cleanEnv, input: patchBuf });
+  const applyErr = gitError(applyRes, "apply --binary");
+  if (applyErr) {
+    return { ok: false, mode: "apply", baseDrifted, error: applyErr };
+  }
+
+  return { ok: true, mode: "apply", baseDrifted, files };
+}
+
+export function removeWorktree({ dataDir, repoRoot, worktreePath, env } = {}) {
+  const rootDir = worktreeRootDir(dataDir);
+  if (typeof worktreePath !== "string" || !worktreePath.trim()) {
+    throw new Error("worktreePath must be a non-empty string");
+  }
+  if (!isStrictlyInside(rootDir, worktreePath)) {
+    throw new Error(`Path traversal refused: ${worktreePath} is outside ${rootDir}`);
+  }
+
+  const cleanEnv = gitEnv(env);
+  runGit(repoRoot, ["worktree", "remove", "--force", worktreePath], { env: cleanEnv });
+  if (fs.existsSync(worktreePath)) {
+    removeDirQuiet(worktreePath);
+  }
+  runGit(repoRoot, ["worktree", "prune"], { env: cleanEnv });
+}
