@@ -205,6 +205,12 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
     assert.ok("paidPlan" in (parsed.executionModes || {}));
     assert.equal(typeof parsed.reviewRouting?.strategy, "string");
     assert.equal(typeof parsed.updateAlerts?.enabled, "boolean");
+    assert.equal(typeof parsed.workers?.enabled, "boolean");
+    assert.equal(parsed.workers?.provider, "deepseek");
+    assert.equal(parsed.workers?.defaultModel, "deepseek-chat");
+    assert.equal(parsed.workers?.reasoningModel, "deepseek-reasoner");
+    assert.equal(parsed.workers?.maxWorkers, 4);
+    assert.equal(parsed.workers?.sandbox, true);
   }
 });
 
@@ -473,4 +479,86 @@ test("launch payloads are defined in one file only", () => {
     modeAdaptationPayloads >= 3,
     `skills/ignis-plan/references/mode-adaptation.md defines ${modeAdaptationPayloads} launch payloads (min 3)`
   );
+});
+
+test("ui/workers-panel.html exists with zero external URLs and zero innerHTML", () => {
+  const panelPath = path.join(ROOT, "ui", "workers-panel.html");
+  assert.ok(fs.existsSync(panelPath), "ui/workers-panel.html must exist");
+  const html = readRepoFile("ui", "workers-panel.html");
+  assert.doesNotMatch(
+    html,
+    /\binnerHTML\b/i,
+    "ui/workers-panel.html must not use innerHTML"
+  );
+  assert.doesNotMatch(
+    html,
+    /https?:\/\//i,
+    "ui/workers-panel.html must not contain external http(s) URLs"
+  );
+});
+
+test("SECURITY.md documents DeepSeek ACP worker security boundaries", () => {
+  const security = readRepoFile("SECURITY.md");
+  const sectionStart = security.indexOf("### DeepSeek ACP workers");
+  assert.notEqual(
+    sectionStart,
+    -1,
+    "SECURITY.md must contain a ### DeepSeek ACP workers section"
+  );
+  const nextHeading = security.indexOf("\n### ", sectionStart + 1);
+  const section = security.slice(sectionStart, nextHeading === -1 ? security.length : nextHeading);
+
+  for (const anchor of [
+    "127.0.0.1",
+    "Bearer",
+    "buildWorkerChildEnv",
+    "sandbox: false",
+    "~/.ignis-broker/.env",
+    "daemon.json",
+    "sandbox: true",
+    'isolation: "worktree"',
+    'permissionMode: "full"',
+    'isolation: "shared"',
+    "ui/message",
+    "innerHTML",
+    "ui/workers-panel.html",
+  ]) {
+    assert.ok(
+      section.includes(anchor),
+      `SECURITY.md DeepSeek ACP workers section missing required anchor: ${anchor}`
+    );
+  }
+});
+
+test("DeepSeek ACP workers, MCP App panel, ToS compliance, and Est. USD are documented", () => {
+  const swarmSkill = readRepoFile("skills", "ignis-swarm", "SKILL.md");
+  const modelRouting = readRepoFile("skills", "ignis-swarm", "references", "model-routing.md");
+  const readme = readRepoFile("README.md");
+
+  for (const [label, content] of [
+    ["skills/ignis-swarm/SKILL.md", swarmSkill],
+    ["skills/ignis-swarm/references/model-routing.md", modelRouting],
+    ["README.md", readme],
+  ]) {
+    for (const anchor of [
+      "agy acp",
+      "worker_board",
+      "worker_spawn",
+      "worker_send",
+      "worker_cancel",
+      "worker_status",
+      "worker_apply_diff",
+      "worker_stop",
+      "scripts/ignis-workers.mjs",
+      "ui://ignis-swarm/workers.html",
+      "Est. USD",
+    ]) {
+      assert.ok(content.includes(anchor), `${label} missing required DeepSeek worker anchor: ${anchor}`);
+    }
+    assert.match(
+      content,
+      /OAuth/i,
+      `${label} must document ToS compliance (zero OAuth extraction)`
+    );
+  }
 });

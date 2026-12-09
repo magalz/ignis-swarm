@@ -77,6 +77,13 @@ A `.agents/ignis-broker.json` can start processes, so it is untrusted by default
 - Headless Claude Code reviews run with the diff on standard input, no tools (`--tools ""`), no setting sources (`--setting-sources ""`), slash commands disabled, `--strict-mcp-config` with an empty MCP config, and no session persistence, so the reviewer sees only the diff. Codex CLI runs use `--sandbox read-only`; its flags have not been verified against every release.
 - The native `blind-edge-hunter` subagent has `grep_search`, `find_by_name` and a `run_command` limited to `git diff`; it has no file viewer and no MCP. It is instructed, not technically prevented, to stay inside the diff.
 
+### DeepSeek ACP workers
+- **Loopback gateway with ephemeral auth.** Opt-in DeepSeek Direct API workers route through a local gateway bound strictly to `127.0.0.1` on an ephemeral port, authenticated with a per-run random `Bearer` token compared with `crypto.timingSafeEqual`. Workers run unmodified `agy acp` against your own `DEEPSEEK_API_KEY` with zero OAuth extraction.
+- **Strict allowlisted child environment.** `buildWorkerChildEnv` strips parent process environment variables (including `DEEPSEEK_API_KEY` and unrelated secrets) before spawning `agy acp` children, passing only an explicit OS/runtime allowlist plus the loopback gateway endpoint and ephemeral Bearer token.
+- **Accepted risk without OS sandboxing.** On Windows, or whenever `sandbox: false` is configured, OS-level sandboxing may not prevent arbitrary child shell commands from reading user-readable files such as `~/.ignis-broker/.env` or `daemon.json`. Keep `sandbox: true` and `isolation: "worktree"` enabled to minimize blast radius.
+- **Forbidden permission and isolation pairing.** `permissionMode: "full"` combined with `isolation: "shared"` is rejected before spawning so an unrestricted worker cannot mutate the shared working tree directly.
+- **MCP App UI hardening.** `ui/workers-panel.html` (`ui://ignis-swarm/workers.html`) contains zero external URLs and zero `innerHTML` calls (all DOM updates use `textContent` and `createElement`). Interactive controls emit fixed-template `ui/message` payloads to defend against prompt injection from untrusted worker output.
+
 ### In Scope
 - Command injection, shell/argument breakout, or path traversal in `scripts/` or `hooks/`.
 - Secret leakage in `discover-mcp`, `onboarding --probe`, broker status/logs, or spill files.

@@ -55,3 +55,9 @@ Spawn the final audit per `ignis-review` Level 2:
    (`--cwd` **must** target the main checkout, never a worker's linked worktree, because `.ignis-swarm/` is git-ignored and lives only in the main checkout.)
 4. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
 5. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).
+
+## Opt-In DeepSeek Direct API ACP Workers
+When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json` and `DEEPSEEK_API_KEY` is configured, you may optionally dispatch wave tasks to DeepSeek Direct API workers via unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through the broker's localhost loopback gateway):
+- **MCP tools (`ignis-swarm_broker`):** `worker_board` (opens the Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
+- **Standalone CLI:** `node "<plugin-root>/scripts/ignis-workers.mjs"` (`gateway`, `status`, `spawn`, `send`, `cancel`, `diff`, `stop`).
+- **Isolation & cost estimates:** Prefer `isolation: "worktree"` and `sandbox: true` (`permissionMode: "full"` with `isolation: "shared"` is rejected). All USD figures reported in `worker_status` or the side panel are estimates (`Est. USD`), not billing invoices.

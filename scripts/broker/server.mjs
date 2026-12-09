@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { BrokerError } from "./adapters.mjs";
 import { BROKER_VERSION, DEFAULT_CONFIG, resolveConfig } from "./config.mjs";
 import {
@@ -10,8 +11,29 @@ import {
   writeDaemonInfoAtomic,
 } from "./lifecycle.mjs";
 import { Supervisor } from "./supervisor.mjs";
+import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../workers/constants.mjs";
+import { DeepSeekGateway } from "../workers/deepseek-gateway.mjs";
+import {
+  WORKER_TOOL_NAMES,
+  handleWorkerToolCall,
+  validateCancelInput,
+  validateDiffInput,
+  validateSendInput,
+  validateSpawnInput,
+  validateStatusInput,
+  validateStopInput,
+  workerToolsCatalog,
+} from "../workers/mcp-tools.mjs";
+import { WorkerPool } from "../workers/pool.mjs";
 
 const PROTOCOL_VERSION = "2025-06-18";
+const DEFAULT_WORKERS_APP_HTML = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "ui",
+  "workers-panel.html",
+);
 const DAEMON_LOG_MAX_BYTES = 256 * 1024;
 const CRASH_SHUTDOWN_MS = 2000;
 const IDLE_CHECK_MIN_MS = 250;
@@ -118,11 +140,20 @@ function isAuthorized(authHeader, token) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function resolveWorkersUiHtmlPath() {
+  const override = process.env.IGNIS_WORKERS_APP_HTML;
+  if (typeof override === "string" && override.trim()) {
+    return path.resolve(override.trim());
+  }
+  return DEFAULT_WORKERS_APP_HTML;
+}
+
 function mapErrorStatus(err) {
   const kind = err?.kind;
   if (kind === "server_not_found" || kind === "tool_not_found") return 404;
   if (kind === "config" || kind === "protocol") return 400;
   if (kind === "timeout") return 504;
+  if (typeof err?.message === "string" && err.message.startsWith("Worker not found:")) return 404;
   return 502;
 }
 
@@ -145,7 +176,7 @@ async function readBodyJson(req) {
   }
 }
 
-async function handleMcpRpc(supervisor, body, res) {
+async function handleMcpRpc(supervisor, workerPool, body, res) {
   const method = typeof body.method === "string" ? body.method : "";
   const hasId = body.id !== undefined && body.id !== null;
   if (!hasId || method.startsWith("notifications/")) {
@@ -161,7 +192,7 @@ async function handleMcpRpc(supervisor, body, res) {
   if (method === "initialize") {
     rpcOk({
       protocolVersion: PROTOCOL_VERSION,
-      capabilities: { tools: {} },
+      capabilities: { tools: {}, resources: {} },
       serverInfo: { name: "ignis-broker", version: BROKER_VERSION },
       instructions:
         "Use broker_list -> broker_describe -> broker_call. Pass `cwd` for workspace-scoped servers. Inspect `_meta` for local->global fallback or spillPath.",
@@ -175,7 +206,46 @@ async function handleMcpRpc(supervisor, body, res) {
   }
 
   if (method === "tools/list") {
-    rpcOk({ tools: metaToolsCatalog() });
+    rpcOk({ tools: [...metaToolsCatalog(), ...workerToolsCatalog()] });
+    return;
+  }
+
+  if (method === "resources/list") {
+    rpcOk({
+      resources: [
+        {
+          uri: WORKERS_UI_URI,
+          name: "Ignis Workers",
+          description: "Live Ignis Workers telemetry, event stream, and worktree diff panel.",
+          mimeType: WORKERS_UI_MIME,
+          _meta: { ui: { prefersBorder: false } },
+        },
+      ],
+    });
+    return;
+  }
+
+  if (method === "resources/read") {
+    const uri = body.params?.uri;
+    if (uri !== WORKERS_UI_URI) {
+      rpcErr(-32002, `resource not found: ${String(uri)}`);
+      return;
+    }
+    try {
+      const html = fs.readFileSync(resolveWorkersUiHtmlPath(), "utf8");
+      rpcOk({
+        contents: [
+          {
+            uri: WORKERS_UI_URI,
+            mimeType: WORKERS_UI_MIME,
+            text: html,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      });
+    } catch (err) {
+      rpcErr(-32603, `failed to read workers UI resource: ${err.message || String(err)}`);
+    }
     return;
   }
 
@@ -189,6 +259,12 @@ async function handleMcpRpc(supervisor, body, res) {
   const args = params.arguments || {};
 
   try {
+    if (WORKER_TOOL_NAMES.has(toolName)) {
+      const out = await handleWorkerToolCall(workerPool, toolName, args);
+      rpcOk(out);
+      return;
+    }
+
     if (toolName === "broker_list") {
       const out = await supervisor.list({
         server: args.server,
@@ -261,6 +337,15 @@ async function handleMcpRpc(supervisor, body, res) {
 export async function runDaemon(home, dataDir, port = 0) {
   const token = generateToken();
   const supervisor = new Supervisor(home, dataDir, port);
+  const workerPool = new WorkerPool({
+    home,
+    dataDir,
+    gatewayFactory: (opts) =>
+      new DeepSeekGateway({
+        ...opts,
+        upstreamBaseUrl: process.env.DEEPSEEK_BASE_URL,
+      }),
+  });
   let shuttingDown = false;
   let inFlight = 0;
   let lastActivity = Date.now();
@@ -288,7 +373,7 @@ export async function runDaemon(home, dataDir, port = 0) {
       }
       if (req.method === "POST" && url === "/mcp") {
         const body = await readBodyJson(req);
-        await handleMcpRpc(supervisor, body, res);
+        await handleMcpRpc(supervisor, workerPool, body, res);
         return;
       }
       if (req.method === "POST" && url === "/v1/list") {
@@ -309,6 +394,36 @@ export async function runDaemon(home, dataDir, port = 0) {
       }
       if (req.method === "POST" && url === "/v1/restart") {
         sendJson(res, 200, await supervisor.restart(await readBodyJson(req)));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/workers/status") {
+        const validated = validateStatusInput(await readBodyJson(req));
+        sendJson(res, 200, await workerPool.status(validated));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/workers/spawn") {
+        const validated = validateSpawnInput(await readBodyJson(req));
+        sendJson(res, 200, await workerPool.spawn(validated));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/workers/send") {
+        const validated = validateSendInput(await readBodyJson(req));
+        sendJson(res, 200, await workerPool.send(validated));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/workers/cancel") {
+        const validated = validateCancelInput(await readBodyJson(req));
+        sendJson(res, 200, await workerPool.cancel(validated));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/workers/diff") {
+        const validated = validateDiffInput(await readBodyJson(req));
+        sendJson(res, 200, await workerPool.diff(validated));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/workers/stop") {
+        const validated = validateStopInput(await readBodyJson(req));
+        sendJson(res, 200, await workerPool.stop(validated));
         return;
       }
       sendJson(res, 404, { error: "not found" });
@@ -357,7 +472,9 @@ export async function runDaemon(home, dataDir, port = 0) {
     const delay = Math.min(IDLE_CHECK_MAX_MS, Math.max(IDLE_CHECK_MIN_MS, limit / 4));
     const timer = setTimeout(() => {
       if (shuttingDown) return;
-      if (inFlight === 0 && Date.now() - lastActivity >= limit) {
+      if (workerPool.hasActiveWorkers()) {
+        lastActivity = Date.now();
+      } else if (inFlight === 0 && Date.now() - lastActivity >= limit) {
         void idleShutdown();
         return;
       }
@@ -373,7 +490,7 @@ export async function runDaemon(home, dataDir, port = 0) {
     clearInterval(sweepTimer);
     removeDaemonInfoIfOwner(dataDir, process.pid);
     await new Promise((r) => server.close(r));
-    await supervisor.shutdown();
+    await Promise.allSettled([workerPool.shutdown(), supervisor.shutdown()]);
     process.exit(0);
   }
 
@@ -383,7 +500,10 @@ export async function runDaemon(home, dataDir, port = 0) {
     clearInterval(sweepTimer);
     clearTimeout(idleTimer);
     try {
-      await Promise.race([supervisor.shutdown(), new Promise((resolve) => setTimeout(resolve, CRASH_SHUTDOWN_MS))]);
+      await Promise.race([
+        Promise.allSettled([workerPool.shutdown(), supervisor.shutdown()]),
+        new Promise((resolve) => setTimeout(resolve, CRASH_SHUTDOWN_MS)),
+      ]);
     } catch {}
     removeDaemonInfoIfOwner(dataDir, process.pid);
     process.exit(1);
@@ -401,7 +521,7 @@ export async function runDaemon(home, dataDir, port = 0) {
       server.closeAllConnections();
     }
     await new Promise((r) => server.close(r));
-    await supervisor.shutdown();
+    await Promise.allSettled([workerPool.shutdown(), supervisor.shutdown()]);
     removeDaemonInfoIfOwner(dataDir, process.pid);
     process.exit(0);
   }

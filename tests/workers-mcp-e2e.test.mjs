@@ -1,0 +1,472 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { isPidAlive, readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
+import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../scripts/workers/constants.mjs";
+import { isolatedEnv, mkTemp, removeTree } from "./helpers.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SERVER_URL = pathToFileURL(path.join(ROOT, "scripts", "broker", "server.mjs")).href;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(check, ms = 15_000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await sleep(50);
+  }
+  return Boolean(await check());
+}
+
+function initTempGitRepo(baseDir) {
+  const repoDir = path.join(baseDir, "repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const run = (args) => {
+    const res = spawnSync("git", args, { cwd: repoDir, env, encoding: "utf8", windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+  };
+  run(["init"]);
+  fs.writeFileSync(path.join(repoDir, "README.md"), "# Temp Repo\n");
+  run(["add", "README.md"]);
+  run(["commit", "-m", "initial"]);
+  return repoDir;
+}
+
+async function startMockDeepSeekSseServer(expectedApiKey) {
+  const received = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    const auth = req.headers.authorization || "";
+    if (auth !== `Bearer ${expectedApiKey}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "bad key" } }));
+      return;
+    }
+    const body = JSON.parse(raw || "{}");
+    received.push(body);
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    const chunk1 = {
+      id: "chatcmpl-mock-1",
+      model: body.model || "deepseek-chat",
+      choices: [{ index: 0, delta: { content: "mock-sse-reply" }, finish_reason: null }],
+    };
+    const chunk2 = {
+      id: "chatcmpl-mock-1",
+      model: body.model || "deepseek-chat",
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      usage: {
+        prompt_tokens: 120,
+        prompt_cache_hit_tokens: 20,
+        completion_tokens: 40,
+        total_tokens: 160,
+      },
+    };
+    res.write(`data: ${JSON.stringify(chunk1)}\n\n`);
+    res.write(`data: ${JSON.stringify(chunk2)}\n\n`);
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    received,
+    close: () => new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    }),
+  };
+}
+
+function writeMockAgyScript(workDir, pidRecordFile) {
+  const scriptPath = path.join(workDir, "mock-agy.mjs");
+  fs.writeFileSync(
+    scriptPath,
+    `
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+
+fs.writeFileSync(${JSON.stringify(pidRecordFile)}, String(process.pid));
+
+const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...obj }) + "\\n");
+let pendingCancelResolve = null;
+let turnCount = 0;
+
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const msg = JSON.parse(trimmed);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "mock-agy" } } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({
+      id: msg.id,
+      result: { sessionId: "sess-1", modes: { availableModes: [{ id: "accept-edits" }] } },
+    });
+    return;
+  }
+  if (msg.method === "session/set_model" || msg.method === "session/set_mode") {
+    send({ id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/cancel") {
+    if (pendingCancelResolve) {
+      const fn = pendingCancelResolve;
+      pendingCancelResolve = null;
+      fn();
+    }
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    turnCount += 1;
+    const text = msg.params?.prompt?.[0]?.text || "";
+    if (text.includes("SLOW_CANCEL")) {
+      await new Promise((resolve) => {
+        pendingCancelResolve = resolve;
+      });
+      send({
+        method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "cancelled-ok" } } },
+      });
+      send({ id: msg.id, result: { stopReason: "cancelled" } });
+      return;
+    }
+
+    const gwUrl = process.env.AGY_LLM_GATEWAY_URL;
+    const gwKey = process.env.AGY_LLM_GATEWAY_API_KEY;
+    const resp = await fetch(gwUrl + "/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + gwKey,
+      },
+      body: JSON.stringify({
+        model: "deepseek-chat",
+        stream: true,
+        messages: [{ role: "user", content: text }],
+      }),
+    });
+    const sseText = await resp.text();
+    if (!resp.ok) {
+      send({ id: msg.id, error: { code: -32000, message: "gateway failed: " + resp.status + " " + sseText } });
+      return;
+    }
+
+    if (turnCount === 1) {
+      fs.writeFileSync(path.join(process.cwd(), "worker-output.txt"), "hello from worker\\n");
+    }
+
+    send({
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "usage_update",
+          usage: { inputTokens: 120, cachedReadTokens: 20, outputTokens: 40, totalTokens: 160 },
+        },
+      },
+    });
+    send({
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "done-turn-" + turnCount } } },
+    });
+    send({ id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+  );
+  return scriptPath;
+}
+
+function startDaemonHarness(iso, workDir, extraEnv) {
+  const harness = path.join(workDir, "daemon-harness.mjs");
+  fs.writeFileSync(
+    harness,
+    `
+import { runDaemon } from ${JSON.stringify(SERVER_URL)};
+await runDaemon(process.argv[2], process.argv[3], 0);
+`,
+  );
+  const child = spawn(process.execPath, [harness, iso.dirs.brokerHome, iso.dirs.brokerData], {
+    env: { ...iso.env, ...extraEnv },
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (d) => {
+    stderr += d.toString();
+  });
+  return { child, getStderr: () => stderr };
+}
+
+async function mcpRpc(info, id, method, params = {}) {
+  const res = await fetch(`http://127.0.0.1:${info.port}/mcp`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${info.token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
+async function postRoute(info, routePath, body, { auth = true } = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (auth) headers.Authorization = `Bearer ${info.token}`;
+  return fetch(`http://127.0.0.1:${info.port}${routePath}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown lifecycle", { timeout: 120_000 }, async (t) => {
+  const iso = isolatedEnv();
+  const workDir = mkTemp("ignis-workers-e2e-");
+  const apiKey = "sk-test-deepseek-secret-value-1234";
+  const mockUpstream = await startMockDeepSeekSseServer(apiKey);
+  const repoDir = initTempGitRepo(workDir);
+  const nonGitDir = path.join(workDir, "not-a-git-repo");
+  fs.mkdirSync(nonGitDir, { recursive: true });
+  const pidRecordFile = path.join(workDir, "mock-agy.pid");
+  const mockAgyPath = writeMockAgyScript(workDir, pidRecordFile);
+
+  fs.writeFileSync(
+    path.join(iso.dirs.brokerHome, "servers.json"),
+    JSON.stringify({ version: 1, defaults: { idleTimeoutSecs: 2 }, servers: {} }),
+  );
+
+  const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
+    DEEPSEEK_API_KEY: apiKey,
+    DEEPSEEK_BASE_URL: mockUpstream.url,
+    IGNIS_AGY_CMD: mockAgyPath,
+  });
+
+  t.after(async () => {
+    try {
+      if (daemonProc.exitCode === null && daemonProc.signalCode === null) {
+        daemonProc.kill("SIGKILL");
+      }
+    } catch {}
+    await mockUpstream.close();
+    iso.cleanup();
+    removeTree(workDir);
+  });
+
+  const ready = await waitFor(() => Boolean(readDaemonInfo(iso.dirs.brokerData)), 15_000);
+  assert.equal(ready, true, `daemon did not start: ${getStderr()}`);
+  const info = readDaemonInfo(iso.dirs.brokerData);
+
+  const unauthRes = await postRoute(info, "/v1/workers/status", {}, { auth: false });
+  assert.equal(unauthRes.status, 401);
+
+  const initResp = await mcpRpc(info, 1, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1.0" },
+  });
+  assert.ok(initResp.result.capabilities.tools);
+  assert.ok(initResp.result.capabilities.resources);
+
+  const listToolsResp = await mcpRpc(info, 2, "tools/list");
+  const toolMap = new Map(listToolsResp.result.tools.map((tool) => [tool.name, tool]));
+  for (const name of [
+    "broker_list",
+    "broker_describe",
+    "broker_call",
+    "broker_status",
+    "worker_board",
+    "worker_spawn",
+    "worker_send",
+    "worker_cancel",
+    "worker_status",
+    "worker_apply_diff",
+    "worker_stop",
+    "worker_ui_snapshot",
+    "worker_ui_action",
+  ]) {
+    assert.ok(toolMap.has(name), `missing MCP tool: ${name}`);
+  }
+  assert.equal(toolMap.get("worker_board")._meta?.ui?.resourceUri, WORKERS_UI_URI);
+  assert.equal(toolMap.get("worker_board")._meta?.["com.google.antigravity/ui"]?.entrypoints?.length, 2);
+  assert.equal(toolMap.get("worker_spawn")._meta?.ui?.resourceUri, WORKERS_UI_URI);
+  assert.deepEqual(toolMap.get("worker_ui_snapshot")._meta?.ui?.visibility, ["app"]);
+  assert.deepEqual(toolMap.get("worker_ui_action")._meta?.ui?.visibility, ["app"]);
+
+  const resList = await mcpRpc(info, 3, "resources/list");
+  const uiResource = resList.result.resources.find((r) => r.uri === WORKERS_UI_URI);
+  assert.ok(uiResource);
+  assert.equal(uiResource.mimeType, WORKERS_UI_MIME);
+  assert.equal(uiResource._meta?.ui?.prefersBorder, false);
+
+  const resRead = await mcpRpc(info, 4, "resources/read", { uri: WORKERS_UI_URI });
+  assert.equal(resRead.result.contents.length, 1);
+  assert.equal(resRead.result.contents[0].uri, WORKERS_UI_URI);
+  assert.equal(resRead.result.contents[0].mimeType, WORKERS_UI_MIME);
+  assert.match(resRead.result.contents[0].text, /Ignis Workers/);
+
+  const boardResp = await mcpRpc(info, 5, "tools/call", { name: "worker_board", arguments: {} });
+  assert.equal(boardResp.result.isError, false);
+  assert.equal(boardResp.result.structuredContent.version, 1);
+  assert.deepEqual(boardResp.result.structuredContent.workers, []);
+
+  const badCwdRes = await postRoute(info, "/v1/workers/spawn", {
+    id: "bad-cwd",
+    task: "test",
+    cwd: path.join(workDir, "does-not-exist"),
+  });
+  assert.equal(badCwdRes.status, 400);
+
+  const nonGitRes = await postRoute(info, "/v1/workers/spawn", {
+    id: "non-git",
+    task: "test",
+    cwd: nonGitDir,
+    isolation: "worktree",
+  });
+  assert.equal(nonGitRes.status, 400);
+
+  const spawnResp = await mcpRpc(info, 6, "tools/call", {
+    name: "worker_spawn",
+    arguments: {
+      id: "w1",
+      task: "create worker-output.txt",
+      model: "deepseek-chat",
+      cwd: repoDir,
+      isolation: "worktree",
+      permissionMode: "accept-edits",
+      wait: true,
+    },
+  });
+  assert.equal(spawnResp.result.isError, false, JSON.stringify(spawnResp.result));
+  const spawned = JSON.parse(spawnResp.result.content[0].text);
+  assert.equal(spawned.id, "w1");
+  assert.equal(spawned.state, "waiting");
+  assert.equal(spawned.turns, 1);
+  assert.ok(mockUpstream.received.length >= 1, "mock DeepSeek upstream should receive SSE request");
+
+  const statusResp = await mcpRpc(info, 7, "tools/call", {
+    name: "worker_status",
+    arguments: { id: "w1", includeDiff: true, includeEvents: true },
+  });
+  assert.equal(statusResp.result.isError, false);
+  const statusData = JSON.parse(statusResp.result.content[0].text);
+  assert.equal(statusData.id, "w1");
+  assert.ok(Array.isArray(statusData.events));
+  assert.ok(statusData.diff && statusData.diff.files.some((f) => f.path === "worker-output.txt"));
+
+  const sendResp = await mcpRpc(info, 8, "tools/call", {
+    name: "worker_send",
+    arguments: { id: "w1", message: "second turn", wait: true },
+  });
+  assert.equal(sendResp.result.isError, false);
+  const sentData = JSON.parse(sendResp.result.content[0].text);
+  assert.equal(sentData.turns, 2);
+
+  const slowSendResp = await mcpRpc(info, 9, "tools/call", {
+    name: "worker_send",
+    arguments: { id: "w1", message: "SLOW_CANCEL", wait: false },
+  });
+  assert.equal(slowSendResp.result.isError, false);
+  const cancelResp = await mcpRpc(info, 10, "tools/call", {
+    name: "worker_cancel",
+    arguments: { id: "w1" },
+  });
+  assert.equal(cancelResp.result.isError, false);
+  const backToWaiting = await waitFor(async () => {
+    const r = await postRoute(info, "/v1/workers/status", { id: "w1" });
+    const j = await r.json();
+    return j.state === "waiting";
+  }, 10_000);
+  assert.equal(backToWaiting, true);
+
+  const diffResp = await mcpRpc(info, 11, "tools/call", {
+    name: "worker_apply_diff",
+    arguments: { id: "w1", mode: "diff" },
+  });
+  assert.equal(diffResp.result.isError, false);
+  assert.equal(JSON.parse(diffResp.result.content[0].text).ok, true);
+
+  const checkResp = await mcpRpc(info, 12, "tools/call", {
+    name: "worker_apply_diff",
+    arguments: { id: "w1", mode: "check" },
+  });
+  assert.equal(checkResp.result.isError, false);
+  assert.equal(JSON.parse(checkResp.result.content[0].text).ok, true);
+
+  const applyResp = await mcpRpc(info, 13, "tools/call", {
+    name: "worker_apply_diff",
+    arguments: { id: "w1", mode: "apply" },
+  });
+  assert.equal(applyResp.result.isError, false);
+  assert.equal(JSON.parse(applyResp.result.content[0].text).ok, true);
+  assert.equal(fs.readFileSync(path.join(repoDir, "worker-output.txt"), "utf8"), "hello from worker\n");
+
+  const snapResp = await mcpRpc(info, 14, "tools/call", {
+    name: "worker_ui_snapshot",
+    arguments: { selectedId: "w1" },
+  });
+  assert.equal(snapResp.result.isError, false);
+  assert.equal(snapResp.result.structuredContent.selectedId, "w1");
+
+  const rejectApplyAction = await mcpRpc(info, 15, "tools/call", {
+    name: "worker_ui_action",
+    arguments: { action: "apply", id: "w1" },
+  });
+  assert.equal(rejectApplyAction.result.isError, true);
+
+  const stopResp = await mcpRpc(info, 16, "tools/call", {
+    name: "worker_stop",
+    arguments: { id: "w1", removeWorktree: false },
+  });
+  assert.equal(stopResp.result.isError, false);
+  assert.equal(JSON.parse(stopResp.result.content[0].text).worktreeRemoved, false);
+
+  const spawn2Resp = await postRoute(info, "/v1/workers/spawn", {
+    id: "w2",
+    task: "stay waiting to block idle",
+    cwd: repoDir,
+    isolation: "worktree",
+    wait: true,
+  });
+  assert.equal(spawn2Resp.status, 200);
+  const w2 = await spawn2Resp.json();
+  const w2WorktreePath = w2.cwd;
+  const w2Pid = Number(fs.readFileSync(pidRecordFile, "utf8"));
+  assert.ok(isPidAlive(w2Pid), "ACP child should be alive");
+  assert.ok(fs.existsSync(w2WorktreePath), "w2 worktree should exist");
+
+  await sleep(3200);
+  assert.equal(daemonProc.exitCode, null, "daemon must not idle-exit while a worker is waiting");
+  assert.ok(isPidAlive(info.pid), "daemon pid must remain alive while worker is active");
+
+  const shutdownRes = await postRoute(info, "/admin/shutdown", {});
+  assert.equal(shutdownRes.status, 200);
+  const daemonExited = await waitFor(() => daemonProc.exitCode !== null, 15_000);
+  assert.equal(daemonExited, true, "daemon should exit after explicit shutdown");
+  const childExited = await waitFor(() => !isPidAlive(w2Pid), 10_000);
+  assert.equal(childExited, true, "ACP child should exit on daemon shutdown");
+  assert.equal(fs.existsSync(w2WorktreePath), true, "unremoved worktree must remain preserved on disk");
+});
