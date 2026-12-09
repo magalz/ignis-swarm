@@ -1,0 +1,534 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { BROKER_VERSION } from "../scripts/broker/config.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..");
+const CLI_SCRIPT = path.join(REPO_ROOT, "scripts", "ignis-workers.mjs");
+
+function runCliSubprocess(args, { env = {}, cwd = REPO_ROOT } = {}) {
+  return new Promise((resolve) => {
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.DEEPSEEK_API_KEY;
+    delete cleanEnv.DEEPSEEK_BASE_URL;
+    Object.assign(cleanEnv, env);
+    execFile(
+      process.execPath,
+      [CLI_SCRIPT, ...args],
+      { cwd, env: cleanEnv, timeout: 15_000, windowsHide: true, encoding: "utf8" },
+      (err, stdout, stderr) => {
+        resolve({
+          code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
+          stdout: stdout ?? "",
+          stderr: stderr ?? "",
+        });
+      }
+    );
+  });
+}
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+async function startMockBrokerDaemon(handler) {
+  const dir = makeTempDir("ignis-workers-cli-");
+  const token = "test-daemon-token-1234567890abcdef";
+  const requests = [];
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const auth = req.headers.authorization || "";
+      if (auth !== `Bearer ${token}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, version: BROKER_VERSION, pid: process.pid }));
+        return;
+      }
+
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      const body = rawBody ? JSON.parse(rawBody) : null;
+      requests.push({ method: req.method, url: req.url, authorization: auth, body });
+
+      const result = handler({ method: req.method, url: req.url, body });
+      const status = result?.status ?? 200;
+      const payload = result?.payload ?? { ok: true };
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(payload));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  fs.writeFileSync(
+    path.join(dir, "daemon.json"),
+    JSON.stringify({ pid: process.pid, port, token, version: BROKER_VERSION }, null, 2),
+    "utf8"
+  );
+
+  return {
+    dir,
+    port,
+    token,
+    requests,
+    env: {
+      IGNIS_BROKER_HOME: dir,
+      IGNIS_BROKER_DATA: dir,
+    },
+    async close() {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("ignis-workers CLI — gateway subcommand", () => {
+  it("prints JSON config with deepseekKeySet=true and models in --dry-run --json without leaking the key", async () => {
+    const home = makeTempDir("ignis-workers-gw-");
+    const secretKey = "sk-deepseek-super-secret-do-not-leak-987654";
+    try {
+      const res = await runCliSubprocess(["gateway", "--dry-run", "--json"], {
+        env: {
+          IGNIS_BROKER_HOME: home,
+          IGNIS_BROKER_DATA: home,
+          DEEPSEEK_API_KEY: secretKey,
+        },
+      });
+      assert.equal(res.code, 0, `expected exit 0, stderr: ${res.stderr}`);
+      assert.ok(!res.stdout.includes(secretKey), "stdout must never leak DEEPSEEK_API_KEY");
+      assert.ok(!res.stderr.includes(secretKey), "stderr must never leak DEEPSEEK_API_KEY");
+      const parsed = JSON.parse(res.stdout);
+      assert.equal(parsed.deepseekKeySet, true);
+      assert.equal(parsed.dryRun, true);
+      assert.equal(parsed.host, "127.0.0.1");
+      assert.equal(parsed.port, 0);
+      assert.equal(parsed.upstreamBaseUrl, "https://api.deepseek.com");
+      assert.ok(Array.isArray(parsed.models));
+      const ids = parsed.models.map((m) => (typeof m === "string" ? m : m.id));
+      assert.deepEqual(ids, ["deepseek-chat", "deepseek-reasoner"]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("loads DEEPSEEK_API_KEY from broker home .env in --dry-run mode without leaking it", async () => {
+    const home = makeTempDir("ignis-workers-gw-dotenv-");
+    const secretKey = "sk-dotenv-secret-value-abcdef";
+    try {
+      fs.writeFileSync(path.join(home, ".env"), `DEEPSEEK_API_KEY="${secretKey}"\n`, "utf8");
+      const res = await runCliSubprocess(["gateway", "--dry-run"], {
+        env: { IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home },
+      });
+      assert.equal(res.code, 0, `expected exit 0, stderr: ${res.stderr}`);
+      assert.ok(!res.stdout.includes(secretKey), "stdout must never leak DEEPSEEK_API_KEY");
+      assert.ok(!res.stderr.includes(secretKey), "stderr must never leak DEEPSEEK_API_KEY");
+      assert.match(res.stdout, /deepseek-chat/);
+      assert.match(res.stdout, /deepseek-reasoner/);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("exits non-zero with a clear error when DEEPSEEK_API_KEY is missing", async () => {
+    const home = makeTempDir("ignis-workers-gw-nokey-");
+    try {
+      const res = await runCliSubprocess(["gateway", "--dry-run", "--json"], {
+        env: { IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home },
+      });
+      assert.notEqual(res.code, 0);
+      assert.match(res.stderr, /DEEPSEEK_API_KEY/i);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("starts a live loopback DeepSeekGateway, prints AGY_LLM_GATEWAY_* exports without leaking DEEPSEEK_API_KEY, and serves /v1/models", async () => {
+    const home = makeTempDir("ignis-workers-gw-live-");
+    const secretKey = "sk-live-secret-never-print-xyz123";
+    const env = { ...process.env, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home, DEEPSEEK_API_KEY: secretKey };
+    delete env.DEEPSEEK_BASE_URL;
+
+    const child = spawn(process.execPath, [CLI_SCRIPT, "gateway"], {
+      cwd: REPO_ROOT,
+      env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`gateway startup timed out; stdout=${stdout} stderr=${stderr}`)), 10_000);
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk.toString("utf8");
+          if (stdout.includes("AGY_LLM_GATEWAY_WIRE_PROTOCOL")) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.once("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`gateway exited early with code ${code}; stderr=${stderr}`));
+        });
+      });
+
+      assert.ok(!stdout.includes(secretKey), "live stdout must never leak DEEPSEEK_API_KEY");
+      assert.ok(!stderr.includes(secretKey), "live stderr must never leak DEEPSEEK_API_KEY");
+
+      const urlMatch = stdout.match(/AGY_LLM_GATEWAY_URL="?([^"\r\n]+)"?/);
+      const tokenMatch = stdout.match(/AGY_LLM_GATEWAY_API_KEY="?([^"\r\n]+)"?/);
+      const protoMatch = stdout.match(/AGY_LLM_GATEWAY_WIRE_PROTOCOL="?([^"\r\n]+)"?/);
+      assert.ok(urlMatch, `missing AGY_LLM_GATEWAY_URL in stdout:\n${stdout}`);
+      assert.ok(tokenMatch, `missing AGY_LLM_GATEWAY_API_KEY in stdout:\n${stdout}`);
+      assert.equal(protoMatch?.[1], "openai");
+
+      const resp = await fetch(`${urlMatch[1]}/v1/models`, {
+        headers: { Authorization: `Bearer ${tokenMatch[1]}` },
+      });
+      assert.equal(resp.status, 200);
+      const body = await resp.json();
+      assert.deepEqual(
+        body.data.map((m) => m.id),
+        ["deepseek-chat", "deepseek-reasoner"]
+      );
+    } finally {
+      child.kill();
+      await new Promise((resolve) => child.once("exit", resolve));
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("emits JSON startup info in live gateway --json mode without leaking DEEPSEEK_API_KEY", async () => {
+    const home = makeTempDir("ignis-workers-gw-live-json-");
+    const secretKey = "sk-live-json-secret-never-print-456";
+    const env = { ...process.env, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home, DEEPSEEK_API_KEY: secretKey };
+    delete env.DEEPSEEK_BASE_URL;
+
+    const child = spawn(process.execPath, [CLI_SCRIPT, "gateway", "--port", "0", "--json"], {
+      cwd: REPO_ROOT,
+      env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`gateway --json timed out; stdout=${stdout} stderr=${stderr}`)), 10_000);
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk.toString("utf8");
+          if (stdout.includes("\n")) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.once("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`gateway --json exited early with code ${code}; stderr=${stderr}`));
+        });
+      });
+
+      assert.ok(!stdout.includes(secretKey), "live JSON stdout must never leak DEEPSEEK_API_KEY");
+      assert.ok(!stderr.includes(secretKey), "live JSON stderr must never leak DEEPSEEK_API_KEY");
+      const info = JSON.parse(stdout.trim());
+      assert.equal(info.running, true);
+      assert.equal(info.deepseekKeySet, true);
+      assert.equal(info.env.AGY_LLM_GATEWAY_WIRE_PROTOCOL, "openai");
+      assert.ok(info.env.AGY_LLM_GATEWAY_URL.startsWith("http://127.0.0.1:"));
+      assert.ok(info.env.AGY_LLM_GATEWAY_API_KEY.length >= 32);
+    } finally {
+      child.kill();
+      await new Promise((resolve) => child.once("exit", resolve));
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ignis-workers CLI — daemon subcommands", () => {
+  it("routes status, spawn, send, cancel, diff, and stop to /v1/workers/* with Bearer auth and exact JSON bodies", async () => {
+    const daemon = await startMockBrokerDaemon(({ url, body }) => {
+      if (url === "/v1/workers/status") {
+        return {
+          payload: {
+            gateway: { running: true, requests: 2, reasoningCacheHits: 1, reasoningCacheMisses: 0 },
+            workers: [
+              {
+                id: body.id || "w1",
+                model: "deepseek-reasoner",
+                state: "waiting",
+                isolation: "worktree",
+                permissionMode: "accept-edits",
+                turns: 1,
+                filesChanged: 2,
+                usage: { totalTokens: 1500, estimatedCostUsd: 0.0012 },
+              },
+            ],
+            ...(body.includeDiff ? { diff: { stat: "1 file changed", patch: "+hello\n" } } : {}),
+          },
+        };
+      }
+      if (url === "/v1/workers/spawn") {
+        return {
+          payload: {
+            id: body.id,
+            model: body.model,
+            state: body.wait ? "waiting" : "working",
+            isolation: body.isolation,
+            permissionMode: body.permissionMode,
+            cwd: body.cwd,
+          },
+        };
+      }
+      if (url === "/v1/workers/send") {
+        return {
+          payload: { id: body.id, state: body.wait ? "waiting" : "working", turns: 2 },
+        };
+      }
+      if (url === "/v1/workers/cancel") {
+        return { payload: { id: body.id, cancelled: true, state: "waiting" } };
+      }
+      if (url === "/v1/workers/diff") {
+        return {
+          payload: {
+            id: body.id,
+            mode: body.mode,
+            clean: true,
+            files: [{ path: "scripts/ignis-workers.mjs", status: "M" }],
+            stat: " scripts/ignis-workers.mjs | 10 ++++++++++\n 1 file changed, 10 insertions(+)",
+            patch: "diff --git a/a b/a\n+ok\n",
+          },
+        };
+      }
+      if (url === "/v1/workers/stop") {
+        return {
+          payload: { id: body.id, stopped: true, worktreeRemoved: Boolean(body.removeWorktree) },
+        };
+      }
+      return { status: 404, payload: { error: "not found" } };
+    });
+
+    try {
+      const targetCwd = path.resolve(REPO_ROOT);
+
+      const spawnRes = await runCliSubprocess(
+        [
+          "spawn",
+          "--id",
+          "worker-1",
+          "--task",
+          "Implement feature X",
+          "--model",
+          "deepseek-reasoner",
+          "--cwd",
+          targetCwd,
+          "--isolation",
+          "worktree",
+          "--permission-mode",
+          "sandbox",
+          "--no-sandbox",
+          "--wait",
+          "--json",
+        ],
+        { env: daemon.env }
+      );
+      assert.equal(spawnRes.code, 0, spawnRes.stderr);
+      const spawnJson = JSON.parse(spawnRes.stdout);
+      assert.equal(spawnJson.id, "worker-1");
+      assert.equal(daemon.requests.at(-1).url, "/v1/workers/spawn");
+      assert.deepEqual(daemon.requests.at(-1).body, {
+        id: "worker-1",
+        task: "Implement feature X",
+        model: "deepseek-reasoner",
+        cwd: targetCwd,
+        isolation: "worktree",
+        permissionMode: "sandbox",
+        sandbox: false,
+        wait: true,
+      });
+
+      const statusRes = await runCliSubprocess(["status", "--id", "worker-1", "--diff", "--json"], {
+        env: daemon.env,
+      });
+      assert.equal(statusRes.code, 0, statusRes.stderr);
+      const statusJson = JSON.parse(statusRes.stdout);
+      assert.equal(statusJson.workers[0].id, "worker-1");
+      assert.equal(daemon.requests.at(-1).url, "/v1/workers/status");
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "worker-1", includeDiff: true });
+
+      const statusHuman = await runCliSubprocess(["status"], { env: daemon.env });
+      assert.equal(statusHuman.code, 0, statusHuman.stderr);
+      assert.match(statusHuman.stdout, /w1/);
+      assert.match(statusHuman.stdout, /waiting/);
+      assert.deepEqual(daemon.requests.at(-1).body, {});
+
+      const sendRes = await runCliSubprocess(
+        ["send", "--id", "worker-1", "--message", "Add unit tests", "--wait", "--json"],
+        { env: daemon.env }
+      );
+      assert.equal(sendRes.code, 0, sendRes.stderr);
+      assert.equal(JSON.parse(sendRes.stdout).turns, 2);
+      assert.equal(daemon.requests.at(-1).url, "/v1/workers/send");
+      assert.deepEqual(daemon.requests.at(-1).body, {
+        id: "worker-1",
+        message: "Add unit tests",
+        wait: true,
+      });
+
+      const cancelRes = await runCliSubprocess(["cancel", "--id", "worker-1", "--json"], {
+        env: daemon.env,
+      });
+      assert.equal(cancelRes.code, 0, cancelRes.stderr);
+      assert.equal(JSON.parse(cancelRes.stdout).cancelled, true);
+      assert.equal(daemon.requests.at(-1).url, "/v1/workers/cancel");
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "worker-1" });
+
+      const diffCheckRes = await runCliSubprocess(["diff", "--id", "worker-1", "--mode", "check", "--json"], {
+        env: daemon.env,
+      });
+      assert.equal(diffCheckRes.code, 0, diffCheckRes.stderr);
+      assert.equal(JSON.parse(diffCheckRes.stdout).mode, "check");
+      assert.equal(daemon.requests.at(-1).url, "/v1/workers/diff");
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "worker-1", mode: "check" });
+
+      const diffHumanRes = await runCliSubprocess(["diff", "--id", "worker-1"], { env: daemon.env });
+      assert.equal(diffHumanRes.code, 0, diffHumanRes.stderr);
+      assert.match(diffHumanRes.stdout, /1 file changed/);
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "worker-1", mode: "diff" });
+
+      const stopRes = await runCliSubprocess(["stop", "--id", "worker-1", "--remove-worktree", "--json"], {
+        env: daemon.env,
+      });
+      assert.equal(stopRes.code, 0, stopRes.stderr);
+      assert.equal(JSON.parse(stopRes.stdout).worktreeRemoved, true);
+      assert.equal(daemon.requests.at(-1).url, "/v1/workers/stop");
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "worker-1", removeWorktree: true });
+
+      const stopHumanRes = await runCliSubprocess(["stop", "--id", "worker-1"], { env: daemon.env });
+      assert.equal(stopHumanRes.code, 0, stopHumanRes.stderr);
+      assert.match(stopHumanRes.stdout, /worker-1/);
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "worker-1", removeWorktree: false });
+
+      const spawnDefaultRes = await runCliSubprocess(["spawn", "--id=w2", "--task", "Default opts"], {
+        env: daemon.env,
+      });
+      assert.equal(spawnDefaultRes.code, 0, spawnDefaultRes.stderr);
+      assert.match(spawnDefaultRes.stdout, /spawned w2/);
+      assert.deepEqual(daemon.requests.at(-1).body, {
+        id: "w2",
+        task: "Default opts",
+        model: "deepseek-chat",
+        cwd: targetCwd,
+        isolation: "worktree",
+        permissionMode: "accept-edits",
+        sandbox: true,
+        wait: false,
+      });
+
+      const sendHumanRes = await runCliSubprocess(["send", "--id=w2", "--message", "Ping"], {
+        env: daemon.env,
+      });
+      assert.equal(sendHumanRes.code, 0, sendHumanRes.stderr);
+      assert.match(sendHumanRes.stdout, /sent to w2/);
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "w2", message: "Ping", wait: false });
+
+      const cancelHumanRes = await runCliSubprocess(["cancel", "--id=w2"], { env: daemon.env });
+      assert.equal(cancelHumanRes.code, 0, cancelHumanRes.stderr);
+      assert.match(cancelHumanRes.stdout, /cancelled w2/);
+
+      const diffApplyRes = await runCliSubprocess(["diff", "--id=w2", "--mode=apply"], {
+        env: daemon.env,
+      });
+      assert.equal(diffApplyRes.code, 0, diffApplyRes.stderr);
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "w2", mode: "apply" });
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("propagates daemon HTTP errors with non-zero exit code and renders empty status cleanly", async () => {
+    const daemon = await startMockBrokerDaemon(({ url }) => {
+      if (url === "/v1/workers/status") {
+        return { payload: { workers: [] } };
+      }
+      return { status: 400, payload: { error: "worker not found" } };
+    });
+
+    try {
+      const emptyStatus = await runCliSubprocess(["status"], { env: daemon.env });
+      assert.equal(emptyStatus.code, 0, emptyStatus.stderr);
+      assert.match(emptyStatus.stdout, /No active workers/);
+
+      const errRes = await runCliSubprocess(["cancel", "--id", "missing-1"], { env: daemon.env });
+      assert.notEqual(errRes.code, 0);
+      assert.match(errRes.stderr, /HTTP 400/);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("validates arguments before contacting the daemon and prints help", async () => {
+    const helpRes = await runCliSubprocess(["--help"]);
+    assert.equal(helpRes.code, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /ignis-workers/);
+    assert.match(helpRes.stdout, /gateway/);
+
+    const badPort = await runCliSubprocess(["gateway", "--dry-run", "--port", "70000"], {
+      env: { DEEPSEEK_API_KEY: "sk-test-port-validation" },
+    });
+    assert.notEqual(badPort.code, 0);
+    assert.match(badPort.stderr, /Invalid port/i);
+
+    const badId = await runCliSubprocess(["cancel", "--id", "INVALID ID!"]);
+    assert.notEqual(badId.code, 0);
+    assert.match(badId.stderr, /Invalid worker ID/i);
+
+    const badModel = await runCliSubprocess(["spawn", "--id", "w1", "--task", "hi", "--model", "gpt-4o"]);
+    assert.notEqual(badModel.code, 0);
+    assert.match(badModel.stderr, /Invalid worker model/i);
+
+    const badCombo = await runCliSubprocess([
+      "spawn",
+      "--id",
+      "w1",
+      "--task",
+      "hi",
+      "--permission-mode",
+      "full",
+      "--isolation",
+      "shared",
+    ]);
+    assert.notEqual(badCombo.code, 0);
+    assert.match(badCombo.stderr, /full.*shared/i);
+
+    const badDiffMode = await runCliSubprocess(["diff", "--id", "w1", "--mode", "bogus"]);
+    assert.notEqual(badDiffMode.code, 0);
+    assert.match(badDiffMode.stderr, /Invalid diff mode/i);
+
+    const unknownCmd = await runCliSubprocess(["nope"]);
+    assert.notEqual(unknownCmd.code, 0);
+    assert.match(unknownCmd.stderr, /unknown command/i);
+  });
+});

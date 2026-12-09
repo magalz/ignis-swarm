@@ -1,0 +1,1438 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ignis Workers</title>
+<style>
+  :root {
+    --ignis-ember-start: #FF2A3D;
+    --ignis-ember-end: #D90429;
+    --ignis-ember-soft: rgba(255, 42, 61, 0.14);
+    --ignis-ember-border: rgba(255, 42, 61, 0.42);
+    --bg-primary: var(--color-background-primary, #0D0E11);
+    --bg-secondary: var(--color-background-secondary, #16181D);
+    --bg-tertiary: var(--color-background-tertiary, #1E2128);
+    --text-primary: var(--color-text-primary, #F3F4F6);
+    --text-secondary: var(--color-text-secondary, #A1A7B3);
+    --text-tertiary: var(--color-text-tertiary, #6E7585);
+    --border-primary: var(--color-border-primary, #262A34);
+    --border-secondary: var(--color-border-secondary, #343946);
+    --ring-primary: var(--color-ring-primary, #FF2A3D);
+    --state-working: #FF2A3D;
+    --state-waiting: #F59E0B;
+    --state-starting: #38BDF8;
+    --state-error: #EF4444;
+    --state-stopped: #6B7280;
+    --diff-add-bg: rgba(34, 197, 94, 0.12);
+    --diff-add-fg: #4ADE80;
+    --diff-del-bg: rgba(239, 68, 68, 0.14);
+    --diff-del-fg: #F87171;
+    --diff-hunk-fg: #60A5FA;
+    --font-ui: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+  }
+
+  :root[data-theme="light"] {
+    --bg-primary: var(--color-background-primary, #F8F9FB);
+    --bg-secondary: var(--color-background-secondary, #FFFFFF);
+    --bg-tertiary: var(--color-background-tertiary, #F1F3F7);
+    --text-primary: var(--color-text-primary, #111827);
+    --text-secondary: var(--color-text-secondary, #4B5563);
+    --text-tertiary: var(--color-text-tertiary, #6B7280);
+    --border-primary: var(--color-border-primary, #E5E7EB);
+    --border-secondary: var(--color-border-secondary, #D1D5DB);
+    --ignis-ember-soft: rgba(217, 4, 41, 0.08);
+    --ignis-ember-border: rgba(217, 4, 41, 0.35);
+    --diff-add-bg: rgba(22, 163, 74, 0.12);
+    --diff-add-fg: #15803D;
+    --diff-del-bg: rgba(220, 38, 38, 0.10);
+    --diff-del-fg: #B91C1C;
+    --diff-hunk-fg: #1D4ED8;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.45;
+    min-height: 100vh;
+  }
+
+  .app-shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    max-width: 100%;
+  }
+
+  .header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: var(--bg-primary);
+    border-bottom: 1px solid var(--border-primary);
+    padding: 10px 12px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .brand-logo {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+    margin: 0;
+  }
+
+  .gateway-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    color: var(--text-secondary);
+  }
+
+  .gateway-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--state-stopped);
+  }
+
+  .gateway-dot.online {
+    background: #22C55E;
+    box-shadow: 0 0 6px rgba(34, 197, 94, 0.6);
+  }
+
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .poll-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .poll-toggle input {
+    accent-color: var(--ignis-ember-start);
+    margin: 0;
+    cursor: pointer;
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border-secondary);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+  }
+
+  .btn:hover:not(:disabled) {
+    border-color: var(--ignis-ember-border);
+    background: var(--bg-tertiary);
+  }
+
+  .btn:focus-visible {
+    outline: 2px solid var(--ring-primary);
+    outline-offset: 1px;
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background: linear-gradient(180deg, var(--ignis-ember-start), var(--ignis-ember-end));
+    border-color: var(--ignis-ember-end);
+    color: #FFFFFF;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+    background: linear-gradient(180deg, var(--ignis-ember-start), var(--ignis-ember-end));
+    border-color: var(--ignis-ember-start);
+  }
+
+  .btn-danger {
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #F87171;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: #EF4444;
+  }
+
+  .telemetry-bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .metric-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    min-width: 0;
+  }
+
+  .metric-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .metric-value {
+    font-size: 13px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    color: var(--text-primary);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .metric-value.cost-est {
+    color: var(--ignis-ember-start);
+  }
+
+  .metric-sub {
+    font-size: 10px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .status-banner {
+    margin: 8px 12px 0;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    color: var(--text-secondary);
+  }
+
+  .status-banner.error {
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #F87171;
+  }
+
+  .status-banner[hidden] {
+    display: none;
+  }
+
+  .main {
+    flex: 1 1 auto;
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .section-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    margin: 0;
+  }
+
+  .roster-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .worker-card {
+    text-align: left;
+    width: 100%;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-left: 3px solid transparent;
+    border-radius: var(--radius-md);
+    padding: 8px 10px;
+    cursor: pointer;
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .worker-card:hover {
+    border-color: var(--border-secondary);
+    background: var(--bg-tertiary);
+  }
+
+  .worker-card.selected {
+    border-color: var(--ignis-ember-border);
+    border-left-color: var(--ignis-ember-start);
+    background: linear-gradient(90deg, var(--ignis-ember-soft), var(--bg-secondary) 45%);
+  }
+
+  .worker-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .worker-id {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 12px;
+    color: var(--text-primary);
+  }
+
+  .worker-badges {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+  }
+
+  .pill-state-working {
+    color: var(--ignis-ember-start);
+    border-color: var(--ignis-ember-border);
+    background: var(--ignis-ember-soft);
+  }
+
+  .pill-state-waiting {
+    color: var(--state-waiting);
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+
+  .pill-state-starting {
+    color: var(--state-starting);
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .pill-state-error {
+    color: var(--state-error);
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+
+  .pill-state-stopped {
+    color: var(--state-stopped);
+  }
+
+  .worker-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+  }
+
+  .worker-preview {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .worker-error {
+    font-size: 11px;
+    color: var(--state-error);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .detail-panel {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-md);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .tab-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border-primary);
+    padding: 0 8px;
+    background: var(--bg-tertiary);
+  }
+
+  .tabs {
+    display: flex;
+    gap: 2px;
+  }
+
+  .tab-btn {
+    appearance: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 10px;
+    cursor: pointer;
+  }
+
+  .tab-btn.active {
+    color: var(--text-primary);
+    border-bottom-color: var(--ignis-ember-start);
+  }
+
+  .selected-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  .tab-pane {
+    padding: 10px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .tab-pane[hidden] {
+    display: none;
+  }
+
+  .empty-state {
+    color: var(--text-tertiary);
+    font-size: 12px;
+    padding: 12px 4px;
+    text-align: center;
+  }
+
+  .event-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .event-row {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .event-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  .event-type {
+    color: var(--ignis-ember-start);
+    font-weight: 600;
+  }
+
+  .event-ts {
+    color: var(--text-tertiary);
+    font-size: 10px;
+  }
+
+  .event-body {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+  }
+
+  .diff-files {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+
+  .diff-file-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 5px 8px;
+    cursor: pointer;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  .diff-file-btn:hover {
+    border-color: var(--ignis-ember-border);
+    background: var(--bg-tertiary);
+  }
+
+  .diff-status {
+    font-weight: 700;
+    color: var(--ignis-ember-start);
+    min-width: 14px;
+    text-align: center;
+  }
+
+  .diff-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .diff-stat {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    margin: 0 0 8px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .diff-truncated {
+    font-size: 11px;
+    color: var(--state-waiting);
+    margin-bottom: 6px;
+  }
+
+  .diff-patch {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    overflow-x: auto;
+  }
+
+  .diff-line {
+    padding: 0 8px;
+    white-space: pre;
+    color: var(--text-secondary);
+  }
+
+  .diff-line.add {
+    background: var(--diff-add-bg);
+    color: var(--diff-add-fg);
+  }
+
+  .diff-line.del {
+    background: var(--diff-del-bg);
+    color: var(--diff-del-fg);
+  }
+
+  .diff-line.hunk {
+    color: var(--diff-hunk-fg);
+  }
+
+  .action-bar {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg-primary);
+    border-top: 1px solid var(--border-primary);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .steering-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .steering-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-secondary);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+
+  .steering-input:focus {
+    outline: 2px solid var(--ring-primary);
+    outline-offset: -1px;
+  }
+
+  .action-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="header">
+    <div class="header-top">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="0 0 512 512" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="ignis-red" x1="256" y1="56" x2="256" y2="456" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FF2A3D"/>
+              <stop offset="100%" stop-color="#D90429"/>
+            </linearGradient>
+          </defs>
+          <rect x="52" y="52" width="408" height="408" rx="88" stroke="url(#ignis-red)" stroke-width="18"/>
+          <path d="M244 402 L198 380 L176 348 L170 296 L198 250 L204 226 L218 250 L214 274 L242 238 L252 198 L244 176 L284 218 L288 258 L278 286 L300 274 L314 246 L318 278 L336 312 L330 354 L302 384 L268 402 L292 346 L278 310 L256 326 L252 296 L222 336 L220 364 Z" stroke="url(#ignis-red)" stroke-width="14" stroke-linejoin="miter" stroke-miterlimit="6"/>
+          <circle cx="256" cy="108" r="10" fill="#FF2A3D"/>
+        </svg>
+        <h1 class="brand-title">Ignis Workers</h1>
+        <span class="gateway-badge" id="gateway-badge">
+          <span class="gateway-dot" id="gateway-dot"></span>
+          <span id="gateway-label">Gateway</span>
+        </span>
+      </div>
+      <div class="header-controls">
+        <label class="poll-toggle">
+          <input type="checkbox" id="toggle-poll" checked>
+          <span>Auto-poll</span>
+        </label>
+        <button type="button" class="btn" id="btn-refresh">Refresh</button>
+      </div>
+    </div>
+
+    <div class="telemetry-bar">
+      <div class="metric-card">
+        <div class="metric-label">Active Workers</div>
+        <div class="metric-value" id="metric-active">0</div>
+        <div class="metric-sub" id="metric-active-sub">0 working · 0 waiting</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">DeepSeek Tokens</div>
+        <div class="metric-value" id="metric-tokens">0</div>
+        <div class="metric-sub" id="metric-tokens-sub">0 cached</div>
+      </div>
+      <div class="metric-card" title="Estimated USD cost based on DeepSeek public token rates">
+        <div class="metric-label">Est. USD</div>
+        <div class="metric-value cost-est" id="metric-cost">Est. $0.0000</div>
+        <div class="metric-sub" id="metric-cost-sub">Estimate only</div>
+      </div>
+    </div>
+  </header>
+
+  <div class="status-banner" id="status-banner" hidden></div>
+
+  <main class="main">
+    <section aria-label="Worker Roster">
+      <div class="section-header">
+        <h2 class="section-title">Workers</h2>
+        <span class="selected-label" id="snapshot-updated"></span>
+      </div>
+      <div class="roster-list" id="roster-list">
+        <div class="empty-state">Waiting for worker snapshot…</div>
+      </div>
+    </section>
+
+    <section class="detail-panel" aria-label="Worker Details">
+      <div class="tab-bar">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab-btn active" id="tab-feed" role="tab" aria-selected="true">Live Feed</button>
+          <button type="button" class="tab-btn" id="tab-diff" role="tab" aria-selected="false">Diff</button>
+        </div>
+        <span class="selected-label" id="selected-worker-label">No worker selected</span>
+      </div>
+      <div class="tab-pane" id="pane-feed" role="tabpanel">
+        <div class="empty-state">Select a worker to view live events.</div>
+      </div>
+      <div class="tab-pane" id="pane-diff" role="tabpanel" hidden>
+        <div class="empty-state">Select a worker to inspect file changes.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="action-bar">
+    <div class="steering-row">
+      <input type="text" class="steering-input" id="steering-input" placeholder="Send steering note to selected worker…">
+      <button type="button" class="btn btn-primary" id="btn-send" disabled>Send</button>
+    </div>
+    <div class="action-buttons">
+      <button type="button" class="btn" id="btn-cancel" disabled>Cancel Turn</button>
+      <button type="button" class="btn btn-danger" id="btn-stop" disabled>Stop Worker</button>
+      <button type="button" class="btn" id="btn-notify" hidden disabled>Notify Coordinator</button>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const PROTOCOL_VERSION = "2026-01-26";
+  const APP_INFO = { name: "ignis-workers", version: "1.4.0" };
+  const POLL_INTERVAL_MS = 3000;
+
+  let nextRpcId = 1;
+  const pendingRpc = new Map();
+  let hostCapabilities = {};
+  let snapshot = null;
+  let selectedId = null;
+  let activeTab = "feed";
+  let snapshotInFlight = false;
+  let pollTimerId = null;
+
+  const elGatewayDot = document.getElementById("gateway-dot");
+  const elGatewayLabel = document.getElementById("gateway-label");
+  const elTogglePoll = document.getElementById("toggle-poll");
+  const elBtnRefresh = document.getElementById("btn-refresh");
+  const elMetricActive = document.getElementById("metric-active");
+  const elMetricActiveSub = document.getElementById("metric-active-sub");
+  const elMetricTokens = document.getElementById("metric-tokens");
+  const elMetricTokensSub = document.getElementById("metric-tokens-sub");
+  const elMetricCost = document.getElementById("metric-cost");
+  const elStatusBanner = document.getElementById("status-banner");
+  const elSnapshotUpdated = document.getElementById("snapshot-updated");
+  const elRosterList = document.getElementById("roster-list");
+  const elTabFeed = document.getElementById("tab-feed");
+  const elTabDiff = document.getElementById("tab-diff");
+  const elSelectedWorkerLabel = document.getElementById("selected-worker-label");
+  const elPaneFeed = document.getElementById("pane-feed");
+  const elPaneDiff = document.getElementById("pane-diff");
+  const elSteeringInput = document.getElementById("steering-input");
+  const elBtnSend = document.getElementById("btn-send");
+  const elBtnCancel = document.getElementById("btn-cancel");
+  const elBtnStop = document.getElementById("btn-stop");
+  const elBtnNotify = document.getElementById("btn-notify");
+
+  function postToHost(payload) {
+    if (window.parent && typeof window.parent.postMessage === "function") {
+      window.parent.postMessage(payload, "*");
+    }
+  }
+
+  function rpcRequest(method, params) {
+    const id = nextRpcId++;
+    return new Promise((resolve, reject) => {
+      pendingRpc.set(id, { resolve, reject });
+      postToHost({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: params === undefined ? {} : params,
+      });
+    });
+  }
+
+  function rpcNotify(method, params) {
+    postToHost({
+      jsonrpc: "2.0",
+      method,
+      params: params === undefined ? {} : params,
+    });
+  }
+
+  function clearNode(node) {
+    if (!node) return;
+    if (typeof node.replaceChildren === "function") {
+      node.replaceChildren();
+    } else {
+      while (node.firstChild) {
+        node.removeChild(node.firstChild);
+      }
+    }
+  }
+
+  function showStatus(text, isError) {
+    if (!elStatusBanner) return;
+    if (!text) {
+      elStatusBanner.hidden = true;
+      elStatusBanner.textContent = "";
+      elStatusBanner.classList.remove("error");
+      return;
+    }
+    elStatusBanner.hidden = false;
+    elStatusBanner.textContent = String(text);
+    elStatusBanner.classList.toggle("error", Boolean(isError));
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (ctx.theme === "light" || ctx.theme === "dark") {
+      document.documentElement.dataset.theme = ctx.theme;
+      document.documentElement.style.colorScheme = ctx.theme;
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [key, value] of Object.entries(vars)) {
+        if (typeof key === "string" && key.startsWith("--") && typeof value === "string") {
+          document.documentElement.style.setProperty(key, value);
+        }
+      }
+    }
+  }
+
+  function formatNumber(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num) || num <= 0) return "0";
+    if (num >= 1_000_000) return (num / 1_000_000).toFixed(2) + "M";
+    if (num >= 1_000) return (num / 1_000).toFixed(1) + "k";
+    return String(Math.round(num));
+  }
+
+  function formatEstUsd(usd) {
+    const num = Number(usd);
+    const safe = Number.isFinite(num) && num > 0 ? num : 0;
+    return "Est. $" + safe.toFixed(4);
+  }
+
+  function shortTime(iso) {
+    if (typeof iso !== "string" || !iso) return "";
+    const tIndex = iso.indexOf("T");
+    if (tIndex >= 0) {
+      return iso.slice(tIndex + 1, tIndex + 9);
+    }
+    return iso.slice(0, 19);
+  }
+
+  function sanitizeMetaField(value) {
+    return String(value == null ? "" : value)
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/[^\x20-\x7E]/g, "")
+      .trim()
+      .slice(0, 120);
+  }
+
+  function sanitizeRelativePath(relPath) {
+    return String(relPath == null ? "" : relPath)
+      .replace(/\\/g, "/")
+      .replace(/[\r\n\t]+/g, "")
+      .replace(/^\/+/, "")
+      .trim()
+      .slice(0, 200);
+  }
+
+  function toFileUri(baseDir, relPath) {
+    const base = String(baseDir || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const rel = sanitizeRelativePath(relPath).replace(/^\.\//, "");
+    if (!base || !rel) return null;
+    const rawParts = (base + "/" + rel).split("/").filter((part, idx) => idx === 0 || part.length > 0);
+    const resolved = [];
+    for (const part of rawParts) {
+      if (part === ".") continue;
+      if (part === "..") {
+        if (resolved.length > 1) resolved.pop();
+        continue;
+      }
+      resolved.push(part);
+    }
+    const isWindowsDrive = /^[A-Za-z]:$/.test(resolved[0] || "");
+    const encoded = resolved
+      .map((seg, idx) => {
+        if (idx === 0 && isWindowsDrive) return seg;
+        return encodeURIComponent(seg);
+      })
+      .join("/");
+    if (isWindowsDrive) {
+      return "file:///" + encoded;
+    }
+    return "file:///" + encoded.replace(/^\/+/, "");
+  }
+
+  function getSelectedWorker() {
+    if (!snapshot || !Array.isArray(snapshot.workers)) return null;
+    return snapshot.workers.find((w) => w && w.id === selectedId) || null;
+  }
+
+  function buildCoordinatorMetadataMessage(worker, selected) {
+    const workerId = sanitizeMetaField(worker.id);
+    const model = sanitizeMetaField(worker.model);
+    const state = sanitizeMetaField(worker.state);
+    const filesChanged = Number.isFinite(Number(worker.filesChanged)) ? Number(worker.filesChanged) : 0;
+    const rawFiles =
+      selected && selected.id === worker.id && selected.diff && Array.isArray(selected.diff.files)
+        ? selected.diff.files
+        : [];
+    const paths = rawFiles
+      .map((f) => sanitizeRelativePath(f && f.path))
+      .filter(Boolean)
+      .slice(0, 50);
+
+    return [
+      "[ignis-workers metadata]",
+      "workerId: " + workerId,
+      "model: " + model,
+      "state: " + state,
+      "filesChanged: " + String(filesChanged),
+      "files: " + (paths.length > 0 ? paths.join(", ") : "(none)"),
+    ].join("\n");
+  }
+
+  function updateActionButtons() {
+    const worker = getSelectedWorker();
+    const hasWorker = Boolean(worker);
+    if (elBtnCancel) elBtnCancel.disabled = !hasWorker;
+    if (elBtnStop) elBtnStop.disabled = !hasWorker;
+    if (elBtnSend) elBtnSend.disabled = !hasWorker;
+    if (elSteeringInput) elSteeringInput.disabled = !hasWorker;
+
+    const canMessage = Boolean(hostCapabilities && hostCapabilities.message);
+    if (elBtnNotify) {
+      elBtnNotify.hidden = !canMessage;
+      elBtnNotify.disabled = !canMessage || !hasWorker;
+    }
+  }
+
+  function renderTelemetry() {
+    const gw = snapshot && snapshot.gateway ? snapshot.gateway : null;
+    const totals = snapshot && snapshot.totals ? snapshot.totals : null;
+
+    if (elGatewayDot) {
+      elGatewayDot.classList.toggle("online", Boolean(gw && gw.running));
+    }
+    if (elGatewayLabel) {
+      elGatewayLabel.textContent = gw && gw.running ? "Gateway live" : "Gateway idle";
+    }
+    if (elMetricActive) {
+      elMetricActive.textContent = String(totals ? totals.active || 0 : 0);
+    }
+    if (elMetricActiveSub) {
+      const working = totals ? totals.working || 0 : 0;
+      const waiting = totals ? totals.waiting || 0 : 0;
+      elMetricActiveSub.textContent = working + " working · " + waiting + " waiting";
+    }
+    if (elMetricTokens) {
+      elMetricTokens.textContent = formatNumber(totals ? totals.totalTokens : 0);
+    }
+    if (elMetricTokensSub) {
+      elMetricTokensSub.textContent = formatNumber(totals ? totals.cachedReadTokens : 0) + " cached";
+    }
+    if (elMetricCost) {
+      elMetricCost.textContent = formatEstUsd(totals ? totals.estimatedCostUsd : 0);
+    }
+    if (elSnapshotUpdated) {
+      elSnapshotUpdated.textContent = snapshot && snapshot.generatedAt ? shortTime(snapshot.generatedAt) : "";
+    }
+  }
+
+  function renderRoster() {
+    clearNode(elRosterList);
+    const workers = snapshot && Array.isArray(snapshot.workers) ? snapshot.workers : [];
+    if (workers.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No active workers.";
+      elRosterList.appendChild(empty);
+      return;
+    }
+
+    for (const worker of workers) {
+      if (!worker || typeof worker !== "object") continue;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "worker-card" + (worker.id === selectedId ? " selected" : "");
+      card.setAttribute("data-worker-id", String(worker.id || ""));
+
+      const top = document.createElement("div");
+      top.className = "worker-card-top";
+
+      const idSpan = document.createElement("span");
+      idSpan.className = "worker-id";
+      idSpan.textContent = String(worker.id || "");
+      top.appendChild(idSpan);
+
+      const badges = document.createElement("div");
+      badges.className = "worker-badges";
+
+      const modelPill = document.createElement("span");
+      modelPill.className = "pill";
+      modelPill.textContent = String(worker.model || "");
+      badges.appendChild(modelPill);
+
+      const statePill = document.createElement("span");
+      const safeState = String(worker.state || "stopped").replace(/[^a-z-]/g, "");
+      statePill.className = "pill pill-state-" + safeState;
+      statePill.textContent = String(worker.state || "");
+      badges.appendChild(statePill);
+
+      top.appendChild(badges);
+      card.appendChild(top);
+
+      const meta = document.createElement("div");
+      meta.className = "worker-meta";
+      const usage = worker.usage || {};
+      meta.textContent = [
+        String(worker.isolation || ""),
+        String(worker.permissionMode || ""),
+        "turns:" + String(worker.turns || 0),
+        "files:" + String(worker.filesChanged || 0),
+        formatNumber(usage.totalTokens) + " tok",
+        formatEstUsd(usage.estimatedCostUsd),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      card.appendChild(meta);
+
+      if (worker.lastError) {
+        const errEl = document.createElement("div");
+        errEl.className = "worker-error";
+        errEl.textContent = String(worker.lastError);
+        card.appendChild(errEl);
+      } else if (worker.lastResponsePreview) {
+        const prevEl = document.createElement("div");
+        prevEl.className = "worker-preview";
+        prevEl.textContent = String(worker.lastResponsePreview);
+        card.appendChild(prevEl);
+      }
+
+      card.addEventListener("click", () => {
+        selectedId = worker.id;
+        renderAll();
+        requestSnapshot(worker.id);
+      });
+
+      elRosterList.appendChild(card);
+    }
+  }
+
+  function renderFeed(selected) {
+    clearNode(elPaneFeed);
+    const events = selected && Array.isArray(selected.events) ? selected.events : [];
+    if (events.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = selected ? "No events recorded yet." : "Select a worker to view live events.";
+      elPaneFeed.appendChild(empty);
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "event-list";
+
+    for (const evt of events) {
+      if (!evt || typeof evt !== "object") continue;
+      const row = document.createElement("div");
+      row.className = "event-row";
+
+      const head = document.createElement("div");
+      head.className = "event-head";
+
+      const typeEl = document.createElement("span");
+      typeEl.className = "event-type";
+      typeEl.textContent = "#" + String(evt.seq ?? "") + " " + String(evt.type || "event");
+      head.appendChild(typeEl);
+
+      const tsEl = document.createElement("span");
+      tsEl.className = "event-ts";
+      tsEl.textContent = shortTime(evt.ts);
+      head.appendChild(tsEl);
+
+      row.appendChild(head);
+
+      if (evt.data !== undefined && evt.data !== null) {
+        const body = document.createElement("pre");
+        body.className = "event-body";
+        body.textContent = typeof evt.data === "string" ? evt.data : JSON.stringify(evt.data);
+        row.appendChild(body);
+      }
+
+      list.appendChild(row);
+    }
+
+    elPaneFeed.appendChild(list);
+  }
+
+  function openDiffFile(worker, filePath) {
+    const baseDir = (worker && (worker.cwd || worker.repoRoot)) || "";
+    const uri = toFileUri(baseDir, filePath);
+    if (!uri) {
+      showStatus("Unable to resolve file URI for " + String(filePath), true);
+      return;
+    }
+    rpcRequest("com.google.antigravity/toggle-aux-pane", {
+      tabType: "fileView",
+      uri,
+    }).catch(() => {});
+  }
+
+  function renderDiff(worker, selected) {
+    clearNode(elPaneDiff);
+    const diff = selected && selected.diff ? selected.diff : null;
+    const files = diff && Array.isArray(diff.files) ? diff.files : [];
+
+    if (!diff || (files.length === 0 && !diff.patch && !diff.stat)) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = selected ? "No file changes yet." : "Select a worker to inspect file changes.";
+      elPaneDiff.appendChild(empty);
+      return;
+    }
+
+    if (files.length > 0) {
+      const filesWrap = document.createElement("div");
+      filesWrap.className = "diff-files";
+      for (const file of files) {
+        if (!file || !file.path) continue;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "diff-file-btn";
+        btn.setAttribute("data-diff-file", String(file.path));
+
+        const statusSpan = document.createElement("span");
+        statusSpan.className = "diff-status";
+        statusSpan.textContent = String(file.status || "M");
+        btn.appendChild(statusSpan);
+
+        const pathSpan = document.createElement("span");
+        pathSpan.className = "diff-path";
+        pathSpan.textContent = String(file.path);
+        btn.appendChild(pathSpan);
+
+        btn.addEventListener("click", () => {
+          openDiffFile(worker, file.path);
+        });
+        filesWrap.appendChild(btn);
+      }
+      elPaneDiff.appendChild(filesWrap);
+    }
+
+    if (diff.truncated) {
+      const warn = document.createElement("div");
+      warn.className = "diff-truncated";
+      warn.textContent = "Diff preview truncated (" + String(diff.bytes || 0) + " bytes).";
+      elPaneDiff.appendChild(warn);
+    }
+
+    if (diff.stat) {
+      const statPre = document.createElement("pre");
+      statPre.className = "diff-stat";
+      statPre.textContent = String(diff.stat);
+      elPaneDiff.appendChild(statPre);
+    }
+
+    if (diff.patch) {
+      const patchWrap = document.createElement("div");
+      patchWrap.className = "diff-patch";
+      const lines = String(diff.patch).split(/\r?\n/);
+      for (const line of lines) {
+        const lineEl = document.createElement("div");
+        lineEl.className = "diff-line";
+        if (line.startsWith("+") && !line.startsWith("+++")) {
+          lineEl.classList.add("add");
+        } else if (line.startsWith("-") && !line.startsWith("---")) {
+          lineEl.classList.add("del");
+        } else if (line.startsWith("@@")) {
+          lineEl.classList.add("hunk");
+        }
+        lineEl.textContent = line;
+        patchWrap.appendChild(lineEl);
+      }
+      elPaneDiff.appendChild(patchWrap);
+    }
+  }
+
+  function renderDetails() {
+    const worker = getSelectedWorker();
+    const selected = snapshot && snapshot.selected && snapshot.selected.id === selectedId ? snapshot.selected : null;
+    const diffCount =
+      selected && selected.diff && Array.isArray(selected.diff.files) ? selected.diff.files.length : 0;
+
+    if (elSelectedWorkerLabel) {
+      elSelectedWorkerLabel.textContent = worker ? worker.id : "No worker selected";
+    }
+    if (elTabDiff) {
+      elTabDiff.textContent = diffCount > 0 ? "Diff (" + String(diffCount) + ")" : "Diff";
+    }
+
+    renderFeed(selected);
+    renderDiff(worker, selected);
+  }
+
+  function setActiveTab(tab) {
+    activeTab = tab === "diff" ? "diff" : "feed";
+    if (elTabFeed) {
+      elTabFeed.classList.toggle("active", activeTab === "feed");
+      elTabFeed.setAttribute("aria-selected", activeTab === "feed" ? "true" : "false");
+    }
+    if (elTabDiff) {
+      elTabDiff.classList.toggle("active", activeTab === "diff");
+      elTabDiff.setAttribute("aria-selected", activeTab === "diff" ? "true" : "false");
+    }
+    if (elPaneFeed) elPaneFeed.hidden = activeTab !== "feed";
+    if (elPaneDiff) elPaneDiff.hidden = activeTab !== "diff";
+  }
+
+  function renderAll() {
+    renderTelemetry();
+    renderRoster();
+    renderDetails();
+    updateActionButtons();
+  }
+
+  function applySnapshot(nextSnapshot) {
+    if (!nextSnapshot || typeof nextSnapshot !== "object") return;
+    snapshot = nextSnapshot;
+    const workers = Array.isArray(snapshot.workers) ? snapshot.workers : [];
+    if (snapshot.selectedId && workers.some((w) => w && w.id === snapshot.selectedId)) {
+      selectedId = snapshot.selectedId;
+    } else if (!selectedId || !workers.some((w) => w && w.id === selectedId)) {
+      selectedId = workers[0] ? workers[0].id : null;
+    }
+    renderAll();
+  }
+
+  async function requestSnapshot(explicitId) {
+    if (snapshotInFlight) return;
+    snapshotInFlight = true;
+    const targetId = explicitId !== undefined ? explicitId : selectedId;
+    const args = targetId ? { selectedId: targetId } : {};
+    try {
+      const result = await rpcRequest("tools/call", {
+        name: "worker_ui_snapshot",
+        arguments: args,
+      });
+      if (result && result.structuredContent) {
+        applySnapshot(result.structuredContent);
+      }
+    } catch (err) {
+      showStatus("Snapshot error: " + String(err && err.message ? err.message : err), true);
+    } finally {
+      snapshotInFlight = false;
+    }
+  }
+
+  function runWorkerAction(action, extraArgs) {
+    const worker = getSelectedWorker();
+    if (!worker) return;
+    if (action !== "cancel" && action !== "stop" && action !== "send") return;
+    const args = Object.assign({ action, id: worker.id }, extraArgs || {});
+    rpcRequest("tools/call", {
+      name: "worker_ui_action",
+      arguments: args,
+    })
+      .then((result) => {
+        if (result && result.structuredContent) {
+          applySnapshot(result.structuredContent);
+        }
+        showStatus("Action '" + action + "' sent to " + worker.id, false);
+      })
+      .catch((err) => {
+        showStatus("Action failed: " + String(err && err.message ? err.message : err), true);
+      });
+  }
+
+  function notifyCoordinator() {
+    if (!hostCapabilities || !hostCapabilities.message) return;
+    const worker = getSelectedWorker();
+    if (!worker) return;
+    const selected = snapshot && snapshot.selected && snapshot.selected.id === worker.id ? snapshot.selected : null;
+    const metadataText = buildCoordinatorMetadataMessage(worker, selected);
+    rpcRequest("ui/message", {
+      role: "user",
+      content: [{ type: "text", text: metadataText }],
+    })
+      .then(() => {
+        showStatus("Notified Coordinator with metadata for " + worker.id, false);
+      })
+      .catch((err) => {
+        showStatus("Notify failed: " + String(err && err.message ? err.message : err), true);
+      });
+  }
+
+  function syncPolling() {
+    if (pollTimerId !== null) {
+      clearInterval(pollTimerId);
+      pollTimerId = null;
+    }
+    if (elTogglePoll && elTogglePoll.checked) {
+      pollTimerId = setInterval(() => {
+        requestSnapshot();
+      }, POLL_INTERVAL_MS);
+    }
+  }
+
+  function handleIncomingMessage(event) {
+    const msg = event && event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+    if (msg.method && msg.id !== undefined) {
+      if (msg.method === "ping") {
+        postToHost({ jsonrpc: "2.0", id: msg.id, result: {} });
+        return;
+      }
+      postToHost({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32601, message: "Method not found: " + String(msg.method) },
+      });
+      return;
+    }
+
+    if (msg.id !== undefined && pendingRpc.has(msg.id)) {
+      const pending = pendingRpc.get(msg.id);
+      pendingRpc.delete(msg.id);
+      if (msg.error) {
+        pending.reject(new Error(msg.error.message || "RPC error"));
+      } else {
+        pending.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.method === "ui/notifications/host-context-changed") {
+      applyHostContext(msg.params);
+      return;
+    }
+
+    if (msg.method === "ui/notifications/tool-input") {
+      const args = msg.params && msg.params.arguments;
+      if (args && typeof args === "object") {
+        if (typeof args.selectedId === "string" && args.selectedId) {
+          selectedId = args.selectedId;
+        } else if (typeof args.id === "string" && args.id) {
+          selectedId = args.id;
+        }
+      }
+      return;
+    }
+
+    if (msg.method === "ui/notifications/tool-result") {
+      const params = msg.params;
+      if (params && params.structuredContent) {
+        applySnapshot(params.structuredContent);
+      }
+    }
+  }
+
+  if (elTabFeed) elTabFeed.addEventListener("click", () => setActiveTab("feed"));
+  if (elTabDiff) elTabDiff.addEventListener("click", () => setActiveTab("diff"));
+  if (elBtnRefresh) elBtnRefresh.addEventListener("click", () => requestSnapshot());
+  if (elTogglePoll) elTogglePoll.addEventListener("change", () => syncPolling());
+  if (elBtnCancel) elBtnCancel.addEventListener("click", () => runWorkerAction("cancel"));
+  if (elBtnStop) elBtnStop.addEventListener("click", () => runWorkerAction("stop"));
+  if (elBtnSend) {
+    elBtnSend.addEventListener("click", () => {
+      const note = elSteeringInput ? elSteeringInput.value.trim() : "";
+      if (!note) return;
+      runWorkerAction("send", { message: note });
+      if (elSteeringInput) elSteeringInput.value = "";
+    });
+  }
+  if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
+
+  window.addEventListener("message", handleIncomingMessage);
+
+  rpcRequest("ui/initialize", {
+    protocolVersion: PROTOCOL_VERSION,
+    appInfo: APP_INFO,
+    appCapabilities: { availableDisplayModes: ["inline"] },
+  })
+    .then((result) => {
+      if (result && typeof result === "object") {
+        if (result.hostCapabilities && typeof result.hostCapabilities === "object") {
+          hostCapabilities = result.hostCapabilities;
+        }
+        if (result.hostContext) {
+          applyHostContext(result.hostContext);
+        }
+      }
+      rpcNotify("ui/notifications/initialized", {});
+      updateActionButtons();
+      syncPolling();
+    })
+    .catch((err) => {
+      showStatus("Initialize failed: " + String(err && err.message ? err.message : err), true);
+    });
+})();
+</script>
+</body>
+</html>
