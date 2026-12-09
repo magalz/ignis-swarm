@@ -75,6 +75,12 @@ export function metaToolsCatalog() {
           },
         },
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     {
       name: "broker_describe",
@@ -88,6 +94,12 @@ export function metaToolsCatalog() {
           cwd: { type: "string", description: "Workspace directory path." },
         },
         required: ["server", "tool"],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     {
@@ -105,6 +117,12 @@ export function metaToolsCatalog() {
         },
         required: ["server", "tool"],
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
     },
     {
       name: "broker_status",
@@ -115,6 +133,12 @@ export function metaToolsCatalog() {
         properties: {
           cwd: { type: "string", description: "Workspace directory path." },
         },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
   ];

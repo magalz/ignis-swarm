@@ -6,6 +6,7 @@ import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { metaToolsCatalog } from "../scripts/broker/server.mjs";
 import { isolatedEnv, waitUntil, writeMockStdioServer } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -13,6 +14,48 @@ const BROKER_ENTRY = path.resolve(__dirname, "..", "scripts", "ignis-broker.mjs"
 
 const CLI_TIMEOUT_MS = 60_000;
 const WAIT_MS = 30_000;
+
+const EXPECTED_ANNOTATIONS = {
+  broker_list: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  broker_describe: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  broker_call: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  broker_status: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+};
+
+test("metaToolsCatalog declares all four boolean MCP annotation hints on every tool", () => {
+  const tools = metaToolsCatalog();
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    ["broker_list", "broker_describe", "broker_call", "broker_status"]
+  );
+  for (const tool of tools) {
+    assert.ok(tool.annotations && typeof tool.annotations === "object", `${tool.name} missing annotations`);
+    for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+      assert.equal(typeof tool.annotations[hint], "boolean", `${tool.name}.${hint} must be boolean`);
+    }
+    assert.deepEqual(tool.annotations, EXPECTED_ANNOTATIONS[tool.name], `${tool.name} annotations mismatch`);
+  }
+});
 
 test("isolatedEnv cleanup stops a daemon the test left running and removes its folder", { timeout: 120_000 }, async () => {
   const iso = isolatedEnv();
@@ -146,12 +189,106 @@ test("e2e CLI lazy-starts daemon, imports MCPs with summary list, and mcp-bridge
   bridge.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
   const listResp = await nextLine("tools/list");
   assert.equal(listResp.result.tools.length, 13);
+  const brokerTools = listResp.result.tools.filter((tool) => tool.name.startsWith("broker_"));
+  assert.equal(brokerTools.length, 4);
+  for (const tool of brokerTools) {
+    assert.deepEqual(tool.annotations, EXPECTED_ANNOTATIONS[tool.name], `wire ${tool.name} annotations`);
+  }
+
+  let nextRpcId = 10;
+  const callMetaTool = async (name, args, label) => {
+    const id = nextRpcId++;
+    bridge.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`
+    );
+    const resp = await nextLine(label);
+    assert.equal(resp.id, id);
+    return resp;
+  };
+
+  const listServersResp = await callMetaTool("broker_list", {}, "broker_list servers");
+  assert.equal(listServersResp.result.isError, false);
+  const listServersJson = JSON.parse(listServersResp.result.content[0].text);
+  assert.deepEqual(
+    listServersJson.servers.map((s) => s.name).sort(),
+    ["demo", "remote"]
+  );
+
+  const listFilteredResp = await callMetaTool(
+    "broker_list",
+    { server: "demo", filter: "ech" },
+    "broker_list filtered tools"
+  );
+  assert.equal(listFilteredResp.result.isError, false);
+  const listFilteredJson = JSON.parse(listFilteredResp.result.content[0].text);
+  assert.equal(listFilteredJson.tools.length, 1);
+  assert.equal(listFilteredJson.tools[0].name, "echo");
+  assert.equal(listFilteredJson.tools[0].summary, "Echo the label and cwd");
+
+  const listMissResp = await callMetaTool(
+    "broker_list",
+    { server: "demo", filter: "nomatch" },
+    "broker_list non-matching filter"
+  );
+  assert.equal(listMissResp.result.isError, false);
+  assert.deepEqual(JSON.parse(listMissResp.result.content[0].text).tools, []);
+
+  const listUnknownResp = await callMetaTool(
+    "broker_list",
+    { server: "missing" },
+    "broker_list unknown server"
+  );
+  assert.equal(listUnknownResp.result.isError, true);
+  assert.match(listUnknownResp.result.content[0].text, /server not found: missing/);
+
+  const describeResp = await callMetaTool(
+    "broker_describe",
+    { server: "demo", tool: "echo" },
+    "broker_describe demo/echo"
+  );
+  assert.equal(describeResp.result.isError, false);
+  const describeJson = JSON.parse(describeResp.result.content[0].text);
+  assert.equal(describeJson.schema.name, "echo");
+  assert.equal(describeJson.schema.description, "Echo the label and cwd. Extra detail.");
+  assert.equal(describeJson.schema.inputSchema.type, "object");
+
+  const describeMissingParam = await callMetaTool(
+    "broker_describe",
+    { server: "demo" },
+    "broker_describe missing tool param"
+  );
+  assert.equal(describeMissingParam.error.code, -32602);
+
+  const describeUnknownTool = await callMetaTool(
+    "broker_describe",
+    { server: "demo", tool: "missing" },
+    "broker_describe unknown tool"
+  );
+  assert.equal(describeUnknownTool.result.isError, true);
+  assert.match(describeUnknownTool.result.content[0].text, /tool not found: demo\/missing/);
+
+  const callMissingParam = await callMetaTool(
+    "broker_call",
+    { server: "demo" },
+    "broker_call missing tool param"
+  );
+  assert.equal(callMissingParam.error.code, -32602);
 
   bridge.stdin.write(
     `${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "broker_call", arguments: { server: "demo", tool: "echo", arguments: {} } } })}\n`
   );
   const call1 = await nextLine("the first broker_call");
   assert.match(call1.result.content[0].text, /^pong-node-e2e:/);
+
+  const statusResp = await callMetaTool("broker_status", {}, "broker_status");
+  assert.equal(statusResp.result.isError, false);
+  const statusJson = JSON.parse(statusResp.result.content[0].text);
+  assert.equal(statusJson.pid, stJson.pid);
+  assert.ok(statusJson.servers.some((s) => s.name === "demo"));
+  assert.ok(statusJson.pool.some((p) => p.server === "demo" && p.alive));
+
+  const unknownMetaResp = await callMetaTool("broker_unknown", {}, "unknown meta-tool");
+  assert.equal(unknownMetaResp.error.code, -32602);
 
   const stopRes = spawnSync(process.execPath, [BROKER_ENTRY, "stop"], {
     encoding: "utf8",
