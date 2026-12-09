@@ -630,6 +630,68 @@ describe("AcpWorkerClient", () => {
     }
   });
 
+  it("denies writes escaping cwd through a symlink or junction and allows canonicalized cwd aliases", async () => {
+    const stdOptions = [
+      { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+    ];
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const outsideDir = fs.mkdtempSync(path.join(tmpRoot, "outside-"));
+    const existingOutside = path.join(outsideDir, "existing.txt");
+    fs.writeFileSync(existingOutside, "secret", "utf8");
+
+    const cwd = makeWorkspace({});
+    const escapeLink = path.join(cwd, "linked-out");
+    fs.symlinkSync(outsideDir, escapeLink, linkType);
+
+    const cwdAlias = path.join(tmpRoot, `alias-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    fs.symlinkSync(cwd, cwdAlias, linkType);
+
+    const realCwd = fs.realpathSync(cwd);
+    const config = {
+      permissionChecks: [
+        {
+          sessionId: "sess-1",
+          toolCall: { toolCallId: "sym-1", kind: "edit", locations: [{ path: "linked-out/existing.txt" }] },
+          options: stdOptions,
+        },
+        {
+          sessionId: "sess-1",
+          toolCall: { toolCallId: "sym-2", kind: "write", locations: [{ path: path.join(escapeLink, "nested", "new.txt") }] },
+          options: stdOptions,
+        },
+        {
+          sessionId: "sess-1",
+          toolCall: { toolCallId: "sym-3", kind: "edit", locations: [{ path: path.join(realCwd, "inside-new.txt") }] },
+          options: stdOptions,
+        },
+      ],
+    };
+    fs.writeFileSync(path.join(cwd, ".mock-acp-config.json"), JSON.stringify(config), "utf8");
+
+    const client = new AcpWorkerClient({
+      workerId: "w-perm-symlink",
+      cwd: cwdAlias,
+      model: "deepseek-chat",
+      gatewayUrl: "http://127.0.0.1:41234/v1",
+      gatewayToken: "gw-tok-sym",
+      permissionMode: "accept-edits",
+      sandbox: true,
+      agyCmd: mockScriptPath,
+    });
+    try {
+      await client.start();
+      const outcomes = JSON.parse((await client.prompt("__PERMISSIONS__")).text);
+      assert.equal(outcomes[0].outcome.optionId, "reject-once");
+      assert.equal(outcomes[1].outcome.optionId, "reject-once");
+      assert.equal(outcomes[2].outcome.optionId, "allow-once");
+    } finally {
+      await client.close();
+      fs.rmSync(escapeLink, { recursive: true, force: true });
+      fs.rmSync(cwdAlias, { recursive: true, force: true });
+    }
+  });
+
   it("streams normalized session/update events and resolves prompt result", async () => {
     const cwd = makeWorkspace();
     const events = [];

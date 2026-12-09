@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import {
@@ -63,13 +64,40 @@ function hasAvailableMode(modes, modeId) {
   );
 }
 
+function resolveCanonicalPath(targetPath) {
+  let current = path.resolve(targetPath);
+  const missing = [];
+  while (!fs.existsSync(current)) {
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return null;
+    } catch {
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    missing.push(path.basename(current));
+    current = parent;
+  }
+  try {
+    const realBase = fs.existsSync(current) ? fs.realpathSync(current) : current;
+    return missing.length > 0 ? path.join(realBase, ...missing.reverse()) : realBase;
+  } catch {
+    return null;
+  }
+}
+
 function isPathInsideCwd(cwd, targetPath) {
+  if (typeof cwd !== "string" || !cwd.trim()) return false;
   if (typeof targetPath !== "string" || !targetPath.trim()) return false;
-  const resolvedCwd = path.resolve(cwd);
-  const resolvedTarget = path.isAbsolute(targetPath)
+  const canonicalCwd = resolveCanonicalPath(cwd);
+  if (!canonicalCwd) return false;
+  const rawTarget = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
-    : path.resolve(resolvedCwd, targetPath);
-  const rel = path.relative(resolvedCwd, resolvedTarget);
+    : path.resolve(canonicalCwd, targetPath);
+  const canonicalTarget = resolveCanonicalPath(rawTarget);
+  if (!canonicalTarget) return false;
+  const cwdCmp = process.platform === "win32" ? canonicalCwd.toLowerCase() : canonicalCwd;
+  const targetCmp = process.platform === "win32" ? canonicalTarget.toLowerCase() : canonicalTarget;
+  const rel = path.relative(cwdCmp, targetCmp);
   if (rel === "") return true;
   if (path.isAbsolute(rel)) return false;
   if (rel === ".." || rel.startsWith(`..${path.sep}`) || rel.startsWith("../")) return false;

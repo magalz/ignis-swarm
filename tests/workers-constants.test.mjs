@@ -221,6 +221,37 @@ describe("buildWorkerChildEnv", () => {
       AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
     });
   });
+
+  it("matches allowlisted vars case-insensitively, preserves original key casing, and strips lowercase secrets", () => {
+    const env = buildWorkerChildEnv({
+      baseEnv: {
+        Temp: "C:\\Users\\dev\\AppData\\Local\\Temp",
+        LocalAppData: "C:\\Users\\dev\\AppData\\Local",
+        UserProfile: "C:\\Users\\dev",
+        windir: "C:\\Windows",
+        http_proxy: "http://proxy.local:8080",
+        https_proxy: "https://proxy.local:8443",
+        no_proxy: "localhost,127.0.0.1",
+        deepseek_api_key: "sk-lowercase-secret",
+        gh_token: "ghp_lowercase_secret",
+      },
+      gatewayUrl: "http://127.0.0.1:41234/v1",
+      gatewayToken: "gw-token-456",
+    });
+
+    assert.deepEqual(env, {
+      Temp: "C:\\Users\\dev\\AppData\\Local\\Temp",
+      LocalAppData: "C:\\Users\\dev\\AppData\\Local",
+      UserProfile: "C:\\Users\\dev",
+      windir: "C:\\Windows",
+      http_proxy: "http://proxy.local:8080",
+      https_proxy: "https://proxy.local:8443",
+      no_proxy: "localhost,127.0.0.1",
+      AGY_LLM_GATEWAY_URL: "http://127.0.0.1:41234/v1",
+      AGY_LLM_GATEWAY_API_KEY: "gw-token-456",
+      AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+    });
+  });
 });
 
 describe("redactSecretValues", () => {

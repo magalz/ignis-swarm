@@ -311,14 +311,25 @@ describe("ignis-workers CLI — daemon subcommands", () => {
         return { payload: { id: body.id, cancelled: true, state: "waiting" } };
       }
       if (url === "/v1/workers/diff") {
+        if (body.mode === "diff") {
+          return {
+            payload: {
+              ok: true,
+              mode: "diff",
+              files: [{ path: "scripts/ignis-workers.mjs", status: "M" }],
+              stat: " scripts/ignis-workers.mjs | 10 ++++++++++\n 1 file changed, 10 insertions(+)",
+              patch: "diff --git a/a b/a\n+ok\n",
+              truncated: false,
+              bytes: 25,
+            },
+          };
+        }
         return {
           payload: {
-            id: body.id,
+            ok: true,
             mode: body.mode,
-            clean: true,
+            baseDrifted: false,
             files: [{ path: "scripts/ignis-workers.mjs", status: "M" }],
-            stat: " scripts/ignis-workers.mjs | 10 ++++++++++\n 1 file changed, 10 insertions(+)",
-            patch: "diff --git a/a b/a\n+ok\n",
           },
         };
       }
@@ -462,7 +473,52 @@ describe("ignis-workers CLI — daemon subcommands", () => {
         env: daemon.env,
       });
       assert.equal(diffApplyRes.code, 0, diffApplyRes.stderr);
+      assert.match(diffApplyRes.stdout, /applied/);
+      assert.doesNotMatch(diffApplyRes.stdout, /:\s*ok\b/);
       assert.deepEqual(daemon.requests.at(-1).body, { id: "w2", mode: "apply" });
+
+      const diffCheckHumanRes = await runCliSubprocess(["diff", "--id=w2", "--mode=check"], {
+        env: daemon.env,
+      });
+      assert.equal(diffCheckHumanRes.code, 0, diffCheckHumanRes.stderr);
+      assert.match(diffCheckHumanRes.stdout, /clean/);
+      assert.deepEqual(daemon.requests.at(-1).body, { id: "w2", mode: "check" });
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("exits non-zero with conflict details when /v1/workers/diff returns ok: false", async () => {
+    const daemon = await startMockBrokerDaemon(({ url, body }) => {
+      if (url === "/v1/workers/diff") {
+        return {
+          payload: {
+            ok: false,
+            mode: body.mode,
+            baseDrifted: false,
+            error: "patch does not apply",
+          },
+        };
+      }
+      return { status: 404, payload: { error: "not found" } };
+    });
+
+    try {
+      const humanRes = await runCliSubprocess(["diff", "--id", "worker-1", "--mode", "check"], {
+        env: daemon.env,
+      });
+      assert.notEqual(humanRes.code, 0, "expected non-zero exit code on diff conflict");
+      assert.match(humanRes.stderr, /diff worker-1 \(check\): conflicts/);
+      assert.match(humanRes.stderr, /patch does not apply/);
+
+      const jsonRes = await runCliSubprocess(["diff", "--id", "worker-1", "--mode", "check", "--json"], {
+        env: daemon.env,
+      });
+      assert.notEqual(jsonRes.code, 0, "expected non-zero exit code on diff conflict in --json mode");
+      const parsed = JSON.parse(jsonRes.stdout);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.mode, "check");
+      assert.equal(parsed.error, "patch does not apply");
     } finally {
       await daemon.close();
     }

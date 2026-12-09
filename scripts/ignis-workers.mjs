@@ -283,11 +283,22 @@ async function cmdDiff({ home, dataDir, flags, asJson }) {
     throw new Error(`Invalid diff mode: ${mode}`);
   }
   const res = await postWorkerDaemon(home, dataDir, "/v1/workers/diff", { id, mode });
+  if (res.ok === false) {
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.error(`diff ${id} (${mode}): conflicts`);
+      if (res.error) console.error(res.error);
+    }
+    process.exitCode = 1;
+    return;
+  }
   const lines = [];
   if (res.stat) lines.push(res.stat);
   if (res.patch && mode === "diff") lines.push(res.patch);
   if (lines.length === 0) {
-    lines.push(`diff ${id} (${mode}): ${res.applied ? "applied" : res.clean === false ? "conflicts" : "ok"}`);
+    const status = mode === "apply" ? "applied" : mode === "check" ? "clean" : "ok";
+    lines.push(`diff ${id} (${mode}): ${status}`);
   }
   printOutput(res, asJson, lines);
 }

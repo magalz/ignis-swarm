@@ -40,7 +40,6 @@ export const WORKERS_UI_MIME = "text/html;profile=mcp-app";
 
 const CHILD_ENV_ALLOWLIST = new Set([
   "PATH",
-  "Path",
   "PATHEXT",
   "HOME",
   "USERPROFILE",
@@ -52,9 +51,7 @@ const CHILD_ENV_ALLOWLIST = new Set([
   "TMP",
   "TMPDIR",
   "SYSTEMROOT",
-  "SystemRoot",
   "COMSPEC",
-  "ComSpec",
   "WINDIR",
   "OS",
   "LANG",
@@ -147,7 +144,7 @@ export function buildWorkerChildEnv({ baseEnv = process.env, gatewayUrl, gateway
   const out = {};
   if (baseEnv && typeof baseEnv === "object") {
     for (const [key, value] of Object.entries(baseEnv)) {
-      if (!CHILD_ENV_ALLOWLIST.has(key)) continue;
+      if (!CHILD_ENV_ALLOWLIST.has(key.toUpperCase())) continue;
       if (value === undefined || value === null) continue;
       out[key] = String(value);
     }
