@@ -207,7 +207,7 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
           : null,
     },
     updateAlerts: {
-      enabled: Boolean(raw.updateAlerts?.enabled),
+      enabled: raw.updateAlerts?.enabled === true,
     },
     workers: {
       enabled:

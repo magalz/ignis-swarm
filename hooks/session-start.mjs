@@ -394,7 +394,9 @@ async function checkUpdateAlert(dataDir) {
   let effectiveState = loaded.state;
   if (shouldRefreshCache(loaded.state, nowMs)) {
     const result = await fetchLatestVersion({ timeoutMs: SESSION_CHECK_TIMEOUT_MS });
-    effectiveState = applyCheckResult(loaded.state, result, Date.now());
+    const reloaded = readUpdateState(dataDir);
+    if (reloaded.invalid || reloaded.isSymlink) return null;
+    effectiveState = applyCheckResult(reloaded.state, result, Date.now());
     try {
       writeUpdateState(dataDir, effectiveState);
     } catch {}

@@ -1537,3 +1537,161 @@ test("session-start fails open without overwriting symlinked update-state.json",
     });
   });
 });
+
+test("session-start reloads update-state.json after a 302 fetch so concurrent snoozeUntil is preserved and suppresses notice", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { completed: true, updateAlerts: { enabled: true } });
+    const dir = projectDir(iso);
+    const snoozeUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    await withUpdateServer(
+      (_req, res) => {
+        writeUpdateState(iso.dirs.brokerData, {
+          version: 1,
+          lastCheckedAt: null,
+          lastErrorAt: null,
+          latestVersion: null,
+          snoozeUntil,
+          skippedVersions: [],
+        });
+        res.writeHead(302, { Location: "/magalz/ignis-swarm/releases/tag/v9.9.9" });
+        res.end();
+      },
+      async ({ url, requests }) => {
+        const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.equal(requests.length, 1);
+        assert.deepEqual(out, {});
+        const stored = readUpdateState(iso.dirs.brokerData);
+        assert.equal(stored.exists, true);
+        assert.equal(stored.invalid, false);
+        assert.equal(stored.state.snoozeUntil, snoozeUntil);
+        assert.equal(stored.state.latestVersion, "9.9.9");
+        assert.ok(stored.state.lastCheckedAt);
+        assert.equal(stored.state.lastErrorAt, null);
+      }
+    );
+  });
+});
+
+test("session-start reloads update-state.json after a 302 fetch so concurrent skippedVersions is preserved and suppresses notice", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { completed: true, updateAlerts: { enabled: true } });
+    const dir = projectDir(iso);
+    await withUpdateServer(
+      (_req, res) => {
+        writeUpdateState(iso.dirs.brokerData, {
+          version: 1,
+          lastCheckedAt: null,
+          lastErrorAt: null,
+          latestVersion: null,
+          snoozeUntil: null,
+          skippedVersions: ["9.9.9"],
+        });
+        res.writeHead(302, { Location: "/magalz/ignis-swarm/releases/tag/v9.9.9" });
+        res.end();
+      },
+      async ({ url, requests }) => {
+        const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.equal(requests.length, 1);
+        assert.deepEqual(out, {});
+        const stored = readUpdateState(iso.dirs.brokerData);
+        assert.equal(stored.exists, true);
+        assert.equal(stored.invalid, false);
+        assert.deepEqual(stored.state.skippedVersions, ["9.9.9"]);
+        assert.equal(stored.state.latestVersion, "9.9.9");
+        assert.ok(stored.state.lastCheckedAt);
+        assert.equal(stored.state.lastErrorAt, null);
+      }
+    );
+  });
+});
+
+test("session-start reloads update-state.json after a failed fetch so concurrent snoozeUntil and skippedVersions are preserved", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { completed: true, updateAlerts: { enabled: true } });
+    const dir = projectDir(iso);
+    const snoozeUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    await withUpdateServer(
+      (_req, res) => {
+        writeUpdateState(iso.dirs.brokerData, {
+          version: 1,
+          lastCheckedAt: null,
+          lastErrorAt: null,
+          latestVersion: null,
+          snoozeUntil,
+          skippedVersions: ["9.9.9"],
+        });
+        res.writeHead(500);
+        res.end();
+      },
+      async ({ url, requests }) => {
+        const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.equal(requests.length, 1);
+        assert.deepEqual(out, {});
+        const stored = readUpdateState(iso.dirs.brokerData);
+        assert.equal(stored.exists, true);
+        assert.equal(stored.invalid, false);
+        assert.equal(stored.state.snoozeUntil, snoozeUntil);
+        assert.deepEqual(stored.state.skippedVersions, ["9.9.9"]);
+        assert.ok(stored.state.lastErrorAt);
+      }
+    );
+  });
+});
+
+test("session-start neither overwrites disk state nor emits a notice when update-state.json is corrupted during fetch", async () => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { completed: true, updateAlerts: { enabled: true } });
+    const stateFile = updateStatePath(iso.dirs.brokerData);
+    const corruptContent = "{ corrupt during fetch";
+    const dir = projectDir(iso);
+    await withUpdateServer(
+      (_req, res) => {
+        fs.writeFileSync(stateFile, corruptContent, "utf8");
+        res.writeHead(302, { Location: "/magalz/ignis-swarm/releases/tag/v9.9.9" });
+        res.end();
+      },
+      async ({ url, requests }) => {
+        const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.equal(requests.length, 1);
+        assert.deepEqual(out, {});
+        assert.equal(fs.readFileSync(stateFile, "utf8"), corruptContent);
+      }
+    );
+  });
+});
+
+test("session-start neither overwrites disk state nor emits a notice when update-state.json becomes a symlink during fetch", async (t) => {
+  await withIsoAsync(async (iso) => {
+    writeOnboardingState(iso.dirs.brokerData, { completed: true, updateAlerts: { enabled: true } });
+    const outsideTarget = path.join(iso.dirs.root, "outside-concurrent-state.json");
+    const targetContent = '{"sentinel":"do-not-overwrite-concurrent"}\n';
+    fs.writeFileSync(outsideTarget, targetContent, "utf8");
+    const probeLink = path.join(iso.dirs.root, "probe-symlink.json");
+    try {
+      fs.symlinkSync(outsideTarget, probeLink, "file");
+      fs.unlinkSync(probeLink);
+    } catch (err) {
+      if (err?.code === "EPERM" || err?.code === "EACCES") {
+        t.skip("file symlink creation requires elevated privileges");
+        return;
+      }
+      throw err;
+    }
+    const stateFile = updateStatePath(iso.dirs.brokerData);
+    const dir = projectDir(iso);
+    await withUpdateServer(
+      (_req, res) => {
+        fs.symlinkSync(outsideTarget, stateFile, "file");
+        res.writeHead(302, { Location: "/magalz/ignis-swarm/releases/tag/v9.9.9" });
+        res.end();
+      },
+      async ({ url, requests }) => {
+        const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
+        assert.equal(requests.length, 1);
+        assert.deepEqual(out, {});
+        assert.equal(fs.lstatSync(stateFile).isSymbolicLink(), true);
+        assert.equal(fs.readFileSync(outsideTarget, "utf8"), targetContent);
+      }
+    );
+  });
+});
