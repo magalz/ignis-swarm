@@ -674,6 +674,7 @@ test("unified worker_board, worker_ui_snapshot, and worker_ui_action succeed wit
   });
   rec.stepStart(0, { provider: "claude", model: "claude-sonnet-4-6", effort: "high" });
   rec.pushStream("stdout", `raw stream with ${envSecret}`);
+  rec.setChildPid(null);
   const recFile = path.join(iso.dirs.brokerData, "review-runs", `${rec.runId}.json`);
   const rawRec = JSON.parse(fs.readFileSync(recFile, "utf8"));
   rawRec.outputPreview = `unredacted disk preview ${envSecret}`;
