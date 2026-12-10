@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
 import {
@@ -1793,5 +1793,102 @@ test("session-start neither overwrites disk state nor emits a notice when update
         assert.equal(fs.readFileSync(outsideTarget, "utf8"), targetContent);
       }
     );
+  });
+});
+
+test("session-start emits Onboarding Warning and unconfigured routing for unknown reviewRouting.strategy, once per read, and suppresses for subagents", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { markers: [".git"] });
+    const onboardingFile = path.join(iso.dirs.brokerData, "onboarding.json");
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      onboardingFile,
+      JSON.stringify({
+        version: 1,
+        completed: true,
+        skipped: false,
+        memtrace: { enabled: false },
+        reviewRouting: {
+          strategy: "unsupported_mode",
+          headlessBackend: "codex",
+          effort: "high",
+        },
+        planReview: {
+          strategy: "unknown_plan_mode",
+          effort: "high",
+        },
+      })
+    );
+
+    const out = runHook(iso, { cwd: dir, lastUserInput: "hi" });
+    const msg = sessionMessage(out);
+    assert.ok(
+      msg.includes(
+        '[ignis-swarm][Onboarding Warning] unknown reviewRouting.strategy "unsupported_mode" ignored; Phase 4 review is unconfigured until /ignis-onboarding is run'
+      )
+    );
+    assert.ok(
+      msg.includes('[ignis-swarm][Onboarding Warning] unknown planReview.strategy "unknown_plan_mode" replaced with disabled')
+    );
+    assert.ok(msg.includes(unconfiguredRoutingNotice()));
+
+    assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: "audit", isSubagent: true }), {});
+  });
+});
+
+test("session-start emits no Onboarding Warning for legacy reviewRouting or legacy native_first planReview strategies", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { markers: [".git"] });
+    writeOnboardingState(iso.dirs.brokerData, {
+      completed: true,
+      reviewRouting: { strategy: "antigravity_first", headlessBackend: "claude", effort: "high" },
+      planReview: { strategy: "native_first", effort: "medium" },
+    });
+    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" }));
+    assert.equal(msg.includes("[ignis-swarm][Onboarding Warning]"), false);
+    assert.ok(msg.includes(legacyMigrationNotice("antigravity_first")));
+    assert.ok(msg.includes("removed strategy native_first"));
+  });
+});
+
+test("session-start reads onboarding.json at most once during an interactive session", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { markers: [".git"] });
+    writeOnboardingState(iso.dirs.brokerData, {
+      completed: true,
+      reviewRouting: { strategy: "antigravity_first", headlessBackend: "claude", effort: "high" },
+      planReview: { strategy: "native_first", effort: "medium" },
+    });
+    const targetFile = path.join(iso.dirs.brokerData, "onboarding.json");
+    const countFile = path.join(iso.dirs.root, "read-count.txt");
+    const spyScript = path.join(iso.dirs.root, "count-reads.mjs");
+    fs.writeFileSync(
+      spyScript,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        `const target = path.resolve(${JSON.stringify(targetFile)}).toLowerCase();`,
+        `const countFile = ${JSON.stringify(countFile)};`,
+        "let count = 0;",
+        "const orig = fs.readFileSync;",
+        "fs.readFileSync = function (...args) {",
+        '  if (typeof args[0] === "string" && path.resolve(args[0]).toLowerCase() === target) {',
+        "    count += 1;",
+        "    fs.writeFileSync(countFile, String(count));",
+        "  }",
+        "  return orig.apply(this, args);",
+        "};",
+        "",
+      ].join("\n")
+    );
+    const res = runNode(HOOK, [], {
+      input: JSON.stringify({ cwd: dir, lastUserInput: "hi" }),
+      env: { ...iso.env, NODE_OPTIONS: `--import ${pathToFileURL(spyScript).href}` },
+      cwd: iso.dirs.root,
+      timeoutMs: 8000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const reads = Number(fs.readFileSync(countFile, "utf8").trim());
+    assert.equal(reads, 1, `expected onboarding.json to be read once, got ${reads}`);
   });
 });

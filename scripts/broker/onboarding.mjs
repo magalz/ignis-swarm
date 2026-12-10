@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
-import { isPlainObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
+import { boundedEcho, isPlainObject, parseJsonObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import {
   DEFAULT_AGY_GEMINI_MODEL,
   DEFAULT_PHASE0_EFFORT,
@@ -17,7 +17,7 @@ import {
   validateFallbackChain,
 } from "../lib/review-chain.mjs";
 import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./config.mjs";
-import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
+import { readTrustedLocalConfig } from "./trust.mjs";
 import {
   DEFAULT_MAX_WORKERS,
   MAX_WORKERS_LIMIT,
@@ -171,7 +171,7 @@ function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullSt
   return rawChain.map(cloneChainStep);
 }
 
-function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
+function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = null } = {}) {
   const tolerant = Boolean(tolerantPlanReviewStrategy);
   const base = defaultOnboardingState();
   if (!raw || typeof raw !== "object") return base;
@@ -200,17 +200,31 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     trackers = tracker.kind === "none" ? [] : [tracker];
   }
 
-  const strategy = raw.reviewRouting?.strategy ?? base.reviewRouting.strategy;
-  if (!VALID_REVIEW_STRATEGIES.has(strategy)) {
-    throw new Error(`invalid reviewRouting.strategy: ${strategy}`);
+  const rawReviewStrategy = raw.reviewRouting?.strategy;
+  let reviewStrategy = rawReviewStrategy === undefined ? base.reviewRouting.strategy : rawReviewStrategy;
+  let reviewRoutingDegraded = false;
+  if (!VALID_REVIEW_STRATEGIES.has(reviewStrategy)) {
+    if (!tolerant) {
+      throw new Error(`invalid reviewRouting.strategy: ${reviewStrategy}`);
+    }
+    reviewRoutingDegraded = true;
+    reviewStrategy = "chain";
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: "unknown_review_routing_strategy",
+        message: `unknown reviewRouting.strategy ${boundedEcho(rawReviewStrategy)} ignored; Phase 4 review is unconfigured until /ignis-onboarding is run`,
+      });
+    }
   }
 
   let reviewFallbackChain;
-  if (!tolerant) {
+  if (reviewRoutingDegraded) {
+    reviewFallbackChain = null;
+  } else if (!tolerant) {
     reviewFallbackChain = normalizeFallbackChainStrict(
       raw.reviewRouting?.fallbackChain,
       "reviewRouting.fallbackChain",
-      strategy,
+      reviewStrategy,
       null
     );
   } else if (raw.reviewRouting?.fallbackChain !== undefined) {
@@ -234,19 +248,30 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     throw new Error(`invalid reviewRouting.effort: ${rawReviewEffort}`);
   }
 
-  let planReviewStrategy = raw.planReview?.strategy ?? base.planReview.strategy;
+  const rawPlanStrategy = raw.planReview?.strategy;
+  let planReviewStrategy = rawPlanStrategy === undefined ? base.planReview.strategy : rawPlanStrategy;
   if (tolerant && planReviewStrategy === "native_first") {
     planReviewStrategy = "native_subagent";
   }
+  let planReviewDegraded = false;
   if (!VALID_PLAN_REVIEW_STRATEGIES.has(planReviewStrategy)) {
     if (!tolerant) {
       throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);
     }
-    planReviewStrategy = base.planReview.strategy;
+    planReviewDegraded = true;
+    planReviewStrategy = "disabled";
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: "unknown_plan_review_strategy",
+        message: `unknown planReview.strategy ${boundedEcho(rawPlanStrategy)} replaced with disabled`,
+      });
+    }
   }
 
   let planFallbackChain;
-  if (!tolerant) {
+  if (planReviewDegraded) {
+    planFallbackChain = null;
+  } else if (!tolerant) {
     planFallbackChain = normalizeFallbackChainStrict(
       raw.planReview?.fallbackChain,
       "planReview.fallbackChain",
@@ -285,44 +310,60 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     memtrace: {
       enabled: Boolean(raw.memtrace?.enabled),
     },
-    reviewRouting: {
-      strategy,
-      fallbackChain: reviewFallbackChain,
-      headlessBackend:
-        typeof rawReviewBackend === "string" && VALID_HEADLESS_BACKENDS.has(rawReviewBackend)
-          ? rawReviewBackend
-          : null,
-      headlessModel:
-        typeof rawReviewModel === "string" && isValidHeadlessModel(rawReviewModel)
-          ? rawReviewModel
-          : null,
-      effort:
-        typeof rawReviewEffort === "string" && VALID_REVIEW_EFFORTS.has(rawReviewEffort)
-          ? rawReviewEffort
-          : base.reviewRouting.effort,
-    },
+    reviewRouting: reviewRoutingDegraded
+      ? {
+          strategy: "chain",
+          fallbackChain: null,
+          headlessBackend: null,
+          headlessModel: null,
+          effort: base.reviewRouting.effort,
+        }
+      : {
+          strategy: reviewStrategy,
+          fallbackChain: reviewFallbackChain,
+          headlessBackend:
+            typeof rawReviewBackend === "string" && VALID_HEADLESS_BACKENDS.has(rawReviewBackend)
+              ? rawReviewBackend
+              : null,
+          headlessModel:
+            typeof rawReviewModel === "string" && isValidHeadlessModel(rawReviewModel)
+              ? rawReviewModel
+              : null,
+          effort:
+            typeof rawReviewEffort === "string" && VALID_REVIEW_EFFORTS.has(rawReviewEffort)
+              ? rawReviewEffort
+              : base.reviewRouting.effort,
+        },
     compaction: {
       transcriptThresholdKb:
         typeof raw.compaction?.transcriptThresholdKb === "number"
           ? raw.compaction.transcriptThresholdKb
           : base.compaction.transcriptThresholdKb,
     },
-    planReview: {
-      strategy: planReviewStrategy,
-      fallbackChain: planFallbackChain,
-      headlessBackend:
-        typeof rawPlanBackend === "string" && VALID_HEADLESS_BACKENDS.has(rawPlanBackend)
-          ? rawPlanBackend
-          : null,
-      headlessModel:
-        typeof rawPlanModel === "string" && isValidHeadlessModel(rawPlanModel)
-          ? rawPlanModel
-          : null,
-      effort:
-        typeof rawPlanEffort === "string" && VALID_REVIEW_EFFORTS.has(rawPlanEffort)
-          ? rawPlanEffort
-          : base.planReview.effort,
-    },
+    planReview: planReviewDegraded
+      ? {
+          strategy: "disabled",
+          fallbackChain: null,
+          headlessBackend: null,
+          headlessModel: null,
+          effort: base.planReview.effort,
+        }
+      : {
+          strategy: planReviewStrategy,
+          fallbackChain: planFallbackChain,
+          headlessBackend:
+            typeof rawPlanBackend === "string" && VALID_HEADLESS_BACKENDS.has(rawPlanBackend)
+              ? rawPlanBackend
+              : null,
+          headlessModel:
+            typeof rawPlanModel === "string" && isValidHeadlessModel(rawPlanModel)
+              ? rawPlanModel
+              : null,
+          effort:
+            typeof rawPlanEffort === "string" && VALID_REVIEW_EFFORTS.has(rawPlanEffort)
+              ? rawPlanEffort
+              : base.planReview.effort,
+        },
     executionModes: {
       paidPlan:
         typeof raw.executionModes?.paidPlan === "boolean"
@@ -366,18 +407,63 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
   };
 }
 
-export function loadOnboardingState(dataDir) {
+function detectLegacyPlanReviewStrategy(parsed) {
+  if (!isPlainObject(parsed)) return null;
+  return parsed.planReview?.strategy === "native_first" ? "native_first" : null;
+}
+
+function detectLegacyReviewRoutingStrategy(parsed) {
+  if (!isPlainObject(parsed)) return null;
+  const rr = parsed.reviewRouting;
+  if (!isPlainObject(rr)) return null;
+  if (typeof rr.strategy !== "string" || !LEGACY_REVIEW_STRATEGIES.has(rr.strategy)) {
+    return null;
+  }
+  if (
+    Array.isArray(rr.fallbackChain) &&
+    rr.fallbackChain.length > 0 &&
+    validateFallbackChain(rr.fallbackChain) === null
+  ) {
+    return null;
+  }
+  return rr.strategy;
+}
+
+export function loadOnboardingWithDiagnostics(dataDir) {
   const filePath = onboardingPath(dataDir);
-  if (!fs.existsSync(filePath)) return defaultOnboardingState();
-  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  return normalizeState(parsed, { tolerantPlanReviewStrategy: true });
+  let rawText;
+  try {
+    rawText = fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return {
+        state: defaultOnboardingState(),
+        warnings: [],
+        legacyPlanReviewStrategy: null,
+        legacyReviewRoutingStrategy: null,
+      };
+    }
+    throw err;
+  }
+  const parsed = JSON.parse(stripBom(rawText));
+  const warnings = [];
+  const state = normalizeState(parsed, { tolerantPlanReviewStrategy: true, warnings });
+  return {
+    state,
+    warnings,
+    legacyPlanReviewStrategy: detectLegacyPlanReviewStrategy(parsed),
+    legacyReviewRoutingStrategy: detectLegacyReviewRoutingStrategy(parsed),
+  };
+}
+
+export function loadOnboardingState(dataDir) {
+  return loadOnboardingWithDiagnostics(dataDir).state;
 }
 
 export function storedLegacyPlanReviewStrategy(dataDir) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(onboardingPath(dataDir), "utf8"));
-    if (!isPlainObject(parsed)) return null;
-    return parsed.planReview?.strategy === "native_first" ? "native_first" : null;
+    const parsed = JSON.parse(stripBom(fs.readFileSync(onboardingPath(dataDir), "utf8")));
+    return detectLegacyPlanReviewStrategy(parsed);
   } catch {
     return null;
   }
@@ -385,21 +471,8 @@ export function storedLegacyPlanReviewStrategy(dataDir) {
 
 export function storedLegacyReviewRoutingStrategy(dataDir) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(onboardingPath(dataDir), "utf8"));
-    if (!isPlainObject(parsed)) return null;
-    const rr = parsed.reviewRouting;
-    if (!isPlainObject(rr)) return null;
-    if (typeof rr.strategy !== "string" || !LEGACY_REVIEW_STRATEGIES.has(rr.strategy)) {
-      return null;
-    }
-    if (
-      Array.isArray(rr.fallbackChain) &&
-      rr.fallbackChain.length > 0 &&
-      validateFallbackChain(rr.fallbackChain) === null
-    ) {
-      return null;
-    }
-    return rr.strategy;
+    const parsed = JSON.parse(stripBom(fs.readFileSync(onboardingPath(dataDir), "utf8")));
+    return detectLegacyReviewRoutingStrategy(parsed);
   } catch {
     return null;
   }
@@ -628,10 +701,7 @@ function firstInputError(input) {
 }
 
 export function parseOnboardingInput(text) {
-  const source = stripBom(text);
-  if (source.trim() === "") throw new Error("onboarding input is empty");
-  const input = parseJsonSafely(source);
-  if (!isPlainObject(input)) throw new Error("onboarding input must be a JSON object");
+  const input = parseJsonObject(text, "onboarding input");
   const problem = firstInputError(input);
   if (problem) throw new Error(`invalid onboarding state: ${problem}`);
   return input;
