@@ -12,6 +12,8 @@ import {
   VALID_DIFF_MODES,
   VALID_WORKER_STATES,
   VALID_UI_ACTIONS,
+  VALID_WORKER_ERROR_KINDS,
+  WorkerError,
   DEFAULT_MAX_WORKERS,
   MAX_WORKERS_LIMIT,
   MAX_EVENTS_PER_WORKER,
@@ -22,6 +24,8 @@ import {
   validateWorkerId,
   validateWorkerModel,
   validatePermissionAndIsolation,
+  truncateUtf8Buffer,
+  truncateUtf8,
   estimateCostUsd,
   resolveDeepSeekApiKey,
   buildWorkerChildEnv,
@@ -61,6 +65,7 @@ describe("workers/constants frozen exports", () => {
     assert.deepEqual([...VALID_DIFF_MODES], ["diff", "check", "apply"]);
     assert.deepEqual([...VALID_WORKER_STATES], ["starting", "working", "waiting", "error", "stopped"]);
     assert.deepEqual([...VALID_UI_ACTIONS], ["cancel", "stop", "send"]);
+    assert.deepEqual([...VALID_WORKER_ERROR_KINDS], ["validation", "config", "not_found", "conflict"]);
     assert.equal(DEFAULT_MAX_WORKERS, 4);
     assert.equal(MAX_WORKERS_LIMIT, 8);
     assert.equal(MAX_EVENTS_PER_WORKER, 250);
@@ -80,7 +85,15 @@ describe("validateWorkerId", () => {
 
   it("rejects path traversal, uppercase, >32 chars, empty, and non-strings", () => {
     for (const bad of ["../x", "Worker1", "a".repeat(33), "", "-leading", "_leading", "a b", null, 123]) {
-      assert.throws(() => validateWorkerId(bad), Error);
+      assert.throws(
+        () => validateWorkerId(bad),
+        (err) => {
+          assert.ok(err instanceof WorkerError);
+          assert.equal(err.kind, "validation");
+          assert.equal(err.message, `Invalid worker ID: ${String(bad)}`);
+          return true;
+        },
+      );
     }
   });
 });
@@ -93,7 +106,15 @@ describe("validateWorkerModel", () => {
 
   it("rejects unknown models and non-strings", () => {
     for (const bad of ["gpt-4o", "deepseek-v9", "", null, undefined, 42]) {
-      assert.throws(() => validateWorkerModel(bad), Error);
+      assert.throws(
+        () => validateWorkerModel(bad),
+        (err) => {
+          assert.ok(err instanceof WorkerError);
+          assert.equal(err.kind, "validation");
+          assert.equal(err.message, `Invalid worker model: ${String(bad)}`);
+          return true;
+        },
+      );
     }
   });
 });
@@ -121,13 +142,124 @@ describe("validatePermissionAndIsolation", () => {
   it("rejects full permission with shared isolation", () => {
     assert.throws(
       () => validatePermissionAndIsolation("full", "shared"),
-      /full.*shared/i,
+      (err) => {
+        assert.ok(err instanceof WorkerError);
+        assert.equal(err.kind, "validation");
+        assert.equal(err.message, 'Permission mode "full" cannot be combined with isolation "shared"');
+        return true;
+      },
     );
   });
 
   it("rejects invalid permission modes or isolation modes", () => {
-    assert.throws(() => validatePermissionAndIsolation("invalid", "worktree"), Error);
-    assert.throws(() => validatePermissionAndIsolation("sandbox", "invalid"), Error);
+    assert.throws(
+      () => validatePermissionAndIsolation("invalid", "worktree"),
+      (err) => {
+        assert.ok(err instanceof WorkerError);
+        assert.equal(err.kind, "validation");
+        assert.equal(err.message, "Invalid permission mode: invalid");
+        return true;
+      },
+    );
+    assert.throws(
+      () => validatePermissionAndIsolation("sandbox", "invalid"),
+      (err) => {
+        assert.ok(err instanceof WorkerError);
+        assert.equal(err.kind, "validation");
+        assert.equal(err.message, "Invalid isolation mode: invalid");
+        return true;
+      },
+    );
+  });
+});
+
+describe("WorkerError", () => {
+  it("constructs with valid kinds and exposes name, kind, and message", () => {
+    for (const kind of ["validation", "config", "not_found", "conflict"]) {
+      const err = new WorkerError(kind, `msg-${kind}`);
+      assert.ok(err instanceof Error);
+      assert.ok(err instanceof WorkerError);
+      assert.equal(err.name, "WorkerError");
+      assert.equal(err.kind, kind);
+      assert.equal(err.message, `msg-${kind}`);
+    }
+  });
+
+  it("throws Error when constructed with an unknown or invalid kind", () => {
+    for (const badKind of ["unknown", "internal", "", null, undefined, 123]) {
+      assert.throws(() => new WorkerError(badKind, "boom"), Error);
+    }
+  });
+});
+
+describe("truncateUtf8Buffer and truncateUtf8", () => {
+  it("never produces replacement characters across every byte offset of multi-byte UTF-8 text", () => {
+    const sample = "aé中🚀z";
+    const buf = Buffer.from(sample, "utf8");
+    const expectedByOffset = [
+      "",
+      "a",
+      "a",
+      "aé",
+      "aé",
+      "aé",
+      "aé中",
+      "aé中",
+      "aé中",
+      "aé中",
+      "aé中🚀",
+      "aé中🚀z",
+    ];
+    assert.equal(buf.length, expectedByOffset.length - 1);
+
+    for (let maxBytes = 0; maxBytes <= buf.length; maxBytes += 1) {
+      const fromBuf = truncateUtf8Buffer(buf, maxBytes);
+      const fromStr = truncateUtf8(sample, maxBytes);
+      assert.equal(fromBuf, expectedByOffset[maxBytes]);
+      assert.equal(fromStr, expectedByOffset[maxBytes]);
+      assert.equal(fromBuf.includes("\uFFFD"), false);
+      assert.equal(fromStr.includes("\uFFFD"), false);
+      assert.ok(Buffer.byteLength(fromBuf, "utf8") <= maxBytes);
+      assert.ok(Buffer.byteLength(fromStr, "utf8") <= maxBytes);
+    }
+  });
+
+  it("keeps exact multi-byte character boundaries intact", () => {
+    assert.equal(truncateUtf8("é", 1), "");
+    assert.equal(truncateUtf8("é", 2), "é");
+    assert.equal(truncateUtf8("中", 2), "");
+    assert.equal(truncateUtf8("中", 3), "中");
+    assert.equal(truncateUtf8("🚀", 3), "");
+    assert.equal(truncateUtf8("🚀", 4), "🚀");
+    assert.equal(truncateUtf8Buffer(Buffer.from("🚀", "utf8"), 3), "");
+    assert.equal(truncateUtf8Buffer(Buffer.from("🚀", "utf8"), 4), "🚀");
+  });
+
+  it("handles Infinity, non-finite, zero/negative, fractional, and non-Buffer/non-string inputs", () => {
+    const sample = "é中🚀";
+    const buf = Buffer.from(sample, "utf8");
+
+    assert.equal(truncateUtf8Buffer(buf, Infinity), sample);
+    assert.equal(truncateUtf8(sample, Infinity), sample);
+    assert.equal(truncateUtf8Buffer(buf, buf.length + 10), sample);
+    assert.equal(truncateUtf8(sample, buf.length + 10), sample);
+    assert.equal(truncateUtf8Buffer(buf, 2.9), "é");
+    assert.equal(truncateUtf8(sample, 2.9), "é");
+
+    for (const badLimit of [0, -1, -100, 0.9, NaN, -Infinity, undefined, null, "5"]) {
+      assert.equal(truncateUtf8Buffer(buf, badLimit), "");
+      assert.equal(truncateUtf8(sample, badLimit), "");
+    }
+
+    for (const nonBuf of [null, undefined, "abc", 123, {}, new Uint8Array([65])]) {
+      assert.equal(truncateUtf8Buffer(nonBuf, Infinity), "");
+      assert.equal(truncateUtf8Buffer(nonBuf, 10), "");
+    }
+
+    for (const nonStr of [null, undefined, 123, {}, Buffer.from("abc")]) {
+      assert.equal(truncateUtf8(nonStr, Infinity), "");
+      assert.equal(truncateUtf8(nonStr, 10), "");
+    }
   });
 });
 
