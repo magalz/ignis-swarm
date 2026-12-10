@@ -9,7 +9,7 @@ Run this wizard on first use (when `SessionStart` reports onboarding is pending)
 
 ## Step 0 — Find the broker CLI
 
-Every command below is `node "<broker-cli>" <command>`, where `<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`. `run-blind-review.mjs` and `run-plan-review.mjs` sit in the same folder; `<broker-cli-dir>` below means that folder.
+Every command below is `node "<broker-cli>" <command>`, where `<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`. `run-blind-review.mjs`, `run-acceptance-review.mjs`, and `run-plan-review.mjs` sit in the same folder; `<broker-cli-dir>` below means that folder.
 
 - Normal source: the `[ignis-swarm][First-Run Onboarding Required]` notice that `SessionStart` injected. It names the exact path (`node "<path>" onboarding --probe`); use that path.
 - Fallback (reconfiguration, or no notice in context): this skill's folder is `<plugin-root>/skills/ignis-onboarding/`, so the CLI is `<this SKILL.md's folder>/../../scripts/ignis-broker.mjs`. Resolve it to an absolute path.
@@ -18,7 +18,7 @@ Quote the path (it may contain spaces). Run the commands from the user's reposit
 
 ## Step 1 — Probe Local Environment
 
-Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, DeepSeek API key availability (`workers.deepseekKeySet`), and any repository-local broker config:
+Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, probed `agy models` (`agy.claudeModels` and `agy.geminiNeonModels`, excluding disallowed `pro`/Hydrogen models), DeepSeek API key availability (`workers.deepseekKeySet`), and any repository-local broker config:
 
 ```bash
 node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
@@ -27,6 +27,7 @@ node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
 Parse the JSON output before asking any questions. Do **not** print raw secrets or tokens. Fields used later:
 
 - `discoveredMcps[]`: `name`, `transport`, `alreadyManaged`, `disabled`, `suggestedPerWorkspace` (true when the server sets a `cwd` or its name looks workspace-bound, such as context, serena, lsp, git, fs, repo, sqlite).
+- `agy`: `{ cliAvailable, available, claudeModels, geminiNeonModels, otherModels, allModels }` parsed from `agy models` (disallowed `pro`/Hydrogen models are filtered out).
 - `localBrokerConfig`: `null` when the repository has no `.agents/ignis-broker.json`; otherwise `{ path, trusted, servers }` (servers redacted: `env` and header values are `***REDACTED***`, URLs have no credentials or query), or `{ path, trusted: false, servers: [], error }` when the file is unreadable.
 
 ### Trust step (only when `localBrokerConfig` is not null and `trusted` is false)
@@ -46,7 +47,7 @@ Follow these strict rules for **every** `ask_question` call in this wizard:
 
 - **Mandatory pre-question briefing (QOL):** BEFORE EVERY `ask_question` call, in the same turn's visible response and in the user's language, briefly explain each question and every option: (1) **what it is**, (2) **what it does**, (3) **why / advantages & trade-offs**. Stay strictly neutral: never nudge toward any option or default.
 
-Ask in 2 stages. Batch 1 = Q1–Q7. Batch 2 = Q8–Q9, only if Q3 = Yes or Q5 is `headless_always`.
+Ask in 2 stages. Batch 1 = Q1–Q7. Batch 2 = Q8–Q9, only if Q3 or Q5 selects a fallback chain that requires picking an external CLI backend, choosing among multiple probed `agy` models, or defining custom chain steps.
 
 ### Batch 1 (Q1–Q7)
 
@@ -63,11 +64,14 @@ Ask in 2 stages. Batch 1 = Q1–Q7. Batch 2 = Q8–Q9, only if Q3 = Yes or Q5 is
      - `"No — use built-in search"`
      - `"Yes — enable opt-in Memtrace health checks, and route it through the broker when its MCP server is configured"`
 
-3. **Q3 — Cross-Family Blind Reviewer Gate (`is_multi_select: false`)**
-   - Question: *"Do you want to use another model family (Claude Code CLI or Codex CLI) as the Phase 4 blind reviewer?"* (note which CLIs `--probe` detected)
+3. **Q3 — Phase 4 Reviewer Fallback Chain (`is_multi_select: false`)**
+   - Question: *"Which ordered fallback chain should Phase 4 blind and acceptance reviewers (`run-blind-review.mjs` and `run-acceptance-review.mjs`) use?"* (note which external CLIs `--probe` detected and the probed `agy.claudeModels` and `agy.geminiNeonModels`; neutrally explain that `pro`/Hydrogen models are excluded from review chains)
    - Options:
-     - `"Yes — configure an external cross-family reviewer"` → include Q8 and Q9 in Batch 2
-     - `"No — Antigravity native Gemini only"` → save `reviewRouting.strategy: "antigravity_gemini_only"`, `headlessBackend: null`, `headlessModel: null`
+     - `"External CLI -> Internal Quota Claude -> Gemini Neon High"` → `reviewRouting.strategy: "chain"` with 3 ordered steps (external CLI from Q9 → probed `agy.claudeModels` slug from Q8 → probed `agy.geminiNeonModels` slug)
+     - `"Internal Quota Claude -> Gemini Neon High"` → `reviewRouting.strategy: "chain"` with 2 `agy` steps (probed `agy.claudeModels` slug → probed `agy.geminiNeonModels` slug; include Q8 if multiple models were probed)
+     - `"External CLI -> Gemini Neon High"` → `reviewRouting.strategy: "chain"` with 2 steps (external CLI from Q9 → probed `agy.geminiNeonModels` slug)
+     - `"Gemini Neon High only"` → `reviewRouting.strategy: "chain"`, `fallbackChain: [{ provider: "agy", model: "<probed-gemini-neon-high>", effort: null }]` (e.g. `gemini-4-neon-high`), `headlessBackend: null`, `headlessModel: null`
+     - `"Custom fallback chain"` → define 1–5 ordered steps (`claude`, `codex`, `agy`) in Batch 2 (Q8–Q9), excluding `pro`/Hydrogen models
 
 4. **Q4 — Antigravity Plan Tier (`is_multi_select: false`)**
    - Question: *"Does your Antigravity plan include the paid execution modes `/boost` and `/teamwork`?"*
@@ -77,11 +81,16 @@ Ask in 2 stages. Batch 1 = Q1–Q7. Batch 2 = Q8–Q9, only if Q3 = Yes or Q5 is
      - `"Not sure / skip"` → `executionModes.paidPlan: null`: `/plan` includes them tagged `(Paid plan)`, says the plan tier is not recorded, and offers to record it
 
 5. **Q5 — Phase 0 Plan Review (`is_multi_select: false`)**
-   - Question: *"Enable opt-in Phase 0 pre-proposal plan review before presenting a `/plan` for approval?"* (neutrally explain that Phase 0 plan review uses `planReview.effort: "medium"` for balanced pre-proposal checks, compared to Phase 4's `reviewRouting.effort: "high"` for final diff audits, and accepts `low`, `medium`, `high`, `xhigh`, or `max`)
+   - Question: *"Enable opt-in Phase 0 pre-proposal plan review before presenting a `/plan` for approval?"* (neutrally explain that Phase 0 plan review uses `planReview.effort: "medium"` for balanced pre-proposal checks, accepts `low`, `medium`, `high`, `xhigh`, or `max`, and excludes `pro`/Hydrogen models)
    - Options:
-     - `"Disabled — skip automated Phase 0 plan review"` → `planReview.strategy: "disabled"`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
-     - `"Native subagent only — fresh-context Antigravity plan reviewer"` → `planReview.strategy: "native_subagent"`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
-     - `"Always run the external CLI directly"` → `planReview.strategy: "headless_always"` (uses Batch 2 Q9 CLI backend/model)
+     - `"Disabled — skip automated Phase 0 plan review"` → `planReview.strategy: "disabled"`, `fallbackChain: null`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
+     - `"Native subagent only — fresh-context Antigravity plan reviewer"` → `planReview.strategy: "native_subagent"`, `fallbackChain: null`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
+     - `"Reuse Phase 4 fallback chain"` → `planReview.strategy: "chain"`, reuses the Q3 `fallbackChain` (with `effort: "medium"` on `claude` steps)
+     - `"External CLI -> Internal Quota Claude -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 3-step preset (uses Batch 2 Q8–Q9)
+     - `"Internal Quota Claude -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 2-step `agy` preset
+     - `"External CLI -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 2-step external + Gemini Neon High preset (uses Batch 2 Q9)
+     - `"Gemini Neon High only"` → `planReview.strategy: "chain"`, `fallbackChain: [{ provider: "agy", model: "<probed-gemini-neon-high>", effort: null }]`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
+     - `"Custom fallback chain"` → define 1–5 ordered steps (`claude`, `codex`, `agy`) in Batch 2 (Q8–Q9), excluding `pro`/Hydrogen models
 
 6. **Q6 — Opt-In Update Alerts (`is_multi_select: false`)**
    - Question: *"Notify you at session start when a newer `ignis-swarm` release is published?"* (neutrally explain that update alerts check for new releases in the background at most once every 24 hours without blocking session start, and make no network request when off)
@@ -95,21 +104,20 @@ Ask in 2 stages. Batch 1 = Q1–Q7. Batch 2 = Q8–Q9, only if Q3 = Yes or Q5 is
      - `"No — use Antigravity native workers only"` → `workers.enabled: false`
      - `"Yes — enable opt-in DeepSeek Direct API ACP workers"` → `workers.enabled: true`
 
-### Batch 2 (Q8–Q9 — ONLY if Q3 = Yes or Q5 is `headless_always`)
+### Batch 2 (Q8–Q9 — ONLY when Q3 or Q5 needs `agy` model selection, custom steps, or an external CLI)
 
-8. **Q8 — Phase 4 Routing Priority (`is_multi_select: false` — ONLY if Q3 = Yes)**
-   - Question: *"How should Phase 4 route between the external CLI and Antigravity native review?"*
-   - Options:
-     - `"Always run the external CLI directly"` → `headless_always`: runs `scripts/run-blind-review.mjs` in Phase 4 (the `PreToolUse` hook enforces this; native Gemini Pro is only permitted as fallback if the CLI fails and returns `fallbackToNative: true`).
-     - `"Antigravity native first, external CLI when native quota runs out"` → `antigravity_first`: runs the native `blind-edge-hunter` subagent (**Gemini Pro**, `model: pro` — not native Claude Opus) first, and the external CLI only when native quota is exhausted.
+8. **Q8 — Internal Quota (`agy`) Models & Custom Chain Steps (`is_multi_select: false` — ONLY when Q3 or Q5 includes `agy` selection or a custom chain)**
+   - Question: *"Which probed Antigravity (`agy`) model slugs should fill the internal-quota steps (or custom chain steps)?"*
+   - Present the probed `agy.claudeModels` (e.g. `claude-opus-5-5-medium`) and `agy.geminiNeonModels` (e.g. `gemini-4-neon-high`) neutrally, excluding `pro`/Hydrogen models. If `--probe` found no `agy` models, note that `agy` was unavailable or returned no allowed models and let the user supply a valid non-Hydrogen slug or switch to an external-CLI-only step.
+   - For `"Custom fallback chain"`, confirm 1–5 ordered steps (`{ provider, model, effort }`: `provider` is `claude`, `codex`, or `agy`; `effort` is allowed only on `claude` steps; `agy` requires an explicit non-`pro`/non-Hydrogen model slug).
 
-9. **Q9 — External CLI Backend (`is_multi_select: false` — whenever Q3 = Yes or Q5 is `headless_always`)**
-   - Question: *"Which external CLI should run headless reviews?"* Options: `claude` (Claude Code CLI — Opus, `effort: "high"` for Phase 4 / `effort: "medium"` for Phase 0) vs `codex` (Codex CLI — Sol / config default), noting which CLIs `--probe` detected.
-   - Reuse the chosen backend (and model) for whichever of `reviewRouting` (when Q3 = Yes) and `planReview` (when Q5 is `headless_always`) uses an external CLI.
+9. **Q9 — External CLI Backend (`is_multi_select: false` — whenever Q3 or Q5 chain includes an external CLI step)**
+   - Question: *"Which external CLI should run the external step in the fallback chain?"* Options: `claude` (Claude Code CLI — Opus, `effort: "medium"` for Phase 4 and Phase 0 unless overridden; valid `low|medium|high|xhigh|max`) vs `codex` (Codex CLI — Sol / config default), noting which CLIs `--probe` detected.
+   - Reuse the chosen external CLI backend (and model) for whichever of `reviewRouting` and `planReview` includes an external CLI step unless the user requested different chains.
    - If `codex` is chosen, follow with a dynamic model question (`is_multi_select: false`): the probed `codex.solModels` **plus** `"Use Codex config default (omit -m)"` (showing `configDefaultModel` if detected).
-   - Offer a smoke test to verify auth and entitlement immediately:
+   - Offer a smoke test to verify auth and entitlement immediately for any configured provider (`claude`, `codex`, or `agy` with `--model <slug>`):
      ```bash
-     node "<broker-cli-dir>/run-blind-review.mjs" --smoke-test --backend <claude|codex> [--model <slug>]
+     node "<broker-cli-dir>/run-blind-review.mjs" --smoke-test --backend <claude|codex|agy> [--model <slug>]
      ```
 
 ## Step 3 — Apply Configuration Automatically
@@ -148,14 +156,20 @@ Execute the setup commands on the user's behalf based on their answers.
      "brokerManagedServers": ["context7", "serena"],
      "memtrace": { "enabled": true },
      "reviewRouting": {
-       "strategy": "headless_always",
-       "headlessBackend": "codex",
+       "strategy": "chain",
+       "fallbackChain": [
+         { "provider": "codex", "model": null, "effort": null },
+         { "provider": "agy", "model": "claude-opus-5-5-medium", "effort": null },
+         { "provider": "agy", "model": "gemini-4-neon-high", "effort": null }
+       ],
+       "headlessBackend": null,
        "headlessModel": null,
-       "effort": "high"
+       "effort": "medium"
      },
      "compaction": { "transcriptThresholdKb": 550 },
      "planReview": {
        "strategy": "disabled",
+       "fallbackChain": null,
        "headlessBackend": null,
        "headlessModel": null,
        "effort": "medium"
@@ -179,7 +193,7 @@ Execute the setup commands on the user's behalf based on their answers.
    - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. `completedAt` is filled in when `null`.
    - The wizard no longer writes `tracker` or `trackers`; a save without them keeps the stored global trackers, which projects without setup still use.
    - Unknown top-level keys are rejected, and unknown nested keys inside `planReview`, `executionModes`, `updateAlerts`, or `workers` are strictly rejected on save.
-   - Accepted field constraints: tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase); `reviewRouting.strategy` is `antigravity_gemini_only`, `antigravity_first`, or `headless_always`; `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`; `reviewRouting.headlessModel` is a string or `null`; `reviewRouting.effort` is a string; `memtrace.enabled` is a boolean; `compaction.transcriptThresholdKb` is a number; `planReview.strategy` is `disabled`, `native_subagent`, or `headless_always`; `planReview.headlessBackend` is `null`, `claude`, or `codex`; `planReview.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9._:/-]{1,64}$/`); `planReview.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `executionModes.paidPlan` is `true`, `false`, or `null`; `updateAlerts.enabled` is a boolean; `workers.enabled` is a boolean; `workers.provider` is `deepseek`; `workers.defaultModel` and `workers.reasoningModel` are `deepseek-chat` or `deepseek-reasoner`; `workers.maxWorkers` is an integer between `1` and `8`; `workers.sandbox` is a boolean.
+   - Accepted field constraints: tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase); `reviewRouting.strategy` is `chain` (legacy `antigravity_gemini_only`, `antigravity_first`, `headless_always` remain read-compatible); `reviewRouting.fallbackChain` is required when `strategy` is `chain` (1–5 steps of `{ provider: "claude" | "codex" | "agy", model, effort }`, where `agy` requires an explicit model slug, `effort` is allowed only on `claude`, and `pro`/Hydrogen models are rejected); `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`; `reviewRouting.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/`); `reviewRouting.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `memtrace.enabled` is a boolean; `compaction.transcriptThresholdKb` is a number; `planReview.strategy` is `disabled`, `native_subagent`, `chain` (or legacy `headless_always`); `planReview.fallbackChain` must be `null` when `strategy` is `disabled` or `native_subagent`, and a valid 1–5 step chain when `strategy` is `chain`; `planReview.headlessBackend` is `null`, `claude`, or `codex`; `planReview.headlessModel` is `null` or an allowed model slug matching `MODEL_SLUG_RE`; `planReview.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `executionModes.paidPlan` is `true`, `false`, or `null`; `updateAlerts.enabled` is a boolean; `workers.enabled` is a boolean; `workers.provider` is `deepseek`; `workers.defaultModel` and `workers.reasoningModel` are `deepseek-chat` or `deepseek-reasoner`; `workers.maxWorkers` is an integer between `1` and `8`; `workers.sandbox` is a boolean.
    - Invalid JSON reports only a line and column, not the text; fix the file and save again.
    - If the user chose to skip onboarding entirely:
      ```bash

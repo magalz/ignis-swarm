@@ -36,6 +36,7 @@ import {
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK = path.join(PLUGIN_ROOT, "hooks", "session-start.mjs");
 const RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
+const ACCEPTANCE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "run-acceptance-review.mjs");
 const PLAN_REVIEW_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
 const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
 const PROJECT_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-project.mjs");
@@ -98,6 +99,29 @@ function sessionText(out) {
   return out.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
 }
 
+function nonRoutingText(out) {
+  return sessionText(out)
+    .split("\n")
+    .filter((line) => line && !line.startsWith("[ignis-swarm][Phase 4 Review Routing]"))
+    .join("\n");
+}
+
+function chainRoutingNotice(chainSummary) {
+  return (
+    `[ignis-swarm][Phase 4 Review Routing] chain=[${chainSummary}]. ` +
+    `Runners: blind=\`node "${RUNNER}" --base <base-sha>\`, acceptance=\`node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha>\` ` +
+    `(add \`--execution-context swarm\` in /swarm). Never use "pro" (Hydrogen) for Phase 4 review.`
+  );
+}
+
+function legacyMigrationNotice(legacyStrategy) {
+  return `[ignis-swarm][Phase 4 Review Routing] onboarding.json still stores legacy reviewRouting.strategy=${legacyStrategy}; it now runs with agy/gemini-4-neon-high instead of Hydrogen "pro". Run /ignis-onboarding to migrate to strategy="chain".`;
+}
+
+function unconfiguredRoutingNotice() {
+  return '[ignis-swarm][Phase 4 Review Routing] reviewRouting is unconfigured. Run /ignis-onboarding to configure reviewRouting.fallbackChain. Model "pro" (Hydrogen) is prohibited for Phase 4 review.';
+}
+
 function writeShim(dir, baseName, stdoutText, exitCode = 0) {
   const shimPath = path.join(dir, process.platform === "win32" ? `${baseName}.cmd` : `${baseName}.sh`);
   if (process.platform === "win32") {
@@ -120,18 +144,12 @@ function routingState(strategy) {
   };
 }
 
-function headlessAlwaysNotice(backend = "claude", model = "opus") {
-  return (
-    `[ignis-swarm][Phase 4 Review Routing] strategy=headless_always (backend=${backend}, model=${model}, effort=high). ` +
-    `Mandatory: run \`node "${RUNNER}" --base <base-sha> --backend auto\` BEFORE native \`blind-edge-hunter\` (native fallback allowed only if \`fallbackToNative: true\`).`
-  );
+function headlessAlwaysNotice() {
+  return [chainRoutingNotice("claude(high) -> agy/gemini-4-neon-high"), legacyMigrationNotice("headless_always")].join("\n");
 }
 
-function antigravityFirstNotice(backend = "claude", model = "opus") {
-  return (
-    `[ignis-swarm][Phase 4 Review Routing] strategy=antigravity_first (native Gemini Pro \`blind-edge-hunter\` first; headless fallback=${backend}/${model}, effort=high). ` +
-    `If native quota runs out, run \`node "${RUNNER}" --base <base-sha> --backend auto --fallback\`.`
-  );
+function antigravityFirstNotice() {
+  return [chainRoutingNotice("agy/gemini-4-neon-high -> claude(high)"), legacyMigrationNotice("antigravity_first")].join("\n");
 }
 
 test("session-start emits nothing outside a project directory", () => {
@@ -147,7 +165,7 @@ test("session-start hints the ADR index of a project that has one", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
     const dir = projectDir(iso, { adr: true });
-    assert.equal(sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hello" })), ADR_HINT);
+    assert.equal(nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hello" })), ADR_HINT);
   });
 });
 
@@ -162,7 +180,7 @@ test("session-start alerts about a broken local broker config reported by the br
     const shim = writeShim(dir, "broker-warn", payload);
     const out = runHook(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_BROKER_CMD: shim });
     assert.equal(
-      sessionMessage(out),
+      nonRoutingText(out),
       "[ignis-broker Alert] Local config error detected (invalid local config .agents/ignis-broker.json: expected value). Global fallback config is active."
     );
   });
@@ -249,7 +267,7 @@ test("session-start shows no first-run notice after `onboarding --skip`", () => 
     const skip = runNode(BROKER_CLI, ["onboarding", "--skip"], { env: iso.env, timeoutMs: 8000 });
     assert.equal(skip.status, 0, skip.stderr);
 
-    assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: "hi" }), {});
+    assert.equal(nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hi" })), "");
   });
 });
 
@@ -272,7 +290,7 @@ test("session-start handles a Windows shim path and a cwd containing a space and
     const shim = writeShim(iso.dirs.root, "broker & shim", payload);
     const out = runHook(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_BROKER_CMD: shim, IGNIS_BROKER_DATA: dataDir });
     assert.equal(
-      sessionMessage(out),
+      nonRoutingText(out),
       "[ignis-broker Alert] Local config error detected (invalid local config). Global fallback config is active."
     );
   });
@@ -287,21 +305,21 @@ function memtraceScenario(iso, state, exitCode, stdoutText) {
 
 test("session-start skips the memtrace check when memtrace.enabled is false", () => {
   withIso((iso) => {
-    assert.deepEqual(memtraceScenario(iso, { memtrace: { enabled: false } }, 1, "daemon stopped"), {});
+    assert.equal(nonRoutingText(memtraceScenario(iso, { memtrace: { enabled: false } }, 1, "daemon stopped")), "");
   });
 });
 
 test("session-start reports a healthy memtrace daemon when memtrace.enabled is true", () => {
   withIso((iso) => {
     const out = memtraceScenario(iso, { memtrace: { enabled: true } }, 0, "memtrace daemon running");
-    assert.equal(sessionMessage(out), "[ignis-swarm][Memtrace] Active (memtrace daemon running).");
+    assert.equal(nonRoutingText(out), "[ignis-swarm][Memtrace] Active (memtrace daemon running).");
   });
 });
 
 test("session-start alerts about an unhealthy memtrace daemon when memtrace.enabled is true", () => {
   withIso((iso) => {
     const out = memtraceScenario(iso, { memtrace: { enabled: true } }, 1, "daemon stopped");
-    assert.equal(sessionMessage(out), "[ignis-swarm][Memtrace Alert] memtrace status failed (daemon stopped).");
+    assert.equal(nonRoutingText(out), "[ignis-swarm][Memtrace Alert] memtrace status failed (daemon stopped).");
   });
 });
 
@@ -313,7 +331,7 @@ test("session-start runs the memtrace check for a skipped onboarding with memtra
       0,
       "memtrace daemon running"
     );
-    assert.equal(sessionMessage(out), "[ignis-swarm][Memtrace] Active (memtrace daemon running).");
+    assert.equal(nonRoutingText(out), "[ignis-swarm][Memtrace] Active (memtrace daemon running).");
   });
 });
 
@@ -334,9 +352,40 @@ for (const [strategy, expected] of [
   });
 }
 
-test("session-start injects no routing notice for antigravity_gemini_only", () => {
+test("session-start injects chain routing notice and migration notice for legacy antigravity_gemini_only", () => {
   withIso((iso) => {
-    assert.deepEqual(routingMessage(iso, routingState("antigravity_gemini_only")), {});
+    assert.equal(
+      sessionMessage(routingMessage(iso, routingState("antigravity_gemini_only"))),
+      [chainRoutingNotice("agy/gemini-4-neon-high"), legacyMigrationNotice("antigravity_gemini_only")].join("\n"),
+    );
+  });
+});
+
+test("session-start injects chain routing notice without migration notice for strategy=chain", () => {
+  withIso((iso) => {
+    const out = routingMessage(iso, {
+      reviewRouting: {
+        strategy: "chain",
+        fallbackChain: [
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ],
+      },
+    });
+    assert.equal(
+      sessionMessage(out),
+      chainRoutingNotice("claude/opus(medium) -> agy/claude-opus-5-5-medium -> agy/gemini-4-neon-high"),
+    );
+  });
+});
+
+test("session-start injects unconfigured routing alert when strategy=chain has no fallbackChain", () => {
+  withIso((iso) => {
+    const out = routingMessage(iso, {
+      reviewRouting: { strategy: "chain", fallbackChain: null },
+    });
+    assert.equal(sessionMessage(out), unconfiguredRoutingNotice());
   });
 });
 
@@ -346,11 +395,14 @@ test("session-start injects no routing notice for a subagent", () => {
   });
 });
 
-test("session-start names the unconfigured backend when headless_always has none", () => {
+test("session-start emits unconfigured routing notice and migration notice when legacy headless_always has no backend", () => {
   withIso((iso) => {
     const unconfigured = { strategy: "headless_always", headlessBackend: null, headlessModel: null, effort: "high" };
     const out = routingMessage(iso, { reviewRouting: unconfigured });
-    assert.equal(sessionMessage(out), headlessAlwaysNotice("unconfigured", "none"));
+    assert.equal(
+      sessionMessage(out),
+      [unconfiguredRoutingNotice(), legacyMigrationNotice("headless_always")].join("\n"),
+    );
   });
 });
 
@@ -358,14 +410,14 @@ test("session-start adds the routing notice to the first-run notice while onboar
   withIso((iso) => {
     const msg = sessionMessage(routingMessage(iso, { completed: false, ...routingState("headless_always") }));
     assert.match(msg, FIRST_RUN);
-    assert.equal(msg.split("\n").includes(headlessAlwaysNotice()), true);
+    assert.equal(msg.includes(headlessAlwaysNotice()), true);
   });
 });
 
 test("session-start injects the antigravity_first routing notice while onboarding is pending", () => {
   withIso((iso) => {
     const msg = sessionMessage(routingMessage(iso, { completed: false, ...routingState("antigravity_first") }));
-    assert.equal(msg.split("\n").includes(antigravityFirstNotice()), true);
+    assert.equal(msg.includes(antigravityFirstNotice()), true);
   });
 });
 
@@ -564,7 +616,7 @@ test("session-start emits Active Plan hint for prepared manifest at workspace ro
     writeOnboardingState(iso.dirs.brokerData);
     const dir = projectDir(iso, { markers: [".git"] });
     writeManifestFixture(dir);
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
     assert.equal(
       msg,
       `[ignis-swarm][Active Plan] agyswm-77 (goal=build, mode=swarm, status=prepared, base=1234567, age=0d). ${ACTIVE_PLAN_TAIL}`
@@ -584,7 +636,7 @@ test("session-start emits Active Plan hint for in_progress manifest with unborn 
       status: "in_progress",
       baseSha: "unborn",
     });
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "continue" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "continue" }));
     assert.equal(
       msg,
       `[ignis-swarm][Active Plan] init-slice (goal=bootstrap, mode=solo, status=in_progress, base=unborn, age=0d). ${ACTIVE_PLAN_TAIL}`
@@ -606,7 +658,7 @@ test("session-start resolves Active Plan hint in a greenfield directory containi
       status: "prepared",
       baseSha: null,
     });
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
     assert.equal(
       msg,
       `[ignis-swarm][Active Plan] greenfield-1 (goal=bootstrap, mode=solo, status=prepared, base=none, age=0d). ${ACTIVE_PLAN_TAIL}`
@@ -620,7 +672,7 @@ test("session-start emits base=none when active manifest has null baseSha", () =
     writeOnboardingState(iso.dirs.brokerData);
     const dir = projectDir(iso, { markers: [".git"] });
     writeManifestFixture(dir, { status: "in_progress", baseSha: null });
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "continue" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "continue" }));
     assert.equal(
       msg,
       `[ignis-swarm][Active Plan] agyswm-77 (goal=build, mode=swarm, status=in_progress, base=none, age=0d). ${ACTIVE_PLAN_TAIL}`
@@ -635,7 +687,7 @@ test("session-start resolves Active Plan hint from a nested subdirectory of a gi
     writeManifestFixture(dir, { status: "in_progress" });
     const nested = path.join(dir, "packages", "core", "src");
     fs.mkdirSync(nested, { recursive: true });
-    const msg = sessionMessage(runHook(iso, { cwd: nested, lastUserInput: "resume" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: nested, lastUserInput: "resume" }));
     assert.equal(
       msg,
       `[ignis-swarm][Active Plan] agyswm-77 (goal=build, mode=swarm, status=in_progress, base=1234567, age=0d). ${ACTIVE_PLAN_TAIL}`
@@ -652,7 +704,7 @@ test("session-start resolves Active Plan hint in a linked worktree with a .git f
     fs.writeFileSync(path.join(worktreeDir, ".git"), "gitdir: ../main/.git/worktrees/wt-feature\n");
     writeProjectState(worktreeDir, { setup: "done" });
     writeManifestFixture(worktreeDir, { sliceId: "wt-slice", status: "prepared" });
-    const msg = sessionMessage(runHook(iso, { cwd: worktreeDir, lastUserInput: "resume" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: worktreeDir, lastUserInput: "resume" }));
     assert.equal(
       msg,
       `[ignis-swarm][Active Plan] wt-slice (goal=build, mode=swarm, status=prepared, base=1234567, age=0d). ${ACTIVE_PLAN_TAIL}`
@@ -668,7 +720,7 @@ test("session-start shows the Active Plan age in whole days", () => {
     writeManifestFixture(dir, {
       updatedAt: new Date(Date.now() - (3 * 24 + 1) * 60 * 60 * 1000).toISOString(),
     });
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
     assert.match(msg, /age=3d/);
     assert.equal(
       msg,
@@ -682,7 +734,7 @@ test("session-start shows age=0d for an Active Plan updated minutes ago", () => 
     writeOnboardingState(iso.dirs.brokerData);
     const dir = projectDir(iso, { markers: [".git"] });
     writeManifestFixture(dir, { updatedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString() });
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
     assert.match(msg, /age=0d/);
     assert.equal(
       msg,
@@ -701,7 +753,7 @@ for (const [label, updatedAt] of [
       writeOnboardingState(iso.dirs.brokerData);
       const dir = projectDir(iso, { markers: [".git"] });
       writeManifestFixture(dir, { updatedAt });
-      const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
+      const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
       assert.equal(msg.includes("age="), false);
       assert.equal(
         msg,
@@ -716,7 +768,7 @@ test("session-start Active Plan hint asks first, shows the abandon command, and 
     writeOnboardingState(iso.dirs.brokerData);
     const dir = projectDir(iso, { markers: [".git"] });
     writeManifestFixture(dir, { branch: BRANCH_SENTINEL });
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "resume" }));
     assert.ok(msg.includes("ask whether to resume"));
     assert.ok(msg.includes(`To abandon it, run in this workspace: node "${WORKSPACE_RUNNER}" archive --reason abandoned`));
     assert.ok(msg.includes(WORKSPACE_RUNNER));
@@ -732,7 +784,7 @@ test("the active plan hint and alert print a command without --cwd or a placehol
     writeOnboardingState(iso.dirs.brokerData);
     const hintDir = projectDir(iso, { markers: [".git"], name: "hint" });
     writeManifestFixture(hintDir);
-    const hintMsg = sessionMessage(runHook(iso, { cwd: hintDir, lastUserInput: "resume" }));
+    const hintMsg = nonRoutingText(runHook(iso, { cwd: hintDir, lastUserInput: "resume" }));
     assert.ok(hintMsg.includes(ACTIVE_PLAN_TAIL));
     assert.equal(hintMsg.includes("--cwd"), false);
     assert.doesNotMatch(hintMsg, /<repository\s+root>/);
@@ -741,7 +793,7 @@ test("the active plan hint and alert print a command without --cwd or a placehol
     const activeDir = path.join(alertDir, ".ignis-swarm", "active");
     fs.mkdirSync(activeDir, { recursive: true });
     fs.writeFileSync(path.join(activeDir, "manifest.json"), "{ broken");
-    const alertMsg = sessionMessage(runHook(iso, { cwd: alertDir, lastUserInput: "hi" }));
+    const alertMsg = nonRoutingText(runHook(iso, { cwd: alertDir, lastUserInput: "hi" }));
     assert.ok(alertMsg.includes(ACTIVE_PLAN_ALERT));
     assert.equal(alertMsg.includes("--cwd"), false);
     assert.doesNotMatch(alertMsg, /<repository\s+root>/);
@@ -768,7 +820,7 @@ for (const status of ["completed", "archived"]) {
       }
       const { activeDir } = ensureWorkspaceStateDir(dir);
       fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), JSON.stringify(manifest));
-      assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: "hello" }), {});
+      assert.equal(nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hello" })), "");
     });
   });
 }
@@ -777,7 +829,7 @@ test("session-start emits no Active Plan hint when manifest is absent", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
     const dir = projectDir(iso, { markers: [".git"] });
-    assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: "hello" }), {});
+    assert.equal(nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hello" })), "");
   });
 });
 
@@ -804,7 +856,7 @@ test("session-start emits static Active Plan Alert on corrupt JSON without leaki
     fs.mkdirSync(activeDir, { recursive: true });
     const corruptSecret = "CORRUPT_SECRET_PAYLOAD_DO_NOT_LEAK";
     fs.writeFileSync(path.join(activeDir, "manifest.json"), `{ "broken": "${corruptSecret}"`);
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
     assert.equal(msg, ACTIVE_PLAN_ALERT);
     assert.equal(msg.includes(corruptSecret), false);
   });
@@ -829,7 +881,7 @@ test("session-start emits static Active Plan Alert on symlinked .ignis-swarm dir
       })
     );
     fs.symlinkSync(outside, path.join(dir, ".ignis-swarm"), process.platform === "win32" ? "junction" : "dir");
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
     assert.equal(msg, [invalidProjectNotice(dir), ACTIVE_PLAN_ALERT].join("\n"));
     assert.equal(msg.includes("evil-slice"), false);
     assert.equal(msg.includes(TITLE_SENTINEL), false);
@@ -864,7 +916,7 @@ test("session-start emits static Active Plan Alert on symlinked manifest.json fi
       }
       throw err;
     }
-    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
+    const msg = nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hello" }));
     assert.equal(msg, ACTIVE_PLAN_ALERT);
     assert.equal(msg.includes("evil-file-slice"), false);
     assert.equal(msg.includes(TITLE_SENTINEL), false);
@@ -877,6 +929,35 @@ function planReviewMessage(iso, planReview, payload = {}) {
   return runHook(iso, { cwd: dir, lastUserInput: "hi", ...payload });
 }
 
+test("session-start emits Phase 0 Plan Review notice for strategy=chain", () => {
+  withIso((iso) => {
+    const out = planReviewMessage(iso, {
+      strategy: "chain",
+      fallbackChain: [
+        { provider: "claude", model: "opus", effort: "medium" },
+        { provider: "agy", model: "gemini-4-neon-high", effort: null },
+      ],
+    });
+    assert.equal(
+      nonRoutingText(out),
+      `[ignis-swarm][Phase 0 Plan Review] chain=[claude/opus(medium) -> agy/gemini-4-neon-high]. Optional pre-proposal runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path>\`.`
+    );
+  });
+});
+
+test("session-start emits Phase 0 Plan Review unconfigured notice when strategy=chain has no fallbackChain", () => {
+  withIso((iso) => {
+    const out = planReviewMessage(iso, {
+      strategy: "chain",
+      fallbackChain: null,
+    });
+    assert.equal(
+      nonRoutingText(out),
+      "[ignis-swarm][Phase 0 Plan Review] planReview is unconfigured. Re-run /ignis-onboarding to configure planReview.fallbackChain."
+    );
+  });
+});
+
 test("session-start emits Phase 0 Plan Review notice for headless_always with claude default model", () => {
   withIso((iso) => {
     const out = planReviewMessage(iso, {
@@ -886,8 +967,27 @@ test("session-start emits Phase 0 Plan Review notice for headless_always with cl
       effort: "medium",
     });
     assert.equal(
-      sessionMessage(out),
+      nonRoutingText(out),
       `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=claude, model=opus, effort=medium). Optional pre-proposal runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path> --backend auto\`.`
+    );
+  });
+});
+
+test("session-start prints effective fallbackChain when legacy headless_always also carries a valid fallbackChain", () => {
+  withIso((iso) => {
+    const out = planReviewMessage(iso, {
+      strategy: "headless_always",
+      headlessBackend: "claude",
+      headlessModel: null,
+      effort: "medium",
+      fallbackChain: [
+        { provider: "codex", model: "gpt-5.4", effort: null },
+        { provider: "agy", model: "gemini-4-neon-high", effort: null },
+      ],
+    });
+    assert.equal(
+      nonRoutingText(out),
+      `[ignis-swarm][Phase 0 Plan Review] chain=[codex/gpt-5.4 -> agy/gemini-4-neon-high]. Optional pre-proposal runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path>\`.`
     );
   });
 });
@@ -901,7 +1001,7 @@ test("session-start emits Phase 0 Plan Review notice for headless_always with co
       effort: "high",
     });
     assert.equal(
-      sessionMessage(outDefault),
+      nonRoutingText(outDefault),
       `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=codex, model=config-default, effort=high). Optional pre-proposal runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path> --backend auto\`.`
     );
   });
@@ -913,7 +1013,7 @@ test("session-start emits Phase 0 Plan Review notice for headless_always with co
       effort: "xhigh",
     });
     assert.equal(
-      sessionMessage(outExplicit),
+      nonRoutingText(outExplicit),
       `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=codex, model=gpt-5.4, effort=xhigh). Optional pre-proposal runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path> --backend auto\`.`
     );
   });
@@ -927,7 +1027,7 @@ test("session-start omits runner command for headless_always when headlessBacken
       headlessModel: null,
       effort: "medium",
     });
-    const msg = sessionMessage(out);
+    const msg = nonRoutingText(out);
     assert.equal(
       msg,
       "[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=medium). Re-run /ignis-onboarding to configure a backend."
@@ -953,9 +1053,9 @@ test("session-start emits no headless_always Plan Review notice for a stored nat
 for (const strategy of ["disabled", "native_subagent"]) {
   test(`session-start emits no Phase 0 Plan Review notice for strategy=${strategy}`, () => {
     withIso((iso) => {
-      assert.deepEqual(
-        planReviewMessage(iso, { strategy, headlessBackend: "claude", headlessModel: null, effort: "medium" }),
-        {}
+      assert.equal(
+        nonRoutingText(planReviewMessage(iso, { strategy, headlessBackend: "claude", headlessModel: null, effort: "medium" })),
+        ""
       );
     });
   });
@@ -1059,7 +1159,7 @@ function invalidProjectNotice(root) {
 }
 
 function projectMessage(iso, dir, payload = {}) {
-  return sessionText(runHook(iso, { cwd: dir, lastUserInput: "hi", ...payload }));
+  return nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hi", ...payload }));
 }
 
 test("session-start offers project setup once onboarding is done and project.json is absent", () => {
@@ -1330,7 +1430,7 @@ test("session-start makes no update request and injects no notice when updateAle
     await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
       const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
       assert.equal(requests.length, 0);
-      assert.deepEqual(out, {});
+      assert.equal(nonRoutingText(out), "");
     });
   });
 });
@@ -1343,7 +1443,7 @@ test("session-start checks once via HEAD, caches update-state.json, and emits th
       const first = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
       assert.equal(requests.length, 1);
       assert.equal(requests[0].method, "HEAD");
-      assert.equal(sessionMessage(first), expectedUpdateNotice("9.9.9"));
+      assert.equal(nonRoutingText(first), expectedUpdateNotice("9.9.9"));
 
       const stored = readUpdateState(iso.dirs.brokerData);
       assert.equal(stored.exists, true);
@@ -1354,7 +1454,7 @@ test("session-start checks once via HEAD, caches update-state.json, and emits th
 
       const second = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
       assert.equal(requests.length, 1);
-      assert.equal(sessionMessage(second), expectedUpdateNotice("9.9.9"));
+      assert.equal(nonRoutingText(second), expectedUpdateNotice("9.9.9"));
     });
   });
 });
@@ -1403,7 +1503,7 @@ test("session-start skips update check when IGNIS_DISABLE_UPDATE_CHECK=1", async
         { IGNIS_UPDATE_URL: url, IGNIS_DISABLE_UPDATE_CHECK: "1" }
       );
       assert.equal(requests.length, 0);
-      assert.deepEqual(out, {});
+      assert.equal(nonRoutingText(out), "");
     });
   });
 });
@@ -1423,7 +1523,7 @@ test("session-start skips update check and notice when snoozeUntil is active", a
     await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
       const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
       assert.equal(requests.length, 0);
-      assert.deepEqual(out, {});
+      assert.equal(nonRoutingText(out), "");
     });
   });
 });
@@ -1443,7 +1543,7 @@ test("session-start injects no notice when the latest version is skipped", async
     await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
       const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
       assert.equal(requests.length, 1);
-      assert.deepEqual(out, {});
+      assert.equal(nonRoutingText(out), "");
     });
   });
 });
@@ -1459,7 +1559,7 @@ for (const [label, tag] of [
       await withUpdateServer(redirectToTag(tag), async ({ url, requests }) => {
         const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
         assert.equal(requests.length, 1);
-        assert.deepEqual(out, {});
+        assert.equal(nonRoutingText(out), "");
         const stored = readUpdateState(iso.dirs.brokerData);
         assert.equal(stored.state.latestVersion, tag.slice(1));
       });
@@ -1475,7 +1575,7 @@ test("session-start bounds a hung update server, records lastErrorAt, and backs 
       () => {},
       async ({ url, requests }) => {
         const first = await runHookAsyncTimed(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
-        assert.deepEqual(first.out, {});
+        assert.equal(nonRoutingText(first.out), "");
         assert.equal(requests.length, 1);
         assert.ok(
           first.elapsedMs < SESSION_CHECK_TIMEOUT_MS + 2500,
@@ -1488,7 +1588,7 @@ test("session-start bounds a hung update server, records lastErrorAt, and backs 
         assert.ok(stored.state.lastErrorAt);
 
         const second = await runHookAsyncTimed(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
-        assert.deepEqual(second.out, {});
+        assert.equal(nonRoutingText(second.out), "");
         assert.equal(requests.length, 1);
       }
     );
@@ -1505,7 +1605,7 @@ test("session-start fails open without overwriting corrupt update-state.json", a
     await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
       const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
       assert.equal(requests.length, 0);
-      assert.deepEqual(out, {});
+      assert.equal(nonRoutingText(out), "");
       assert.equal(fs.readFileSync(stateFile, "utf8"), corruptContent);
     });
   });
@@ -1531,7 +1631,7 @@ test("session-start fails open without overwriting symlinked update-state.json",
     await withUpdateServer(redirectToTag("v9.9.9"), async ({ url, requests }) => {
       const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
       assert.equal(requests.length, 0);
-      assert.deepEqual(out, {});
+      assert.equal(nonRoutingText(out), "");
       assert.equal(fs.lstatSync(stateFile).isSymbolicLink(), true);
       assert.equal(fs.readFileSync(outsideTarget, "utf8"), targetContent);
     });
@@ -1559,7 +1659,7 @@ test("session-start reloads update-state.json after a 302 fetch so concurrent sn
       async ({ url, requests }) => {
         const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
         assert.equal(requests.length, 1);
-        assert.deepEqual(out, {});
+        assert.equal(nonRoutingText(out), "");
         const stored = readUpdateState(iso.dirs.brokerData);
         assert.equal(stored.exists, true);
         assert.equal(stored.invalid, false);
@@ -1592,7 +1692,7 @@ test("session-start reloads update-state.json after a 302 fetch so concurrent sk
       async ({ url, requests }) => {
         const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
         assert.equal(requests.length, 1);
-        assert.deepEqual(out, {});
+        assert.equal(nonRoutingText(out), "");
         const stored = readUpdateState(iso.dirs.brokerData);
         assert.equal(stored.exists, true);
         assert.equal(stored.invalid, false);
@@ -1626,7 +1726,7 @@ test("session-start reloads update-state.json after a failed fetch so concurrent
       async ({ url, requests }) => {
         const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
         assert.equal(requests.length, 1);
-        assert.deepEqual(out, {});
+        assert.equal(nonRoutingText(out), "");
         const stored = readUpdateState(iso.dirs.brokerData);
         assert.equal(stored.exists, true);
         assert.equal(stored.invalid, false);
@@ -1653,7 +1753,7 @@ test("session-start neither overwrites disk state nor emits a notice when update
       async ({ url, requests }) => {
         const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
         assert.equal(requests.length, 1);
-        assert.deepEqual(out, {});
+        assert.equal(nonRoutingText(out), "");
         assert.equal(fs.readFileSync(stateFile, "utf8"), corruptContent);
       }
     );
@@ -1688,7 +1788,7 @@ test("session-start neither overwrites disk state nor emits a notice when update
       async ({ url, requests }) => {
         const out = await runHookAsync(iso, { cwd: dir, lastUserInput: "hello" }, { IGNIS_UPDATE_URL: url });
         assert.equal(requests.length, 1);
-        assert.deepEqual(out, {});
+        assert.equal(nonRoutingText(out), "");
         assert.equal(fs.lstatSync(stateFile).isSymbolicLink(), true);
         assert.equal(fs.readFileSync(outsideTarget, "utf8"), targetContent);
       }

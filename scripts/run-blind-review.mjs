@@ -11,19 +11,30 @@ import {
   DEFAULT_SMOKE_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
+  VALID_EXECUTION_CONTEXTS,
   buildClaudeArgs,
   buildCodexArgs,
+  executeFallbackChain,
   invokeBackend,
   noVerdictReason,
   parseVerdict,
   runSmokeTest,
 } from "./lib/headless-cli.mjs";
+import {
+  DEFAULT_CLAUDE_CLI_MODEL,
+  DEFAULT_PHASE4_EFFORT,
+  MODEL_SLUG_RE,
+  VALID_REVIEW_EFFORTS,
+  isDisallowedReviewModel,
+  resolveEffectiveChain,
+} from "./lib/review-chain.mjs";
 
 export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
 
 const DEFAULT_MAX_DIFF_BYTES = 20 * 1024 * 1024;
 const MERGE_BASE_TIMEOUT_MS = 10_000;
 const DIFF_TIMEOUT_MS = 30_000;
+const UNCONFIGURED_REASON = "review chain is unconfigured; run /ignis-onboarding";
 const BLIND_REVIEW_PROMPT = [
   "You are an independent blind code reviewer.",
   "Review ONLY the unified git diff provided on stdin.",
@@ -40,7 +51,36 @@ const VALUE_FLAG_MAP = {
   "--backend": "backend",
   "--model": "model",
   "--effort": "effort",
+  "--execution-context": "executionContext",
 };
+
+function validateCommonOptions(opts) {
+  if (opts.backend === "native") {
+    throw new Error("backend=native is removed; configure a fallbackChain without pro/Hydrogen");
+  }
+  if (!VALID_BACKENDS.has(opts.backend)) {
+    throw new Error(`unsupported backend: ${opts.backend}`);
+  }
+  if (opts.model !== null && opts.model !== undefined) {
+    if (typeof opts.model !== "string" || !MODEL_SLUG_RE.test(opts.model)) {
+      throw new Error(`invalid --model: ${opts.model}`);
+    }
+    if (isDisallowedReviewModel(opts.model)) {
+      throw new Error(`--model "${opts.model}" is disallowed for review`);
+    }
+  }
+  if (opts.effort !== null && opts.effort !== undefined) {
+    if (typeof opts.effort !== "string" || !VALID_REVIEW_EFFORTS.has(opts.effort)) {
+      throw new Error(`invalid --effort: ${opts.effort}`);
+    }
+  }
+  if (!VALID_EXECUTION_CONTEXTS.has(opts.executionContext)) {
+    throw new Error(`invalid --execution-context: ${opts.executionContext}`);
+  }
+  if (!Number.isInteger(opts.startIndex) || opts.startIndex < 0) {
+    throw new Error(`invalid --start-index: ${opts.startIndex}`);
+  }
+}
 
 export function parseArgs(argv) {
   const opts = {
@@ -50,6 +90,8 @@ export function parseArgs(argv) {
     fallback: false,
     model: null,
     effort: null,
+    executionContext: "standalone",
+    startIndex: 0,
     timeoutMs: null,
     json: false,
     smokeTest: false,
@@ -60,6 +102,13 @@ export function parseArgs(argv) {
     if (Object.hasOwn(VALUE_FLAG_MAP, arg)) {
       if (i + 1 >= argv.length) throw new Error(`missing value for ${arg}`);
       opts[VALUE_FLAG_MAP[arg]] = argv[++i];
+    } else if (arg === "--start-index") {
+      if (i + 1 >= argv.length) throw new Error("missing value for --start-index");
+      const raw = argv[++i];
+      if (!/^\d+$/.test(raw)) {
+        throw new Error(`invalid --start-index: ${raw}`);
+      }
+      opts.startIndex = Number(raw);
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
       opts.timeoutMs = Number(argv[++i]);
@@ -74,9 +123,7 @@ export function parseArgs(argv) {
     }
   }
 
-  if (!VALID_BACKENDS.has(opts.backend)) {
-    throw new Error(`unsupported backend: ${opts.backend}`);
-  }
+  validateCommonOptions(opts);
 
   if (opts.timeoutMs === null || Number.isNaN(opts.timeoutMs) || opts.timeoutMs <= 0) {
     opts.timeoutMs = opts.smokeTest ? DEFAULT_SMOKE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
@@ -117,7 +164,7 @@ function openRepo(cwd, env) {
   }
 }
 
-function extractGitDiff(base, cwd) {
+function validateBaseRef(base) {
   const trimmedBase = typeof base === "string" ? base.trim() : "";
   if (!trimmedBase) {
     throw new Error("--base <git-ref> is required");
@@ -125,6 +172,11 @@ function extractGitDiff(base, cwd) {
   if (trimmedBase.startsWith("-")) {
     throw new Error("--base must not start with '-'");
   }
+  return trimmedBase;
+}
+
+function extractGitDiff(base, cwd) {
+  const trimmedBase = validateBaseRef(base);
   const env = gitEnv();
   const repo = openRepo(cwd, env);
   if (repo.error) {
@@ -168,7 +220,8 @@ function extractGitDiff(base, cwd) {
 }
 
 function reviewStatus(result) {
-  if (result.fallbackToNative === true) return "fallback";
+  if (result.swarmHandoff === true) return "swarm_handoff";
+  if (result.blocked === true) return "blocked";
   return result.diffBytes === 0 ? "empty" : "reviewed";
 }
 
@@ -176,10 +229,16 @@ function persistState(snapshot, result) {
   if (snapshot.error) return snapshot.error;
   try {
     const status = reviewStatus(result);
+    const allowedSwarmModels =
+      status === "swarm_handoff" && Array.isArray(result.swarmSteps)
+        ? result.swarmSteps.map((step) => step.model)
+        : null;
     recordReviewState(brokerDataDir(brokerHome()), snapshot.root, {
+      role: "blind",
       status,
-      reason: status === "fallback" ? result.reason || null : null,
+      reason: status === "blocked" || status === "swarm_handoff" ? result.reason || null : null,
       headSha: snapshot.headSha,
+      allowedSwarmModels,
     });
     return null;
   } catch (err) {
@@ -190,7 +249,9 @@ function persistState(snapshot, result) {
 function stateHintPath(cwd) {
   const dataDir = brokerDataDir(brokerHome());
   const top = gitToplevel(cwd, { env: gitEnv() });
-  return top.root ? reviewStatePath(dataDir, top.root) : path.dirname(reviewStatePath(dataDir, cwd));
+  return top.root
+    ? reviewStatePath(dataDir, top.root, "blind")
+    : path.dirname(reviewStatePath(dataDir, cwd, "blind"));
 }
 
 function withState(snapshot, result, persist = true) {
@@ -199,13 +260,171 @@ function withState(snapshot, result, persist = true) {
   return stateError === null ? result : { ...result, stateError };
 }
 
-export function runBlindReview(opts) {
-  if (!VALID_BACKENDS.has(opts.backend)) {
-    throw new Error(`unsupported backend: ${opts.backend}`);
+function canPersistSwarmHandoff(opts, configuredSteps, result) {
+  if (opts.backend !== "auto") return false;
+  if (
+    opts.startIndex > 0 &&
+    configuredSteps.slice(0, opts.startIndex).some((step) => step.provider !== "agy")
+  ) {
+    return false;
   }
+  if (!Array.isArray(result.swarmSteps) || result.swarmSteps.length === 0) return false;
+  const configuredModels = new Set(
+    configuredSteps
+      .filter((step) => step.provider === "agy" && typeof step.model === "string")
+      .map((step) => step.model.toLowerCase())
+  );
+  return result.swarmSteps.every(
+    (step) => typeof step?.model === "string" && configuredModels.has(step.model.toLowerCase())
+  );
+}
+
+function resolveOverrideSteps(opts, configuredSteps) {
+  if (opts.backend === "claude") {
+    const matching = configuredSteps.find((step) => step.provider === "claude");
+    return [
+      {
+        provider: "claude",
+        model: opts.model ?? matching?.model ?? null,
+        effort: opts.effort ?? matching?.effort ?? DEFAULT_PHASE4_EFFORT,
+      },
+    ];
+  }
+  if (opts.backend === "codex") {
+    const matching = configuredSteps.find((step) => step.provider === "codex");
+    return [
+      {
+        provider: "codex",
+        model: opts.model ?? matching?.model ?? null,
+        effort: null,
+      },
+    ];
+  }
+  const uniqueAgyModels = [
+    ...new Set(configuredSteps.filter((step) => step.provider === "agy" && step.model).map((step) => step.model)),
+  ];
+  const singleConfiguredAgyModel = uniqueAgyModels.length === 1 ? uniqueAgyModels[0] : null;
+  const model = opts.model ?? singleConfiguredAgyModel;
+  if (!model) {
+    throw new Error("--backend agy requires --model <slug>");
+  }
+  return [{ provider: "agy", model, effort: null }];
+}
+
+function invokeBlindStep(step, diff, opts) {
+  if (step.provider === "agy") {
+    const res = invokeBackend("agy", BLIND_REVIEW_PROMPT, step.model, null, {
+      mode: "blind",
+      isolateCwd: true,
+      cwd: opts.cwd,
+      input: diff,
+      timeoutMs: opts.timeoutMs,
+    });
+    if (res.error) {
+      return { ok: false, reason: res.error.message };
+    }
+    if (res.status !== 0) {
+      const detail = (
+        (res.stderr || "").trim() ||
+        (res.parsedAgyResult && !res.parsedAgyResult.ok ? res.parsedAgyResult.error : "") ||
+        (res.stdout || "").trim()
+      ).slice(0, 400);
+      return { ok: false, reason: `agy exited with status ${res.status}: ${detail}` };
+    }
+    if (!res.parsedAgyResult?.ok) {
+      return { ok: false, reason: res.parsedAgyResult?.error || "agy stream-json output was invalid" };
+    }
+    const output = res.parsedAgyResult.response;
+    const verdict = parseVerdict(output);
+    if (verdict === null) {
+      return { ok: false, reason: noVerdictReason(output) };
+    }
+    return { ok: true, model: step.model, verdict, output, stderr: res.stderr || "" };
+  }
+
+  if (step.provider === "codex") {
+    const resolvedModel = step.model || null;
+    const res = invokeBackend("codex", BLIND_REVIEW_PROMPT, resolvedModel, null, {
+      mode: "blind",
+      isolateCwd: true,
+      cwd: opts.cwd,
+      input: `${BLIND_REVIEW_PROMPT}\n\n${diff}`,
+      timeoutMs: opts.timeoutMs,
+    });
+    if (res.error) {
+      return { ok: false, reason: res.error.message };
+    }
+    if (res.status !== 0) {
+      const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
+      return { ok: false, reason: `codex exited with status ${res.status}: ${detail}` };
+    }
+    const output = res.stdout || "";
+    const verdict = parseVerdict(output);
+    if (verdict === null) {
+      return { ok: false, reason: noVerdictReason(output) };
+    }
+    return { ok: true, model: resolvedModel, verdict, output, stderr: res.stderr || "" };
+  }
+
+  const resolvedModel = step.model || DEFAULT_CLAUDE_CLI_MODEL;
+  const resolvedEffort = step.effort || DEFAULT_PHASE4_EFFORT;
+  const res = invokeBackend("claude", BLIND_REVIEW_PROMPT, resolvedModel, resolvedEffort, {
+    mode: "blind",
+    cwd: opts.cwd,
+    input: diff,
+    timeoutMs: opts.timeoutMs,
+  });
+  if (res.error) {
+    return { ok: false, reason: res.error.message };
+  }
+  if (res.status !== 0) {
+    const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
+    return { ok: false, reason: `claude exited with status ${res.status}: ${detail}` };
+  }
+  const output = res.stdout || "";
+  const verdict = parseVerdict(output);
+  if (verdict === null) {
+    return { ok: false, reason: noVerdictReason(output) };
+  }
+  return {
+    ok: true,
+    model: resolvedModel,
+    effort: resolvedEffort,
+    verdict,
+    output,
+    stderr: res.stderr || "",
+  };
+}
+
+export function runBlindReview(rawOpts) {
+  const opts = {
+    base: null,
+    cwd: process.cwd(),
+    backend: "auto",
+    fallback: false,
+    model: null,
+    effort: null,
+    executionContext: "standalone",
+    startIndex: 0,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    json: false,
+    smokeTest: false,
+    ...rawOpts,
+  };
+
+  validateCommonOptions(opts);
+
   if (opts.smokeTest) {
+    if (opts.backend !== "claude" && opts.backend !== "codex" && opts.backend !== "agy") {
+      throw new Error("--smoke-test requires --backend claude|codex|agy");
+    }
+    if (opts.backend === "agy" && !opts.model) {
+      throw new Error("--smoke-test with --backend agy requires --model <slug>");
+    }
     return runSmokeTest(opts);
   }
+
+  validateBaseRef(opts.base);
 
   let onboarding;
   try {
@@ -213,50 +432,51 @@ export function runBlindReview(opts) {
   } catch {
     onboarding = defaultOnboardingState();
   }
-  const routing = onboarding.reviewRouting || {};
-  const shouldPersist = opts.backend === "auto" || opts.backend === routing.headlessBackend;
 
-  let targetBackend = opts.backend;
-  let effectiveModel = opts.model;
-  let effectiveEffort = opts.effort || routing.effort || "high";
+  const resolved = resolveEffectiveChain(onboarding.reviewRouting, { phase: "phase4" });
+  const configuredSteps = resolved.mode === "chain" ? resolved.steps : [];
+  const shouldPersist =
+    opts.backend === "auto" || configuredSteps.some((step) => step.provider === opts.backend);
 
-  if (targetBackend === "native") {
-    return {
-      useNative: true,
-      fallbackToNative: false,
-      fallbackBackend: null,
-      reason: "backend=native",
-    };
-  }
-
-  if (targetBackend === "auto") {
-    const strategy = routing.strategy || "antigravity_gemini_only";
-    if (strategy === "antigravity_gemini_only") {
-      return {
-        useNative: true,
-        fallbackToNative: false,
-        fallbackBackend: null,
-        reason: "strategy=antigravity_gemini_only",
-      };
+  let steps;
+  if (opts.backend === "auto") {
+    if (resolved.mode === "unconfigured") {
+      const repo = openRepo(opts.cwd, gitEnv());
+      const snapshot = repo.error
+        ? { error: repo.error.message }
+        : { root: repo.root, headSha: repo.headSha };
+      return withState(
+        snapshot,
+        {
+          completed: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          attempts: [],
+          reason: UNCONFIGURED_REASON,
+        },
+        shouldPersist
+      );
     }
-    if (strategy === "antigravity_first" && !opts.fallback) {
-      return {
-        useNative: true,
-        fallbackToNative: false,
-        fallbackBackend: routing.headlessBackend || null,
-        reason: "strategy=antigravity_first",
-      };
-    }
-    if (strategy === "antigravity_first" || strategy === "headless_always") {
-      targetBackend = routing.headlessBackend;
-      if (!effectiveModel) {
-        effectiveModel = routing.headlessModel || null;
+    steps = configuredSteps.map((step) => ({ ...step }));
+    if (opts.model !== null) {
+      if (steps.length > 1) {
+        throw new Error(
+          "--model with --backend auto requires a single-step chain or explicit --backend"
+        );
       }
+      steps[0] = { ...steps[0], model: opts.model };
     }
-  }
-
-  if (!opts.base || !String(opts.base).trim()) {
-    throw new Error("--base <git-ref> is required");
+    if (opts.effort !== null) {
+      steps = steps.map((step) =>
+        step.provider === "claude" ? { ...step, effort: opts.effort } : step
+      );
+    }
+  } else {
+    steps = resolveOverrideSteps(opts, configuredSteps);
   }
 
   const extracted = extractGitDiff(opts.base, opts.cwd);
@@ -264,14 +484,21 @@ export function runBlindReview(opts) {
     return withState(
       extracted.snapshot,
       {
-        useNative: true,
-        fallbackToNative: true,
+        completed: false,
+        blocked: true,
+        useNative: false,
+        fallbackToNative: false,
+        swarmHandoff: false,
+        swarmSteps: [],
+        nextResumeIndex: null,
+        attempts: [],
         reason: `diff extraction failed: ${extracted.failure}`,
         base: opts.base,
       },
       shouldPersist
     );
   }
+
   const diff = extracted.diff;
   const diffBytes = extracted.bytes;
 
@@ -279,109 +506,51 @@ export function runBlindReview(opts) {
     return withState(
       extracted.snapshot,
       {
+        completed: true,
+        blocked: false,
         useNative: false,
         fallbackToNative: false,
-        backend: targetBackend || null,
-        model: effectiveModel || null,
+        swarmHandoff: false,
+        swarmSteps: [],
+        nextResumeIndex: null,
+        backend: null,
+        model: null,
         base: opts.base,
         diffBytes: 0,
+        verdict: "PASS",
         output: "No changes found in diff.\n",
         stderr: "",
+        attempts: [],
       },
       shouldPersist
     );
   }
 
-  if (targetBackend !== "claude" && targetBackend !== "codex") {
-    return withState(
-      extracted.snapshot,
-      {
-        useNative: true,
-        fallbackToNative: true,
-        reason: `invalid or unconfigured headless backend: ${String(targetBackend)}`,
-        base: opts.base,
-        diffBytes,
-      },
-      shouldPersist
-    );
-  }
-
-  const resolvedModel = targetBackend === "claude" ? effectiveModel || "opus" : effectiveModel || null;
-  const stdinPayload =
-    targetBackend === "claude" ? diff : `${BLIND_REVIEW_PROMPT}\n\n${diff}`;
-
-  const res = invokeBackend(targetBackend, BLIND_REVIEW_PROMPT, resolvedModel, effectiveEffort, {
-    cwd: opts.cwd,
-    input: stdinPayload,
-    timeoutMs: opts.timeoutMs,
+  const chainResult = executeFallbackChain({
+    steps,
+    executionContext: opts.executionContext,
+    startIndex: opts.startIndex,
+    invokeStep: (step) => invokeBlindStep(step, diff, opts),
   });
 
-  if (res.error) {
-    return withState(
-      extracted.snapshot,
-      {
-        useNative: true,
-        fallbackToNative: true,
-        reason: res.error.message,
-        base: opts.base,
-        diffBytes,
-      },
-      shouldPersist
-    );
-  }
+  const finalResult = {
+    ...chainResult,
+    useNative: false,
+    fallbackToNative: false,
+    base: opts.base,
+    diffBytes,
+  };
+  const persistResult =
+    shouldPersist &&
+    (!finalResult.swarmHandoff || canPersistSwarmHandoff(opts, configuredSteps, finalResult));
 
-  if (res.status !== 0) {
-    const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
-    return withState(
-      extracted.snapshot,
-      {
-        useNative: true,
-        fallbackToNative: true,
-        reason: `${targetBackend} exited with status ${res.status}: ${detail}`,
-        base: opts.base,
-        diffBytes,
-      },
-      shouldPersist
-    );
-  }
-
-  const output = res.stdout || "";
-  const verdict = parseVerdict(output);
-  if (verdict === null) {
-    return withState(
-      extracted.snapshot,
-      {
-        useNative: true,
-        fallbackToNative: true,
-        reason: noVerdictReason(output),
-        base: opts.base,
-        diffBytes,
-      },
-      shouldPersist
-    );
-  }
-
-  return withState(
-    extracted.snapshot,
-    {
-      useNative: false,
-      fallbackToNative: false,
-      backend: targetBackend,
-      model: resolvedModel,
-      base: opts.base,
-      diffBytes,
-      verdict,
-      output,
-      stderr: res.stderr || "",
-    },
-    shouldPersist
-  );
+  return withState(extracted.snapshot, finalResult, persistResult);
 }
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const result = runBlindReview(opts);
-  if (opts.json || opts.smokeTest || result.useNative) {
+  if (opts.json || opts.smokeTest || !result.completed) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {
     process.stdout.write(result.output || "");

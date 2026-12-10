@@ -8,6 +8,7 @@ import path from "node:path";
 import { gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
 import {
   REVIEW_STATE_TTL_MS,
+  VALID_REVIEW_ROLES,
   normalizeWorkspaceKey,
   readReviewState,
   recordReviewState,
@@ -19,6 +20,9 @@ import { initGitRepo, isolatedEnv, runGit } from "./helpers.mjs";
 const MODULE_URL = new URL("../scripts/broker/review-state.mjs", import.meta.url).href;
 const NOW = 1_700_000_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MODEL_CLAUDE = "claude-opus-5-5-medium";
+const MODEL_GEMINI = "gemini-4-neon-high";
+const DEFAULT_MODELS = [MODEL_CLAUDE, MODEL_GEMINI];
 
 function setup(t) {
   const iso = isolatedEnv();
@@ -27,11 +31,13 @@ function setup(t) {
   const env = iso.env;
   const dataDir = path.join(base, "data");
   const stateDir = path.join(dataDir, "blind-review");
+  const acceptanceDir = path.join(dataDir, "acceptance-review");
   const fixture = {
     base,
     env,
     dataDir,
     stateDir,
+    acceptanceDir,
     repo: (name, options = {}) => initGitRepo(path.join(base, name), { env, ...options }),
     plain(name) {
       const dir = path.join(base, name);
@@ -39,12 +45,20 @@ function setup(t) {
       return dir;
     },
     record(dir, status, extra = {}) {
-      return recordReviewState(dataDir, dir, { status, headSha: headSha(dir, { env }), nowMs: NOW, ...extra });
+      const defaults = status === "swarm_handoff" ? { allowedSwarmModels: DEFAULT_MODELS } : {};
+      return recordReviewState(dataDir, dir, {
+        status,
+        headSha: headSha(dir, { env }),
+        nowMs: NOW,
+        ...defaults,
+        ...extra,
+      });
     },
-    gate: (dirs, extra = {}) => reviewGateDecision(dataDir, dirs, { nowMs: NOW, env, ...extra }),
+    gate: (dirs, extra = {}) =>
+      reviewGateDecision(dataDir, dirs, { nowMs: NOW, env, requestedModel: MODEL_CLAUDE, ...extra }),
     keys: (roots) => roots.map(normalizeWorkspaceKey),
     rootOf: (dir) => gitToplevel(dir, { env }).root,
-    stateFiles: () => (fs.existsSync(stateDir) ? fs.readdirSync(stateDir) : []),
+    stateFiles: (dir = stateDir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []),
   };
   return fixture;
 }
@@ -75,19 +89,66 @@ function runWorker(source, args) {
   });
 }
 
+test("VALID_REVIEW_ROLES exports blind and acceptance and reviewStatePath maps per role", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a");
+  const key = normalizeWorkspaceKey(repo);
+  const digest = crypto.createHash("sha256").update(key).digest("hex");
+
+  assert.deepEqual([...VALID_REVIEW_ROLES], ["blind", "acceptance"]);
+  assert.equal(reviewStatePath(s.dataDir, repo), path.join(s.dataDir, "blind-review", `${digest}.json`));
+  assert.equal(reviewStatePath(s.dataDir, repo, "blind"), path.join(s.dataDir, "blind-review", `${digest}.json`));
+  assert.equal(
+    reviewStatePath(s.dataDir, repo, "acceptance"),
+    path.join(s.dataDir, "acceptance-review", `${digest}.json`)
+  );
+  assert.throws(() => reviewStatePath(s.dataDir, repo, "other"), TypeError);
+});
+
 test("recording then reading round-trips the record from a per-workspace file under blind-review/", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
   const sha = headSha(repo, { env: s.env });
-  const record = recordReviewState(s.dataDir, repo, { status: "fallback", reason: "codex unavailable", headSha: sha, nowMs: NOW });
+  const record = recordReviewState(s.dataDir, repo, {
+    status: "swarm_handoff",
+    reason: "codex unavailable",
+    headSha: sha,
+    nowMs: NOW,
+    allowedSwarmModels: DEFAULT_MODELS,
+  });
   const key = normalizeWorkspaceKey(repo);
-  assert.deepEqual(record, { version: 1, key, status: "fallback", reason: "codex unavailable", headSha: sha, timestampMs: NOW });
+  assert.deepEqual(record, {
+    version: 1,
+    role: "blind",
+    key,
+    status: "swarm_handoff",
+    reason: "codex unavailable",
+    headSha: sha,
+    timestampMs: NOW,
+    allowedSwarmModels: DEFAULT_MODELS,
+  });
   assert.deepEqual(readReviewState(s.dataDir, repo), record);
 
   const file = reviewStatePath(s.dataDir, repo);
-  assert.equal(file, path.join(s.dataDir, "blind-review", `${crypto.createHash("sha256").update(key).digest("hex")}.json`));
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), record);
   assert.deepEqual(s.stateFiles(), [path.basename(file)]);
+});
+
+test("role isolation keeps blind and acceptance review states separate", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a");
+  s.record(repo, "swarm_handoff", { role: "blind", allowedSwarmModels: DEFAULT_MODELS });
+
+  assert.equal(s.gate([repo], { role: "blind", requestedModel: MODEL_CLAUDE }).allow, true);
+  assert.equal(s.gate([repo], { role: "blind", requestedModel: MODEL_GEMINI }).allow, true);
+  assert.equal(s.gate([repo], { role: "blind", requestedModel: "claude-sonnet-4-6" }).allow, false);
+  assert.equal(s.gate([repo], { role: "acceptance", requestedModel: MODEL_CLAUDE }).allow, false);
+  assert.equal(readReviewState(s.dataDir, repo, "acceptance"), null);
+
+  s.record(repo, "swarm_handoff", { role: "acceptance", allowedSwarmModels: [MODEL_GEMINI] });
+  assert.equal(s.gate([repo], { role: "acceptance", requestedModel: MODEL_GEMINI }).allow, true);
+  assert.equal(s.gate([repo], { role: "acceptance", requestedModel: MODEL_CLAUDE }).allow, false);
+  assert.equal(s.stateFiles(s.acceptanceDir).length, 1);
 });
 
 test("reason defaults to null and a later record replaces the earlier one", (t) => {
@@ -97,11 +158,13 @@ test("reason defaults to null and a later record replaces the earlier one", (t) 
   s.record(repo, "reviewed", { reason: "second pass", nowMs: NOW + 1 });
   assert.deepEqual(readReviewState(s.dataDir, repo), {
     version: 1,
+    role: "blind",
     key: normalizeWorkspaceKey(repo),
     status: "reviewed",
     reason: "second pass",
     headSha: headSha(repo, { env: s.env }),
     timestampMs: NOW + 1,
+    allowedSwarmModels: null,
   });
   assert.equal(s.stateFiles().length, 1);
 });
@@ -109,14 +172,14 @@ test("reason defaults to null and a later record replaces the earlier one", (t) 
 test("state directory and file are private on POSIX", { skip: process.platform === "win32" }, (t) => {
   const s = setup(t);
   const repo = s.repo("a");
-  s.record(repo, "fallback");
+  s.record(repo, "swarm_handoff");
   assert.equal(fs.statSync(s.stateDir).mode & 0o777, 0o700);
   assert.equal(fs.statSync(reviewStatePath(s.dataDir, repo)).mode & 0o777, 0o600);
 });
 
 test("six processes recording different workspaces at once lose nothing and leave no temp files", async (t) => {
   const s = setup(t);
-  const statuses = ["fallback", "reviewed", "empty", "fallback", "reviewed", "empty"];
+  const statuses = ["swarm_handoff", "reviewed", "empty", "blocked", "reviewed", "empty"];
   const repos = statuses.map((_, index) => s.repo(`w${index}`));
   const shas = repos.map((repo) => headSha(repo, { env: s.env }));
   const startAt = Date.now() + 1500;
@@ -124,7 +187,8 @@ test("six processes recording different workspaces at once lose nothing and leav
     import { recordReviewState } from ${JSON.stringify(MODULE_URL)};
     const [dataDir, root, status, sha, startAt] = process.argv.slice(1);
     while (Date.now() < Number(startAt)) {}
-    recordReviewState(dataDir, root, { status, headSha: sha, nowMs: ${NOW} });
+    const allowedSwarmModels = status === "swarm_handoff" ? ["${MODEL_CLAUDE}"] : null;
+    recordReviewState(dataDir, root, { status, headSha: sha, nowMs: ${NOW}, allowedSwarmModels });
   `;
   const results = await Promise.all(
     repos.map((repo, index) => runWorker(source, [s.dataDir, repo, statuses[index], shas[index], String(startAt)]))
@@ -145,14 +209,21 @@ test("six processes recording different workspaces at once lose nothing and leav
 test("a headSha mismatch leaves the root missing", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
-  s.record(repo, "fallback");
-  assert.deepEqual(s.gate([repo]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
+  s.record(repo, "swarm_handoff");
+  assert.deepEqual(s.gate([repo]), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots: [s.rootOf(repo)],
+    allowedModels: DEFAULT_MODELS,
+  });
 
   runGit(repo, ["commit", "--allow-empty", "-m", "second commit"], { env: s.env });
   const decision = s.gate([repo]);
   assert.equal(decision.allow, false);
   assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(repo)]);
   assert.deepEqual(decision.errors, []);
+  assert.deepEqual(decision.allowedModels, []);
 });
 
 test("an unborn repository is satisfied by a record with headSha 'unborn'", (t) => {
@@ -160,15 +231,26 @@ test("an unborn repository is satisfied by a record with headSha 'unborn'", (t) 
   const repo = s.repo("fresh", { commit: false });
   assert.equal(headSha(repo, { env: s.env }), "unborn");
   assert.equal(s.gate([repo]).allow, false);
-  recordReviewState(s.dataDir, repo, { status: "fallback", headSha: "unborn", nowMs: NOW });
-  assert.deepEqual(s.gate([repo]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
+  recordReviewState(s.dataDir, repo, {
+    status: "swarm_handoff",
+    headSha: "unborn",
+    nowMs: NOW,
+    allowedSwarmModels: [MODEL_CLAUDE],
+  });
+  assert.deepEqual(s.gate([repo]), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots: [s.rootOf(repo)],
+    allowedModels: [MODEL_CLAUDE],
+  });
 });
 
 test("a record whose stored key differs from the workspace is treated as missing", (t) => {
   const s = setup(t);
   const a = s.repo("a");
   const b = s.repo("b");
-  s.record(a, "fallback");
+  s.record(a, "swarm_handoff");
   fs.copyFileSync(reviewStatePath(s.dataDir, a), reviewStatePath(s.dataDir, b));
   assert.equal(readReviewState(s.dataDir, b), null);
   assert.notEqual(readReviewState(s.dataDir, a), null);
@@ -195,7 +277,7 @@ test("readReviewState returns null for a missing, unreadable or malformed file",
 test("a git failure puts the entry in errors and denies", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
-  s.record(repo, "fallback");
+  s.record(repo, "swarm_handoff");
   const decision = s.gate([repo], { env: envWithoutGit(s) });
   assert.equal(decision.allow, false);
   assert.deepEqual(decision.missing, []);
@@ -204,10 +286,10 @@ test("a git failure puts the entry in errors and denies", (t) => {
   assert.match(decision.errors[0].message, /\S/);
 });
 
-test("a git failure on one directory denies even when another has a fresh fallback", (t) => {
+test("a git failure on one directory denies even when another has a fresh swarm_handoff", (t) => {
   const s = setup(t);
   const a = s.repo("a");
-  s.record(a, "fallback");
+  s.record(a, "swarm_handoff");
   const decision = s.gate([a, path.join(s.base, "does-not-exist")]);
   assert.equal(decision.allow, false);
   assert.deepEqual(decision.missing, []);
@@ -218,11 +300,17 @@ test("a git failure on one directory denies even when another has a fresh fallba
 test("a failure to read HEAD puts the root in errors and denies", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
-  s.record(repo, "fallback");
+  s.record(repo, "swarm_handoff");
   const original = childProcess.spawnSync;
   t.mock.method(childProcess, "spawnSync", (command, args, options) => {
     if (Array.isArray(args) && args.includes("--verify")) {
-      return { error: undefined, status: 128, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("fatal: simulated failure") };
+      return {
+        error: undefined,
+        status: 128,
+        signal: null,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from("fatal: simulated failure"),
+      };
     }
     return original(command, args, options);
   });
@@ -243,56 +331,132 @@ test("a directory that is not a git repository is skipped", (t) => {
   const s = setup(t);
   const a = s.repo("a");
   const plain = s.plain("plain");
-  s.record(a, "fallback");
-  assert.deepEqual(s.gate([plain, a]), { allow: true, missing: [], errors: [], roots: [s.rootOf(a)] });
-  assert.deepEqual(s.gate([a, plain]), { allow: true, missing: [], errors: [], roots: [s.rootOf(a)] });
+  s.record(a, "swarm_handoff");
+  assert.deepEqual(s.gate([plain, a]), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots: [s.rootOf(a)],
+    allowedModels: DEFAULT_MODELS,
+  });
+  assert.deepEqual(s.gate([a, plain]), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots: [s.rootOf(a)],
+    allowedModels: DEFAULT_MODELS,
+  });
 });
 
-test("when every directory is outside git there is no fallback and the gate does not allow", (t) => {
+test("when every directory is outside git there is no swarm_handoff and the gate does not allow", (t) => {
   const s = setup(t);
-  assert.deepEqual(s.gate([s.plain("p1"), s.plain("p2")]), { allow: false, missing: [], errors: [], roots: [] });
+  assert.deepEqual(s.gate([s.plain("p1"), s.plain("p2")]), {
+    allow: false,
+    missing: [],
+    errors: [],
+    roots: [],
+    allowedModels: [],
+  });
 });
 
 test("no usable directory is an error", (t) => {
   const s = setup(t);
-  const expected = { allow: false, missing: [], errors: [{ dir: null, message: "no workspace supplied" }], roots: [] };
+  const expected = {
+    allow: false,
+    missing: [],
+    errors: [{ dir: null, message: "no workspace supplied" }],
+    roots: [],
+    allowedModels: [],
+  };
   assert.deepEqual(s.gate([]), expected);
   assert.deepEqual(s.gate(["", null, undefined, 7, {}]), expected);
 });
 
-test("allow needs every root satisfied and at least one fallback", (t) => {
+test("allow needs every root satisfied, at least one swarm_handoff, and requestedModel in intersection", (t) => {
   const s = setup(t);
   const a = s.repo("a");
   const b = s.repo("b");
-
   const roots = [s.rootOf(a), s.rootOf(b)];
 
-  s.record(a, "fallback");
+  s.record(a, "swarm_handoff", { allowedSwarmModels: [MODEL_CLAUDE, MODEL_GEMINI] });
   s.record(b, "empty");
-  assert.deepEqual(s.gate([a, b]), { allow: true, missing: [], errors: [], roots });
+  assert.deepEqual(s.gate([a, b], { requestedModel: MODEL_CLAUDE }), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots,
+    allowedModels: [MODEL_CLAUDE, MODEL_GEMINI],
+  });
 
-  s.record(b, "reviewed");
-  assert.deepEqual(s.gate([a, b]), { allow: true, missing: [], errors: [], roots });
+  s.record(b, "swarm_handoff", { allowedSwarmModels: [MODEL_GEMINI] });
+  assert.deepEqual(s.gate([a, b], { requestedModel: MODEL_GEMINI }), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots,
+    allowedModels: [MODEL_GEMINI],
+  });
+  assert.equal(s.gate([a, b], { requestedModel: MODEL_CLAUDE }).allow, false);
+  assert.equal(s.gate([a, b], { requestedModel: "GEMINI-4-NEON-HIGH" }).allow, true);
+  assert.equal(s.gate([a, b], { requestedModel: null }).allow, false);
 
   s.record(a, "reviewed");
-  assert.deepEqual(s.gate([a, b]), { allow: false, missing: [], errors: [], roots });
+  s.record(b, "reviewed");
+  assert.equal(s.gate([a, b], { requestedModel: MODEL_GEMINI }).allow, false);
 
-  s.record(a, "empty");
+  s.record(a, "blocked");
   s.record(b, "empty");
-  assert.deepEqual(s.gate([a, b]), { allow: false, missing: [], errors: [], roots });
+  assert.equal(s.gate([a, b], { requestedModel: MODEL_GEMINI }).allow, false);
 
   fs.rmSync(reviewStatePath(s.dataDir, b));
-  s.record(a, "fallback");
+  s.record(a, "swarm_handoff");
   const decision = s.gate([a, b]);
   assert.equal(decision.allow, false);
   assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(b)]);
   assert.deepEqual(decision.errors, []);
 });
 
+test("a blocked root denies even when another root has a fresh swarm_handoff", (t) => {
+  const s = setup(t);
+  const a = s.repo("a");
+  const b = s.repo("b");
+  s.record(a, "swarm_handoff", { allowedSwarmModels: [MODEL_CLAUDE, MODEL_GEMINI] });
+  s.record(b, "blocked", { reason: "acceptance reviewer mutated the working tree" });
+
+  const decision = s.gate([a, b], { requestedModel: MODEL_CLAUDE });
+  assert.equal(decision.allow, false);
+  assert.deepEqual(decision.allowedModels, []);
+  assert.equal(decision.errors.length, 1);
+  assert.equal(normalizeWorkspaceKey(decision.errors[0].dir), normalizeWorkspaceKey(b));
+  assert.match(decision.errors[0].message, /blocked/i);
+  assert.match(decision.errors[0].message, /mutated the working tree/i);
+});
+
+test("legacy fallback file on disk is denied and treated as missing", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a");
+  const file = reviewStatePath(s.dataDir, repo);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      version: 1,
+      key: normalizeWorkspaceKey(repo),
+      status: "fallback",
+      reason: "legacy",
+      headSha: headSha(repo, { env: s.env }),
+      timestampMs: NOW,
+    })
+  );
+  const decision = s.gate([repo]);
+  assert.equal(decision.allow, false);
+  assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(repo)]);
+});
+
 test("a record is fresh for the TTL, not after it and never when dated in the future", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
-  s.record(repo, "fallback");
+  s.record(repo, "swarm_handoff");
   assert.equal(REVIEW_STATE_TTL_MS, 10 * 60 * 1000);
   assert.equal(s.gate([repo], { nowMs: NOW }).allow, true);
   assert.equal(s.gate([repo], { nowMs: NOW + REVIEW_STATE_TTL_MS }).allow, true);
@@ -310,8 +474,17 @@ test("a record with an unknown status or a non-numeric timestamp is missing", (t
   const s = setup(t);
   const repo = s.repo("a");
   const file = reviewStatePath(s.dataDir, repo);
-  const record = s.record(repo, "fallback");
-  for (const patch of [{ status: "approved" }, { status: undefined }, { timestampMs: String(NOW) }, { timestampMs: null }, { headSha: undefined }]) {
+  const record = s.record(repo, "swarm_handoff");
+  for (const patch of [
+    { status: "approved" },
+    { status: "fallback" },
+    { status: undefined },
+    { timestampMs: String(NOW) },
+    { timestampMs: null },
+    { headSha: undefined },
+    { allowedSwarmModels: [] },
+    { allowedSwarmModels: ["gemini-4-hydrogen-high"] },
+  ]) {
     fs.writeFileSync(file, JSON.stringify({ ...record, ...patch }));
     const decision = s.gate([repo]);
     assert.equal(decision.allow, false, JSON.stringify(patch));
@@ -326,9 +499,21 @@ test("two directories inside one repository count as one root", (t) => {
   const unrecorded = s.gate([repo, sub]);
   assert.equal(unrecorded.missing.length, 1);
   assert.deepEqual(unrecorded.errors, []);
-  s.record(repo, "fallback");
-  assert.deepEqual(s.gate([repo, sub]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
-  assert.deepEqual(s.gate([sub]), { allow: true, missing: [], errors: [], roots: [s.rootOf(repo)] });
+  s.record(repo, "swarm_handoff");
+  assert.deepEqual(s.gate([repo, sub]), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots: [s.rootOf(repo)],
+    allowedModels: DEFAULT_MODELS,
+  });
+  assert.deepEqual(s.gate([sub]), {
+    allow: true,
+    missing: [],
+    errors: [],
+    roots: [s.rootOf(repo)],
+    allowedModels: DEFAULT_MODELS,
+  });
 });
 
 test("roots lists each distinct git root once, in the order its first directory was supplied", (t) => {
@@ -343,18 +528,25 @@ test("roots lists each distinct git root once, in the order its first directory 
   assert.deepEqual(s.keys(s.gate([b, a]).roots), [normalizeWorkspaceKey(b), normalizeWorkspaceKey(a)]);
 });
 
-test("an invalid status or headSha throws TypeError and writes nothing", (t) => {
+test("an invalid role, status, headSha, or swarm_handoff allowedSwarmModels throws TypeError and writes nothing", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
   const sha = headSha(repo, { env: s.env });
   const attempts = [
+    { status: "fallback", headSha: sha },
     { status: "approved", headSha: sha },
     { status: "", headSha: sha },
     { status: undefined, headSha: sha },
-    { status: "fallback" },
-    { status: "fallback", headSha: "" },
-    { status: "fallback", headSha: 12345 },
-    { status: "fallback", headSha: null },
+    { status: "reviewed", role: "invalid", headSha: sha },
+    { status: "swarm_handoff", headSha: sha },
+    { status: "swarm_handoff", headSha: sha, allowedSwarmModels: [] },
+    { status: "swarm_handoff", headSha: sha, allowedSwarmModels: ["pro"] },
+    { status: "swarm_handoff", headSha: sha, allowedSwarmModels: ["gemini-4-hydrogen-high"] },
+    { status: "swarm_handoff", headSha: sha, allowedSwarmModels: ["--flag"] },
+    { status: "reviewed" },
+    { status: "reviewed", headSha: "" },
+    { status: "reviewed", headSha: 12345 },
+    { status: "reviewed", headSha: null },
   ];
   for (const options of attempts) {
     assert.throws(() => recordReviewState(s.dataDir, repo, { ...options, nowMs: NOW }), TypeError, JSON.stringify(options));
@@ -367,7 +559,7 @@ test("a rename that cannot succeed throws and leaves no temp file or in-place wr
   const repo = s.repo("a");
   const target = reviewStatePath(s.dataDir, repo);
   fs.mkdirSync(target, { recursive: true });
-  assert.throws(() => s.record(repo, "fallback"));
+  assert.throws(() => s.record(repo, "swarm_handoff"));
   assert.deepEqual(s.stateFiles(), [path.basename(target)]);
   assert.equal(fs.statSync(target).isDirectory(), true);
 });
@@ -383,7 +575,7 @@ test("a rename blocked by EPERM, EACCES or EBUSY is retried and then succeeds", 
     if (calls <= codes.length) throw fsError(codes[calls - 1]);
     return original(from, to);
   });
-  const record = s.record(repo, "fallback");
+  const record = s.record(repo, "swarm_handoff");
   assert.equal(calls, codes.length + 1);
   assert.deepEqual(readReviewState(s.dataDir, repo), record);
   assert.deepEqual(s.stateFiles(), [path.basename(reviewStatePath(s.dataDir, repo))]);
@@ -395,7 +587,7 @@ test("a rename that keeps failing gives up after five retries and removes the te
   const rename = t.mock.method(fs, "renameSync", () => {
     throw fsError("EPERM");
   });
-  assert.throws(() => s.record(repo, "fallback"), { code: "EPERM" });
+  assert.throws(() => s.record(repo, "swarm_handoff"), { code: "EPERM" });
   assert.equal(rename.mock.callCount(), 6);
   assert.deepEqual(s.stateFiles(), []);
 });
@@ -406,7 +598,7 @@ test("a rename failing with another code is not retried", (t) => {
   const rename = t.mock.method(fs, "renameSync", () => {
     throw fsError("ENOSPC");
   });
-  assert.throws(() => s.record(repo, "fallback"), { code: "ENOSPC" });
+  assert.throws(() => s.record(repo, "swarm_handoff"), { code: "ENOSPC" });
   assert.equal(rename.mock.callCount(), 1);
   assert.deepEqual(s.stateFiles(), []);
 });
@@ -428,7 +620,7 @@ test("recording prunes sibling state files older than seven days and keeps the r
   const farFuture = sibling("future.json", -8 * DAY_MS);
   const nearFuture = sibling("soon.json", -DAY_MS);
   const foreign = sibling("notes.txt", 30 * DAY_MS);
-  s.record(repo, "fallback");
+  s.record(repo, "swarm_handoff");
   assert.equal(fs.existsSync(old), false);
   assert.equal(fs.existsSync(farFuture), false);
   assert.equal(fs.existsSync(recent), true);

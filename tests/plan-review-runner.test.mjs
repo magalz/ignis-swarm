@@ -70,6 +70,37 @@ process.exit(${exitCode});
   );
 }
 
+function createAgyEchoShim(dir, name = "agy-echo") {
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const stdin = Buffer.concat(chunks).toString("utf8");
+const argv = process.argv.slice(2);
+const at = argv.indexOf("--settings");
+const settingsPath = at === -1 ? null : argv[at + 1];
+const settings =
+  settingsPath === null
+    ? null
+    : {
+        path: settingsPath,
+        exists: fs.existsSync(settingsPath),
+        content: fs.existsSync(settingsPath) ? JSON.parse(fs.readFileSync(settingsPath, "utf8")) : null,
+      };
+const payload = JSON.stringify({ argv, stdin, settings, cwd: process.cwd(), entries: fs.readdirSync(process.cwd()) });
+process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: payload + "\\nStatus: PASS\\n" } }) + "\\n");
+`
+  );
+}
+
+function createAgyOutputShim(dir, name, responseText, { exitCode = 0, stderr = "", status = "SUCCESS", error = null, rawStdout = null } = {}) {
+  const resultObj = error ? { status, error } : { status, response: responseText };
+  const stdoutText = rawStdout !== null ? rawStdout : `${JSON.stringify({ event: "result", result: resultObj })}\n`;
+  return createOutputShim(dir, name, stdoutText, exitCode, stderr);
+}
+
 function createSlowShim(dir, name = "slow-shim") {
   return writeShim(
     dir,
@@ -107,6 +138,15 @@ function withEmptyReadFd(fn) {
 
 function blindReviewDir(dataDir) {
   return path.join(dataDir, "blind-review");
+}
+
+function acceptanceReviewDir(dataDir) {
+  return path.join(dataDir, "acceptance-review");
+}
+
+function assertNoPhase4State(dataDir) {
+  assert.equal(fs.existsSync(blindReviewDir(dataDir)), false);
+  assert.equal(fs.existsSync(acceptanceReviewDir(dataDir)), false);
 }
 
 function withFixture(fn, { planReview = planReviewConfig(), planText = "# Plan\n\n## Wave 0\n- Add feature\n" } = {}) {
@@ -331,8 +371,17 @@ describe("plan-review runner: validation-first order (even when strategy=disable
     });
   }
 
-  for (const badModel of ["bad model", 'op"us', "", "a".repeat(65)]) {
-    it(`exits 1 on invalid --model ${JSON.stringify(badModel)}`, async () => {
+  for (const badModel of [
+    "bad model",
+    'op"us',
+    "",
+    "a".repeat(65),
+    "pro",
+    "antigravity:pro",
+    "gemini-4-hydrogen-high",
+    "google/gemini-4-hydrogen-high",
+  ]) {
+    it(`exits 1 on invalid or disallowed --model ${JSON.stringify(badModel)}`, async () => {
       await withFixture(
         async ({ run, planPath }) => {
           const res = run(["--plan", planPath, "--model", badModel]);
@@ -445,8 +494,11 @@ describe("plan-review runner: routing matrix", () => {
         run(["--plan", planPath, "--backend", "native", "--json"], { IGNIS_CLAUDE_CMD: MISSING_BINARY })
       );
       assert.deepEqual(out, {
-        useNative: true,
+        completed: false,
         skipped: false,
+        blocked: false,
+        useNative: true,
+        modelHint: "inherit",
         fallbackToNative: false,
         reason: "backend=native",
       });
@@ -458,23 +510,28 @@ describe("plan-review runner: routing matrix", () => {
       async ({ run, planPath }) => {
         const out = parseOut(run(["--plan", planPath, "--backend", "auto"]));
         assert.deepEqual(out, {
-          useNative: false,
+          completed: false,
           skipped: true,
+          blocked: false,
+          useNative: false,
           fallbackToNative: false,
-          reason: "strategy=disabled",
+          reason: "planReview.strategy=disabled",
         });
       },
       { planReview: planReviewConfig({ strategy: "disabled", headlessBackend: null }) }
     );
   });
 
-  it("--backend auto + strategy=native_subagent returns useNative:true", async () => {
+  it("--backend auto + strategy=native_subagent returns useNative:true with modelHint inherit", async () => {
     await withFixture(
       async ({ run, planPath }) => {
         const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
         assert.deepEqual(out, {
-          useNative: true,
+          completed: false,
           skipped: false,
+          blocked: false,
+          useNative: true,
+          modelHint: "inherit",
           fallbackToNative: false,
           reason: "strategy=native_subagent",
         });
@@ -488,8 +545,11 @@ describe("plan-review runner: routing matrix", () => {
       async ({ run, planPath }) => {
         const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
         assert.deepEqual(out, {
-          useNative: true,
+          completed: false,
           skipped: false,
+          blocked: false,
+          useNative: true,
+          modelHint: "inherit",
           fallbackToNative: false,
           reason: "strategy=native_subagent",
         });
@@ -503,8 +563,11 @@ describe("plan-review runner: routing matrix", () => {
       async ({ run, planPath }) => {
         const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--fallback", "--json"]));
         assert.deepEqual(out, {
-          useNative: true,
+          completed: false,
           skipped: false,
+          blocked: false,
+          useNative: true,
+          modelHint: "inherit",
           fallbackToNative: false,
           reason: "strategy=native_subagent",
         });
@@ -521,30 +584,59 @@ describe("plan-review runner: routing matrix", () => {
             IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-hl"),
           })
         );
+        assert.equal(out.completed, true);
         assert.equal(out.useNative, false);
         assert.equal(out.skipped, false);
+        assert.equal(out.blocked, false);
         assert.equal(out.fallbackToNative, false);
         assert.equal(out.backend, "claude");
         assert.equal(out.model, "opus");
         assert.equal(out.effort, "medium");
         assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
         assert.equal(out.verdict, "PASS");
+        assert.deepEqual(out.attempts, [{ provider: "claude", model: "opus", ok: true, reason: null }]);
       },
       { planReview: planReviewConfig({ strategy: "headless_always", headlessBackend: "claude" }) }
     );
   });
 
-  it("--backend auto + strategy=headless_always with null headlessBackend falls back to native", async () => {
+  it("--backend auto + strategy=headless_always with null headlessBackend returns fail-closed blocked:true", async () => {
     await withFixture(
-      async ({ run, planPath, planText }) => {
+      async ({ run, dataDir, planPath, planText }) => {
         const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
-        assert.equal(out.useNative, true);
-        assert.equal(out.skipped, false);
-        assert.equal(out.fallbackToNative, true);
-        assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
-        assert.match(out.reason, /invalid or unconfigured headless backend/i);
+        assert.deepEqual(out, {
+          completed: false,
+          skipped: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          planBytes: Buffer.byteLength(planText, "utf8"),
+          attempts: [],
+          reason: "plan review chain is unconfigured; run /ignis-onboarding",
+        });
+        assertNoPhase4State(dataDir);
       },
       { planReview: planReviewConfig({ strategy: "headless_always", headlessBackend: null }) }
+    );
+  });
+
+  it("--backend auto + strategy=chain with missing fallbackChain returns fail-closed blocked:true", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, planText }) => {
+        const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
+        assert.deepEqual(out, {
+          completed: false,
+          skipped: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          planBytes: Buffer.byteLength(planText, "utf8"),
+          attempts: [],
+          reason: "plan review chain is unconfigured; run /ignis-onboarding",
+        });
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: { strategy: "chain", fallbackChain: null, headlessBackend: null, headlessModel: null, effort: "medium" } }
     );
   });
 
@@ -678,11 +770,146 @@ describe("plan-review runner: routing matrix", () => {
     await withFixture(async ({ run, dataDir, planPath }) => {
       fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{corrupt-json", "utf8");
       const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
+      assert.equal(out.completed, false);
       assert.equal(out.useNative, false);
       assert.equal(out.skipped, true);
+      assert.equal(out.blocked, false);
       assert.equal(out.fallbackToNative, false);
-      assert.match(out.reason, /^strategy=disabled \(onboarding\.json unreadable: .+\)$/);
+      assert.match(out.reason, /^planReview\.strategy=disabled \(onboarding\.json unreadable: .+\)$/);
     });
+  });
+
+  it("explicit --backend agy with --model overrides strategy=disabled and isolates cwd with deny-all settings", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, planText, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "agy", "--model", "claude-opus-5-5-medium", "--json"], {
+            IGNIS_AGY_CMD: createAgyEchoShim(shimDir, "agy-override"),
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.skipped, false);
+        assert.equal(out.blocked, false);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.backend, "agy");
+        assert.equal(out.model, "claude-opus-5-5-medium");
+        assert.equal(Object.hasOwn(out, "effort"), false);
+        assert.equal(out.verdict, "PASS");
+        assert.deepEqual(out.attempts, [
+          { provider: "agy", model: "claude-opus-5-5-medium", ok: true, reason: null },
+        ]);
+
+        const seen = captured(out.output);
+        assert.ok(seen.argv.includes("--model"));
+        assert.equal(seen.argv[seen.argv.indexOf("--model") + 1], "claude-opus-5-5-medium");
+        assert.ok(seen.argv.includes("--disable-slash-commands"));
+        assert.equal(seen.argv.includes("--sandbox"), false);
+        assert.equal(seen.settings.exists, true);
+        assert.equal(seen.settings.content.toolPermission, "strict");
+        assert.equal(seen.settings.content.allowNonWorkspaceAccess, false);
+        assert.deepEqual(seen.settings.content.permissions.deny, [
+          "read_file(*)",
+          "write_file(*)",
+          "command(*)",
+          "read_url(*)",
+          "execute_url(*)",
+          "mcp(*)",
+        ]);
+        assert.equal(fs.existsSync(path.dirname(seen.settings.path)), false);
+        assert.notEqual(path.resolve(seen.cwd), path.resolve(path.dirname(planPath)));
+        assert.deepEqual(seen.entries, []);
+        assert.equal(fs.existsSync(seen.cwd), false);
+
+        const stdinEvent = JSON.parse(seen.stdin.trim());
+        assert.equal(stdinEvent.event, "user");
+        assert.ok(stdinEvent.message.content.includes(PLAN_REVIEW_PROMPT));
+        assert.ok(stdinEvent.message.content.includes(planText));
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: planReviewConfig({ strategy: "disabled", headlessBackend: null }) }
+    );
+  });
+
+  it("explicit --backend agy without --model exits 1 when no single agy model is configured", async () => {
+    await withFixture(
+      async ({ run, planPath }) => {
+        const res = run(["--plan", planPath, "--backend", "agy", "--json"]);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /--model/i);
+      },
+      { planReview: planReviewConfig({ strategy: "disabled", headlessBackend: null }) }
+    );
+
+    await withFixture(
+      async ({ run, planPath }) => {
+        const res = run(["--plan", planPath, "--backend", "agy", "--json"]);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /--model/i);
+      },
+      {
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ],
+          headlessBackend: null,
+          headlessModel: null,
+          effort: "medium",
+        },
+      }
+    );
+  });
+
+  it("explicit --backend agy without --model uses the single configured agy model from fallbackChain", async () => {
+    await withFixture(
+      async ({ run, planPath, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "agy", "--json"], {
+            IGNIS_AGY_CMD: createAgyEchoShim(shimDir, "agy-single"),
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.backend, "agy");
+        assert.equal(out.model, "claude-opus-5-5-medium");
+        assert.equal(out.verdict, "PASS");
+      },
+      {
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          ],
+          headlessBackend: null,
+          headlessModel: null,
+          effort: "medium",
+        },
+      }
+    );
+  });
+
+  it("--model with --backend auto exits 1 on a multi-step fallback chain", async () => {
+    await withFixture(
+      async ({ run, planPath }) => {
+        const res = run(["--plan", planPath, "--backend", "auto", "--model", "sonnet", "--json"]);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /--model.*multi-step/i);
+      },
+      {
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          ],
+          headlessBackend: null,
+          headlessModel: null,
+          effort: "medium",
+        },
+      }
+    );
   });
 
   it("non-JSON mode prints raw reviewer output on success", async () => {
@@ -730,98 +957,234 @@ describe("plan-review runner: large plan stdin transport & MCP isolation", () =>
   });
 });
 
-describe("plan-review runner: headless failure fallback & Phase 4 state isolation", () => {
-  it("falls back to native (exit 0) on missing CLI and writes zero files to blind-review/", async () => {
-    await withFixture(async ({ run, dataDir, planPath, planText }) => {
-      const out = parseOut(
-        run(["--plan", planPath, "--backend", "auto", "--json"], { IGNIS_CLAUDE_CMD: MISSING_BINARY })
-      );
-      assert.equal(out.useNative, true);
-      assert.equal(out.skipped, false);
-      assert.equal(out.fallbackToNative, true);
-      assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
-      assert.match(out.reason, new RegExp(`${MISSING_BINARY}|ENOENT`));
-      assert.equal(fs.existsSync(blindReviewDir(dataDir)), false);
-    });
+describe("plan-review runner: multi-step fallback chain, fail-closed blocking & Phase 4 state isolation", () => {
+  const THREE_STEP_CHAIN = {
+    strategy: "chain",
+    fallbackChain: [
+      { provider: "claude", model: "opus", effort: "medium" },
+      { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ],
+    headlessBackend: null,
+    headlessModel: null,
+    effort: "medium",
+  };
+
+  it("falls through claude failure to agy Opus Medium PASS in isolated temp cwd with deny-all settings and zero Phase 4 files", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, planText, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "auto", "--json"], {
+            IGNIS_CLAUDE_CMD: createOutputShim(shimDir, "claude-fail", "", 1, "claude quota exceeded\n"),
+            IGNIS_AGY_CMD: createAgyEchoShim(shimDir, "agy-pass"),
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.skipped, false);
+        assert.equal(out.blocked, false);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.backend, "agy");
+        assert.equal(out.model, "claude-opus-5-5-medium");
+        assert.equal(out.verdict, "PASS");
+        assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
+        assert.equal(out.attempts.length, 2);
+        assert.equal(out.attempts[0].provider, "claude");
+        assert.equal(out.attempts[0].model, "opus");
+        assert.equal(out.attempts[0].ok, false);
+        assert.match(out.attempts[0].reason, /claude exited with status 1: claude quota exceeded/);
+        assert.deepEqual(out.attempts[1], {
+          provider: "agy",
+          model: "claude-opus-5-5-medium",
+          ok: true,
+          reason: null,
+        });
+
+        const seen = captured(out.output);
+        assert.equal(seen.settings.content.toolPermission, "strict");
+        assert.ok(seen.settings.content.permissions.deny.includes("read_file(*)"));
+        assert.ok(seen.settings.content.permissions.deny.includes("command(*)"));
+        assert.deepEqual(seen.entries, []);
+        assert.equal(fs.existsSync(seen.cwd), false);
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: THREE_STEP_CHAIN }
+    );
   });
 
-  it("falls back to native (exit 0) on non-zero exit and writes zero files to blind-review/", async () => {
-    await withFixture(async ({ run, dataDir, planPath, planText, shimDir }) => {
-      const out = parseOut(
-        run(["--plan", planPath, "--backend", "auto", "--json"], {
-          IGNIS_CLAUDE_CMD: createOutputShim(shimDir, "fail-3", "", 3, "rate limit reached\n"),
-        })
-      );
-      assert.equal(out.useNative, true);
-      assert.equal(out.skipped, false);
-      assert.equal(out.fallbackToNative, true);
-      assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
-      assert.match(out.reason, /claude exited with status 3: rate limit reached/);
-      assert.equal(fs.existsSync(blindReviewDir(dataDir)), false);
-    });
+  it("advances to the third chain step when steps 1 and 2 fail", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, shimDir }) => {
+        const agyDispatcher = writeShim(
+          shimDir,
+          "agy-dispatch.mjs",
+          `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+const argv = process.argv.slice(2);
+const model = argv[argv.indexOf("--model") + 1];
+if (model === "claude-opus-5-5-medium") {
+  process.stdout.write(JSON.stringify({ event: "result", result: { status: "ERROR", error: "model unavailable" } }) + "\\n");
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "Looks good.\\nStatus: PASS\\n" } }) + "\\n");
+`
+        );
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "auto", "--json"], {
+            IGNIS_CLAUDE_CMD: MISSING_BINARY,
+            IGNIS_AGY_CMD: agyDispatcher,
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.blocked, false);
+        assert.equal(out.backend, "agy");
+        assert.equal(out.model, "gemini-4-neon-high");
+        assert.equal(out.verdict, "PASS");
+        assert.equal(out.attempts.length, 3);
+        assert.equal(out.attempts[0].ok, false);
+        assert.equal(out.attempts[1].provider, "agy");
+        assert.equal(out.attempts[1].model, "claude-opus-5-5-medium");
+        assert.equal(out.attempts[1].ok, false);
+        assert.match(out.attempts[1].reason, /model unavailable/);
+        assert.deepEqual(out.attempts[2], {
+          provider: "agy",
+          model: "gemini-4-neon-high",
+          ok: true,
+          reason: null,
+        });
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: THREE_STEP_CHAIN }
+    );
   });
 
-  it("falls back to native (exit 0) on missing Status verdict and writes zero files to blind-review/", async () => {
-    await withFixture(async ({ run, dataDir, planPath, planText, shimDir }) => {
-      const out = parseOut(
-        run(["--plan", planPath, "--backend", "auto", "--json"], {
-          IGNIS_CLAUDE_CMD: createOutputShim(shimDir, "no-verdict", "Looks fine overall.\n", 0),
-        })
-      );
-      assert.equal(out.useNative, true);
-      assert.equal(out.skipped, false);
-      assert.equal(out.fallbackToNative, true);
-      assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
-      assert.match(out.reason, /headless reviewer returned no verdict/);
-      assert.equal(fs.existsSync(blindReviewDir(dataDir)), false);
-    });
+  it("returns fail-closed blocked:true (never falling back to pro or native) when all chain steps fail on missing CLI", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, planText }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "auto", "--json"], {
+            IGNIS_CLAUDE_CMD: MISSING_BINARY,
+            IGNIS_AGY_CMD: MISSING_BINARY,
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.skipped, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
+        assert.equal(out.attempts.length, 3);
+        assert.ok(out.attempts.every((a) => a.ok === false && !/pro|hydrogen/i.test(String(a.model))));
+        assert.match(out.reason, /all configured review chain steps exhausted/i);
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: THREE_STEP_CHAIN }
+    );
   });
 
-  it("falls back to native (exit 0) on timeout and writes zero files to blind-review/", async () => {
-    await withFixture(async ({ run, dataDir, planPath, planText, shimDir }) => {
-      const out = parseOut(
-        run(["--plan", planPath, "--backend", "auto", "--timeout-ms", "150", "--json"], {
-          IGNIS_CLAUDE_CMD: createSlowShim(shimDir, "slow"),
-        })
-      );
-      assert.equal(out.useNative, true);
-      assert.equal(out.skipped, false);
-      assert.equal(out.fallbackToNative, true);
-      assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
-      assert.ok(out.reason.length > 0);
-      assert.equal(fs.existsSync(blindReviewDir(dataDir)), false);
-    });
+  it("returns fail-closed blocked:true on non-zero exit across all steps and prints JSON even without --json", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, planText, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "auto"], {
+            IGNIS_CLAUDE_CMD: createOutputShim(shimDir, "fail-3", "", 3, "rate limit reached\n"),
+            IGNIS_AGY_CMD: createAgyOutputShim(shimDir, "agy-fail", "", { exitCode: 2, stderr: "agy auth failed\n" }),
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.skipped, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
+        assert.equal(out.attempts.length, 2);
+        assert.match(out.attempts[0].reason, /claude exited with status 3: rate limit reached/);
+        assert.match(out.attempts[1].reason, /agy exited with status 2: agy auth failed/);
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: planReviewConfig({ strategy: "headless_always", headlessBackend: "claude" }) }
+    );
   });
 
-  it("reports Status: ISSUES as a valid non-fallback result and writes zero files to blind-review/", async () => {
-    await withFixture(async ({ run, dataDir, planPath, shimDir }) => {
-      const out = parseOut(
-        run(["--plan", planPath, "--backend", "auto", "--json"], {
-          IGNIS_CLAUDE_CMD: createOutputShim(
-            shimDir,
-            "issues",
-            "Wave 1 tasks overlap on shared.mjs.\nStatus: ISSUES\n",
-            0
-          ),
-        })
-      );
-      assert.equal(out.useNative, false);
-      assert.equal(out.skipped, false);
-      assert.equal(out.fallbackToNative, false);
-      assert.equal(out.verdict, "ISSUES");
-      assert.equal(fs.existsSync(blindReviewDir(dataDir)), false);
-    });
+  it("returns fail-closed blocked:true on missing Status verdict and writes zero Phase 4 state", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, planText, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "claude", "--json"], {
+            IGNIS_CLAUDE_CMD: createOutputShim(shimDir, "no-verdict", "Looks fine overall.\n", 0),
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.skipped, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
+        assert.match(out.reason, /headless reviewer returned no verdict/);
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: planReviewConfig({ strategy: "headless_always", headlessBackend: "claude" }) }
+    );
   });
 
-  it("writes zero files to blind-review/ on PASS", async () => {
+  it("returns fail-closed blocked:true on timeout and writes zero Phase 4 state", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, planText, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "claude", "--timeout-ms", "150", "--json"], {
+            IGNIS_CLAUDE_CMD: createSlowShim(shimDir, "slow"),
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.skipped, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.planBytes, Buffer.byteLength(planText, "utf8"));
+        assert.ok(out.reason.length > 0);
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: planReviewConfig({ strategy: "headless_always", headlessBackend: "claude" }) }
+    );
+  });
+
+  it("reports Status: ISSUES as a valid completed result without falling through and writes zero Phase 4 state", async () => {
+    await withFixture(
+      async ({ run, dataDir, planPath, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "auto", "--json"], {
+            IGNIS_CLAUDE_CMD: createOutputShim(
+              shimDir,
+              "issues",
+              "Wave 1 tasks overlap on shared.mjs.\nStatus: ISSUES\n",
+              0
+            ),
+            IGNIS_AGY_CMD: MISSING_BINARY,
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.useNative, false);
+        assert.equal(out.skipped, false);
+        assert.equal(out.blocked, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.verdict, "ISSUES");
+        assert.equal(out.attempts.length, 1);
+        assertNoPhase4State(dataDir);
+      },
+      { planReview: THREE_STEP_CHAIN }
+    );
+  });
+
+  it("writes zero Phase 4 state on PASS", async () => {
     await withFixture(async ({ run, dataDir, planPath, shimDir }) => {
       const out = parseOut(
         run(["--plan", planPath, "--backend", "auto", "--json"], {
           IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "pass-clean"),
         })
       );
+      assert.equal(out.completed, true);
       assert.equal(out.verdict, "PASS");
-      assert.equal(fs.existsSync(blindReviewDir(dataDir)), false);
+      assertNoPhase4State(dataDir);
     });
   });
 });

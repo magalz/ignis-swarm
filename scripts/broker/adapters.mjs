@@ -69,7 +69,7 @@ export function resolveWindowsExecutable(command, env = process.env) {
 function quoteWindowsCmdArg(arg) {
   const s = String(arg);
   if (s.length === 0) return '""';
-  if (!/[\s&|<>^()%!]/.test(s)) return s;
+  if (!/[\s&|<>^()%!,;]/.test(s)) return s;
   return `"${s}"`;
 }
 

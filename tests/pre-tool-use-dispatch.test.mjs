@@ -29,20 +29,32 @@ function toolPayload(name, args) {
   return JSON.stringify({ toolCall: { name, args } });
 }
 
-const HEADLESS_ALWAYS = {
+const CHAIN_ROUTING = {
   reviewRouting: {
-    strategy: "headless_always",
-    headlessBackend: "claude",
-    headlessModel: null,
-    effort: "high",
+    strategy: "chain",
+    fallbackChain: [
+      { provider: "claude", model: "opus", effort: "medium" },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ],
   },
 };
 
 for (const name of ["invoke_subagent", "InvokeSubagent", "invoke-subagent", "Invoke Subagent"]) {
   test(`tool name ${JSON.stringify(name)} reaches the subagent gate`, () => {
-    const { out } = runHook(toolPayload(name, { TypeName: "blind-edge-hunter" }), { state: HEADLESS_ALWAYS });
+    const { out } = runHook(toolPayload(name, { TypeName: "blind-edge-hunter" }), { state: CHAIN_ROUTING });
     assert.equal(out.decision, "deny");
-    assert.match(out.reason, /headless_always/);
+    assert.match(out.reason, /run-blind-review\.mjs/);
+  });
+}
+
+for (const name of ["swarm", "Swarm", "SWARM"]) {
+  test(`tool name ${JSON.stringify(name)} reaches the swarm gate`, () => {
+    const { out } = runHook(
+      toolPayload(name, { action: "add", name: "blind-edge-hunter", model: "pro" }),
+      { state: CHAIN_ROUTING },
+    );
+    assert.equal(out.decision, "deny");
+    assert.match(out.reason, /Hydrogen|"pro"/i);
   });
 }
 
@@ -56,7 +68,7 @@ for (const name of ["run_command", "RunCommand", "run-command", "RUN_COMMAND"]) 
 for (const name of ["read_file", "write_file", "manage_subagents", "define_subagent"]) {
   test(`unrelated tool ${JSON.stringify(name)} gets no opinion even with a dangerous CommandLine`, () => {
     const { out, stderr } = runHook(toolPayload(name, { CommandLine: "git reset --hard", TypeName: "blind-edge-hunter" }), {
-      state: HEADLESS_ALWAYS,
+      state: CHAIN_ROUTING,
     });
     assert.deepEqual(out, NO_OPINION);
     assert.equal(stderr, "");
@@ -100,10 +112,22 @@ function commandSeenByRules(commandLine) {
 
 test("a TypeName that is a JSON-encoded string is still gated", () => {
   const { out } = runHook(toolPayload("invoke_subagent", { TypeName: JSON.stringify("blind-edge-hunter") }), {
-    state: HEADLESS_ALWAYS,
+    state: CHAIN_ROUTING,
   });
   assert.equal(out.decision, "deny");
-  assert.match(out.reason, /headless_always/);
+  assert.match(out.reason, /run-blind-review\.mjs/);
+});
+
+test("swarm args that are JSON-encoded strings are still gated", () => {
+  const { out } = runHook(
+    toolPayload("swarm", {
+      action: JSON.stringify("add"),
+      name: JSON.stringify("acceptance-auditor"),
+      model: JSON.stringify("pro"),
+    }),
+    { state: CHAIN_ROUTING },
+  );
+  assert.equal(out.decision, "deny");
 });
 
 test("a CommandLine that is a JSON-encoded string is still denied", () => {
@@ -202,10 +226,10 @@ for (const input of ["", "{not json", "{}", "null"]) {
 
 test("a subagent type the gate has no opinion on prints exactly the no-opinion string", () => {
   const otherType = toolPayload("invoke_subagent", { TypeName: "general-purpose" });
-  assert.equal(runHook(otherType, { state: HEADLESS_ALWAYS }).raw, NO_OPINION_STDOUT);
+  assert.equal(runHook(otherType, { state: CHAIN_ROUTING }).raw, NO_OPINION_STDOUT);
 });
 
-test("blind-edge-hunter under the default routing prints exactly the no-opinion string", () => {
-  const hunter = toolPayload("invoke_subagent", { TypeName: "blind-edge-hunter" });
-  assert.equal(runHook(hunter).raw, NO_OPINION_STDOUT);
+test("a non-reviewer swarm worker prints exactly the no-opinion string", () => {
+  const worker = toolPayload("swarm", { action: "add", name: "worker-auth", model: "claude-opus-5-5-medium" });
+  assert.equal(runHook(worker, { state: CHAIN_ROUTING }).raw, NO_OPINION_STDOUT);
 });

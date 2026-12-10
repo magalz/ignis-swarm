@@ -1,0 +1,927 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { readReviewState } from "../scripts/broker/review-state.mjs";
+import {
+  ACCEPTANCE_REVIEW_PROMPT,
+  DEFAULT_MAX_PLAN_BYTES,
+  parseArgs,
+  runAcceptanceReview,
+  snapshotWorkingTree,
+} from "../scripts/run-acceptance-review.mjs";
+import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-acceptance-review.mjs");
+
+function chainRouting(fallbackChain, overrides = {}) {
+  return {
+    strategy: "chain",
+    fallbackChain,
+    headlessBackend: null,
+    headlessModel: null,
+    effort: "medium",
+    ...overrides,
+  };
+}
+
+function createFeatureRepo(
+  dir,
+  env,
+  { file = "app.js", before = "export const value = 1;\n", after = "export const value = 2;\n", planContent = null } = {}
+) {
+  initGitRepo(dir, { env, files: { ".gitignore": ".ignis-swarm/\n", [file]: before } });
+  runGit(dir, ["tag", "base-ref"], { env });
+  if (after !== before) {
+    fs.writeFileSync(path.join(dir, file), after, "utf8");
+    runGit(dir, ["add", "-A"], { env });
+    runGit(dir, ["commit", "-m", "feature change"], { env });
+  }
+  if (planContent !== null) {
+    const activePlan = path.join(dir, ".ignis-swarm", "active", "plan.md");
+    fs.mkdirSync(path.dirname(activePlan), { recursive: true });
+    fs.writeFileSync(activePlan, planContent, "utf8");
+  }
+  return dir;
+}
+
+function writeShim(dir, name, source) {
+  const shimPath = path.join(dir, name);
+  fs.writeFileSync(shimPath, source, "utf8");
+  return shimPath;
+}
+
+function createClaudeEchoShim(dir, name, verdict = "PASS") {
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+const stdin = fs.readFileSync(0, "utf8");
+const argv = process.argv.slice(2);
+process.stdout.write(JSON.stringify({ argv, cwd: process.cwd(), stdin }) + "\\nStatus: ${verdict}\\n");
+`
+  );
+}
+
+function createCodexEchoShim(dir, name, verdict = "PASS") {
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+const stdin = fs.readFileSync(0, "utf8");
+const argv = process.argv.slice(2);
+process.stdout.write(JSON.stringify({ argv, cwd: process.cwd(), stdin }) + "\\nStatus: ${verdict}\\n");
+`
+  );
+}
+
+function createAgyEchoShim(dir, name, verdict = "PASS") {
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+const stdin = fs.readFileSync(0, "utf8");
+const argv = process.argv.slice(2);
+const settingsIdx = argv.indexOf("--settings");
+const settings = settingsIdx >= 0 ? JSON.parse(fs.readFileSync(argv[settingsIdx + 1], "utf8")) : null;
+const response = JSON.stringify({ argv, cwd: process.cwd(), settings, stdin }) + "\\nStatus: ${verdict}\\n";
+process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response } }) + "\\n");
+`
+  );
+}
+
+function createFailingShim(dir, name, stderr = "quota exceeded", code = 1) {
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+process.stderr.write(${JSON.stringify(stderr)} + "\\n");
+process.exit(${code});
+`
+  );
+}
+
+function createSmokeShim(dir, name, { agy = false } = {}) {
+  if (agy) {
+    return writeShim(
+      dir,
+      `${name}.mjs`,
+      `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "OK" } }) + "\\n");
+`
+    );
+  }
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+process.stdout.write("OK\\n");
+`
+  );
+}
+
+function createMutatingShim(dir, name, mutationCode, { verdict = "PASS" } = {}) {
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+fs.readFileSync(0, "utf8");
+${mutationCode}
+process.stdout.write("Audit finished.\\nStatus: ${verdict}\\n");
+`
+  );
+}
+
+function createMarkerShim(dir, name, markerPath) {
+  return writeShim(
+    dir,
+    `${name}.mjs`,
+    `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+fs.writeFileSync(${JSON.stringify(markerPath)}, "ran", "utf8");
+process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "Status: PASS\\n" } }) + "\\n");
+`
+  );
+}
+
+function parseOut(res) {
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+function withIso(fn) {
+  const iso = isolatedEnv();
+  const run = (args, extra = {}, options = {}) => {
+    const env = { ...iso.env, ...extra };
+    return runNode(RUNNER_PATH, args, { env, timeoutMs: 60_000, ...options });
+  };
+  return Promise.resolve(fn({ iso, dataDir: iso.dirs.brokerData, run })).finally(() => iso.cleanup());
+}
+
+function withFixture(fn, { routing = null, repoOpts = {} } = {}) {
+  return withIso((base) => {
+    const { iso, dataDir } = base;
+    const shimDir = path.join(iso.dirs.root, "shims");
+    fs.mkdirSync(shimDir, { recursive: true });
+    const repo = createFeatureRepo(path.join(iso.dirs.root, "repo"), iso.env, repoOpts);
+    if (routing) writeOnboardingState(dataDir, { reviewRouting: routing });
+    const head = (dir = repo) => runGit(dir, ["rev-parse", "HEAD"], { env: iso.env });
+    const readAcceptanceState = (dir = repo) => readReviewState(dataDir, dir, "acceptance");
+    const assertState = (status, dir = repo) => {
+      const record = readAcceptanceState(dir);
+      assert.notEqual(record, null, `expected a ${status} acceptance review state for ${dir}`);
+      assert.equal(record.role, "acceptance");
+      assert.equal(record.status, status);
+      assert.equal(record.headSha, head(dir));
+      return record;
+    };
+    return fn({ ...base, shimDir, repo, head, readAcceptanceState, assertState });
+  });
+}
+
+describe("acceptance-review runner: exports & CLI validation", () => {
+  it("exports required constants and functions", () => {
+    assert.equal(DEFAULT_MAX_PLAN_BYTES, 512 * 1024);
+    assert.equal(typeof ACCEPTANCE_REVIEW_PROMPT, "string");
+    assert.ok(ACCEPTANCE_REVIEW_PROMPT.length > 0);
+    assert.equal(typeof parseArgs, "function");
+    assert.equal(typeof snapshotWorkingTree, "function");
+    assert.equal(typeof runAcceptanceReview, "function");
+  });
+
+  it("exits 1 on --backend native without writing state", async () => {
+    await withFixture(
+      async ({ repo, run, readAcceptanceState }) => {
+        const res = run(["--base", "base-ref", "--cwd", repo, "--backend", "native", "--json"]);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /native/i);
+        assert.equal(readAcceptanceState(), null);
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("exits 1 on disallowed --model (pro, hydrogen, orchestrator) and invalid slug without writing state", async () => {
+    await withFixture(
+      async ({ repo, run, readAcceptanceState }) => {
+        for (const badModel of ["pro", "gemini-4-hydrogen-high", "gemini-pro-orchestrator", "--flag-injection"]) {
+          const res = run(["--base", "base-ref", "--cwd", repo, "--backend", "agy", "--model", badModel, "--json"]);
+          assert.equal(res.status, 1, `expected exit 1 for model ${badModel}`);
+          assert.equal(readAcceptanceState(), null);
+        }
+      },
+      { routing: chainRouting([{ provider: "agy", model: "gemini-4-neon-high", effort: null }]) }
+    );
+  });
+
+  it("exits 1 on invalid --effort, --execution-context, or --start-index", async () => {
+    await withFixture(
+      async ({ repo, run, readAcceptanceState }) => {
+        for (const extra of [
+          ["--effort", "ultra"],
+          ["--execution-context", "parallel"],
+          ["--start-index", "-1"],
+          ["--start-index", "1.5"],
+          ["--start-index", "abc"],
+        ]) {
+          const res = run(["--base", "base-ref", "--cwd", repo, ...extra, "--json"]);
+          assert.equal(res.status, 1, `expected exit 1 for ${extra.join(" ")}`);
+          assert.equal(readAcceptanceState(), null);
+        }
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("exits 1 when --model is combined with --backend auto on a multi-step chain", async () => {
+    await withFixture(
+      async ({ repo, run, readAcceptanceState }) => {
+        const res = run(["--base", "base-ref", "--cwd", repo, "--backend", "auto", "--model", "opus", "--json"]);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /--model/i);
+        assert.equal(readAcceptanceState(), null);
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+
+  it("exits 1 when --backend agy has no --model and no single configured agy model", async () => {
+    await withFixture(
+      async ({ repo, run, readAcceptanceState }) => {
+        const res = run(["--base", "base-ref", "--cwd", repo, "--backend", "agy", "--json"]);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /--model/i);
+        assert.equal(readAcceptanceState(), null);
+      },
+      {
+        routing: chainRouting([
+          { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+});
+
+describe("acceptance-review runner: smoke test", () => {
+  it("skips git/plan collection and writes no state for claude, codex, and agy", async () => {
+    await withFixture(async ({ iso, shimDir, run, readAcceptanceState }) => {
+      const nonGitDir = path.join(iso.dirs.root, "not-a-repo");
+      fs.mkdirSync(nonGitDir, { recursive: true });
+      const claudeShim = createSmokeShim(shimDir, "smoke-claude");
+      const agyShim = createSmokeShim(shimDir, "smoke-agy", { agy: true });
+
+      const claudeOut = parseOut(
+        run(["--smoke-test", "--backend", "claude", "--cwd", nonGitDir], { IGNIS_CLAUDE_CMD: claudeShim })
+      );
+      assert.equal(claudeOut.ok, true);
+      assert.equal(claudeOut.backend, "claude");
+
+      const agyOut = parseOut(
+        run(["--smoke-test", "--backend", "agy", "--model", "gemini-4-neon-high", "--cwd", nonGitDir], {
+          IGNIS_AGY_CMD: agyShim,
+        })
+      );
+      assert.equal(agyOut.ok, true);
+      assert.equal(agyOut.backend, "agy");
+      assert.equal(agyOut.model, "gemini-4-neon-high");
+
+      assert.equal(readAcceptanceState(), null);
+    });
+  });
+
+  it("exits 1 for --smoke-test with --backend auto or --backend agy without --model", async () => {
+    await withIso(async ({ run }) => {
+      assert.equal(run(["--smoke-test", "--backend", "auto"]).status, 1);
+      assert.equal(run(["--smoke-test", "--backend", "agy"]).status, 1);
+    });
+  });
+});
+
+describe("acceptance-review runner: plan loading & empty diff", () => {
+  it("exits 1 without writing state when explicit --plan is missing, unreadable/dir, empty, or > 512 KiB", async () => {
+    await withFixture(
+      async ({ iso, repo, run, readAcceptanceState }) => {
+        const missingPlan = path.join(iso.dirs.root, "does-not-exist.md");
+        const dirPlan = path.join(iso.dirs.root, "plan-dir");
+        fs.mkdirSync(dirPlan, { recursive: true });
+        const emptyPlan = path.join(iso.dirs.root, "empty-plan.md");
+        fs.writeFileSync(emptyPlan, "   \n\t\n", "utf8");
+        const bigPlan = path.join(iso.dirs.root, "big-plan.md");
+        fs.writeFileSync(bigPlan, "a".repeat(DEFAULT_MAX_PLAN_BYTES + 1), "utf8");
+
+        for (const badPlan of [missingPlan, dirPlan, emptyPlan, bigPlan]) {
+          const res = run(["--base", "base-ref", "--cwd", repo, "--plan", badPlan, "--json"]);
+          assert.equal(res.status, 1, `expected exit 1 for plan ${badPlan}`);
+          assert.equal(readAcceptanceState(), null);
+        }
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("auto-loads .ignis-swarm/active/plan.md when --plan is omitted", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const claudeShim = createClaudeEchoShim(shimDir, "claude-echo", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: claudeShim })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.verdict, "PASS");
+        assert.equal(out.planPath, path.join(repo, ".ignis-swarm", "active", "plan.md"));
+        const payload = JSON.parse(out.output.split("\n")[0]);
+        assert.match(payload.stdin, /Acceptance Criterion 1/);
+        assertState("reviewed");
+      },
+      {
+        routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]),
+        repoOpts: { planContent: "# Plan\n- Acceptance Criterion 1: export value = 2\n" },
+      }
+    );
+  });
+
+  it("proceeds with planPath: null when --plan is omitted and active plan is absent", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const claudeShim = createClaudeEchoShim(shimDir, "claude-echo", "ISSUES");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: claudeShim })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.blocked, false);
+        assert.equal(out.planPath, null);
+        assert.equal(out.verdict, "ISSUES");
+        assert.ok(out.diffBytes > 0);
+        assertState("reviewed");
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("does NOT short-circuit on empty diff when planPath is present", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const claudeShim = createClaudeEchoShim(shimDir, "claude-echo", "ISSUES");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: claudeShim })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.diffBytes, 0);
+        assert.equal(out.planPath, path.join(repo, ".ignis-swarm", "active", "plan.md"));
+        assert.equal(out.backend, "claude");
+        assert.equal(out.verdict, "ISSUES");
+        assert.equal(out.attempts.length, 1);
+        assertState("reviewed");
+      },
+      {
+        routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]),
+        repoOpts: {
+          after: "export const value = 1;\n",
+          planContent: "# Plan\n- Must implement feature X\n",
+        },
+      }
+    );
+  });
+
+  it("short-circuits to PASS and records empty state when planPath is null and diffBytes === 0", async () => {
+    await withFixture(
+      async ({ repo, run, assertState }) => {
+        const out = parseOut(run(["--base", "base-ref", "--cwd", repo, "--json"]));
+        assert.deepEqual(out, {
+          completed: true,
+          blocked: false,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          mutatedWorkingTree: false,
+          mutatedPaths: [],
+          base: "base-ref",
+          planPath: null,
+          diffBytes: 0,
+          backend: null,
+          model: null,
+          verdict: "PASS",
+          output: "No changes found in diff.\n",
+          stderr: "",
+          attempts: [],
+        });
+        assertState("empty");
+      },
+      {
+        routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]),
+        repoOpts: { after: "export const value = 1;\n" },
+      }
+    );
+  });
+
+  it("refuses to auto-load .ignis-swarm/active/plan.md when it is a symlink escaping repoRoot", async (t) => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run, assertState }) => {
+        const outsidePlan = path.join(iso.dirs.root, "outside-secret-plan.md");
+        fs.writeFileSync(outsidePlan, "# Secret outside plan\n", "utf8");
+        const activeDir = path.join(repo, ".ignis-swarm", "active");
+        fs.mkdirSync(activeDir, { recursive: true });
+        const planLink = path.join(activeDir, "plan.md");
+        try {
+          fs.symlinkSync(outsidePlan, planLink, "file");
+        } catch (err) {
+          if (err?.code === "EPERM" || err?.code === "EACCES") {
+            t.skip("file symlink creation requires elevated privileges");
+            return;
+          }
+          throw err;
+        }
+        const claudeShim = createClaudeEchoShim(shimDir, "claude-should-not-run", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: claudeShim })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.planPath, null);
+        assert.match(out.reason, /escapes|outside|symlink|repository/i);
+        assertState("blocked");
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("refuses to auto-load .ignis-swarm/active/plan.md when .ignis-swarm/active is a directory symlink/junction escaping repoRoot", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run, assertState }) => {
+        const outsideDir = path.join(iso.dirs.root, "outside-active-dir");
+        fs.mkdirSync(outsideDir, { recursive: true });
+        fs.writeFileSync(path.join(outsideDir, "plan.md"), "# Outside directory plan\n", "utf8");
+        const stateDir = path.join(repo, ".ignis-swarm");
+        fs.mkdirSync(stateDir, { recursive: true });
+        const activeLink = path.join(stateDir, "active");
+        fs.symlinkSync(outsideDir, activeLink, "junction");
+        const claudeShim = createClaudeEchoShim(shimDir, "claude-should-not-run-dir", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: claudeShim })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.planPath, null);
+        assert.match(out.reason, /escapes|outside|symlink|repository/i);
+        assertState("blocked");
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+});
+
+describe("acceptance-review runner: fallback chain, modes & swarm handoff", () => {
+  it("walks fallback chain in standalone mode and runs agy in real repo cwd with acceptance sandbox", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const claudeFail = createFailingShim(shimDir, "claude-quota", "rate limit exceeded");
+        const agyOk = createAgyEchoShim(shimDir, "agy-ok", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], {
+            IGNIS_CLAUDE_CMD: claudeFail,
+            IGNIS_AGY_CMD: agyOk,
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.blocked, false);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.swarmHandoff, false);
+        assert.equal(out.mutatedWorkingTree, false);
+        assert.deepEqual(out.mutatedPaths, []);
+        assert.equal(out.backend, "agy");
+        assert.equal(out.model, "claude-opus-5-5-medium");
+        assert.equal(out.verdict, "PASS");
+        assert.equal(out.attempts.length, 2);
+        assert.equal(out.attempts[0].ok, false);
+        assert.equal(out.attempts[1].ok, true);
+
+        const cap = JSON.parse(out.output.split("\n")[0]);
+        assert.equal(fs.realpathSync.native(cap.cwd), fs.realpathSync.native(repo));
+        assert.ok(cap.argv.includes("--sandbox"));
+        assert.ok(cap.settings.permissions.deny.includes("write_file(*)"));
+        assertState("reviewed");
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+        repoOpts: { planContent: "# Plan\n- Verify app.js\n" },
+      }
+    );
+  });
+
+  it("runs codex in mode: acceptance in real repo cwd with --sandbox read-only and no --skip-git-repo-check", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const codexEcho = createCodexEchoShim(shimDir, "codex-echo", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CODEX_CMD: codexEcho })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.backend, "codex");
+        const cap = JSON.parse(out.output.split("\n")[0]);
+        assert.equal(fs.realpathSync.native(cap.cwd), fs.realpathSync.native(repo));
+        assert.ok(cap.argv.includes("--sandbox"));
+        assert.ok(cap.argv.includes("read-only"));
+        assert.ok(!cap.argv.includes("--skip-git-repo-check"));
+        assertState("reviewed");
+      },
+      { routing: chainRouting([{ provider: "codex", model: "gpt-5.4", effort: null }]) }
+    );
+  });
+
+  it("runs claude in mode: acceptance with read-only tools and Edit/Write disallowed", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run }) => {
+        const claudeEcho = createClaudeEchoShim(shimDir, "claude-echo", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: claudeEcho })
+        );
+        const cap = JSON.parse(out.output.split("\n")[0]);
+        assert.equal(fs.realpathSync.native(cap.cwd), fs.realpathSync.native(repo));
+        const toolsIdx = cap.argv.indexOf("--tools");
+        assert.equal(cap.argv[toolsIdx + 1], "Read,Grep,Glob,Bash");
+        const disallowedIdx = cap.argv.indexOf("--disallowedTools");
+        assert.equal(cap.argv[disallowedIdx + 1], "Edit,Write,NotebookEdit");
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("hands off to swarm in --execution-context swarm when CLI fails and records swarm_handoff with allowedSwarmModels", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const claudeFail = createFailingShim(shimDir, "claude-quota", "quota exhausted");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--execution-context", "swarm", "--json"], {
+            IGNIS_CLAUDE_CMD: claudeFail,
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, false);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.swarmHandoff, true);
+        assert.equal(out.nextResumeIndex, null);
+        assert.equal(out.planPath, path.join(repo, ".ignis-swarm", "active", "plan.md"));
+        assert.deepEqual(
+          out.swarmSteps.map((s) => s.model),
+          ["claude-opus-5-5-medium", "gemini-4-neon-high"]
+        );
+        const record = assertState("swarm_handoff");
+        assert.deepEqual(record.allowedSwarmModels, ["claude-opus-5-5-medium", "gemini-4-neon-high"]);
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+        repoOpts: { planContent: "# Plan\n- Deliver feature\n" },
+      }
+    );
+  });
+
+  it("resumes at --start-index after a failed swarm segment", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const claudeOk = createClaudeEchoShim(shimDir, "claude-resume", "PASS");
+        const out = parseOut(
+          run(
+            ["--base", "base-ref", "--cwd", repo, "--execution-context", "swarm", "--start-index", "1", "--json"],
+            { IGNIS_CLAUDE_CMD: claudeOk }
+          )
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.backend, "claude");
+        assert.equal(out.verdict, "PASS");
+        assertState("reviewed");
+      },
+      {
+        routing: chainRouting([
+          { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          { provider: "claude", model: "opus", effort: "medium" },
+        ]),
+      }
+    );
+  });
+
+  it("does not persist acceptance state when explicit --backend is not in configured chain", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, readAcceptanceState }) => {
+        const codexOk = createCodexEchoShim(shimDir, "codex-unconfigured", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--backend", "codex", "--json"], {
+            IGNIS_CODEX_CMD: codexOk,
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.backend, "codex");
+        assert.equal(readAcceptanceState(), null);
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("does not persist swarm_handoff when --backend agy --model overrides to a non-configured model", async () => {
+    await withFixture(
+      async ({ repo, run, readAcceptanceState }) => {
+        const out = parseOut(
+          run([
+            "--base",
+            "base-ref",
+            "--cwd",
+            repo,
+            "--backend",
+            "agy",
+            "--model",
+            "gemini-4-carbon-low",
+            "--execution-context",
+            "swarm",
+            "--json",
+          ])
+        );
+        assert.equal(out.swarmHandoff, true);
+        assert.equal(readAcceptanceState(), null);
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+
+  it("does not persist swarm_handoff when --backend auto --start-index skips a non-agy step", async () => {
+    await withFixture(
+      async ({ repo, run, readAcceptanceState }) => {
+        const out = parseOut(
+          run([
+            "--base",
+            "base-ref",
+            "--cwd",
+            repo,
+            "--backend",
+            "auto",
+            "--start-index",
+            "1",
+            "--execution-context",
+            "swarm",
+            "--json",
+          ])
+        );
+        assert.equal(out.swarmHandoff, true);
+        assert.equal(readAcceptanceState(), null);
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+
+  it("blocks and records blocked state when all configured steps fail", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const claudeFail = createFailingShim(shimDir, "claude-fail", "quota limit");
+        const agyFail = createFailingShim(shimDir, "agy-fail", "service unavailable");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], {
+            IGNIS_CLAUDE_CMD: claudeFail,
+            IGNIS_AGY_CMD: agyFail,
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.useNative, false);
+        assert.equal(out.fallbackToNative, false);
+        assert.equal(out.mutatedWorkingTree, false);
+        assert.deepEqual(out.mutatedPaths, []);
+        assert.equal(out.attempts.length, 2);
+        assert.match(out.reason, /exhausted/i);
+        assertState("blocked");
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+});
+
+describe("acceptance-review runner: working-tree immutability abort", () => {
+  it("aborts chain immediately when step 0 creates an untracked file (step 1 never runs)", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run, assertState }) => {
+        const marker = path.join(iso.dirs.root, "step1-ran.txt");
+        const mutator = createMutatingShim(
+          shimDir,
+          "claude-creates-file",
+          `fs.writeFileSync(path.join(process.cwd(), "stray.txt"), "oops\\n", "utf8");`
+        );
+        const step1 = createMarkerShim(shimDir, "agy-step1", marker);
+
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], {
+            IGNIS_CLAUDE_CMD: mutator,
+            IGNIS_AGY_CMD: step1,
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.mutatedWorkingTree, true);
+        assert.ok(out.mutatedPaths.includes("stray.txt"), `expected stray.txt in ${JSON.stringify(out.mutatedPaths)}`);
+        assert.equal(out.attempts.length, 1);
+        assert.equal(fs.existsSync(marker), false, "step 1 must never run after working-tree mutation");
+        assertState("blocked");
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+
+  it("aborts chain immediately when step 0 modifies a tracked file (step 1 never runs)", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run, assertState }) => {
+        const marker = path.join(iso.dirs.root, "step1-ran-mod.txt");
+        const mutator = createMutatingShim(
+          shimDir,
+          "claude-edits-file",
+          `fs.appendFileSync(path.join(process.cwd(), "app.js"), "// tampered\\n", "utf8");`
+        );
+        const step1 = createMarkerShim(shimDir, "agy-step1-mod", marker);
+
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], {
+            IGNIS_CLAUDE_CMD: mutator,
+            IGNIS_AGY_CMD: step1,
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.mutatedWorkingTree, true);
+        assert.ok(out.mutatedPaths.includes("app.js"), `expected app.js in ${JSON.stringify(out.mutatedPaths)}`);
+        assert.equal(out.attempts.length, 1);
+        assert.equal(fs.existsSync(marker), false);
+        assertState("blocked");
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+
+  it("aborts chain immediately when step 0 creates a git commit (HEAD changes, step 1 never runs)", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run, assertState }) => {
+        const marker = path.join(iso.dirs.root, "step1-ran-commit.txt");
+        const mutator = createMutatingShim(
+          shimDir,
+          "claude-commits",
+          `fs.writeFileSync(path.join(process.cwd(), "committed.txt"), "tamper\\n", "utf8");
+spawnSync("git", ["add", "committed.txt"], { cwd: process.cwd(), stdio: "ignore", windowsHide: true });
+spawnSync("git", ["commit", "-m", "unauthorized commit"], { cwd: process.cwd(), stdio: "ignore", windowsHide: true });`
+        );
+        const step1 = createMarkerShim(shimDir, "agy-step1-commit", marker);
+
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], {
+            IGNIS_CLAUDE_CMD: mutator,
+            IGNIS_AGY_CMD: step1,
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.mutatedWorkingTree, true);
+        assert.ok(out.mutatedPaths.length > 0);
+        assert.equal(out.attempts.length, 1);
+        assert.equal(fs.existsSync(marker), false);
+        assertState("blocked");
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+
+  it("snapshotWorkingTree captures headSha, porcelain, and diffHash", async () => {
+    await withFixture(async ({ iso, repo, head }) => {
+      const snap1 = snapshotWorkingTree(repo, { env: iso.env });
+      assert.equal(snap1.headSha, head());
+      assert.equal(snap1.porcelain, "");
+      assert.match(snap1.diffHash, /^[0-9a-f]{64}$/);
+
+      fs.writeFileSync(path.join(repo, "extra.txt"), "hello\n", "utf8");
+      const snap2 = snapshotWorkingTree(repo, { env: iso.env });
+      assert.equal(snap2.headSha, snap1.headSha);
+      assert.match(snap2.porcelain, /extra\.txt/);
+      assert.notEqual(snap2.diffHash, snap1.diffHash);
+    });
+  });
+
+  it("returns blocked cleanly and persists blocked when before-review snapshotWorkingTree fails", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        fs.writeFileSync(path.join(repo, "app.js"), `${"x".repeat(300)}\n`, "utf8");
+        const claudeShim = createClaudeEchoShim(shimDir, "claude-echo", "PASS");
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], {
+            IGNIS_CLAUDE_CMD: claudeShim,
+            IGNIS_REVIEW_MAX_DIFF_BYTES: "150",
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.mutatedWorkingTree, false);
+        assert.match(out.reason, /snapshot failed before review/i);
+        assertState("blocked");
+      },
+      {
+        routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]),
+        repoOpts: {
+          before: `${"x".repeat(300)}\n`,
+          after: "export const value = 2;\n",
+          planContent: "# Plan\n- Verify app.js\n",
+        },
+      }
+    );
+  });
+
+  it("aborts with mutatedWorkingTree: true and overwrites prior swarm_handoff when after-review snapshotWorkingTree fails", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run, assertState, head }) => {
+        const { recordReviewState } = await import("../scripts/broker/review-state.mjs");
+        recordReviewState(iso.dirs.brokerData, repo, {
+          role: "acceptance",
+          status: "swarm_handoff",
+          headSha: head(),
+          allowedSwarmModels: ["gemini-4-neon-high"],
+        });
+        assertState("swarm_handoff");
+
+        const marker = path.join(iso.dirs.root, "step1-ran-after-snap.txt");
+        const mutator = createMutatingShim(
+          shimDir,
+          "claude-huge-file",
+          `fs.writeFileSync(path.join(process.cwd(), "huge-stray.txt"), "z".repeat(400) + "\\n", "utf8");`
+        );
+        const step1 = createMarkerShim(shimDir, "agy-step1-after-snap", marker);
+
+        const out = parseOut(
+          run(["--base", "base-ref", "--cwd", repo, "--json"], {
+            IGNIS_CLAUDE_CMD: mutator,
+            IGNIS_AGY_CMD: step1,
+            IGNIS_REVIEW_MAX_DIFF_BYTES: "300",
+          })
+        );
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.mutatedWorkingTree, true);
+        assert.deepEqual(out.mutatedPaths, []);
+        assert.match(out.reason, /snapshot failed after review/i);
+        assert.equal(fs.existsSync(marker), false);
+        assertState("blocked");
+      },
+      {
+        routing: chainRouting([
+          { provider: "claude", model: "opus", effort: "medium" },
+          { provider: "agy", model: "gemini-4-neon-high", effort: null },
+        ]),
+      }
+    );
+  });
+});

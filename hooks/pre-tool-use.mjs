@@ -46,6 +46,15 @@ async function evaluate(payload) {
       return null;
     }
   }
+  if (tool === "swarm") {
+    try {
+      const gate = await import("./subagent-gate.mjs");
+      return await gate.evaluateSwarm(payload);
+    } catch (err) {
+      process.stderr.write(`ignis-swarm pre-tool-use: swarm gate failed: ${err?.message ?? err}\n`);
+      return null;
+    }
+  }
   if (tool === "runcommand") {
     return evaluateCommand(String(payload.toolCall?.args?.CommandLine || ""));
   }

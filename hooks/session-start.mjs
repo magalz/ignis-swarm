@@ -5,8 +5,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
-import { loadOnboardingState, probeEnvironment, storedLegacyPlanReviewStrategy } from "../scripts/broker/onboarding.mjs";
+import {
+  loadOnboardingState,
+  probeEnvironment,
+  storedLegacyPlanReviewStrategy,
+  storedLegacyReviewRoutingStrategy,
+} from "../scripts/broker/onboarding.mjs";
 import { CONTROL_CHARS_RE, isMainModule } from "../scripts/lib/common.mjs";
+import { formatChainSummary, resolveEffectiveChain, validateFallbackChain } from "../scripts/lib/review-chain.mjs";
 import { readActiveManifest, resolveWorkspaceRoot, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
 import { PROJECT_STATE_FILE, listTrackedStateFiles, readProjectState } from "../scripts/lib/project-state.mjs";
 import { BACKLOG_FILE, countOpenBacklogItems } from "../scripts/lib/backlog.mjs";
@@ -324,38 +330,56 @@ function buildOnboardingNotice(home, dataDir) {
 }
 
 function buildPlanReviewNotice(planReview) {
-  const strategy = planReview?.strategy;
-  if (strategy !== "headless_always") return null;
-  const rawBackend = planReview.headlessBackend;
-  const backend = rawBackend === "claude" || rawBackend === "codex" ? rawBackend : null;
-  const effort = planReview.effort || "medium";
+  const resolved = resolveEffectiveChain(planReview, { phase: "phase0" });
+  if (resolved.mode === "disabled" || resolved.mode === "native_inherit") return null;
   const runnerPath = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
-  if (!backend) {
-    return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=${effort}). Re-run /ignis-onboarding to configure a backend.`;
+  if (resolved.mode === "unconfigured") {
+    if (!planReview) return null;
+    if (planReview.strategy === "headless_always") {
+      const effort = planReview.effort || "medium";
+      return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=unconfigured, model=none, effort=${effort}). Re-run /ignis-onboarding to configure a backend.`;
+    }
+    return "[ignis-swarm][Phase 0 Plan Review] planReview is unconfigured. Re-run /ignis-onboarding to configure planReview.fallbackChain.";
   }
-  const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
-  return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path> --backend auto\`.`;
+  const hasValidFallbackChain =
+    Array.isArray(planReview?.fallbackChain) &&
+    planReview.fallbackChain.length > 0 &&
+    validateFallbackChain(planReview.fallbackChain) === null;
+  if (
+    !hasValidFallbackChain &&
+    planReview?.strategy === "headless_always" &&
+    (planReview.headlessBackend === "claude" || planReview.headlessBackend === "codex")
+  ) {
+    const backend = planReview.headlessBackend;
+    const effort = planReview.effort || "medium";
+    const model = planReview.headlessModel || (backend === "claude" ? "opus" : "config-default");
+    return `[ignis-swarm][Phase 0 Plan Review] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path> --backend auto\`.`;
+  }
+  return `[ignis-swarm][Phase 0 Plan Review] chain=[${formatChainSummary(resolved.steps)}]. Optional pre-proposal runner: \`node "${runnerPath}" --plan <plan-path>\`.`;
 }
 
-function buildReviewRoutingNotice(routing) {
-  const strategy = routing?.strategy;
-  if (strategy !== "headless_always" && strategy !== "antigravity_first") return null;
-  const backend = routing.headlessBackend || "unconfigured";
-  const model =
-    routing.headlessModel ||
-    (backend === "claude" ? "opus" : backend === "unconfigured" ? "none" : "config-default");
-  const effort = routing.effort || "high";
-  const runnerPath = path.resolve(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
-  if (strategy === "headless_always") {
-    return (
-      `[ignis-swarm][Phase 4 Review Routing] strategy=headless_always (backend=${backend}, model=${model}, effort=${effort}). ` +
-      `Mandatory: run \`node "${runnerPath}" --base <base-sha> --backend auto\` BEFORE native \`blind-edge-hunter\` (native fallback allowed only if \`fallbackToNative: true\`).`
+function buildReviewRoutingNotice(routing, legacyStrategy = null) {
+  const resolved = resolveEffectiveChain(routing, { phase: "phase4" });
+  const blindRunner = path.resolve(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
+  const acceptanceRunner = path.resolve(PLUGIN_ROOT, "scripts", "run-acceptance-review.mjs");
+  const lines = [];
+  if (resolved.mode === "unconfigured") {
+    lines.push(
+      '[ignis-swarm][Phase 4 Review Routing] reviewRouting is unconfigured. Run /ignis-onboarding to configure reviewRouting.fallbackChain. Model "pro" (Hydrogen) is prohibited for Phase 4 review.',
+    );
+  } else {
+    lines.push(
+      `[ignis-swarm][Phase 4 Review Routing] chain=[${formatChainSummary(resolved.steps)}]. ` +
+        `Runners: blind=\`node "${blindRunner}" --base <base-sha>\`, acceptance=\`node "${acceptanceRunner}" --plan <plan-path> --base <base-sha>\` ` +
+        `(add \`--execution-context swarm\` in /swarm). Never use "pro" (Hydrogen) for Phase 4 review.`,
     );
   }
-  return (
-    `[ignis-swarm][Phase 4 Review Routing] strategy=antigravity_first (native Gemini Pro \`blind-edge-hunter\` first; headless fallback=${backend}/${model}, effort=${effort}). ` +
-    `If native quota runs out, run \`node "${runnerPath}" --base <base-sha> --backend auto --fallback\`.`
-  );
+  if (typeof legacyStrategy === "string" && legacyStrategy !== "") {
+    lines.push(
+      `[ignis-swarm][Phase 4 Review Routing] onboarding.json still stores legacy reviewRouting.strategy=${legacyStrategy}; it now runs with agy/gemini-4-neon-high instead of Hydrogen "pro". Run /ignis-onboarding to migrate to strategy="chain".`,
+    );
+  }
+  return lines.join("\n");
 }
 
 async function checkMemtraceStatus(cwd) {
@@ -462,6 +486,13 @@ async function main() {
   const interactive = isInteractiveUserSession(payload);
   const onboardingDone = onboarding?.completed === true || onboarding?.skipped === true;
 
+  let onboardingNotice = null;
+  if (!onboardingDone && interactive) {
+    try {
+      onboardingNotice = buildOnboardingNotice(home, dataDir);
+    } catch {}
+  }
+
   const deadlineAt = Date.now() + CHECKS_DEADLINE_MS;
   const results = { memtrace: null, broker: null, update: null };
   const checks = [];
@@ -482,18 +513,13 @@ async function main() {
       projectNotices = buildProjectNotices(cwd, onboardingDone);
     } catch {}
   }
-
-  let onboardingNotice = null;
-  if (!onboardingDone && interactive) {
-    try {
-      onboardingNotice = buildOnboardingNotice(home, dataDir);
-    } catch {}
-  }
   const planReviewNotice = interactive
     ? buildPlanReviewNotice(onboarding?.planReview) ||
       (storedLegacyPlanReviewStrategy(dataDir) === "native_first" ? PLAN_REVIEW_DOWNGRADE_NOTICE : null)
     : null;
-  const routingNotice = interactive ? buildReviewRoutingNotice(onboarding?.reviewRouting) : null;
+  const routingNotice = interactive
+    ? buildReviewRoutingNotice(onboarding?.reviewRouting, storedLegacyReviewRoutingStrategy(dataDir))
+    : null;
   const activePlanHint = interactive ? findActivePlanHint(cwd) : null;
   const indexHint = findDecisionIndexHint(cwd);
 

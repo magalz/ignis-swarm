@@ -11,7 +11,7 @@
   "ignis-safety-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command|invoke_subagent",
+        "matcher": "run_command|invoke_subagent|swarm",
         "hooks": [
           {
             "type": "command",

@@ -5,7 +5,7 @@ Centralized model policy for `ignis-swarm`. Map these capability tiers to whiche
 ## 1. Planning & Orchestration
 | Role | Capability Tier | Rationale |
 | :--- | :--- | :--- |
-| `/plan` (Phase 0) | **High-Reasoning Planning** (`pro` / highest reasoning effort) | Single high-leverage pass to freeze contracts, enforce YAGNI, and eliminate worker guesswork. |
+| `/plan` (Phase 0) | **High-Reasoning Planning** (highest reasoning effort) | Single high-leverage pass to freeze contracts, enforce YAGNI, and eliminate worker guesswork. |
 | `/swarm` Coordinator | **Balanced / `medium` effort** (pre-baked `.ignis-swarm/active/`) · **High-Reasoning** (planning on the fly) | Routine dispatch, tracking, and verdict review run cleanly at `medium` effort once contracts and brief files are pre-baked in `.ignis-swarm/active/`. Use High-Reasoning only when planning on the fly without pre-baked briefs; escalate hard failures via Section 3 instead of raising Coordinator effort. |
 | Per-Task `@verifier` | **Balanced Verification** | Fast, clean-context verification per nuclear task. |
 | `@doc-auditor` (Phase 3) | **Balanced Verification** | Structured ADR/BDR/INDEX drafting + optional issue-tracker sync. |
@@ -33,9 +33,9 @@ Assign the **Standard Coding Tier** for everything else:
 ## 3. Cache-Preserving Escalation Subagent
 Do **not** ask the user to switch Coordinator effort up for a single failure and back down afterward. We assume that changing the Coordinator's model or reasoning effort discards its prompt cache, so an escalation and return would pay for the whole orchestration history twice; this has not been measured.
 
-Instead, keep the Coordinator on its current model/effort and spawn a **fresh-context**, read-only high-reasoning specialist:
-- **Subagent path:** `invoke_subagent(..., Model: "pro")`
-- **Swarm worker path:** `swarm(action: "add", model: "<high-reasoning model>", workspace: "inherit")`
+Instead, keep the Coordinator on its current model/effort and spawn a **fresh-context**, read-only high-reasoning specialist (never `Model: "pro"` / Hydrogen):
+- **Subagent path:** `invoke_subagent(..., Model: "inherit")`
+- **Swarm worker path:** `swarm(action: "add", model: "<high-reasoning non-Hydrogen slug>", workspace: "inherit")`
 
 **Strict rules:**
 1. **Tight failure bundle only:** Pass ONLY the frozen interface contract, the 2 failed attempts with their real command/verifier outputs, and the explicit shared premise to test.
@@ -44,10 +44,12 @@ Instead, keep the Coordinator on its current model/effort and spawn a **fresh-co
 
 ## 4. Phase 4 Final Slice Audit (Independent Cross-Check)
 
-| Lens | Subagent / Role | Isolation & Tier |
+Both Phase 4 reviewers route through `reviewRouting.fallbackChain` in `~/.ignis-broker/onboarding.json` (default: `agy/gemini-4-neon-high` (Gemini Neon High), configurable via `/ignis-onboarding`, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High). **`Model: "pro"` / `model: pro` and all Hydrogen-tiered models are strictly prohibited** for Phase 4 review. When the chain is unconfigured or exhausted, report `BLOCKED` (fail closed).
+
+| Lens | Runner & Isolation | Routing & Fallback |
 | :--- | :--- | :--- |
-| **`@blind-edge-hunter`** *(100% blind — ONLY `git diff`, zero plan or tracker)* | Native `blind-edge-hunter` subagent (`inheritMcp: false`, read-only tools) runs **Gemini Pro** (`model: pro`), not Claude Opus; choose the cross-family reviewers (Claude Opus / Codex Sol) when you want a different model family, and they run only via `scripts/run-blind-review.mjs` | Routed by `reviewRouting.strategy`; see "Phase 4 Review Routing" in `skills/ignis-review/SKILL.md` |
-| **`@acceptance-auditor`** *(full access to plan, issue tracker, and ADRs/BDRs)* | Independent acceptance & integration reviewer | `model: pro` / highest reasoning tier |
+| **`@blind-edge-hunter`** *(100% blind — ONLY `git diff`, zero plan or tracker)* | `scripts/run-blind-review.mjs` (diff-only; `agents/blind-edge-hunter.md` isolation preserved on swarm handoff) | Configured `reviewRouting.fallbackChain` (`--execution-context swarm` in `/swarm`, `standalone` outside); see "Phase 4 Review Routing" in `skills/ignis-review/SKILL.md` |
+| **`@acceptance-auditor`** *(read-only access to plan, issue tracker, and ADRs/BDRs; aborts on `mutatedWorkingTree`)* | `scripts/run-acceptance-review.mjs` (working-tree immutability enforced) | Same `reviewRouting.fallbackChain` (`--execution-context swarm` in `/swarm`, `standalone` outside); never `pro` / Hydrogen |
 
 ## 5. Opt-In DeepSeek Direct API ACP Workers
 When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json`, you can optionally route coding or reasoning tasks to DeepSeek Direct API workers (`deepseek-chat` for standard/mechanical tasks, `deepseek-reasoner` for deeper reasoning) running over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, using your own `DEEPSEEK_API_KEY` through the broker's localhost loopback gateway):

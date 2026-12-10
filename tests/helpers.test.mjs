@@ -459,7 +459,7 @@ test("writeOnboardingState merges defaults, lets the state override them and rou
     assert.equal(defaults.memtrace.enabled, false);
     assert.equal(loadOnboardingState(dataDir).completed, true);
 
-    const routing = { strategy: "headless_always", headlessBackend: "codex", headlessModel: null, effort: "low" };
+    const routing = { strategy: "headless_always", fallbackChain: null, headlessBackend: "codex", headlessModel: null, effort: "low" };
     writeOnboardingState(dataDir, { completed: false, reviewRouting: routing });
     const merged = JSON.parse(fs.readFileSync(defaultsFile, "utf8"));
     assert.equal(merged.completed, false);
