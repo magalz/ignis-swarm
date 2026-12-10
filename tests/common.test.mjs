@@ -10,6 +10,9 @@ import {
   isMainModule,
   isPlainObject,
   lstatOrNull,
+  parseJsonObject,
+  parseJsonSafely,
+  pause,
   renameWithRetry,
   stripBom,
   writePrivateFileAtomic,
@@ -135,4 +138,86 @@ test("stripBom removes a single leading UTF-8 BOM only", () => {
   assert.equal(stripBom("\ufeff\ufeffhello"), "\ufeffhello");
   assert.equal(stripBom("hello"), "hello");
   assert.equal(stripBom(""), "");
+});
+
+test("pause blocks synchronously and returns undefined", () => {
+  const start = performance.now();
+  const result = pause(10);
+  const elapsed = performance.now() - start;
+
+  assert.equal(result, undefined);
+  assert.equal(elapsed >= 5, true, `expected pause(10) to block, elapsed=${elapsed}ms`);
+});
+
+test("parseJsonSafely parses valid JSON and omits secrets on malformed input", () => {
+  assert.deepEqual(parseJsonSafely('{"ok":true,"n":1}'), { ok: true, n: 1 });
+  assert.deepEqual(parseJsonSafely("[1,2]"), [1, 2]);
+  assert.equal(parseJsonSafely("null"), null);
+
+  const secret = "sk-live-secret-token-987654321";
+  const malformed = `{\n  "token": "${secret}",\n  "broken": [1, }\n}`;
+  assert.throws(
+    () => parseJsonSafely(malformed),
+    (err) => {
+      assert.equal(err instanceof Error, true);
+      assert.match(err.message, /^invalid JSON at line 3, column \d+$/);
+      assert.equal(err.message.includes(secret), false);
+      return true;
+    }
+  );
+
+  assert.throws(
+    () => parseJsonSafely('{"a": 1} trailing'),
+    (err) => {
+      assert.match(err.message, /^invalid JSON at line 1, column \d+$/);
+      return true;
+    }
+  );
+});
+
+test("parseJsonObject strips a single leading UTF-8 BOM and returns the plain object", () => {
+  assert.deepEqual(parseJsonObject('\ufeff{"name":"ignis","count":2}', "manifest input"), {
+    name: "ignis",
+    count: 2,
+  });
+  assert.deepEqual(parseJsonObject('{"ok":true}'), { ok: true });
+});
+
+test("parseJsonObject wraps malformed JSON errors without echoing secrets", () => {
+  const secret = "super-secret-api-key-xyz";
+  const malformed = `{\n  "apiKey": "${secret}",\n  "bad": @\n}`;
+
+  assert.throws(
+    () => parseJsonObject(malformed, "onboarding input"),
+    (err) => {
+      assert.equal(err instanceof Error, true);
+      assert.match(err.message, /^invalid onboarding JSON: invalid JSON at line 3, column \d+$/);
+      assert.equal(err.message.includes(secret), false);
+      return true;
+    }
+  );
+
+  assert.throws(
+    () => parseJsonObject("{bad}"),
+    (err) => {
+      assert.match(err.message, /^invalid input JSON: invalid JSON at line 1, column \d+$/);
+      return true;
+    }
+  );
+});
+
+test("parseJsonObject rejects empty text and non-object JSON values", () => {
+  for (const empty of ["", "   \n\t ", "\ufeff  "]) {
+    assert.throws(() => parseJsonObject(empty, "manifest input"), {
+      message: "manifest input is empty",
+    });
+  }
+  assert.throws(() => parseJsonObject("   "), { message: "input is empty" });
+
+  for (const nonObject of ["[]", "null", '"hello"', "42", "true"]) {
+    assert.throws(() => parseJsonObject(nonObject, "manifest input"), {
+      message: "manifest input must be a JSON object",
+    });
+  }
+  assert.throws(() => parseJsonObject("[]"), { message: "input must be a JSON object" });
 });

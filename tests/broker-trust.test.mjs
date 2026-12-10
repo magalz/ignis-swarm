@@ -284,3 +284,47 @@ test("a corrupt trust store names no file content", (t) => {
     (err) => err.message.endsWith(": invalid JSON at line 2, column 8") && !err.message.includes(secret)
   );
 });
+
+test("trustLocalConfig refuses null, arrays, missing servers, mcpServers, and non-object servers/defaults without writing store", (t) => {
+  const { home, file } = fixture(t);
+  const cases = [
+    ["null", "null", /object/i],
+    ["array", "[]", /object/i],
+    ["missing servers", JSON.stringify({ version: 1 }), /missing "servers" object/],
+    [
+      "mcpServers typo",
+      JSON.stringify({ mcpServers: { x: { command: "node" } } }),
+      /missing "servers" object \(found "mcpServers"; use "servers" instead\)/,
+    ],
+    ["servers array", JSON.stringify({ servers: [] }), /servers.*object/i],
+    ["defaults string", JSON.stringify({ servers: {}, defaults: "bad" }), /defaults.*object/i],
+  ];
+  for (const [label, body, pattern] of cases) {
+    fs.writeFileSync(file, body);
+    assert.throws(() => trustLocalConfig(home, file), pattern, label);
+    assert.equal(fs.existsSync(trustStorePath(home)), false, `${label} must not write trust store`);
+  }
+});
+
+test("trustLocalConfig reads the config file once and returns parsed alongside sha256", (t) => {
+  const { home, file } = fixture(t);
+  const realFile = fs.realpathSync.native(file);
+  const origReadFileSync = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = function (...args) {
+    if (typeof args[0] === "string") {
+      try {
+        if (fs.realpathSync.native(args[0]) === realFile) reads += 1;
+      } catch {}
+    }
+    return origReadFileSync.apply(this, args);
+  };
+  try {
+    const res = trustLocalConfig(home, file);
+    assert.equal(reads, 1);
+    assert.equal(res.sha256.length, 64);
+    assert.deepEqual(res.parsed, { version: 1, servers: { x: { transport: "stdio", command: "local-x" } } });
+  } finally {
+    fs.readFileSync = origReadFileSync;
+  }
+});

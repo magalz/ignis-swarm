@@ -3,28 +3,48 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
-import { mkTemp, waitUntil } from "./helpers.mjs";
+import { mkTemp, removeTree, waitUntil } from "./helpers.mjs";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function writeMock(dir, name, slowMs = 1500, listMs = 0) {
+function writeMock(dir, name, { releaseFile = null, listReleaseFile = null } = {}) {
   const script = path.join(dir, `${name}.mjs`);
   fs.writeFileSync(
     script,
     `
+import fs from "node:fs";
 import readline from "node:readline";
+const releaseFile = ${JSON.stringify(releaseFile)};
+const listReleaseFile = ${JSON.stringify(listReleaseFile)};
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
+const timers = new Set();
+const whenFile = (file, fn) => {
+  if (!file || fs.existsSync(file)) {
+    fn();
+    return;
+  }
+  const timer = setInterval(() => {
+    if (fs.existsSync(file)) {
+      clearInterval(timer);
+      timers.delete(timer);
+      fn();
+    }
+  }, 20);
+  timers.add(timer);
+};
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("close", () => {
+  for (const timer of timers) clearInterval(timer);
+  timers.clear();
+});
+rl.on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
     send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
   } else if (msg.method === "tools/list") {
     const reply = () => send({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "slow", inputSchema: { type: "object" } }, { name: "fast", inputSchema: { type: "object" } }] } });
-    if (${listMs} > 0) setTimeout(reply, ${listMs});
-    else reply();
+    whenFile(listReleaseFile, reply);
   } else if (msg.method === "tools/call") {
     const reply = () => send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: msg.params.name + ":" + process.pid }], isError: false } });
-    if (msg.params.name === "slow") setTimeout(reply, ${slowMs});
+    if (msg.params.name === "slow") whenFile(releaseFile, reply);
     else reply();
   }
 });
@@ -33,10 +53,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   return script;
 }
 
-function setup(t, { servers, defaults = {}, listMs = 0 }) {
+function setup(t, { servers, defaults = {}, gateList = false }) {
   const home = mkTemp("ignis-pool-home-");
   const data = mkTemp("ignis-pool-data-");
   const repos = [];
+  const releaseFile = path.join(home, "release-slow");
+  const listReleaseFile = gateList ? path.join(home, "release-list") : null;
   const saved = { h: process.env.IGNIS_BROKER_HOME, d: process.env.IGNIS_BROKER_DATA };
   process.env.IGNIS_BROKER_HOME = home;
   process.env.IGNIS_BROKER_DATA = data;
@@ -47,9 +69,9 @@ function setup(t, { servers, defaults = {}, listMs = 0 }) {
     else process.env.IGNIS_BROKER_HOME = saved.h;
     if (saved.d === undefined) delete process.env.IGNIS_BROKER_DATA;
     else process.env.IGNIS_BROKER_DATA = saved.d;
-    for (const dir of [home, data, ...repos]) fs.rmSync(dir, { recursive: true, force: true });
+    for (const dir of [home, data, ...repos]) removeTree(dir);
   });
-  const script = writeMock(home, "mock", 1500, listMs);
+  const script = writeMock(home, "mock", { releaseFile, listReleaseFile });
   const entries = {};
   for (const [name, extra] of Object.entries(servers)) {
     entries[name] = {
@@ -75,7 +97,11 @@ function setup(t, { servers, defaults = {}, listMs = 0 }) {
     mutate(cfg);
     fs.writeFileSync(file, JSON.stringify(cfg));
   };
-  return { sup, repo, call, home, rewrite };
+  const release = () => fs.writeFileSync(releaseFile, "1");
+  const releaseList = () => {
+    if (listReleaseFile) fs.writeFileSync(listReleaseFile, "1");
+  };
+  return { sup, repo, call, home, rewrite, release, releaseList };
 }
 
 test("case variants of one workspace path share one pool entry", { skip: process.platform !== "win32" }, async (t) => {
@@ -102,7 +128,7 @@ test("maxWorkspaceInstances is per server: B does not evict A", async (t) => {
 });
 
 test("an entry with a call in flight is not evicted by the LRU limit", async (t) => {
-  const { sup, repo, call } = setup(t, {
+  const { sup, repo, call, release } = setup(t, {
     servers: { a: {} },
     defaults: { maxWorkspaceInstances: 1 },
   });
@@ -112,11 +138,11 @@ test("an entry with a call in flight is not evicted by the LRU limit", async (t)
     (value) => ({ value }),
     (error) => ({ error })
   );
-  while (sup.pool.size === 0) await sleep(20);
-  await sleep(300);
+  await waitUntil("w1 call in flight", () => sup.pool.size === 1 && [...sup.pool.values()][0].inFlight > 0);
   await call("a", w2);
   const scopes = [...sup.pool.values()].map((e) => e.scope);
   assert.ok(scopes.includes(w1), `w1 entry evicted while busy: ${scopes.join(",")}`);
+  release();
   const outcome = await slow;
   assert.equal(outcome.error, undefined);
   assert.match(outcome.value.content[0].text, /^slow:/);
@@ -182,10 +208,10 @@ test("a failed shutdown leaves the entry tracked and the next sweep retries it",
 });
 
 test("a tools/list request counts as busy and is not evicted by the LRU limit", async (t) => {
-  const { sup, repo, call } = setup(t, {
+  const { sup, repo, call, releaseList } = setup(t, {
     servers: { a: {} },
     defaults: { maxWorkspaceInstances: 1 },
-    listMs: 1500,
+    gateList: true,
   });
   const w1 = repo();
   const w2 = repo();
@@ -193,11 +219,11 @@ test("a tools/list request counts as busy and is not evicted by the LRU limit", 
     (value) => ({ value }),
     (error) => ({ error })
   );
-  await waitUntil("w1 entry", () => sup.pool.size > 0);
-  await sleep(300);
+  await waitUntil("w1 tools/list in flight", () => sup.pool.size > 0 && [...sup.pool.values()][0].inFlight > 0);
   const [first] = [...sup.pool.values()];
   await call("a", w2);
   assert.equal(sup.pool.get(first.key), first, "w1 entry evicted during tools/list");
+  releaseList();
   const outcome = await listing;
   assert.equal(outcome.error, undefined);
   assert.equal(outcome.value.meta.retried, false);
@@ -214,47 +240,51 @@ test("an entry being handed out is busy before its request starts", async (t) =>
   await call("a", w1);
   const [entry] = [...sup.pool.values()];
   const realAlive = entry.adapter.isAlive.bind(entry.adapter);
-  let release;
+  let releaseGate;
   const gate = new Promise((resolve) => {
-    release = resolve;
+    releaseGate = resolve;
+  });
+  let markAliveCalled;
+  const aliveCalled = new Promise((resolve) => {
+    markAliveCalled = resolve;
   });
   entry.adapter.isAlive = async () => {
+    markAliveCalled();
     await gate;
     return realAlive();
   };
   const handedOut = call("a", w1);
-  await sleep(100);
+  await aliveCalled;
   await call("a", w2);
   assert.equal(sup.pool.get(entry.key), entry, "entry being handed out was evicted");
   assert.equal(await realAlive(), true);
-  release();
+  releaseGate();
   const res = await handedOut;
   assert.match(res.content[0].text, /^fast:/);
   assert.equal(entry.inFlight, 0);
 });
 
 test("concurrent callers sharing one connect each count once", async (t) => {
-  const { sup, repo, call } = setup(t, { servers: { a: {} } });
+  const { sup, repo, call, release } = setup(t, { servers: { a: {} } });
   const w1 = repo();
   const calls = [call("a", w1, "slow"), call("a", w1, "slow"), call("a", w1, "slow")];
-  await waitUntil("entry", () => sup.pool.size === 1);
-  await sleep(300);
+  await waitUntil("3 calls in flight", () => sup.pool.size === 1 && [...sup.pool.values()][0].inFlight === 3);
   const [entry] = [...sup.pool.values()];
   assert.equal(entry.inFlight, 3);
+  release();
   await Promise.all(calls);
   assert.equal(entry.inFlight, 0);
   assert.equal(sup.pool.size, 1);
 });
 
 test("a config change does not kill an entry with a call in flight", async (t) => {
-  const { sup, repo, call, rewrite } = setup(t, { servers: { a: {} } });
+  const { sup, repo, call, rewrite, release } = setup(t, { servers: { a: {} } });
   const w1 = repo();
   const slow = call("a", w1, "slow").then(
     (value) => ({ value }),
     (error) => ({ error })
   );
-  await waitUntil("entry", () => sup.pool.size === 1);
-  await sleep(300);
+  await waitUntil("w1 call in flight", () => sup.pool.size === 1 && [...sup.pool.values()][0].inFlight > 0);
   const [old] = [...sup.pool.values()];
   rewrite((cfg) => {
     cfg.servers.a.requestTimeoutMs = 10_001;
@@ -264,6 +294,7 @@ test("a config change does not kill an entry with a call in flight", async (t) =
   assert.notEqual(current, old);
   assert.match(fresh.content[0].text, /^fast:/);
   assert.equal(await old.adapter.isAlive(), true, "old entry shut down while busy");
+  release();
   const outcome = await slow;
   assert.equal(outcome.error, undefined);
   assert.match(outcome.value.content[0].text, /^slow:/);
@@ -273,14 +304,13 @@ test("a config change does not kill an entry with a call in flight", async (t) =
 });
 
 test("Supervisor.shutdown also shuts down retired entries that are still draining", async (t) => {
-  const { sup, repo, call, rewrite } = setup(t, { servers: { a: {} } });
+  const { sup, repo, call, rewrite, release } = setup(t, { servers: { a: {} } });
   const w1 = repo();
   const slow = call("a", w1, "slow").then(
     (value) => ({ value }),
     (error) => ({ error })
   );
-  await waitUntil("entry", () => sup.pool.size === 1);
-  await sleep(300);
+  await waitUntil("w1 call in flight", () => sup.pool.size === 1 && [...sup.pool.values()][0].inFlight > 0);
   const [old] = [...sup.pool.values()];
   rewrite((cfg) => {
     cfg.servers.a.requestTimeoutMs = 10_001;
@@ -289,11 +319,12 @@ test("Supervisor.shutdown also shuts down retired entries that are still drainin
   assert.equal(await old.adapter.isAlive(), true);
   await sup.shutdown();
   assert.equal(await old.adapter.isAlive(), false, "retired entry survived Supervisor.shutdown");
+  release();
   await slow;
 });
 
 test("an explicit restart stops a busy entry right away instead of waiting for its call", async (t) => {
-  const { sup, repo, call } = setup(t, { servers: { a: {} } });
+  const { sup, repo, call, release } = setup(t, { servers: { a: {} } });
   const w1 = repo();
   const slow = call("a", w1, "slow").then(
     (value) => ({ value }),
@@ -307,6 +338,7 @@ test("an explicit restart stops a busy entry right away instead of waiting for i
   assert.deepEqual(res, { evicted: 1 });
   assert.equal(await busy.adapter.isAlive(), false, "restart left the busy child running");
   assert.equal(sup.retiredEntries.has(busy), false);
+  release();
   await slow;
 });
 

@@ -763,3 +763,96 @@ test("init refuses prepare-only flags", (t) => {
   assert.equal(res.status, 1);
   assert.match(res.stderr, /Unknown flag: --manifest/);
 });
+
+test("set-status enforces transition matrix and strips archive fields on reactivation", (t) => {
+  const base = mkTemp("ignis-ws-cli-transitions-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const manifestFile = path.join(base, "manifest.json");
+  fs.writeFileSync(manifestFile, JSON.stringify(sampleManifest({ status: "prepared" })));
+  const seeded = runCli(["write-manifest", "--file", manifestFile, "--cwd", root, "--json"]);
+  assert.equal(seeded.status, 0, seeded.stderr);
+
+  const samePrepared = runCli(["set-status", "prepared", "--cwd", root]);
+  assert.equal(samePrepared.status, 1);
+  assert.match(samePrepared.stderr, /invalid status transition: prepared -> prepared/);
+
+  const started = runCli(["set-status", "in_progress", "--cwd", root, "--json"]);
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(JSON.parse(started.stdout).manifest.status, "in_progress");
+
+  const manifestPath = path.join(root, WORKSPACE_STATE_DIR, ACTIVE_DIR, MANIFEST_FILE);
+  const before = fs.readFileSync(manifestPath, "utf8");
+
+  const backToPrepared = runCli(["set-status", "prepared", "--cwd", root]);
+  assert.equal(backToPrepared.status, 1);
+  assert.match(backToPrepared.stderr, /invalid status transition: in_progress -> prepared/);
+  assert.equal(fs.readFileSync(manifestPath, "utf8"), before);
+
+  const sameInProgress = runCli(["set-status", "in_progress", "--cwd", root]);
+  assert.equal(sameInProgress.status, 1);
+  assert.match(sameInProgress.stderr, /invalid status transition: in_progress -> in_progress/);
+  assert.equal(fs.readFileSync(manifestPath, "utf8"), before);
+
+  const archived = {
+    ...JSON.parse(before),
+    status: "archived",
+    archivedAt: "2026-12-01T00:00:00.000Z",
+    archiveReason: "superseded",
+  };
+  fs.writeFileSync(manifestPath, `${JSON.stringify(archived, null, 2)}\n`);
+
+  const reactivated = runCli(["set-status", "prepared", "--cwd", root, "--json"]);
+  assert.equal(reactivated.status, 0, reactivated.stderr);
+  const reactivatedManifest = JSON.parse(reactivated.stdout).manifest;
+  assert.equal(reactivatedManifest.status, "prepared");
+  assert.equal("archivedAt" in reactivatedManifest, false);
+  assert.equal("archiveReason" in reactivatedManifest, false);
+});
+
+test("archive rejects invalid --reason values before touching active/ and trims valid reasons", (t) => {
+  const base = mkTemp("ignis-ws-cli-archive-reason-");
+  t.after(() => removeTree(base));
+  const root = path.join(base, "root");
+  fs.mkdirSync(root, { recursive: true });
+  const manifestFile = path.join(base, "manifest.json");
+  fs.writeFileSync(manifestFile, JSON.stringify(sampleManifest()));
+  const seeded = runCli(["write-manifest", "--file", manifestFile, "--cwd", root, "--json"]);
+  assert.equal(seeded.status, 0, seeded.stderr);
+
+  const stateDir = path.join(root, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const manifestPath = path.join(activeDir, MANIFEST_FILE);
+  const manifestBefore = fs.readFileSync(manifestPath, "utf8");
+
+  for (const args of [
+    ["archive", "--reason", "", "--cwd", root],
+    ["archive", "--reason=", "--cwd", root],
+    ["archive", "--reason", "   ", "--cwd", root],
+    ["archive", "--reason", "a".repeat(161), "--cwd", root],
+    ["archive", "--reason", "bad\nreason", "--cwd", root],
+  ]) {
+    const res = runCli(args);
+    assert.equal(res.status, 1, args.join(" "));
+    assert.match(res.stderr, /reason/i, args.join(" "));
+    assert.equal(fs.existsSync(activeDir), true);
+    assert.equal(fs.readFileSync(manifestPath, "utf8"), manifestBefore);
+    assert.equal(fs.existsSync(path.join(stateDir, "archive")), false);
+  }
+
+  const ok = runCli(["archive", "--reason", "  completed cleanly  ", "--cwd", root, "--json"]);
+  assert.equal(ok.status, 0, ok.stderr);
+  const parsed = JSON.parse(ok.stdout);
+  assert.equal(parsed.archived, true);
+  assert.equal(parsed.manifest.archiveReason, "completed cleanly");
+});
+
+test("write-manifest rejects empty stdin with a clear message", (t) => {
+  const base = mkTemp("ignis-ws-cli-empty-stdin-");
+  t.after(() => removeTree(base));
+
+  const res = runCli(["write-manifest", "--stdin", "--cwd", base], { input: "   " });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /manifest input is empty/);
+});

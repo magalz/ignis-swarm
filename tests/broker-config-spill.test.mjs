@@ -1,24 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
   discoverLocalConfig,
   expandEnvVars,
   importMcpConfig,
+  mergeServersConfig,
   redactServerConfig,
   resolveConfig,
 } from "../scripts/broker/config.mjs";
-import { trustLocalConfig } from "../scripts/broker/trust.mjs";
+import { normalizeTrustPath, trustLocalConfig, trustStorePath } from "../scripts/broker/trust.mjs";
 import { cleanupExpiredSpills, truncateContentBlocks } from "../scripts/broker/spill.mjs";
-import { mkTemp } from "./helpers.mjs";
-
-// A temp dir removed by t.after, so it goes away when an assertion fails too.
-function mk(t, prefix) {
-  const dir = mkTemp(prefix);
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 }));
-  return dir;
-}
+import { mk } from "./helpers.mjs";
 
 test("resolves local-first with global fallback chain and respects local opt-out", (t) => {
   const home = mk(t, "ignis-cfg-home-");
@@ -266,4 +261,58 @@ test("a number error reports the column V8 gives, not the scanner's", (t) => {
     () => importMcpConfig(file),
     (err) => err.message.endsWith("invalid JSON at line 1, column 9")
   );
+});
+
+test("resolveConfig throws kind=config when global servers.json has invalid shape", (t) => {
+  for (const [label, body] of [
+    ["null", "null"],
+    ["array", "[]"],
+    ["servers array", JSON.stringify({ servers: [] })],
+    ["defaults string", JSON.stringify({ servers: {}, defaults: "bad" })],
+  ]) {
+    const home = mk(t, "ignis-cfg-shape-home-");
+    fs.writeFileSync(path.join(home, "servers.json"), body);
+    assert.throws(
+      () => resolveConfig(home, null),
+      (err) => err.kind === "config" && /invalid global config/.test(err.message),
+      label
+    );
+  }
+});
+
+test("resolveConfig sets localConfigError and falls back to global for a pre-trusted malformed local config", (t) => {
+  for (const [label, body] of [
+    ["servers array", JSON.stringify({ version: 1, servers: [] })],
+    ["defaults string", JSON.stringify({ version: 1, servers: {}, defaults: "bad" })],
+  ]) {
+    const home = mk(t, "ignis-cfg-lshape-home-");
+    const repo = mk(t, "ignis-cfg-lshape-repo-");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(repo, ".agents"), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, "servers.json"),
+      JSON.stringify({ version: 1, servers: { g: { transport: "stdio", command: "global-g" } } })
+    );
+    const localFile = path.join(repo, ".agents", "ignis-broker.json");
+    fs.writeFileSync(localFile, body);
+    const sha256 = crypto.createHash("sha256").update(fs.readFileSync(localFile)).digest("hex");
+    fs.writeFileSync(
+      trustStorePath(home),
+      JSON.stringify({ version: 1, configs: { [normalizeTrustPath(localFile)]: { sha256, trustedAt: new Date().toISOString() } } })
+    );
+    const resolved = resolveConfig(home, repo, home);
+    assert.equal(resolved.localTrusted, false, label);
+    assert.match(resolved.localConfigError, /^invalid local config /, label);
+    assert.equal(resolved.candidates.get("g")[0].source, "global", label);
+  }
+});
+
+test("mergeServersConfig tightens an existing 0644 servers.json to 0600 on POSIX", { skip: process.platform === "win32" }, (t) => {
+  const home = mk(t, "ignis-cfg-mode-home-");
+  const dest = path.join(home, "servers.json");
+  fs.writeFileSync(dest, JSON.stringify({ version: 1, servers: {} }), { mode: 0o644 });
+  fs.chmodSync(dest, 0o644);
+  assert.equal(fs.statSync(dest).mode & 0o777, 0o644);
+  mergeServersConfig(home, { a: { transport: "stdio", command: "node" } });
+  assert.equal(fs.statSync(dest).mode & 0o777, 0o600);
 });

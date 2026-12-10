@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { isPlainObject, writePrivateFileAtomic } from "../lib/common.mjs";
+import { isPlainObject, parseJsonSafely, writePrivateFileAtomic } from "../lib/common.mjs";
+
+export { parseJsonSafely };
 
 const STORE_FILE = "trusted-local-configs.json";
 
@@ -41,108 +43,27 @@ function sha256Of(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
 
-function jsonErrorOffset(text) {
-  let i = 0;
-  const fail = () => {
-    throw i;
-  };
-  const ws = () => {
-    while (i < text.length && [" ", "\t", "\n", "\r"].includes(text[i])) i++;
-  };
-  const expect = (ch) => {
-    if (text[i] !== ch) fail();
-    i++;
-  };
-  const string = () => {
-    expect('"');
-    for (;;) {
-      const c = text[i];
-      if (c === undefined || c < " ") fail();
-      i++;
-      if (c === '"') return;
-      if (c !== "\\") continue;
-      const esc = text[i];
-      if (esc === "u") {
-        if (!/^[0-9a-fA-F]{4}$/.test(text.slice(i + 1, i + 5))) fail();
-        i += 5;
-      } else if (esc !== undefined && '"\\/bfnrt'.includes(esc)) {
-        i++;
-      } else {
-        fail();
-      }
-    }
-  };
-  const list = (close, item) => {
-    i++;
-    ws();
-    if (text[i] === close) {
-      i++;
-      return;
-    }
-    for (;;) {
-      ws();
-      item();
-      ws();
-      if (text[i] === ",") i++;
-      else {
-        expect(close);
-        return;
-      }
-    }
-  };
-  const value = () => {
-    ws();
-    const c = text[i];
-    if (c === "{") {
-      list("}", () => {
-        string();
-        ws();
-        expect(":");
-        value();
-      });
-    } else if (c === "[") {
-      list("]", value);
-    } else if (c === '"') {
-      string();
-    } else {
-      const literal = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-      literal.lastIndex = i;
-      const m = literal.exec(text);
-      if (!m) fail();
-      i += m[0].length;
-    }
-  };
-  try {
-    value();
-    ws();
-    if (i < text.length) fail();
-  } catch (at) {
-    return typeof at === "number" ? at : -1;
-  }
-  return -1;
-}
-
-export function parseJsonSafely(text) {
-  try {
-    return JSON.parse(text);
-  } catch (err) {
-    const given = /in JSON at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(err.message);
-    const reported = given ? Number(given[1]) : -1;
-    const at = reported >= 0 && reported <= text.length ? reported : jsonErrorOffset(text);
-    if (at < 0) throw new Error("invalid JSON");
-    const before = text.slice(0, at);
-    const line = before.split("\n").length;
-    const column = at - before.lastIndexOf("\n");
-    throw new Error(`invalid JSON at line ${line}, column ${column}`);
-  }
-}
-
 function parseObject(bytes) {
   const parsed = parseJsonSafely(bytes.toString("utf8"));
   if (!isPlainObject(parsed)) {
     throw new Error("top level must be a JSON object");
   }
   return parsed;
+}
+
+function validateLocalTrustShape(parsed, file) {
+  if (!Object.hasOwn(parsed, "servers")) {
+    if (Object.hasOwn(parsed, "mcpServers")) {
+      throw new Error(`refusing to trust ${file}: missing "servers" object (found "mcpServers"; use "servers" instead)`);
+    }
+    throw new Error(`refusing to trust ${file}: missing "servers" object`);
+  }
+  if (!isPlainObject(parsed.servers)) {
+    throw new Error(`refusing to trust ${file}: "servers" must be an object`);
+  }
+  if (Object.hasOwn(parsed, "defaults") && !isPlainObject(parsed.defaults)) {
+    throw new Error(`refusing to trust ${file}: "defaults" must be an object`);
+  }
 }
 
 function loadStore(dataDir, { strict }) {
@@ -181,17 +102,19 @@ export function trustStatus(entry, bytes) {
 export function trustLocalConfig(dataDir, file, { nowMs = Date.now() } = {}) {
   assertContained(file);
   const bytes = fs.readFileSync(file);
+  let parsed;
   try {
-    parseObject(bytes);
+    parsed = parseObject(bytes);
   } catch (err) {
     throw new Error(`refusing to trust ${file}: not a valid JSON object config: ${err.message}`);
   }
+  validateLocalTrustShape(parsed, file);
   const key = normalizeTrustPath(file);
   const sha256 = sha256Of(bytes);
   const configs = loadStore(dataDir, { strict: true });
   configs[key] = { sha256, trustedAt: new Date(nowMs).toISOString() };
   saveStore(dataDir, configs);
-  return { path: key, sha256 };
+  return { path: key, sha256, parsed };
 }
 
 export function revokeLocalConfig(dataDir, file) {

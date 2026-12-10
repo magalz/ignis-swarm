@@ -9,7 +9,9 @@ import {
   VALID_PLAN_REVIEW_STRATEGIES,
   VALID_REVIEW_EFFORTS,
   VALID_REVIEW_STRATEGIES,
+  defaultOnboardingState,
   loadOnboardingState,
+  loadOnboardingWithDiagnostics,
   parseOnboardingInput,
   probeAgyModels,
   probeEnvironment,
@@ -18,6 +20,7 @@ import {
   storedLegacyPlanReviewStrategy,
   storedLegacyReviewRoutingStrategy,
 } from "../scripts/broker/onboarding.mjs";
+import { resolveEffectiveChain } from "../scripts/lib/review-chain.mjs";
 import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const T = { timeoutMs: 30_000 };
@@ -796,7 +799,7 @@ test("loadOnboardingState drops unknown nested keys and normalizes invalid planR
   });
 });
 
-test("loadOnboardingState degrades an unknown stored planReview.strategy to disabled and keeps every other field", () => {
+test("loadOnboardingState degrades an unknown stored planReview.strategy to disabled and keeps every other section", () => {
   withIso((iso) => {
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
     fs.writeFileSync(
@@ -821,9 +824,9 @@ test("loadOnboardingState degrades an unknown stored planReview.strategy to disa
     assert.deepEqual(state.planReview, {
       strategy: "disabled",
       fallbackChain: null,
-      headlessBackend: "claude",
-      headlessModel: "claude-opus-4-6",
-      effort: "xhigh",
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
     });
     assert.deepEqual(state.reviewRouting, {
       strategy: "headless_always",
@@ -878,7 +881,7 @@ test("loadOnboardingState degrades a non-string stored planReview.strategy to di
   });
 });
 
-test("loadOnboardingState still rejects an unknown stored reviewRouting.strategy", () => {
+test("loadOnboardingState degrades an unknown stored reviewRouting.strategy fail-closed while saveOnboardingState still rejects it", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData, {
       reviewRouting: {
@@ -888,7 +891,19 @@ test("loadOnboardingState still rejects an unknown stored reviewRouting.strategy
         effort: "high",
       },
     });
-    assert.throws(() => loadOnboardingState(iso.dirs.brokerData), /invalid reviewRouting\.strategy/);
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.reviewRouting, {
+      strategy: "chain",
+      fallbackChain: null,
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.equal(resolveEffectiveChain(state.reviewRouting, { phase: "phase4" }).mode, "unconfigured");
+    assert.throws(
+      () => saveOnboardingState(iso.dirs.brokerData, { reviewRouting: { strategy: "unsupported_mode" } }),
+      /invalid reviewRouting\.strategy/
+    );
   });
 });
 
@@ -1827,5 +1842,204 @@ test("onboarding --probe reports agy cliAvailable false and available false when
       if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
       else process.env.IGNIS_AGY_CMD = prev;
     }
+  });
+});
+
+test("loadOnboardingWithDiagnostics degrades unknown reviewRouting.strategy fail-closed, preserves other sections, and emits structured warning", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        completed: true,
+        memtrace: { enabled: true },
+        planReview: {
+          strategy: "native_subagent",
+          fallbackChain: null,
+          headlessBackend: null,
+          headlessModel: null,
+          effort: "high",
+        },
+        reviewRouting: {
+          strategy: "unsupported_mode",
+          fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+          headlessBackend: "codex",
+          headlessModel: "gpt-6.2-sol",
+          effort: "high",
+        },
+      })
+    );
+    const diag = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+    assert.equal(diag.state.completed, true);
+    assert.deepEqual(diag.state.memtrace, { enabled: true });
+    assert.deepEqual(diag.state.planReview, {
+      strategy: "native_subagent",
+      fallbackChain: null,
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "high",
+    });
+    assert.deepEqual(diag.state.reviewRouting, {
+      strategy: "chain",
+      fallbackChain: null,
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.equal(resolveEffectiveChain(diag.state.reviewRouting, { phase: "phase4" }).mode, "unconfigured");
+    assert.deepEqual(diag.warnings, [
+      {
+        code: "unknown_review_routing_strategy",
+        message: 'unknown reviewRouting.strategy "unsupported_mode" ignored; Phase 4 review is unconfigured until /ignis-onboarding is run',
+      },
+    ]);
+    assert.equal(diag.legacyPlanReviewStrategy, null);
+    assert.equal(diag.legacyReviewRoutingStrategy, null);
+
+    const stateOnly = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(stateOnly, diag.state);
+    assert.deepEqual(Object.keys(stateOnly).sort(), Object.keys(defaultOnboardingState()).sort());
+  });
+});
+
+test("saveOnboardingState throws and leaves disk bytes untouched on partial save over unknown stored reviewRouting.strategy", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    const raw = JSON.stringify({
+      version: 1,
+      completed: true,
+      memtrace: { enabled: false },
+      reviewRouting: {
+        strategy: "unsupported_mode",
+        headlessBackend: "codex",
+        effort: "high",
+      },
+    });
+    fs.writeFileSync(stateFile(iso), raw);
+    assert.throws(() => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } }), /reviewRouting\.fallbackChain/);
+    assert.equal(fs.readFileSync(stateFile(iso), "utf8"), raw);
+  });
+});
+
+test("loadOnboardingWithDiagnostics degrades unknown planReview.strategy with boundedEcho warning and preserves reviewRouting", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    const longStrategy = `bad\n${"x".repeat(80)}`;
+    fs.writeFileSync(
+      stateFile(iso),
+      `\uFEFF${JSON.stringify({
+        version: 1,
+        completed: true,
+        memtrace: { enabled: true },
+        planReview: {
+          strategy: longStrategy,
+          headlessBackend: "claude",
+          headlessModel: "claude-opus-4-6",
+          effort: "xhigh",
+        },
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+          effort: "high",
+        },
+      })}`
+    );
+    const diag = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+    assert.deepEqual(diag.state.planReview, {
+      strategy: "disabled",
+      fallbackChain: null,
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.deepEqual(diag.state.reviewRouting.fallbackChain, [
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ]);
+    assert.deepEqual(diag.state.memtrace, { enabled: true });
+    assert.equal(diag.warnings.length, 1);
+    assert.equal(diag.warnings[0].code, "unknown_plan_review_strategy");
+    assert.match(diag.warnings[0].message, /^unknown planReview\.strategy "bad\\nx{60}\.\.\." replaced with disabled$/);
+  });
+});
+
+test("loadOnboardingWithDiagnostics never warns on legacy reviewRouting or legacy native_first planReview strategies", () => {
+  for (const legacyStrategy of ["antigravity_first", "headless_always", "antigravity_gemini_only"]) {
+    withIso((iso) => {
+      writeOnboardingState(iso.dirs.brokerData, {
+        reviewRouting: {
+          strategy: legacyStrategy,
+          headlessBackend: "codex",
+          headlessModel: "gpt-6.2-sol",
+          effort: "high",
+        },
+        planReview: {
+          strategy: "native_first",
+          headlessBackend: null,
+          headlessModel: null,
+          effort: "medium",
+        },
+      });
+      const diag = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+      assert.deepEqual(diag.warnings, []);
+      assert.equal(diag.legacyReviewRoutingStrategy, legacyStrategy);
+      assert.equal(diag.legacyPlanReviewStrategy, "native_first");
+      assert.equal(diag.state.planReview.strategy, "native_subagent");
+    });
+  }
+});
+
+test("loadOnboardingWithDiagnostics reads onboarding.json at most once and returns clean defaults when missing", () => {
+  withIso((iso) => {
+    const missing = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+    assert.deepEqual(missing.state, defaultOnboardingState());
+    assert.deepEqual(missing.warnings, []);
+    assert.equal(missing.legacyPlanReviewStrategy, null);
+    assert.equal(missing.legacyReviewRoutingStrategy, null);
+
+    writeOnboardingState(iso.dirs.brokerData, {
+      reviewRouting: { strategy: "antigravity_first", headlessBackend: "codex", effort: "high" },
+      planReview: { strategy: "native_first", effort: "medium" },
+    });
+    const target = stateFile(iso);
+    const origReadFileSync = fs.readFileSync;
+    let reads = 0;
+    fs.readFileSync = function (...args) {
+      if (typeof args[0] === "string" && path.resolve(args[0]) === path.resolve(target)) {
+        reads += 1;
+      }
+      return origReadFileSync.apply(this, args);
+    };
+    try {
+      const diag = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+      assert.equal(reads, 1);
+      assert.equal(diag.legacyReviewRoutingStrategy, "antigravity_first");
+      assert.equal(diag.legacyPlanReviewStrategy, "native_first");
+    } finally {
+      fs.readFileSync = origReadFileSync;
+    }
+  });
+});
+
+test("onboarding --get surfaces warnings for unknown planReview or reviewRouting strategies and omits warnings when clean", () => {
+  withIso((iso) => {
+    const clean = onbJson(iso, ["--get"]);
+    assert.equal(Object.hasOwn(clean, "warnings"), false);
+
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        completed: true,
+        planReview: { strategy: "mystery_plan" },
+        reviewRouting: { strategy: "mystery_review" },
+      })
+    );
+    const warned = onbJson(iso, ["--get"]);
+    assert.ok(Array.isArray(warned.warnings));
+    assert.equal(warned.warnings.length, 2);
+    assert.ok(warned.warnings.some((m) => /reviewRouting\.strategy/.test(m)));
+    assert.ok(warned.warnings.some((m) => /planReview\.strategy/.test(m)));
   });
 });

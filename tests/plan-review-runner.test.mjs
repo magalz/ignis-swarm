@@ -766,6 +766,47 @@ describe("plan-review runner: routing matrix", () => {
     });
   });
 
+  it("explicit --backend codex with --effort high omits effort from the JSON result", async () => {
+    await withFixture(
+      async ({ run, planPath, shimDir }) => {
+        const out = parseOut(
+          run(["--plan", planPath, "--backend", "codex", "--effort", "high", "--json"], {
+            IGNIS_CODEX_CMD: createEchoShim(shimDir, "codex-effort"),
+          })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.backend, "codex");
+        assert.equal("effort" in out, false);
+        assert.equal(out.verdict, "PASS");
+      },
+      { planReview: planReviewConfig({ strategy: "disabled", headlessBackend: null }) }
+    );
+  });
+
+  it("resolves a relative --plan path against --cwd when process.cwd() is a different directory", async () => {
+    await withFixture(async ({ run, iso, shimDir }) => {
+      const targetDir = path.join(iso.dirs.root, "target-repo");
+      const otherCwd = path.join(iso.dirs.root, "other-cwd");
+      const draftPath = path.join(targetDir, "sub", "draft.md");
+      const draftText = "# Relative Draft\n\n## Wave 1\n- Verify cwd resolution\n";
+      fs.mkdirSync(path.dirname(draftPath), { recursive: true });
+      fs.mkdirSync(otherCwd, { recursive: true });
+      fs.writeFileSync(draftPath, draftText, "utf8");
+
+      const out = parseOut(
+        run(
+          ["--cwd", targetDir, "--plan", path.join("sub", "draft.md"), "--backend", "auto", "--json"],
+          { IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-relative-plan") },
+          { cwd: otherCwd }
+        )
+      );
+      assert.equal(out.completed, true);
+      assert.equal(out.verdict, "PASS");
+      assert.equal(out.planBytes, Buffer.byteLength(draftText, "utf8"));
+      assert.equal(captured(out.output).stdin, draftText);
+    });
+  });
+
   it("corrupt onboarding.json reports the load error on the disabled path", async () => {
     await withFixture(async ({ run, dataDir, planPath }) => {
       fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{corrupt-json", "utf8");
@@ -776,6 +817,34 @@ describe("plan-review runner: routing matrix", () => {
       assert.equal(out.blocked, false);
       assert.equal(out.fallbackToNative, false);
       assert.match(out.reason, /^planReview\.strategy=disabled \(onboarding\.json unreadable: .+\)$/);
+    });
+  });
+
+  it("unknown planReview.strategy in onboarding.json skips with a reason naming the unknown strategy and disabled", async () => {
+    await withFixture(async ({ run, dataDir, planPath }) => {
+      fs.writeFileSync(
+        path.join(dataDir, "onboarding.json"),
+        JSON.stringify({
+          version: 1,
+          completed: true,
+          planReview: {
+            strategy: "bogus",
+            headlessBackend: "claude",
+            headlessModel: null,
+            effort: "medium",
+          },
+        }),
+        "utf8"
+      );
+      const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
+      assert.equal(out.completed, false);
+      assert.equal(out.useNative, false);
+      assert.equal(out.skipped, true);
+      assert.equal(out.blocked, false);
+      assert.equal(out.fallbackToNative, false);
+      assert.ok(out.reason.includes("bogus"), `expected reason to include "bogus", got: ${out.reason}`);
+      assert.ok(out.reason.includes("disabled"), `expected reason to include "disabled", got: ${out.reason}`);
+      assert.match(out.reason, /^planReview\.strategy=disabled \(.+bogus.+\)$/);
     });
   });
 

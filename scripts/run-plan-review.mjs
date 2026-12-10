@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import path from "node:path";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import {
   VALID_PLAN_REVIEW_EFFORTS,
   defaultOnboardingState,
-  loadOnboardingState,
+  loadOnboardingWithDiagnostics,
 } from "./broker/onboarding.mjs";
-import { isMainModule } from "./lib/common.mjs";
+import { isMainModule, pause } from "./lib/common.mjs";
 import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
@@ -136,8 +137,7 @@ export function parseArgs(argv) {
 
 export function readFdBounded(fd, limit, options = {}) {
   const readSync = options.readSync || fs.readSync;
-  const sleep =
-    options.sleep || ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
+  const sleep = options.sleep || pause;
   const now = options.now || Date.now;
   const retryDelayMs = options.retryDelayMs ?? 20;
   const deadlineMs = options.deadlineMs ?? 10000;
@@ -193,11 +193,12 @@ function readAndValidatePlan(opts) {
       ({ planText, planBytes } = readFdBounded(0, limit));
     }
   } else {
-    const stat = fs.statSync(opts.plan);
+    const planPath = path.resolve(opts.cwd || process.cwd(), opts.plan);
+    const stat = fs.statSync(planPath);
     if (stat.isFile() && stat.size > limit) {
       throw new Error(`plan input exceeds maximum size of ${limit} bytes (got ${stat.size} bytes)`);
     }
-    const fd = fs.openSync(opts.plan, "r");
+    const fd = fs.openSync(planPath, "r");
     try {
       ({ planText, planBytes } = readFdBounded(fd, limit));
     } finally {
@@ -338,9 +339,12 @@ export function runPlanReview(rawOpts) {
   const { planText, planBytes } = readAndValidatePlan(opts);
 
   let onboarding;
+  let warnings = [];
   let onboardingLoadError = null;
   try {
-    onboarding = loadOnboardingState(brokerDataDir(brokerHome()));
+    const loaded = loadOnboardingWithDiagnostics(brokerDataDir(brokerHome()));
+    onboarding = loaded.state;
+    warnings = loaded.warnings || [];
   } catch (err) {
     onboardingLoadError = err?.message || String(err);
     onboarding = defaultOnboardingState();
@@ -363,15 +367,19 @@ export function runPlanReview(rawOpts) {
   if (opts.backend === "auto") {
     const effective = resolveEffectiveChain(planReview, { phase: "phase0" });
     if (effective.mode === "disabled") {
+      const planWarning = warnings.find((w) => w.code === "unknown_plan_review_strategy");
+      const reason = onboardingLoadError
+        ? `planReview.strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
+        : planWarning
+          ? `planReview.strategy=disabled (${planWarning.message})`
+          : "planReview.strategy=disabled";
       return {
         completed: false,
         skipped: true,
         blocked: false,
         useNative: false,
         fallbackToNative: false,
-        reason: onboardingLoadError
-          ? `planReview.strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
-          : "planReview.strategy=disabled",
+        reason,
       };
     }
     if (effective.mode === "native_inherit") {

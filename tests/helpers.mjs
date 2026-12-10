@@ -38,6 +38,12 @@ export function mkTemp(prefix = "ignis-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+export function mk(t, prefix) {
+  const dir = mkTemp(prefix);
+  t.after(() => removeTree(dir));
+  return dir;
+}
+
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -246,12 +252,13 @@ let mockServerCount = 0;
  *   no marker creates it and exits 1
  * - logPidFile: append the process pid to this file at startup
  */
-export function writeMockStdioServer(dir, { label = "mock", crashOnFirstCallMarker, banner = true, logPidFile } = {}) {
+export function writeMockStdioServer(dir, { label = "mock", crashOnFirstCallMarker, banner = true, logPidFile, callLogFile } = {}) {
   const config = {
     label,
     marker: crashOnFirstCallMarker ?? null,
     banner: Boolean(banner),
     pidFile: logPidFile ?? null,
+    callLogFile: callLogFile ?? null,
   };
   const script = path.join(dir, `mock-stdio-${label.replace(/[^\w.-]/g, "_")}-${++mockServerCount}.mjs`);
   fs.writeFileSync(
@@ -279,6 +286,7 @@ rl.on("line", (line) => {
       fs.writeFileSync(config.marker, "1");
       process.exit(1);
     }
+    if (config.callLogFile) fs.appendFileSync(config.callLogFile, process.pid + "\\n");
     if (msg.params?.name !== "echo") {
       send({ id: msg.id, error: { code: -32602, message: "Unknown tool: " + msg.params?.name } });
       return;

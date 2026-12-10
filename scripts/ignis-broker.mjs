@@ -20,7 +20,7 @@ import {
 import { ensureDaemon, stopDaemon } from "./broker/lifecycle.mjs";
 import {
   defaultMcpSourcePath,
-  loadOnboardingState,
+  loadOnboardingWithDiagnostics,
   probeEnvironment,
   resetOnboarding,
   parseOnboardingInput,
@@ -30,7 +30,6 @@ import {
 import { runDaemon } from "./broker/server.mjs";
 import {
   listTrustedLocalConfigs,
-  readTrustedLocalConfig,
   revokeLocalConfig,
   trustLocalConfig,
 } from "./broker/trust.mjs";
@@ -110,10 +109,8 @@ function cmdTrust({ flags, dataDir, asJson }) {
   if (!file) {
     throw new Error(`no local broker config found for ${dir} (it must be inside a git repository)`);
   }
-  const read = readTrustedLocalConfig(dataDir, file);
-  if (read.error) throw new Error(read.error.message);
-  const servers = describeServers(read.parsed);
-  const { sha256 } = trustLocalConfig(dataDir, file);
+  const { sha256, parsed } = trustLocalConfig(dataDir, file);
+  const servers = describeServers(parsed);
   const lines = [`config: ${file}`, `sha256: ${sha256}`, "servers:"];
   for (const s of servers) {
     const target = s.url ?? [s.command, ...(s.args ?? [])].join(" ");
@@ -382,7 +379,9 @@ function readOnboardingInput(flags) {
 
 function cmdOnboarding({ home, dataDir, flags, cwd }) {
   if (flags.get) {
-    console.log(JSON.stringify(loadOnboardingState(dataDir), null, 2));
+    const { state, warnings } = loadOnboardingWithDiagnostics(dataDir);
+    const out = warnings.length > 0 ? { ...state, warnings: warnings.map((w) => w.message) } : state;
+    console.log(JSON.stringify(out, null, 2));
     return;
   }
   if (flags.probe) {

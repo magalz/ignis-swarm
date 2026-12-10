@@ -700,7 +700,7 @@ test("prepareActivePlan restores a valid prior plan when activation fails", (t) 
   assert.equal(restored.manifest.status, "prepared");
   assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Prior plan\n");
   assert.equal(fs.readFileSync(path.join(activeDir, BRIEFS_DIR, "w0.md"), "utf8"), "# Prior brief\n");
-  assert.deepEqual(fs.readdirSync(archiveRoot), []);
+  assert.equal(fs.existsSync(archiveRoot), false);
   assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
 });
 
@@ -730,7 +730,7 @@ test("prepareActivePlan restores an invalid prior active folder when activation 
   assert.match(message, /earlier plan was restored/);
   assert.equal(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"), badManifest);
   assert.equal(fs.readFileSync(path.join(activeDir, "stray.txt"), "utf8"), strayText);
-  assert.deepEqual(fs.readdirSync(archiveRoot), []);
+  assert.equal(fs.existsSync(archiveRoot), false);
   assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
 });
 
@@ -826,7 +826,7 @@ test("prepareActivePlan says the manifest still reads archived when only the man
   assert.equal(fs.readFileSync(path.join(activeDir, "plan.md"), "utf8"), "# Prior plan\n");
   const restoredManifest = JSON.parse(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"));
   assert.equal(restoredManifest.status, "archived");
-  assert.deepEqual(fs.readdirSync(archiveRoot), []);
+  assert.equal(fs.existsSync(archiveRoot), false);
   assert.equal(fs.readdirSync(stateDir).some((name) => name.startsWith(".staging-")), false);
   assert.equal(fs.readdirSync(activeDir).some((name) => name.endsWith(".tmp")), false);
 });
@@ -1151,4 +1151,155 @@ test("archiveActivePlan rolls back active/ when archived manifest write fails", 
   assert.equal(restored?.manifest?.status, "prepared");
   const archiveEntries = fs.readdirSync(path.join(base, WORKSPACE_STATE_DIR, ARCHIVE_DIR));
   assert.deepEqual(archiveEntries, []);
+});
+
+test("prepareActivePlan restore preserves non-empty .ignis-swarm/archive", (t) => {
+  const dir = mkTemp("ignis-ws-prepare-restore-keep-archive-");
+  t.after(() => removeTree(dir));
+
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const archiveRoot = path.join(stateDir, ARCHIVE_DIR);
+  prepareActivePlan(dir, {
+    manifest: sampleManifest({ sliceId: "oldest", title: "Oldest" }),
+    planText: "# Oldest\n",
+  });
+  const oldestArch = archiveActivePlan(dir, { reason: "completed" });
+  assert.equal(oldestArch.archived, true);
+
+  prepareActivePlan(dir, {
+    manifest: sampleManifest({ sliceId: "prior", title: "Prior" }),
+    planText: "# Prior\n",
+  });
+
+  const originalRenameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (isStagingToActiveRename(from, to)) throw renameFailure("activation rename failed");
+    return originalRenameSync(from, to);
+  });
+
+  const message = thrownMessage(() =>
+    prepareActivePlan(dir, { manifest: sampleManifest({ sliceId: "next" }), planText: "# Next\n" })
+  );
+  assert.match(message, /earlier plan was restored/);
+  assert.equal(readActiveManifest(dir).manifest.sliceId, "prior");
+  assert.deepEqual(fs.readdirSync(archiveRoot), [path.basename(oldestArch.archiveDir)]);
+});
+
+test("readActiveManifest loads a stored manifest with a leading UTF-8 BOM cleanly", (t) => {
+  const dir = mkTemp("ignis-ws-stored-bom-");
+  t.after(() => removeTree(dir));
+
+  const { activeDir } = ensureWorkspaceStateDir(dir);
+  const manifest = sampleManifest({ sliceId: "bom-slice", status: "prepared" });
+  fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), `\uFEFF${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+  const loaded = readActiveManifest(dir);
+  assert.equal(loaded.error, undefined);
+  assert.equal(loaded.invalid, undefined);
+  assert.equal(loaded.manifest.sliceId, "bom-slice");
+  assert.equal(loaded.manifest.status, "prepared");
+
+  const archived = archiveActivePlan(dir, { reason: "completed" });
+  assert.equal(archived.archived, true);
+  assert.equal(archived.invalid, undefined);
+  assert.equal(archived.manifest.sliceId, "bom-slice");
+});
+
+test("updateActiveStatus enforces valid transitions and strips archivedAt and archiveReason on reactivation", (t) => {
+  const base = mkTemp("ignis-ws-transitions-");
+  t.after(() => removeTree(base));
+
+  const dir = path.join(base, "normal");
+  fs.mkdirSync(dir, { recursive: true });
+  writeActiveManifest(dir, sampleManifest({ status: "prepared" }));
+  const manifestPath = path.join(dir, WORKSPACE_STATE_DIR, ACTIVE_DIR, MANIFEST_FILE);
+  const beforePrepared = fs.readFileSync(manifestPath, "utf8");
+
+  assert.throws(
+    () => updateActiveStatus(dir, "prepared"),
+    /invalid status transition: prepared -> prepared/
+  );
+  assert.equal(fs.readFileSync(manifestPath, "utf8"), beforePrepared);
+
+  const started = updateActiveStatus(dir, "in_progress");
+  assert.equal(started.manifest.status, "in_progress");
+  const beforeInProgress = fs.readFileSync(manifestPath, "utf8");
+
+  assert.throws(
+    () => updateActiveStatus(dir, "prepared"),
+    /invalid status transition: in_progress -> prepared/
+  );
+  assert.equal(fs.readFileSync(manifestPath, "utf8"), beforeInProgress);
+
+  assert.throws(
+    () => updateActiveStatus(dir, "in_progress"),
+    /invalid status transition: in_progress -> in_progress/
+  );
+  assert.equal(fs.readFileSync(manifestPath, "utf8"), beforeInProgress);
+
+  const legacyDir = path.join(base, "legacy");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  writeLegacyActiveManifest(legacyDir);
+  const legacyPath = path.join(legacyDir, WORKSPACE_STATE_DIR, ACTIVE_DIR, MANIFEST_FILE);
+  const beforeLegacy = fs.readFileSync(legacyPath, "utf8");
+  assert.throws(
+    () => updateActiveStatus(legacyDir, "prepared"),
+    /invalid status transition: completed -> prepared/
+  );
+  assert.equal(fs.readFileSync(legacyPath, "utf8"), beforeLegacy);
+  const resumedLegacy = updateActiveStatus(legacyDir, "in_progress");
+  assert.equal(resumedLegacy.manifest.status, "in_progress");
+
+  for (const targetStatus of ["prepared", "in_progress"]) {
+    const restoredDir = path.join(base, `restored-${targetStatus}`);
+    const { activeDir } = ensureWorkspaceStateDir(restoredDir);
+    const archivedState = {
+      ...sampleManifest({ status: "archived" }),
+      version: 1,
+      archivedAt: "2026-12-01T00:00:00.000Z",
+      archiveReason: "superseded",
+    };
+    fs.writeFileSync(path.join(activeDir, MANIFEST_FILE), `${JSON.stringify(archivedState, null, 2)}\n`);
+
+    const reactivated = updateActiveStatus(restoredDir, targetStatus);
+    assert.equal(reactivated.manifest.status, targetStatus);
+    assert.equal("archivedAt" in reactivated.manifest, false);
+    assert.equal("archiveReason" in reactivated.manifest, false);
+    const stored = JSON.parse(fs.readFileSync(path.join(activeDir, MANIFEST_FILE), "utf8"));
+    assert.equal(stored.status, targetStatus);
+    assert.equal("archivedAt" in stored, false);
+    assert.equal("archiveReason" in stored, false);
+  }
+});
+
+test("archiveActivePlan validates reason bounds before touching activeDir and trims stored archiveReason", (t) => {
+  const dir = mkTemp("ignis-ws-archive-reason-");
+  t.after(() => removeTree(dir));
+
+  writeActiveManifest(dir, sampleManifest({ sliceId: "reason-slice" }));
+  const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+  const activeDir = path.join(stateDir, ACTIVE_DIR);
+  const manifestPath = path.join(activeDir, MANIFEST_FILE);
+  const manifestBefore = fs.readFileSync(manifestPath, "utf8");
+
+  for (const badReason of ["", "   ", "a".repeat(161), "line1\nline2", "bad\x00reason", 123, null]) {
+    assert.throws(
+      () => archiveActivePlan(dir, { reason: badReason }),
+      /reason/i,
+      `expected reject for ${JSON.stringify(badReason)}`
+    );
+    assert.equal(fs.existsSync(activeDir), true);
+    assert.equal(fs.readFileSync(manifestPath, "utf8"), manifestBefore);
+    assert.equal(fs.existsSync(path.join(stateDir, ARCHIVE_DIR)), false);
+  }
+
+  const trimmed = archiveActivePlan(dir, { reason: "  shipped cleanly  " });
+  assert.equal(trimmed.archived, true);
+  assert.equal(trimmed.manifest.archiveReason, "shipped cleanly");
+
+  writeActiveManifest(dir, sampleManifest({ sliceId: "max-reason" }));
+  const exactMax = "x".repeat(160);
+  const maxed = archiveActivePlan(dir, { reason: exactMax });
+  assert.equal(maxed.archived, true);
+  assert.equal(maxed.manifest.archiveReason, exactMax);
 });

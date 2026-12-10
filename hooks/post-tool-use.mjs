@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { brokerDataDir, brokerHome } from "../scripts/broker/config.mjs";
 import { readStdin, sanitizeConversationId } from "./lib.mjs";
 
 const REDACTED = "[REDACTED]";
 const MAX_SCANNED_CHARS = 8192;
 const MAX_STORED_COMMAND_CHARS = 240;
+const MAX_STORED_ERROR_CHARS = 1000;
+const MAX_ERROR_DEPTH = 10;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 const SECRET_KEYWORD = String.raw`(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|private[-_]?key)`;
@@ -13,7 +16,7 @@ const VALUE = String.raw`(?!\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s"';&|]+)`;
 
 const REDACTION_RULES = [
   [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s/'"]+@/gi, `$1${REDACTED}@`],
-  [/(\bauthorization\s*[:=]\s*(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']+/gi, `$1${REDACTED}`],
+  [/(\bauthorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']+/gi, `$1${REDACTED}`],
   [new RegExp(String.raw`(${SECRET_KEYWORD}[\w-]*["']?\s*[:=]\s*)${VALUE}`, "gi"), `$1${REDACTED}`],
   [new RegExp(String.raw`((?<![\w.-])--[\w.-]*${SECRET_KEYWORD}[\w.-]*\s+)(?!--)${VALUE}`, "gi"), `$1${REDACTED}`],
   [
@@ -24,6 +27,73 @@ const REDACTION_RULES = [
 
 function redactSecrets(text) {
   return REDACTION_RULES.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
+}
+
+function redactErrorValue(value, seen, depth) {
+  if (typeof value === "string") {
+    return redactSecrets(value.slice(0, MAX_SCANNED_CHARS));
+  }
+  if (typeof value === "bigint") {
+    return String(value);
+  }
+  if (value == null || typeof value !== "object") {
+    return value;
+  }
+  if (depth >= MAX_ERROR_DEPTH) {
+    return "[Truncated]";
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (value instanceof RegExp) {
+    return redactSecrets(value.toString().slice(0, MAX_SCANNED_CHARS));
+  }
+  if (value instanceof URL) {
+    return redactSecrets(value.href.slice(0, MAX_SCANNED_CHARS));
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactErrorValue(item, seen, depth + 1));
+    }
+    const out = {};
+    const keys = new Set(Object.keys(value));
+    if (value instanceof Error) {
+      for (const prop of ["name", "message", "code", "cause", "stack"]) {
+        if (value[prop] !== undefined) keys.add(prop);
+      }
+    }
+    for (const key of keys) {
+      try {
+        out[key] = redactErrorValue(value[key], seen, depth + 1);
+      } catch {
+        out[key] = "[Unreadable]";
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function redactError(raw) {
+  if (raw == null || raw === "" || raw === false) return null;
+  let text;
+  if (typeof raw === "string") {
+    text = raw;
+  } else {
+    try {
+      const sanitized = redactErrorValue(raw, new WeakSet(), 0);
+      const serialized = JSON.stringify(sanitized);
+      text = typeof serialized === "string" ? serialized : String(raw);
+    } catch {
+      text = String(raw);
+    }
+  }
+  return redactSecrets(text.slice(0, MAX_SCANNED_CHARS)).slice(0, MAX_STORED_ERROR_CHARS);
 }
 
 function isTestCommand(cmd) {
@@ -51,7 +121,7 @@ function main() {
       ts: new Date().toISOString(),
       stepIdx: payload.stepIdx ?? null,
       tool: toolName,
-      error: payload.error || null,
+      error: redactError(payload.error),
     };
 
     if (toolName === "run_command") {
@@ -70,4 +140,15 @@ function main() {
   process.stdout.write(JSON.stringify({}));
 }
 
-main();
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
+  try {
+    const a = fs.realpathSync(process.argv[1]);
+    const b = fs.realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isEntrypoint()) main();

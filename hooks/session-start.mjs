@@ -6,10 +6,8 @@ import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import {
-  loadOnboardingState,
+  loadOnboardingWithDiagnostics,
   probeEnvironment,
-  storedLegacyPlanReviewStrategy,
-  storedLegacyReviewRoutingStrategy,
 } from "../scripts/broker/onboarding.mjs";
 import { CONTROL_CHARS_RE, isMainModule } from "../scripts/lib/common.mjs";
 import { formatChainSummary, resolveEffectiveChain, validateFallbackChain } from "../scripts/lib/review-chain.mjs";
@@ -476,12 +474,13 @@ async function main() {
   const home = brokerHome();
   const dataDir = brokerDataDir(home);
 
-  let onboarding = null;
+  let onboardingDiag = null;
   try {
-    onboarding = loadOnboardingState(dataDir);
+    onboardingDiag = loadOnboardingWithDiagnostics(dataDir);
   } catch {
-    onboarding = null;
+    onboardingDiag = null;
   }
+  const onboarding = onboardingDiag?.state ?? null;
 
   const interactive = isInteractiveUserSession(payload);
   const onboardingDone = onboarding?.completed === true || onboarding?.skipped === true;
@@ -513,12 +512,16 @@ async function main() {
       projectNotices = buildProjectNotices(cwd, onboardingDone);
     } catch {}
   }
+  const onboardingWarnings =
+    interactive && Array.isArray(onboardingDiag?.warnings)
+      ? onboardingDiag.warnings.map((w) => `[ignis-swarm][Onboarding Warning] ${w.message}`)
+      : [];
   const planReviewNotice = interactive
     ? buildPlanReviewNotice(onboarding?.planReview) ||
-      (storedLegacyPlanReviewStrategy(dataDir) === "native_first" ? PLAN_REVIEW_DOWNGRADE_NOTICE : null)
+      (onboardingDiag?.legacyPlanReviewStrategy === "native_first" ? PLAN_REVIEW_DOWNGRADE_NOTICE : null)
     : null;
   const routingNotice = interactive
-    ? buildReviewRoutingNotice(onboarding?.reviewRouting, storedLegacyReviewRoutingStrategy(dataDir))
+    ? buildReviewRoutingNotice(onboarding?.reviewRouting, onboardingDiag?.legacyReviewRoutingStrategy ?? null)
     : null;
   const activePlanHint = interactive ? findActivePlanHint(cwd) : null;
   const indexHint = findDecisionIndexHint(cwd);
@@ -529,6 +532,7 @@ async function main() {
 
   const messages = [
     onboardingNotice,
+    ...onboardingWarnings,
     ...projectNotices,
     memtrace,
     planReviewNotice,
