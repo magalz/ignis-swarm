@@ -11,6 +11,7 @@ import {
   writeDaemonInfoAtomic,
 } from "./lifecycle.mjs";
 import { Supervisor } from "./supervisor.mjs";
+import { BoardAggregator } from "../workers/board-aggregator.mjs";
 import { WORKERS_UI_MIME, WORKERS_UI_URI, WorkerError } from "../workers/constants.mjs";
 import { DeepSeekGateway } from "../workers/deepseek-gateway.mjs";
 import {
@@ -201,7 +202,7 @@ async function readBodyJson(req) {
   }
 }
 
-async function handleMcpRpc(supervisor, workerPool, body, res) {
+async function handleMcpRpc(supervisor, workerPool, boardAggregator, dataDir, body, res) {
   const method = typeof body.method === "string" ? body.method : "";
   const hasId = body.id !== undefined && body.id !== null;
   if (!hasId || method.startsWith("notifications/")) {
@@ -285,7 +286,10 @@ async function handleMcpRpc(supervisor, workerPool, body, res) {
 
   try {
     if (WORKER_TOOL_NAMES.has(toolName)) {
-      const out = await handleWorkerToolCall(workerPool, toolName, args);
+      const out = await handleWorkerToolCall(workerPool, toolName, args, {
+        boardAggregator,
+        dataDir,
+      });
       rpcOk(out);
       return;
     }
@@ -371,6 +375,11 @@ export async function runDaemon(home, dataDir, port = 0) {
         upstreamBaseUrl: process.env.DEEPSEEK_BASE_URL,
       }),
   });
+  const boardAggregator = new BoardAggregator({
+    workerPool,
+    home,
+    dataDir,
+  });
   let shuttingDown = false;
   let inFlight = 0;
   let lastActivity = Date.now();
@@ -398,7 +407,7 @@ export async function runDaemon(home, dataDir, port = 0) {
       }
       if (req.method === "POST" && url === "/mcp") {
         const body = await readBodyJson(req);
-        await handleMcpRpc(supervisor, workerPool, body, res);
+        await handleMcpRpc(supervisor, workerPool, boardAggregator, dataDir, body, res);
         return;
       }
       if (req.method === "POST" && url === "/v1/list") {

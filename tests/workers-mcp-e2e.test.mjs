@@ -6,7 +6,9 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPidAlive, readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
+import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../scripts/workers/constants.mjs";
+import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
 import { isolatedEnv, mkTemp, removeTree } from "./helpers.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -624,6 +626,136 @@ test("/v1/workers/spawn returns 502 when ACP subprocess startup fails with a pla
   assert.equal(res.status, 502);
   const body = await res.json();
   assert.match(body.error, /acp startup boom|exited/i);
+
+  await postRoute(info, "/admin/shutdown", {});
+  await waitFor(() => daemonProc.exitCode !== null, 15_000);
+});
+
+test("unified worker_board, worker_ui_snapshot, and worker_ui_action succeed with DeepSeek disabled and route native/reviewer items", { timeout: 60_000 }, async (t) => {
+  const iso = isolatedEnv();
+  const workDir = mkTemp("ignis-workers-unified-");
+  saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: false } });
+
+  const envSecret = "sk-e2e-dotenv-secret-424242";
+  fs.writeFileSync(path.join(iso.dirs.brokerHome, ".env"), `E2E_SECRET="${envSecret}"\n`, "utf8");
+
+  const brainDir = path.join(iso.dirs.home, ".gemini", "antigravity", "brain");
+  const swarmId = "swarm-e2e-unified";
+  const swarmDir = path.join(brainDir, swarmId, ".system_generated", "swarm");
+  fs.mkdirSync(swarmDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(swarmDir, "swarm.json"),
+    JSON.stringify({ id: swarmId, title: "Unified E2E Swarm", created_at: "2026-12-10T10:00:00Z" }),
+  );
+  fs.writeFileSync(
+    path.join(swarmDir, "members.json"),
+    JSON.stringify({
+      title: "Unified E2E Swarm",
+      members: {
+        coordinator: { role: "coordinator", model: "claude-opus-4", phase: "WAITING" },
+        w1: { role: "worker", model: "gemini-2.5-pro", phase: "WORKING" },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(swarmDir, "board.jsonl"),
+    `${JSON.stringify({ seq: 1, agent: "w1", text: `hello secret=${envSecret}`, time: "2026-12-10 10:01:00" })}\n`,
+  );
+
+  const dummyRunner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  const rec = createReviewRunRecorder({
+    dataDir: iso.dirs.brokerData,
+    role: "blind",
+    chain: [{ provider: "claude", model: "claude-sonnet-4-6", effort: "high" }],
+    runnerPid: dummyRunner.pid,
+  });
+  rec.stepStart(0, { provider: "claude", model: "claude-sonnet-4-6", effort: "high" });
+
+  const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
+    DEEPSEEK_API_KEY: "",
+  });
+
+  t.after(() => {
+    try {
+      if (dummyRunner.exitCode === null && dummyRunner.signalCode === null) {
+        dummyRunner.kill("SIGKILL");
+      }
+    } catch {}
+    try {
+      if (daemonProc.exitCode === null && daemonProc.signalCode === null) {
+        daemonProc.kill("SIGKILL");
+      }
+    } catch {}
+    iso.cleanup();
+    removeTree(workDir);
+  });
+
+  const ready = await waitFor(() => Boolean(readDaemonInfo(iso.dirs.brokerData)), 15_000);
+  assert.equal(ready, true, `daemon did not start: ${getStderr()}`);
+  const info = readDaemonInfo(iso.dirs.brokerData);
+
+  const boardResp = await mcpRpc(info, 1, "tools/call", {
+    name: "worker_board",
+    arguments: {},
+  });
+  assert.equal(boardResp.result.isError, false, JSON.stringify(boardResp.result));
+  const boardSnap = boardResp.result.structuredContent;
+  assert.equal(boardSnap.version, 1);
+  assert.equal(boardSnap.totals.estimatedCostUsd, 0);
+  assert.equal(boardSnap.totals.active, 0);
+  assert.equal(boardSnap.totals.allActive, 3);
+  assert.deepEqual(boardSnap.totals.bySource, { deepseek: 0, native: 2, reviewer: 1 });
+  assert.equal(boardSnap.swarm.id, swarmId);
+  assert.equal(JSON.stringify(boardSnap).includes(envSecret), false);
+  assert.ok(boardSnap.swarm.boardMessages[0].text.includes("***"));
+
+  const snapResp = await mcpRpc(info, 2, "tools/call", {
+    name: "worker_ui_snapshot",
+    arguments: { selectedId: "native:w1", swarmId, sourceFilter: "native" },
+  });
+  assert.equal(snapResp.result.isError, false);
+  const snapData = snapResp.result.structuredContent;
+  assert.equal(snapData.selectedId, "native:w1");
+  assert.equal(snapData.sourceFilter, "native");
+  assert.equal(snapData.workers.length, 3);
+  assert.equal(snapData.selected.worker.id, "native:w1");
+
+  const nativeActionResp = await mcpRpc(info, 3, "tools/call", {
+    name: "worker_ui_action",
+    arguments: { action: "cancel", id: "native:w1" },
+  });
+  assert.equal(nativeActionResp.result.isError, true);
+  assert.match(nativeActionResp.result.content[0].text, /Native swarm workers are read-only/);
+
+  const revSendResp = await mcpRpc(info, 4, "tools/call", {
+    name: "worker_ui_action",
+    arguments: { action: "send", id: `reviewer:${rec.runId}`, message: "hello" },
+  });
+  assert.equal(revSendResp.result.isError, true);
+  assert.match(revSendResp.result.content[0].text, /Reviewers only support "cancel" while running/);
+
+  const revStopResp = await mcpRpc(info, 5, "tools/call", {
+    name: "worker_ui_action",
+    arguments: { action: "stop", id: `reviewer:${rec.runId}` },
+  });
+  assert.equal(revStopResp.result.isError, true);
+  assert.match(revStopResp.result.content[0].text, /Reviewers only support "cancel" while running/);
+  assert.equal(rec.isCancelRequested(), false);
+
+  const revCancelResp = await mcpRpc(info, 6, "tools/call", {
+    name: "worker_ui_action",
+    arguments: { action: "cancel", id: `reviewer:${rec.runId}`, swarmId, sourceFilter: "reviewer" },
+  });
+  assert.equal(revCancelResp.result.isError, false, JSON.stringify(revCancelResp.result));
+  assert.equal(rec.isCancelRequested(), true);
+  const cancelledSnap = revCancelResp.result.structuredContent;
+  assert.equal(cancelledSnap.sourceFilter, "reviewer");
+  const cancelledRev = cancelledSnap.workers.find((w) => w.id === `reviewer:${rec.runId}`);
+  assert.equal(cancelledRev.state, "cancelled");
+  assert.equal(cancelledRev.capabilities.cancel, false);
 
   await postRoute(info, "/admin/shutdown", {});
   await waitFor(() => daemonProc.exitCode !== null, 15_000);

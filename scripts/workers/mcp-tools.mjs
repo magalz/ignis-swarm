@@ -1,18 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BrokerError } from "../broker/adapters.mjs";
+import { brokerDataDir } from "../broker/config.mjs";
 import { gitToplevel } from "../lib/git-changes.mjs";
 import {
   VALID_DIFF_MODES,
   VALID_ISOLATION_MODES,
   VALID_PERMISSION_MODES,
+  VALID_SOURCE_FILTERS,
   VALID_UI_ACTIONS,
   VALID_WORKER_MODELS,
   WORKERS_UI_URI,
+  WorkerError,
+  parseBoardItemId,
+  validateBoardItemId,
   validatePermissionAndIsolation,
+  validateSourceFilter,
+  validateSwarmId,
   validateWorkerId,
   validateWorkerModel,
 } from "./constants.mjs";
+import { cancelReviewRun } from "./review-runs.mjs";
 
 function badInput(message) {
   return new BrokerError("protocol", message);
@@ -146,8 +154,17 @@ export function validateUiSnapshotInput(rawArgs) {
   const selectedId =
     args.selectedId === undefined || args.selectedId === null
       ? null
-      : runValidator(() => validateWorkerId(args.selectedId));
-  return { selectedId };
+      : runValidator(() => validateBoardItemId(args.selectedId));
+  const swarmId =
+    args.swarmId === undefined || args.swarmId === null
+      ? null
+      : runValidator(() => validateSwarmId(args.swarmId));
+  const sourceFilter = runValidator(() => validateSourceFilter(args.sourceFilter));
+  const cwd =
+    args.cwd === undefined || args.cwd === null
+      ? null
+      : requireNonEmptyString(args, "cwd").trim();
+  return { selectedId, swarmId, sourceFilter, cwd };
 }
 
 export function validateUiActionInput(rawArgs) {
@@ -156,13 +173,49 @@ export function validateUiActionInput(rawArgs) {
   if (typeof action !== "string" || !VALID_UI_ACTIONS.has(action)) {
     throw badInput(`Invalid UI action: ${String(action)}`);
   }
-  const id = runValidator(() => validateWorkerId(args.id));
+  const parsed = runValidator(() => parseBoardItemId(args.id));
+  const id = parsed.source === "deepseek" ? parsed.rawId : `${parsed.source}:${parsed.rawId}`;
   const removeWorktree = optionalBoolean(args, "removeWorktree", false);
+  const swarmId =
+    args.swarmId === undefined || args.swarmId === null
+      ? null
+      : runValidator(() => validateSwarmId(args.swarmId));
+  const sourceFilter = runValidator(() => validateSourceFilter(args.sourceFilter));
+  const cwd =
+    args.cwd === undefined || args.cwd === null
+      ? null
+      : requireNonEmptyString(args, "cwd").trim();
+
+  if (parsed.source === "native") {
+    throw new WorkerError("validation", "Native swarm workers are read-only");
+  }
+  if (parsed.source === "reviewer" && action !== "cancel") {
+    throw new WorkerError("validation", 'Reviewers only support "cancel" while running');
+  }
   if (action === "send") {
     const message = requireNonEmptyString(args, "message");
-    return { action, id, message, removeWorktree };
+    return {
+      action,
+      id,
+      source: parsed.source,
+      rawId: parsed.rawId,
+      message,
+      removeWorktree,
+      swarmId,
+      sourceFilter,
+      cwd,
+    };
   }
-  return { action, id, removeWorktree };
+  return {
+    action,
+    id,
+    source: parsed.source,
+    rawId: parsed.rawId,
+    removeWorktree,
+    swarmId,
+    sourceFilter,
+    cwd,
+  };
 }
 
 export function workerToolsCatalog() {
@@ -176,7 +229,21 @@ export function workerToolsCatalog() {
         properties: {
           selectedId: {
             type: "string",
-            description: "Optional worker ID to select in the snapshot.",
+            description:
+              "Optional board item ID (worker ID, native:<member>, or reviewer:<runId>) to select in the snapshot.",
+          },
+          swarmId: {
+            type: "string",
+            description: "Optional native swarm ID to inspect.",
+          },
+          sourceFilter: {
+            type: "string",
+            enum: [...VALID_SOURCE_FILTERS],
+            description: "Optional source filter (all, deepseek, native, or reviewer).",
+          },
+          cwd: {
+            type: "string",
+            description: "Optional workspace directory path used to prefer matching native swarms.",
           },
         },
       },
@@ -298,7 +365,24 @@ export function workerToolsCatalog() {
       inputSchema: {
         type: "object",
         properties: {
-          selectedId: { type: "string", description: "Optional selected worker identifier." },
+          selectedId: {
+            type: "string",
+            description:
+              "Optional selected board item identifier (worker ID, native:<member>, or reviewer:<runId>).",
+          },
+          swarmId: {
+            type: "string",
+            description: "Optional native swarm ID to inspect.",
+          },
+          sourceFilter: {
+            type: "string",
+            enum: [...VALID_SOURCE_FILTERS],
+            description: "Optional source filter (all, deepseek, native, or reviewer).",
+          },
+          cwd: {
+            type: "string",
+            description: "Optional workspace directory path used to prefer matching native swarms.",
+          },
         },
       },
       _meta: {
@@ -316,11 +400,27 @@ export function workerToolsCatalog() {
             enum: [...VALID_UI_ACTIONS],
             description: "Action to execute (cancel, stop, or send).",
           },
-          id: { type: "string", description: "Worker identifier." },
+          id: {
+            type: "string",
+            description: "Board item identifier (worker ID, native:<member>, or reviewer:<runId>).",
+          },
           message: { type: "string", description: "Message text when action is send." },
           removeWorktree: {
             type: "boolean",
             description: "Remove worktree when action is stop.",
+          },
+          swarmId: {
+            type: "string",
+            description: "Optional native swarm ID preserved in the returned snapshot.",
+          },
+          sourceFilter: {
+            type: "string",
+            enum: [...VALID_SOURCE_FILTERS],
+            description: "Optional source filter preserved in the returned snapshot.",
+          },
+          cwd: {
+            type: "string",
+            description: "Optional workspace directory path preserved in the returned snapshot.",
           },
         },
         required: ["action", "id"],
@@ -334,10 +434,14 @@ export function workerToolsCatalog() {
 
 export const WORKER_TOOL_NAMES = new Set(workerToolsCatalog().map((tool) => tool.name));
 
-export async function handleWorkerToolCall(workerPool, toolName, args) {
+export async function handleWorkerToolCall(workerPool, toolName, args, context = {}) {
+  const snapshotProvider = context?.boardAggregator ?? workerPool;
+  const cancelReview = typeof context?.cancelReview === "function" ? context.cancelReview : cancelReviewRun;
+  const resolvedDataDir = context?.dataDir ?? context?.boardAggregator?.dataDir ?? brokerDataDir();
+
   if (toolName === "worker_board") {
     const validated = validateUiSnapshotInput(args);
-    const snap = await workerPool.snapshot(validated);
+    const snap = await snapshotProvider.snapshot(validated);
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
       structuredContent: snap,
@@ -348,7 +452,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args) {
   if (toolName === "worker_spawn") {
     const validated = validateSpawnInput(args);
     const out = await workerPool.spawn(validated);
-    const snap = await workerPool.snapshot({ selectedId: validated.id });
+    const snap = await snapshotProvider.snapshot({ selectedId: validated.id });
     return {
       content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
       structuredContent: snap,
@@ -403,7 +507,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args) {
 
   if (toolName === "worker_ui_snapshot") {
     const validated = validateUiSnapshotInput(args);
-    const snap = await workerPool.snapshot(validated);
+    const snap = await snapshotProvider.snapshot(validated);
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
       structuredContent: snap,
@@ -413,14 +517,23 @@ export async function handleWorkerToolCall(workerPool, toolName, args) {
 
   if (toolName === "worker_ui_action") {
     const validated = validateUiActionInput(args);
-    if (validated.action === "cancel") {
-      await workerPool.cancel({ id: validated.id });
-    } else if (validated.action === "stop") {
-      await workerPool.stop({ id: validated.id, removeWorktree: validated.removeWorktree });
-    } else if (validated.action === "send") {
-      await workerPool.send({ id: validated.id, message: validated.message, wait: false });
+    if (validated.source === "deepseek") {
+      if (validated.action === "cancel") {
+        await workerPool.cancel({ id: validated.rawId });
+      } else if (validated.action === "stop") {
+        await workerPool.stop({ id: validated.rawId, removeWorktree: validated.removeWorktree });
+      } else if (validated.action === "send") {
+        await workerPool.send({ id: validated.rawId, message: validated.message, wait: false });
+      }
+    } else if (validated.source === "reviewer") {
+      cancelReview({ dataDir: resolvedDataDir, runId: validated.rawId });
     }
-    const snap = await workerPool.snapshot({ selectedId: validated.id });
+    const snap = await snapshotProvider.snapshot({
+      selectedId: validated.id,
+      swarmId: validated.swarmId,
+      sourceFilter: validated.sourceFilter,
+      cwd: validated.cwd,
+    });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
       structuredContent: snap,

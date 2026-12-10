@@ -1,0 +1,644 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
+import { MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
+import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
+import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
+import { removeTree } from "./helpers.mjs";
+
+function makeTempDir(prefix = "ignis-board-agg-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeJson(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+}
+
+function writeJsonl(filePath, records) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const content = records.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  fs.writeFileSync(filePath, content, "utf8");
+}
+
+function createFakeNativeSwarm(brainDir, swarmId, {
+  title = "Demo Swarm",
+  members = {},
+  boardMessages = [],
+  transcripts = {},
+} = {}) {
+  const swarmDir = path.join(brainDir, swarmId, ".system_generated", "swarm");
+  writeJson(path.join(swarmDir, "swarm.json"), {
+    id: swarmId,
+    title,
+    created_at: "2026-12-10T10:00:00Z",
+  });
+  writeJson(path.join(swarmDir, "members.json"), {
+    title,
+    members,
+  });
+  writeJson(path.join(swarmDir, "plan.json"), {
+    goal: { title: `Goal for ${title}` },
+    tasks: {
+      w1: "Implement backend slice",
+      coordinator: "Coordinate wave",
+    },
+    threads: [{ id: "t1", title: "Wave 1", tasks: ["w1"] }],
+  });
+  if (boardMessages.length > 0) {
+    writeJsonl(path.join(swarmDir, "board.jsonl"), boardMessages);
+  }
+  for (const [convId, entries] of Object.entries(transcripts)) {
+    writeJsonl(
+      path.join(brainDir, convId, ".system_generated", "logs", "transcript.jsonl"),
+      entries,
+    );
+  }
+}
+
+function createFakeWorkerPool({
+  workers = [],
+  eventsById = {},
+  diffById = {},
+  gateway = {
+    running: true,
+    requests: 3,
+    reasoningCacheHits: 1,
+    reasoningCacheMisses: 0,
+  },
+  throwConfigOnSnapshot = false,
+} = {}) {
+  const calls = { snapshot: [], cancel: [], stop: [], send: [] };
+  return {
+    calls,
+    async snapshot({ selectedId = null } = {}) {
+      calls.snapshot.push({ selectedId });
+      if (throwConfigOnSnapshot) {
+        throw new WorkerError("config", "DEEPSEEK_API_KEY not configured");
+      }
+      let resolvedId = null;
+      if (selectedId !== null && selectedId !== undefined) {
+        if (workers.some((w) => w.id === selectedId)) {
+          resolvedId = selectedId;
+        }
+      } else if (workers.length > 0) {
+        resolvedId = workers[0].id;
+      }
+      const selected =
+        resolvedId !== null
+          ? {
+              id: resolvedId,
+              events: eventsById[resolvedId] ?? [],
+              diff: diffById[resolvedId] ?? null,
+            }
+          : null;
+      let active = 0;
+      let working = 0;
+      let waiting = 0;
+      let inputTokens = 0;
+      let cachedReadTokens = 0;
+      let outputTokens = 0;
+      let totalTokens = 0;
+      let estimatedCostUsd = 0;
+      for (const w of workers) {
+        if (["starting", "working", "waiting"].includes(w.state)) active += 1;
+        if (w.state === "working") working += 1;
+        if (w.state === "waiting") waiting += 1;
+        inputTokens += w.usage?.inputTokens ?? 0;
+        cachedReadTokens += w.usage?.cachedReadTokens ?? 0;
+        outputTokens += w.usage?.outputTokens ?? 0;
+        totalTokens += w.usage?.totalTokens ?? 0;
+        estimatedCostUsd += w.usage?.estimatedCostUsd ?? 0;
+      }
+      return {
+        version: 1,
+        generatedAt: "2026-12-10T12:00:00.000Z",
+        gateway,
+        totals: {
+          active,
+          working,
+          waiting,
+          inputTokens,
+          cachedReadTokens,
+          outputTokens,
+          totalTokens,
+          estimatedCostUsd: Math.round(estimatedCostUsd * 1_000_000) / 1_000_000,
+        },
+        selectedId: resolvedId,
+        workers: workers.map((w) => ({ ...w, usage: { ...w.usage } })),
+        selected,
+      };
+    },
+    async cancel({ id }) {
+      calls.cancel.push({ id });
+      return { id, state: "waiting" };
+    },
+    async stop({ id, removeWorktree }) {
+      calls.stop.push({ id, removeWorktree });
+      const target = workers.find((w) => w.id === id);
+      if (target) target.state = "stopped";
+      return { id, state: "stopped", worktreeRemoved: Boolean(removeWorktree) };
+    },
+    async send({ id, message, wait }) {
+      calls.send.push({ id, message, wait });
+      const target = workers.find((w) => w.id === id);
+      if (target) target.state = "working";
+      return { id, state: "working" };
+    },
+  };
+}
+
+describe("BoardAggregator", () => {
+  it("merges DeepSeek, Native /swarm, and Reviewer sources with strictly DeepSeek-only Est. USD and bounded payload", async (t) => {
+    const tmp = makeTempDir();
+    t.after(() => removeTree(tmp));
+    const home = path.join(tmp, "broker-home");
+    const dataDir = path.join(tmp, "broker-data");
+    const brainDir = path.join(tmp, "brain");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(brainDir, { recursive: true });
+
+    const dsPool = createFakeWorkerPool({
+      workers: [
+        {
+          id: "ds-1",
+          model: "deepseek-chat",
+          state: "waiting",
+          isolation: "worktree",
+          permissionMode: "accept-edits",
+          cwd: "/repo/wt/ds-1",
+          repoRoot: "/repo",
+          startedAt: "2026-12-10T11:00:00.000Z",
+          updatedAt: "2026-12-10T11:05:00.000Z",
+          turns: 2,
+          filesChanged: 1,
+          usage: {
+            inputTokens: 10000,
+            cachedReadTokens: 2000,
+            outputTokens: 1500,
+            totalTokens: 11500,
+            estimatedCostUsd: 0.0042,
+          },
+          lastError: null,
+          lastResponsePreview: "DeepSeek done",
+        },
+      ],
+      eventsById: {
+        "ds-1": [{ seq: 1, ts: "2026-12-10T11:05:00.000Z", type: "info", data: { ok: true } }],
+      },
+    });
+
+    createFakeNativeSwarm(brainDir, "swarm-alpha", {
+      title: "Alpha Swarm",
+      members: {
+        coordinator: {
+          role: "coordinator",
+          model: "claude-opus-4",
+          phase: "WAITING",
+          conversation_id: "conv-coord",
+        },
+        w1: {
+          role: "worker",
+          model: "gemini-2.5-pro",
+          phase: "WORKING",
+          conversation_id: "conv-w1",
+        },
+      },
+      boardMessages: [
+        { seq: 1, agent: "coordinator", text: "@w1 start slice", time: "2026-12-10 11:01:00" },
+        { seq: 2, agent: "w1", text: "working on slice", time: "2026-12-10 11:02:00" },
+      ],
+      transcripts: {
+        "conv-coord": [
+          {
+            type: "PLANNER_RESPONSE",
+            usage: { input_tokens: 5000, output_tokens: 1000, cache_read_tokens: 500 },
+          },
+        ],
+        "conv-w1": [
+          {
+            type: "PLANNER_RESPONSE",
+            usage: { input_tokens: 8000, output_tokens: 2000, cache_read_tokens: 1000 },
+          },
+        ],
+      },
+    });
+
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      chain: [{ provider: "claude", model: "claude-sonnet-4-6", effort: "high" }],
+      runnerPid: process.pid,
+    });
+    rec.stepStart(0, { provider: "claude", model: "claude-sonnet-4-6", effort: "high" });
+    rec.pushStream("stdout", "checking diff...");
+
+    const aggregator = new BoardAggregator({
+      workerPool: dsPool,
+      home,
+      dataDir,
+      brainDir,
+      env: {},
+    });
+
+    const snap = await aggregator.snapshot({});
+    assert.equal(snap.version, 1);
+    assert.equal(snap.sourceFilter, "all");
+    assert.equal(snap.workers.length, 4);
+    assert.equal(snap.gateway.running, true);
+    assert.ok(snap.swarm && snap.swarm.id === "swarm-alpha");
+
+    const dsItem = snap.workers.find((w) => w.id === "ds-1");
+    const coordItem = snap.workers.find((w) => w.id === "native:coordinator");
+    const w1Item = snap.workers.find((w) => w.id === "native:w1");
+    const revItem = snap.workers.find((w) => w.id === `reviewer:${rec.runId}`);
+
+    assert.ok(dsItem && coordItem && w1Item && revItem);
+    assert.equal(dsItem.source, "deepseek");
+    assert.deepEqual(dsItem.capabilities, {
+      send: true,
+      cancel: false,
+      stop: true,
+      applyDiff: true,
+      openFiles: true,
+    });
+    assert.equal(dsItem.usage.estimatedCostUsd, 0.0042);
+
+    assert.equal(coordItem.source, "native");
+    assert.equal(coordItem.usage.totalTokens, 6500);
+    assert.equal(coordItem.usage.estimatedCostUsd, null);
+    assert.equal(coordItem.capabilities.send, false);
+    assert.equal(coordItem.capabilities.cancel, false);
+    assert.equal(coordItem.capabilities.stop, false);
+
+    assert.equal(w1Item.source, "native");
+    assert.equal(w1Item.usage.totalTokens, 11000);
+    assert.equal(w1Item.usage.estimatedCostUsd, null);
+
+    assert.equal(revItem.source, "reviewer");
+    assert.equal(revItem.state, "running");
+    assert.equal(revItem.usage.estimatedCostUsd, null);
+    assert.deepEqual(revItem.capabilities, {
+      send: false,
+      cancel: true,
+      stop: false,
+      applyDiff: false,
+      openFiles: false,
+    });
+
+    assert.equal(snap.totals.active, 1);
+    assert.equal(snap.totals.working, 0);
+    assert.equal(snap.totals.waiting, 1);
+    assert.equal(snap.totals.totalTokens, 11500);
+    assert.equal(snap.totals.cachedReadTokens, 2000);
+    assert.equal(snap.totals.estimatedCostUsd, 0.0042);
+
+    assert.equal(snap.totals.allActive, 4);
+    assert.equal(snap.totals.allWorking, 2);
+    assert.equal(snap.totals.allWaiting, 2);
+    assert.deepEqual(snap.totals.bySource, { deepseek: 1, native: 2, reviewer: 1 });
+
+    assert.equal(snap.selectedId, "ds-1");
+    assert.ok(snap.selected);
+    assert.equal(snap.selected.worker.id, "ds-1");
+    assert.equal(snap.selected.events.length, 1);
+
+    const serializedBytes = Buffer.byteLength(JSON.stringify(snap), "utf8");
+    assert.ok(serializedBytes <= MAX_SNAPSHOT_BYTES);
+  });
+
+  it("passes through empty DeepSeek slice when DeepSeek is disabled or key is unset", async (t) => {
+    const tmp = makeTempDir();
+    t.after(() => removeTree(tmp));
+    const home = path.join(tmp, "broker-home");
+    const dataDir = path.join(tmp, "broker-data");
+    const brainDir = path.join(tmp, "brain");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(brainDir, { recursive: true });
+
+    createFakeNativeSwarm(brainDir, "swarm-beta", {
+      title: "Beta Swarm",
+      members: {
+        w1: { role: "worker", model: "claude-sonnet-4", phase: "WORKING" },
+      },
+      boardMessages: [{ seq: 1, agent: "w1", text: "running", time: "2026-12-10 11:00:00" }],
+    });
+
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "plan",
+      chain: [{ provider: "claude", model: "claude-opus-4-6", effort: "high" }],
+      runnerPid: process.pid,
+    });
+
+    const disabledPool = createFakeWorkerPool({ throwConfigOnSnapshot: true });
+    const aggregator = new BoardAggregator({
+      workerPool: disabledPool,
+      home,
+      dataDir,
+      brainDir,
+      env: { DEEPSEEK_API_KEY: "" },
+    });
+
+    const snap = await aggregator.snapshot({});
+    assert.equal(snap.version, 1);
+    assert.deepEqual(snap.gateway, {
+      running: false,
+      requests: 0,
+      reasoningCacheHits: 0,
+      reasoningCacheMisses: 0,
+    });
+    assert.equal(snap.totals.active, 0);
+    assert.equal(snap.totals.estimatedCostUsd, 0);
+    assert.equal(snap.totals.allActive, 2);
+    assert.deepEqual(snap.totals.bySource, { deepseek: 0, native: 1, reviewer: 1 });
+    assert.equal(snap.selectedId, "native:w1");
+    assert.equal(snap.selected.worker.id, "native:w1");
+    assert.equal(snap.selected.events.length, 1);
+    assert.ok(snap.workers.some((w) => w.id === `reviewer:${rec.runId}`));
+  });
+
+  it("selects first active item when selectedId is omitted or missing, falls back to workers[0], and keeps full workers list under sourceFilter", async (t) => {
+    const tmp = makeTempDir();
+    t.after(() => removeTree(tmp));
+    const home = path.join(tmp, "broker-home");
+    const dataDir = path.join(tmp, "broker-data");
+    const brainDir = path.join(tmp, "brain");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(brainDir, { recursive: true });
+
+    const dsPool = createFakeWorkerPool({
+      workers: [
+        {
+          id: "ds-stopped",
+          model: "deepseek-chat",
+          state: "stopped",
+          isolation: "worktree",
+          permissionMode: "accept-edits",
+          cwd: "/repo/wt/ds-stopped",
+          repoRoot: "/repo",
+          usage: { inputTokens: 0, cachedReadTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+        },
+      ],
+    });
+
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "acceptance",
+      chain: [{ provider: "codex", model: "gpt-5.4", effort: "high" }],
+      runnerPid: process.pid,
+    });
+    rec.stepStart(0, { provider: "codex", model: "gpt-5.4", effort: "high" });
+
+    const aggregator = new BoardAggregator({
+      workerPool: dsPool,
+      home,
+      dataDir,
+      brainDir,
+      env: {},
+    });
+
+    const activePick = await aggregator.snapshot({ selectedId: "w-missing", sourceFilter: "reviewer" });
+    assert.equal(activePick.sourceFilter, "reviewer");
+    assert.equal(activePick.workers.length, 2);
+    assert.equal(activePick.selectedId, `reviewer:${rec.runId}`);
+    assert.equal(activePick.selected.worker.id, `reviewer:${rec.runId}`);
+    assert.equal(activePick.selected.review.runId, rec.runId);
+
+    rec.finish({ verdict: "PASS", outputPreview: "all clear" });
+    const fallbackPick = await aggregator.snapshot({});
+    assert.equal(fallbackPick.selectedId, "ds-stopped");
+    assert.equal(fallbackPick.selected.worker.id, "ds-stopped");
+
+    await assert.rejects(
+      () => aggregator.snapshot({ sourceFilter: "bogus" }),
+      (err) => err instanceof WorkerError && err.kind === "validation",
+    );
+  });
+
+  it("redacts broker .env secrets in native swarm output and bounds oversized snapshots to MAX_SNAPSHOT_BYTES", async (t) => {
+    const tmp = makeTempDir();
+    t.after(() => removeTree(tmp));
+    const home = path.join(tmp, "broker-home");
+    const dataDir = path.join(tmp, "broker-data");
+    const brainDir = path.join(tmp, "brain");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(brainDir, { recursive: true });
+
+    const secretToken = "sk-broker-secret-token-987654321";
+    fs.writeFileSync(path.join(home, ".env"), `MY_API_TOKEN="${secretToken}"\n`, "utf8");
+
+    const hugeMessages = [];
+    for (let i = 1; i <= 90; i += 1) {
+      hugeMessages.push({
+        seq: i,
+        agent: "w1",
+        text: `msg-${i} leaked=${secretToken} ${"x".repeat(8000)}`,
+        time: "2026-12-10 11:00:00",
+      });
+    }
+
+    createFakeNativeSwarm(brainDir, "swarm-big", {
+      title: `Swarm ${secretToken}`,
+      members: {
+        w1: { role: "worker", model: "gemini-2.5-pro", phase: "WORKING" },
+      },
+      boardMessages: hugeMessages,
+    });
+
+    const aggregator = new BoardAggregator({
+      workerPool: null,
+      home,
+      dataDir,
+      brainDir,
+      env: {},
+    });
+
+    const snap = await aggregator.snapshot({ selectedId: "native:w1" });
+    const serialized = JSON.stringify(snap);
+    assert.equal(serialized.includes(secretToken), false);
+    assert.ok(snap.swarm.title.includes("***"));
+    assert.ok(Buffer.byteLength(serialized, "utf8") <= MAX_SNAPSHOT_BYTES);
+  });
+
+  it("enforces DeepSeek-only estimatedCostUsd even if native/reviewer stubs return numeric cost", async () => {
+    const dsPool = createFakeWorkerPool({ workers: [] });
+    const aggregator = new BoardAggregator({
+      workerPool: dsPool,
+      home: os.tmpdir(),
+      dataDir: os.tmpdir(),
+      readNativeSwarm: () => ({
+        swarm: null,
+        workers: [
+          {
+            id: "native:w1",
+            displayName: "w1",
+            source: "native",
+            state: "working",
+            usage: { inputTokens: 100, outputTokens: 50, cachedReadTokens: 0, totalTokens: 150, estimatedCostUsd: 99.99 },
+            capabilities: { send: false, cancel: false, stop: false, applyDiff: false, openFiles: false },
+          },
+        ],
+        selected: null,
+      }),
+      readReviewRuns: () => ({
+        workers: [
+          {
+            id: "reviewer:blind-1",
+            displayName: "blind-edge-hunter",
+            source: "reviewer",
+            state: "running",
+            usage: { inputTokens: 200, outputTokens: 80, cachedReadTokens: 0, totalTokens: 280, estimatedCostUsd: 42.5 },
+            capabilities: { send: false, cancel: true, stop: false, applyDiff: false, openFiles: false },
+          },
+        ],
+        selected: null,
+      }),
+    });
+
+    const snap = await aggregator.snapshot({});
+    assert.equal(snap.totals.estimatedCostUsd, 0);
+    for (const w of snap.workers) {
+      assert.equal(w.usage.estimatedCostUsd, null);
+    }
+  });
+});
+
+describe("handleWorkerToolCall unified routing", () => {
+  it("routes worker_ui_action by source: DeepSeek mutates pool, Reviewer cancels run, Native & unsupported reviewer actions reject cleanly", async (t) => {
+    const tmp = makeTempDir();
+    t.after(() => removeTree(tmp));
+    const home = path.join(tmp, "broker-home");
+    const dataDir = path.join(tmp, "broker-data");
+    const brainDir = path.join(tmp, "brain");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(brainDir, { recursive: true });
+
+    const dsPool = createFakeWorkerPool({
+      workers: [
+        {
+          id: "w1",
+          model: "deepseek-chat",
+          state: "waiting",
+          isolation: "worktree",
+          permissionMode: "accept-edits",
+          cwd: "/repo/wt/w1",
+          repoRoot: "/repo",
+          usage: { inputTokens: 100, cachedReadTokens: 0, outputTokens: 50, totalTokens: 150, estimatedCostUsd: 0.0001 },
+        },
+      ],
+    });
+
+    createFakeNativeSwarm(brainDir, "swarm-route", {
+      title: "Route Swarm",
+      members: {
+        worker1: { role: "worker", model: "claude-sonnet-4", phase: "WORKING" },
+      },
+    });
+
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      chain: [{ provider: "claude", model: "claude-sonnet-4-6", effort: "high" }],
+      runnerPid: process.pid,
+    });
+    rec.stepStart(0, { provider: "claude", model: "claude-sonnet-4-6", effort: "high" });
+
+    const aggregator = new BoardAggregator({
+      workerPool: dsPool,
+      home,
+      dataDir,
+      brainDir,
+      env: {},
+    });
+
+    const ctx = { boardAggregator: aggregator, dataDir };
+
+    const sendRes = await handleWorkerToolCall(
+      dsPool,
+      "worker_ui_action",
+      { action: "send", id: "w1", message: "follow up" },
+      ctx,
+    );
+    assert.equal(sendRes.isError, false);
+    assert.equal(dsPool.calls.send.length, 1);
+    assert.equal(dsPool.calls.send[0].id, "w1");
+    assert.equal(sendRes.structuredContent.selectedId, "w1");
+
+    const cancelDsRes = await handleWorkerToolCall(
+      dsPool,
+      "worker_ui_action",
+      { action: "cancel", id: "w1" },
+      ctx,
+    );
+    assert.equal(cancelDsRes.isError, false);
+    assert.equal(dsPool.calls.cancel.length, 1);
+
+    const stopDsRes = await handleWorkerToolCall(
+      dsPool,
+      "worker_ui_action",
+      { action: "stop", id: "w1", removeWorktree: true },
+      ctx,
+    );
+    assert.equal(stopDsRes.isError, false);
+    assert.equal(dsPool.calls.stop.length, 1);
+    assert.equal(dsPool.calls.stop[0].removeWorktree, true);
+
+    for (const action of ["cancel", "stop", "send"]) {
+      await assert.rejects(
+        () =>
+          handleWorkerToolCall(
+            dsPool,
+            "worker_ui_action",
+            { action, id: "native:worker1", message: "nope" },
+            ctx,
+          ),
+        (err) =>
+          err instanceof WorkerError &&
+          err.kind === "validation" &&
+          err.message === "Native swarm workers are read-only",
+      );
+    }
+
+    for (const action of ["send", "stop"]) {
+      await assert.rejects(
+        () =>
+          handleWorkerToolCall(
+            dsPool,
+            "worker_ui_action",
+            { action, id: `reviewer:${rec.runId}`, message: "nope" },
+            ctx,
+          ),
+        (err) =>
+          err instanceof WorkerError &&
+          err.kind === "validation" &&
+          err.message === 'Reviewers only support "cancel" while running',
+      );
+    }
+    assert.equal(rec.isCancelRequested(), false);
+
+    const cancelRevRes = await handleWorkerToolCall(
+      dsPool,
+      "worker_ui_action",
+      { action: "cancel", id: `reviewer:${rec.runId}`, sourceFilter: "reviewer" },
+      ctx,
+    );
+    assert.equal(cancelRevRes.isError, false);
+    assert.equal(rec.isCancelRequested(), true);
+    assert.equal(cancelRevRes.structuredContent.sourceFilter, "reviewer");
+    const cancelledRev = cancelRevRes.structuredContent.workers.find(
+      (w) => w.id === `reviewer:${rec.runId}`,
+    );
+    assert.equal(cancelledRev.state, "cancelled");
+    assert.equal(cancelledRev.capabilities.cancel, false);
+  });
+});
