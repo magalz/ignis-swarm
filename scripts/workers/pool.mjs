@@ -8,9 +8,11 @@ import {
   MAX_SNAPSHOT_BYTES,
   MAX_WORKERS_LIMIT,
   VALID_DIFF_MODES,
+  WorkerError,
   estimateCostUsd,
   redactSecretValues,
   resolveDeepSeekApiKey,
+  truncateUtf8,
   validatePermissionAndIsolation,
   validateWorkerId,
   validateWorkerModel,
@@ -77,18 +79,6 @@ function truncateChars(text, maxChars) {
   if (typeof text !== "string") return "";
   if (text.length <= maxChars) return text;
   return text.slice(0, maxChars);
-}
-
-function truncateUtf8(text, maxBytes) {
-  if (typeof text !== "string") return "";
-  if (maxBytes <= 0) return "";
-  const buf = Buffer.from(text, "utf8");
-  if (buf.length <= maxBytes) return text;
-  let end = maxBytes;
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
-    end -= 1;
-  }
-  return buf.subarray(0, end).toString("utf8");
 }
 
 function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
@@ -390,7 +380,7 @@ export class WorkerPool {
   #requireWorker(id) {
     const worker = this.#workers.get(id);
     if (!worker) {
-      throw new Error(`Worker not found: ${String(id)}`);
+      throw new WorkerError("not_found", `Worker not found: ${String(id)}`);
     }
     return worker;
   }
@@ -468,23 +458,24 @@ export class WorkerPool {
     validateWorkerModel(model);
     validatePermissionAndIsolation(permissionMode, isolation);
     if (typeof task !== "string" || !task.trim()) {
-      throw new Error("Worker task must be a non-empty string");
+      throw new WorkerError("validation", "Worker task must be a non-empty string");
     }
 
     const apiKey = resolveDeepSeekApiKey(this.#home, this.#env ?? process.env);
     if (!apiKey) {
-      throw new Error(MISSING_KEY_ERROR);
+      throw new WorkerError("config", MISSING_KEY_ERROR);
     }
     this.#apiKey = apiKey;
 
     if (this.#pendingSpawns.has(id)) {
-      throw new Error(`Worker "${id}" is already starting`);
+      throw new WorkerError("conflict", `Worker "${id}" is already starting`);
     }
 
     const existing = this.#workers.get(id);
     if (existing) {
       if (existing.state !== "stopped") {
-        throw new Error(
+        throw new WorkerError(
+          "conflict",
           `Worker "${id}" already exists in state "${existing.state}"; stop it before reusing this ID`,
         );
       }
@@ -493,14 +484,15 @@ export class WorkerPool {
         existing.isolation === "worktree" &&
         !existing.worktreeRemoved
       ) {
-        throw new Error(
+        throw new WorkerError(
+          "conflict",
           `Worktree for worker "${id}" still exists at ${existing.worktreePath}; remove it before reusing this ID`,
         );
       }
     }
 
     if (this.#activeCount() >= this.#maxWorkers) {
-      throw new Error(`Maximum concurrent workers (${this.#maxWorkers}) reached`);
+      throw new WorkerError("conflict", `Maximum concurrent workers (${this.#maxWorkers}) reached`);
     }
 
     this.#pendingSpawns.add(id);
@@ -618,13 +610,13 @@ export class WorkerPool {
   async send({ id, message, wait = false } = {}) {
     const worker = this.#requireWorker(id);
     if (typeof message !== "string" || !message.trim()) {
-      throw new Error("Worker message must be a non-empty string");
+      throw new WorkerError("validation", "Worker message must be a non-empty string");
     }
     if (worker.state !== "waiting") {
-      throw new Error(`Worker "${id}" cannot accept messages in state "${worker.state}"`);
+      throw new WorkerError("conflict", `Worker "${id}" cannot accept messages in state "${worker.state}"`);
     }
     if (!worker.client) {
-      throw new Error(`Worker "${id}" has no active ACP client`);
+      throw new WorkerError("conflict", `Worker "${id}" has no active ACP client`);
     }
 
     const turnPromise = this.#runTurn(worker, message);
@@ -676,13 +668,13 @@ export class WorkerPool {
   async diff({ id, mode = "diff" } = {}) {
     const worker = this.#requireWorker(id);
     if (typeof mode !== "string" || !VALID_DIFF_MODES.has(mode)) {
-      throw new Error(`Invalid diff mode: ${String(mode)}`);
+      throw new WorkerError("validation", `Invalid diff mode: ${String(mode)}`);
     }
     if (worker.isolation !== "worktree" || !worker.worktreePath) {
-      throw new Error(`Worker "${id}" does not use worktree isolation`);
+      throw new WorkerError("conflict", `Worker "${id}" does not use worktree isolation`);
     }
     if (worker.worktreeRemoved) {
-      throw new Error(`Worktree for worker "${id}" has already been removed`);
+      throw new WorkerError("conflict", `Worktree for worker "${id}" has already been removed`);
     }
 
     const result = this.#worktreeOps.applyWorktreeDiff({

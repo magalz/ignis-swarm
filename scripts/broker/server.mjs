@@ -11,7 +11,7 @@ import {
   writeDaemonInfoAtomic,
 } from "./lifecycle.mjs";
 import { Supervisor } from "./supervisor.mjs";
-import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../workers/constants.mjs";
+import { WORKERS_UI_MIME, WORKERS_UI_URI, WorkerError } from "../workers/constants.mjs";
 import { DeepSeekGateway } from "../workers/deepseek-gateway.mjs";
 import {
   WORKER_TOOL_NAMES,
@@ -173,11 +173,12 @@ function resolveWorkersUiHtmlPath() {
 }
 
 function mapErrorStatus(err) {
-  const kind = err?.kind;
-  if (kind === "server_not_found" || kind === "tool_not_found") return 404;
-  if (kind === "config" || kind === "protocol") return 400;
+  if (!(err instanceof BrokerError) && !(err instanceof WorkerError)) return 502;
+  const kind = err.kind;
+  if (kind === "server_not_found" || kind === "tool_not_found" || kind === "not_found") return 404;
+  if (kind === "config" || kind === "protocol" || kind === "validation") return 400;
+  if (kind === "conflict") return 409;
   if (kind === "timeout") return 504;
-  if (typeof err?.message === "string" && err.message.startsWith("Worker not found:")) return 404;
   return 502;
 }
 

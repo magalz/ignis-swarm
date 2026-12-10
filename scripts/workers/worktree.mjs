@@ -3,7 +3,13 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { VALID_DIFF_MODES, MAX_DIFF_PREVIEW_BYTES, validateWorkerId } from "./constants.mjs";
+import {
+  VALID_DIFF_MODES,
+  MAX_DIFF_PREVIEW_BYTES,
+  WorkerError,
+  truncateUtf8Buffer,
+  validateWorkerId,
+} from "./constants.mjs";
 import { gitEnv, gitToplevel, headSha } from "../lib/git-changes.mjs";
 
 const FULL_PATCH_MAX_BUFFER = 64 * 1024 * 1024;
@@ -105,7 +111,7 @@ function repoHashFor(canonicalRepoRoot) {
 
 function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, env }) {
   if (typeof worktreePath !== "string" || !worktreePath.trim()) {
-    throw new Error("worktreePath must be a non-empty string");
+    throw new WorkerError("validation", "worktreePath must be a non-empty string");
   }
   let scratch = null;
   try {
@@ -165,7 +171,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     const patchBuf = diffRes.stdout;
     const bytes = patchBuf.length;
     const truncated = Number.isFinite(maxBytes) && bytes > maxBytes;
-    const patch = truncated ? patchBuf.subarray(0, maxBytes).toString("utf8") : patchBuf.toString("utf8");
+    const patch = truncated ? truncateUtf8Buffer(patchBuf, maxBytes) : patchBuf.toString("utf8");
 
     return { files, stat, patch, patchBuf, truncated, bytes };
   } finally {
@@ -175,7 +181,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
 
 export function worktreeRootDir(dataDir) {
   if (typeof dataDir !== "string" || !dataDir.trim()) {
-    throw new Error("dataDir must be a non-empty string");
+    throw new WorkerError("validation", "dataDir must be a non-empty string");
   }
   return path.join(dataDir, "worktrees");
 }
@@ -184,13 +190,13 @@ export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
   validateWorkerId(workerId);
   const rootDir = worktreeRootDir(dataDir);
   if (typeof repoRoot !== "string" || !repoRoot.trim()) {
-    throw new Error("repoRoot must be a non-empty string");
+    throw new WorkerError("validation", "repoRoot must be a non-empty string");
   }
 
   const cleanEnv = gitEnv(env);
   const top = gitToplevel(repoRoot, { env: cleanEnv });
   if (top.notGit) {
-    throw new Error(`Not a git repository: ${repoRoot}`);
+    throw new WorkerError("validation", `Not a git repository: ${repoRoot}`);
   }
   if (top.error || !top.root) {
     throw new Error(top.error?.message || `Unable to resolve git repository: ${repoRoot}`);
@@ -199,13 +205,13 @@ export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
   const resolvedRepoRoot = resolveCanonicalPath(top.root);
   const baseSha = headSha(resolvedRepoRoot, { env: cleanEnv });
   if (baseSha === "unborn") {
-    throw new Error(`Cannot create worktree for repository with unborn HEAD: ${resolvedRepoRoot}`);
+    throw new WorkerError("validation", `Cannot create worktree for repository with unborn HEAD: ${resolvedRepoRoot}`);
   }
 
   const repoHash = repoHashFor(resolvedRepoRoot);
   const worktreePath = path.join(rootDir, repoHash, workerId);
   if (fs.existsSync(worktreePath)) {
-    throw new Error(`Worktree already exists: ${worktreePath}`);
+    throw new WorkerError("conflict", `Worktree already exists: ${worktreePath}`);
   }
 
   fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
@@ -230,7 +236,7 @@ export function diffWorktree({ worktreePath, baseSha, maxBytes = MAX_DIFF_PREVIE
 
 export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", env } = {}) {
   if (typeof mode !== "string" || !VALID_DIFF_MODES.has(mode)) {
-    throw new Error(`Invalid diff mode: ${String(mode)}`);
+    throw new WorkerError("validation", `Invalid diff mode: ${String(mode)}`);
   }
 
   if (mode === "diff") {
@@ -275,10 +281,10 @@ export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "dif
 export function removeWorktree({ dataDir, repoRoot, worktreePath, env } = {}) {
   const rootDir = worktreeRootDir(dataDir);
   if (typeof worktreePath !== "string" || !worktreePath.trim()) {
-    throw new Error("worktreePath must be a non-empty string");
+    throw new WorkerError("validation", "worktreePath must be a non-empty string");
   }
   if (!isStrictlyInside(rootDir, worktreePath)) {
-    throw new Error(`Path traversal refused: ${worktreePath} is outside ${rootDir}`);
+    throw new WorkerError("validation", `Path traversal refused: ${worktreePath} is outside ${rootDir}`);
   }
 
   const cleanEnv = gitEnv(env);
