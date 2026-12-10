@@ -14,7 +14,9 @@ import {
   VALID_BACKENDS,
   VALID_EXECUTION_CONTEXTS,
   executeFallbackChain,
+  executeFallbackChainAsync,
   invokeBackend,
+  invokeBackendAsync,
   noVerdictReason,
   parseVerdict,
   runSmokeTest,
@@ -27,6 +29,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
 
@@ -550,32 +553,120 @@ function stateHintPath(cwd) {
     : path.dirname(reviewStatePath(dataDir, cwd, "acceptance"));
 }
 
-function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, snapshot }) {
-  let before;
+const NOOP_RECORDER = Object.freeze({
+  runId: null,
+  stepStart() {},
+  setChildPid() {},
+  pushStream() {},
+  stepFailed() {},
+  handoff() {},
+  finish() {},
+  cancel() {},
+  isCancelRequested() {
+    return false;
+  },
+  watchCancel() {
+    return () => {};
+  },
+});
+
+function safeRecorderCall(fn) {
   try {
-    before = snapshotWorkingTree(root, { env });
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
+function createSafeReviewRecorder(options) {
+  let raw;
+  try {
+    raw = createReviewRunRecorder(options);
+  } catch {
+    return NOOP_RECORDER;
+  }
+  return {
+    runId: raw.runId,
+    stepStart: (...args) => safeRecorderCall(() => raw.stepStart(...args)),
+    setChildPid: (...args) => safeRecorderCall(() => raw.setChildPid(...args)),
+    pushStream: (...args) => safeRecorderCall(() => raw.pushStream(...args)),
+    stepFailed: (...args) => safeRecorderCall(() => raw.stepFailed(...args)),
+    handoff: (...args) => safeRecorderCall(() => raw.handoff(...args)),
+    finish: (...args) => safeRecorderCall(() => raw.finish(...args)),
+    cancel: (...args) => safeRecorderCall(() => raw.cancel(...args)),
+    isCancelRequested: () => Boolean(safeRecorderCall(() => raw.isCancelRequested())),
+    watchCancel: (abortController, intervalMs) => {
+      const stop = safeRecorderCall(() => raw.watchCancel(abortController, intervalMs));
+      return typeof stop === "function" ? () => safeRecorderCall(stop) : () => {};
+    },
+  };
+}
+
+function buildReviewUsage(raw) {
+  if (!raw || typeof raw !== "object") {
     return {
-      ok: false,
-      abort: true,
-      reason: `working tree snapshot failed before review: ${detail}`,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: null,
     };
   }
+  return {
+    ...raw,
+    estimatedCostUsd: null,
+  };
+}
+
+function linkExternalSignal(externalSignal, abortController) {
+  if (!externalSignal) return () => {};
+  if (externalSignal.aborted) {
+    abortController.abort(externalSignal.reason);
+    return () => {};
+  }
+  const onAbort = () => abortController.abort(externalSignal.reason);
+  externalSignal.addEventListener("abort", onAbort, { once: true });
+  return () => externalSignal.removeEventListener("abort", onAbort);
+}
+
+function buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs }) {
   const resolvedModel =
     step.provider === "claude" ? step.model || DEFAULT_CLAUDE_CLI_MODEL : step.model || null;
   const resolvedEffort =
     step.provider === "claude" ? step.effort || DEFAULT_PHASE4_EFFORT : null;
   const stdinPayload =
     step.provider === "codex" ? `${ACCEPTANCE_REVIEW_PROMPT}\n\n${reviewPayload}` : reviewPayload;
+  return {
+    provider: step.provider,
+    prompt: ACCEPTANCE_REVIEW_PROMPT,
+    model: resolvedModel,
+    effort: resolvedEffort,
+    invokeOptions: {
+      mode: "acceptance",
+      cwd: root,
+      input: stdinPayload,
+      timeoutMs,
+    },
+  };
+}
 
-  const res = invokeBackend(step.provider, ACCEPTANCE_REVIEW_PROMPT, resolvedModel, resolvedEffort, {
-    mode: "acceptance",
-    cwd: root,
-    input: stdinPayload,
-    timeoutMs,
-  });
+function snapshotBeforeAcceptanceStep(root, env) {
+  try {
+    return { ok: true, before: snapshotWorkingTree(root, { env }) };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        abort: true,
+        reason: `working tree snapshot failed before review: ${detail}`,
+      },
+    };
+  }
+}
 
+function verifyAcceptanceWorkingTree(before, { root, env, snapshot }) {
   let after;
   try {
     after = snapshotWorkingTree(root, { env });
@@ -607,6 +698,17 @@ function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, snapshot
       },
     };
   }
+  return null;
+}
+
+function parseAcceptanceStepResult(step, resolvedModel, resolvedEffort, res) {
+  if (res.cancelled) {
+    return {
+      ok: false,
+      cancelled: true,
+      reason: res.error?.message || "cancelled from Ignis Workers UI",
+    };
+  }
 
   if (res.error) {
     return { ok: false, reason: res.error.message };
@@ -635,6 +737,7 @@ function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, snapshot
       verdict,
       output,
       stderr: res.stderr || "",
+      usage: res.parsedAgyResult.usage ?? null,
     };
   }
 
@@ -656,19 +759,112 @@ function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, snapshot
     verdict,
     output,
     stderr: res.stderr || "",
+    usage: null,
   };
 }
 
-export function runAcceptanceReview(rawOpts) {
+function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, snapshot }) {
+  const pre = snapshotBeforeAcceptanceStep(root, env);
+  if (!pre.ok) return pre.result;
+  const spec = buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs });
+  const res = invokeBackend(spec.provider, spec.prompt, spec.model, spec.effort, spec.invokeOptions);
+  const mutation = verifyAcceptanceWorkingTree(pre.before, { root, env, snapshot });
+  if (mutation) return mutation;
+  return parseAcceptanceStepResult(step, spec.model, spec.effort, res);
+}
+
+async function runAcceptanceStepAsync(
+  step,
+  { root, env, reviewPayload, timeoutMs, snapshot, signal, onSpawn, onChunk }
+) {
+  const pre = snapshotBeforeAcceptanceStep(root, env);
+  if (!pre.ok) return pre.result;
+  const spec = buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs });
+  const res = await invokeBackendAsync(spec.provider, spec.prompt, spec.model, spec.effort, {
+    ...spec.invokeOptions,
+    signal,
+    onSpawn,
+    onChunk,
+  });
+  if (res.cancelled || signal?.aborted) {
+    return {
+      ok: false,
+      cancelled: true,
+      reason: res.error?.message || "cancelled from Ignis Workers UI",
+    };
+  }
+  const mutation = verifyAcceptanceWorkingTree(pre.before, { root, env, snapshot });
+  if (mutation) return mutation;
+  return parseAcceptanceStepResult(step, spec.model, spec.effort, res);
+}
+
+function formatAcceptanceChainResult(chainResult, opts, plan, diffBytes) {
+  return {
+    completed: chainResult.completed,
+    blocked: chainResult.blocked,
+    ...(chainResult.cancelled ? { cancelled: true } : {}),
+    useNative: false,
+    fallbackToNative: false,
+    swarmHandoff: chainResult.swarmHandoff,
+    swarmSteps: chainResult.swarmSteps,
+    nextResumeIndex: chainResult.nextResumeIndex,
+    mutatedWorkingTree: Boolean(chainResult.mutatedWorkingTree),
+    mutatedPaths: Array.isArray(chainResult.mutatedPaths) ? chainResult.mutatedPaths : [],
+    base: opts.base,
+    planPath: plan.planPath,
+    diffBytes,
+    attempts: chainResult.attempts,
+    ...(chainResult.completed
+      ? {
+          backend: chainResult.backend,
+          model: chainResult.model,
+          ...(chainResult.backend === "claude" ? { effort: chainResult.effort } : {}),
+          verdict: chainResult.verdict,
+          output: chainResult.output,
+          stderr: chainResult.stderr,
+        }
+      : {
+          reason: chainResult.reason,
+        }),
+  };
+}
+
+function finalizeAcceptanceReview(
+  opts,
+  configuredSteps,
+  shouldPersist,
+  snapshot,
+  plan,
+  diffBytes,
+  chainResult
+) {
+  const finalResult = formatAcceptanceChainResult(chainResult, opts, plan, diffBytes);
+  const persistResult =
+    shouldPersist &&
+    (!finalResult.swarmHandoff || canPersistSwarmHandoff(opts, configuredSteps, finalResult));
+
+  return withState(snapshot, finalResult, persistResult);
+}
+
+function formatAcceptanceCliOutput(opts, result) {
+  if (opts.json || opts.smokeTest || result.blocked || result.swarmHandoff) {
+    return `${JSON.stringify(result, null, 2)}\n`;
+  }
+  return result.output || "";
+}
+
+function resolveAcceptanceExecution(rawOpts) {
   const opts = validateOptions(rawOpts);
   if (opts.smokeTest) {
-    return runSmokeTest({
-      backend: opts.backend,
-      model: opts.model,
-      effort: opts.effort || DEFAULT_PHASE4_EFFORT,
-      cwd: opts.cwd,
-      timeoutMs: opts.timeoutMs,
-    });
+    return {
+      earlyResult: runSmokeTest({
+        backend: opts.backend,
+        model: opts.model,
+        effort: opts.effort || DEFAULT_PHASE4_EFFORT,
+        cwd: opts.cwd,
+        timeoutMs: opts.timeoutMs,
+      }),
+    };
   }
 
   let onboarding;
@@ -697,100 +893,108 @@ export function runAcceptanceReview(rawOpts) {
   const env = gitEnv();
   const extracted = extractGitDiff(opts.base, opts.cwd, env);
   if (extracted.failure) {
-    return withState(
-      extracted.snapshot,
-      {
-        completed: false,
-        blocked: true,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        mutatedWorkingTree: false,
-        mutatedPaths: [],
-        base: opts.base,
-        planPath: explicitPlan ? explicitPlan.planPath : null,
-        diffBytes: 0,
-        attempts: [],
-        reason: `diff extraction failed: ${extracted.failure}`,
-      },
-      shouldPersist
-    );
+    return {
+      earlyResult: withState(
+        extracted.snapshot,
+        {
+          completed: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          mutatedWorkingTree: false,
+          mutatedPaths: [],
+          base: opts.base,
+          planPath: explicitPlan ? explicitPlan.planPath : null,
+          diffBytes: 0,
+          attempts: [],
+          reason: `diff extraction failed: ${extracted.failure}`,
+        },
+        shouldPersist
+      ),
+    };
   }
 
   const plan = explicitPlan ?? resolvePlan(opts, extracted.snapshot.root);
   if (plan.blocked) {
-    return withState(
-      extracted.snapshot,
-      {
-        completed: false,
-        blocked: true,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        mutatedWorkingTree: false,
-        mutatedPaths: [],
-        base: opts.base,
-        planPath: null,
-        diffBytes: extracted.bytes,
-        attempts: [],
-        reason: plan.reason,
-      },
-      shouldPersist
-    );
+    return {
+      earlyResult: withState(
+        extracted.snapshot,
+        {
+          completed: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          mutatedWorkingTree: false,
+          mutatedPaths: [],
+          base: opts.base,
+          planPath: null,
+          diffBytes: extracted.bytes,
+          attempts: [],
+          reason: plan.reason,
+        },
+        shouldPersist
+      ),
+    };
   }
 
   if (opts.backend === "auto" && resolved.mode === "unconfigured") {
-    return withState(
-      extracted.snapshot,
-      {
-        completed: false,
-        blocked: true,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        mutatedWorkingTree: false,
-        mutatedPaths: [],
-        base: opts.base,
-        planPath: plan.planPath,
-        diffBytes: extracted.bytes,
-        attempts: [],
-        reason: "review chain is unconfigured; run /ignis-onboarding",
-      },
-      shouldPersist
-    );
+    return {
+      earlyResult: withState(
+        extracted.snapshot,
+        {
+          completed: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          mutatedWorkingTree: false,
+          mutatedPaths: [],
+          base: opts.base,
+          planPath: plan.planPath,
+          diffBytes: extracted.bytes,
+          attempts: [],
+          reason: "review chain is unconfigured; run /ignis-onboarding",
+        },
+        shouldPersist
+      ),
+    };
   }
 
   if (extracted.bytes === 0 && plan.planPath === null) {
-    return withState(
-      extracted.snapshot,
-      {
-        completed: true,
-        blocked: false,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        mutatedWorkingTree: false,
-        mutatedPaths: [],
-        base: opts.base,
-        planPath: null,
-        diffBytes: 0,
-        backend: null,
-        model: null,
-        verdict: "PASS",
-        output: "No changes found in diff.\n",
-        stderr: "",
-        attempts: [],
-      },
-      shouldPersist
-    );
+    return {
+      earlyResult: withState(
+        extracted.snapshot,
+        {
+          completed: true,
+          blocked: false,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          mutatedWorkingTree: false,
+          mutatedPaths: [],
+          base: opts.base,
+          planPath: null,
+          diffBytes: 0,
+          backend: null,
+          model: null,
+          verdict: "PASS",
+          output: "No changes found in diff.\n",
+          stderr: "",
+          attempts: [],
+        },
+        shouldPersist
+      ),
+    };
   }
 
   const reviewPayload = buildReviewPayload({
@@ -800,6 +1004,32 @@ export function runAcceptanceReview(rawOpts) {
     diff: extracted.diff,
     diffBytes: extracted.bytes,
   });
+
+  return {
+    opts,
+    configuredSteps,
+    shouldPersist,
+    effectiveSteps,
+    env,
+    extracted,
+    plan,
+    reviewPayload,
+  };
+}
+
+export function runAcceptanceReview(rawOpts) {
+  const resolved = resolveAcceptanceExecution(rawOpts);
+  if (resolved.earlyResult) return resolved.earlyResult;
+  const {
+    opts,
+    configuredSteps,
+    shouldPersist,
+    effectiveSteps,
+    env,
+    extracted,
+    plan,
+    reviewPayload,
+  } = resolved;
 
   const chainResult = executeFallbackChain({
     steps: effectiveSteps,
@@ -815,49 +1045,157 @@ export function runAcceptanceReview(rawOpts) {
       }),
   });
 
-  const finalResult = {
-    completed: chainResult.completed,
-    blocked: chainResult.blocked,
-    useNative: false,
-    fallbackToNative: false,
-    swarmHandoff: chainResult.swarmHandoff,
-    swarmSteps: chainResult.swarmSteps,
-    nextResumeIndex: chainResult.nextResumeIndex,
-    mutatedWorkingTree: Boolean(chainResult.mutatedWorkingTree),
-    mutatedPaths: Array.isArray(chainResult.mutatedPaths) ? chainResult.mutatedPaths : [],
-    base: opts.base,
-    planPath: plan.planPath,
-    diffBytes: extracted.bytes,
-    attempts: chainResult.attempts,
-    ...(chainResult.completed
-      ? {
-          backend: chainResult.backend,
-          model: chainResult.model,
-          ...(chainResult.backend === "claude" ? { effort: chainResult.effort } : {}),
-          verdict: chainResult.verdict,
-          output: chainResult.output,
-          stderr: chainResult.stderr,
-        }
-      : {
-          reason: chainResult.reason,
-        }),
-  };
-
-  const persistResult =
-    shouldPersist &&
-    (!finalResult.swarmHandoff || canPersistSwarmHandoff(opts, configuredSteps, finalResult));
-
-  return withState(extracted.snapshot, finalResult, persistResult);
+  return finalizeAcceptanceReview(
+    opts,
+    configuredSteps,
+    shouldPersist,
+    extracted.snapshot,
+    plan,
+    extracted.bytes,
+    chainResult
+  );
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const result = runAcceptanceReview(opts);
-  if (opts.json || opts.smokeTest || result.blocked || result.swarmHandoff) {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  } else {
-    process.stdout.write(result.output || "");
+export async function runAcceptanceReviewAsync(rawOpts) {
+  const resolved = resolveAcceptanceExecution(rawOpts);
+  if (resolved.earlyResult) return resolved.earlyResult;
+  const {
+    opts,
+    configuredSteps,
+    shouldPersist,
+    effectiveSteps,
+    env,
+    extracted,
+    plan,
+    reviewPayload,
+  } = resolved;
+
+  const startedAtMs = Date.now();
+  const abortController = new AbortController();
+  const unlinkSignal = linkExternalSignal(rawOpts?.signal ?? null, abortController);
+  const recorder = createSafeReviewRecorder({
+    dataDir: brokerDataDir(brokerHome()),
+    role: "acceptance",
+    repoRoot: extracted.snapshot.root ?? null,
+    headSha: extracted.snapshot.headSha ?? null,
+    chain: effectiveSteps,
+  });
+  const stopWatch = recorder.watchCancel(abortController);
+  let lastUsage = null;
+  let chainResult;
+
+  try {
+    chainResult = await executeFallbackChainAsync({
+      steps: effectiveSteps,
+      executionContext: opts.executionContext,
+      startIndex: opts.startIndex,
+      signal: abortController.signal,
+      onStepStart(step, idx) {
+        recorder.stepStart(idx, step);
+      },
+      onStepEnd(step, idx, stepResult, durationMs) {
+        if (stepResult?.usage) lastUsage = stepResult.usage;
+        if (!stepResult?.ok && !stepResult?.cancelled && !abortController.signal.aborted) {
+          recorder.stepFailed(idx, step, stepResult?.reason || "step failed", durationMs);
+        }
+      },
+      invokeStep: (step, _idx, { signal }) =>
+        runAcceptanceStepAsync(step, {
+          root: extracted.snapshot.root,
+          env,
+          reviewPayload,
+          timeoutMs: opts.timeoutMs,
+          snapshot: extracted.snapshot,
+          signal,
+          onSpawn: (pid) => recorder.setChildPid(pid),
+          onChunk: (stream, text) => recorder.pushStream(stream, text),
+        }),
+    });
+  } catch (err) {
+    const durationMs = Math.max(0, Date.now() - startedAtMs);
+    const detail = err instanceof Error ? err.message : String(err);
+    if (abortController.signal.aborted || recorder.isCancelRequested()) {
+      if (!recorder.isCancelRequested()) recorder.cancel(detail);
+    } else {
+      recorder.finish({
+        state: "blocked",
+        verdict: null,
+        reason: detail,
+        outputPreview: "",
+        usage: buildReviewUsage(lastUsage),
+        durationMs,
+      });
+    }
+    throw err;
+  } finally {
+    stopWatch();
+    unlinkSignal();
   }
+
+  const durationMs = Math.max(0, Date.now() - startedAtMs);
+  if (chainResult.cancelled || abortController.signal.aborted || recorder.isCancelRequested()) {
+    if (!recorder.isCancelRequested()) {
+      recorder.cancel(chainResult.reason);
+    }
+  } else if (chainResult.swarmHandoff) {
+    recorder.handoff(chainResult.reason);
+    recorder.finish({
+      state: "blocked",
+      verdict: null,
+      reason: chainResult.reason,
+      outputPreview: "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  } else if (chainResult.completed) {
+    const state =
+      chainResult.verdict === "PASS" ? "passed" : chainResult.verdict === "ISSUES" ? "issues" : "blocked";
+    recorder.finish({
+      state,
+      verdict: chainResult.verdict,
+      reason: null,
+      outputPreview: chainResult.output || "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  } else {
+    recorder.finish({
+      state: "blocked",
+      verdict: null,
+      reason: chainResult.reason || "acceptance review blocked",
+      outputPreview: "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  }
+
+  return finalizeAcceptanceReview(
+    opts,
+    configuredSteps,
+    shouldPersist,
+    extracted.snapshot,
+    plan,
+    extracted.bytes,
+    chainResult
+  );
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const sigtermController = new AbortController();
+  const onSigterm = () => {
+    if (!sigtermController.signal.aborted) {
+      sigtermController.abort(new Error("cancelled from Ignis Workers UI"));
+    }
+  };
+  process.on("SIGTERM", onSigterm);
+  let result;
+  try {
+    result = await runAcceptanceReviewAsync({ ...opts, signal: sigtermController.signal });
+  } finally {
+    process.off("SIGTERM", onSigterm);
+  }
+  process.stdout.write(formatAcceptanceCliOutput(opts, result));
   if (result.stateError) {
     process.stderr.write(
       `review state could not be recorded at ${stateHintPath(opts.cwd)}: ${result.stateError}\n`
@@ -866,10 +1204,8 @@ function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);
-  }
+  });
 }

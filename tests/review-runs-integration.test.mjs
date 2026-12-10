@@ -1,0 +1,637 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runAcceptanceReview, runAcceptanceReviewAsync } from "../scripts/run-acceptance-review.mjs";
+import { runBlindReview, runBlindReviewAsync } from "../scripts/run-blind-review.mjs";
+import { runPlanReview, runPlanReviewAsync } from "../scripts/run-plan-review.mjs";
+import { cancelReviewRun, readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
+import { initGitRepo, isolatedEnv, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
+const PLAN_RUNNER = path.join(SCRIPTS_DIR, "run-plan-review.mjs");
+const BLIND_RUNNER = path.join(SCRIPTS_DIR, "run-blind-review.mjs");
+const ACCEPTANCE_RUNNER = path.join(SCRIPTS_DIR, "run-acceptance-review.mjs");
+
+function writeShim(dir, name, source) {
+  const shimPath = path.join(dir, `${name}.mjs`);
+  fs.writeFileSync(shimPath, source, "utf8");
+  return shimPath;
+}
+
+function createStreamingGateShim(dir, name, gateFile, { verdict = "PASS", agy = false, usage = null } = {}) {
+  if (agy) {
+    const response = `Checked diff and plan.\nStatus: ${verdict}\n`;
+    const resultObj = usage
+      ? { status: "SUCCESS", response, usage }
+      : { status: "SUCCESS", response };
+    return writeShim(
+      dir,
+      name,
+      `import fs from "node:fs";
+for await (const _chunk of process.stdin) {}
+process.stdout.write(JSON.stringify({ event: "progress", text: "streaming-agy-chunk" }) + "\\n");
+process.stderr.write("agy-stderr-chunk\\n");
+while (!fs.existsSync(${JSON.stringify(gateFile)})) {
+  await new Promise((resolve) => setTimeout(resolve, 25));
+}
+process.stdout.write(JSON.stringify({ event: "result", result: ${JSON.stringify(resultObj)} }) + "\\n");
+`
+    );
+  }
+  return writeShim(
+    dir,
+    name,
+    `import fs from "node:fs";
+for await (const _chunk of process.stdin) {}
+process.stdout.write("streaming-stdout-chunk\\n");
+process.stderr.write("streaming-stderr-chunk\\n");
+while (!fs.existsSync(${JSON.stringify(gateFile)})) {
+  await new Promise((resolve) => setTimeout(resolve, 25));
+}
+process.stdout.write("Review complete.\\nStatus: ${verdict}\\n");
+`
+  );
+}
+
+function createBlockingCancelStep0Shim(dir, name, tempRecordFile) {
+  return writeShim(
+    dir,
+    name,
+    `import fs from "node:fs";
+for await (const _chunk of process.stdin) {}
+const argv = process.argv.slice(2);
+const cfgIdx = argv.indexOf("--mcp-config");
+const configPath = cfgIdx >= 0 ? argv[cfgIdx + 1] : null;
+fs.writeFileSync(${JSON.stringify(tempRecordFile)}, JSON.stringify({ pid: process.pid, configPath }), "utf8");
+process.stdout.write("step-0-started\\n");
+setInterval(() => {}, 1000);
+`
+  );
+}
+
+function createStep1MarkerShim(dir, name, markerFile, { agy = false } = {}) {
+  if (agy) {
+    return writeShim(
+      dir,
+      name,
+      `import fs from "node:fs";
+for await (const _chunk of process.stdin) {}
+fs.writeFileSync(${JSON.stringify(markerFile)}, "step-1-ran", "utf8");
+process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "Status: PASS\\n" } }) + "\\n");
+`
+    );
+  }
+  return writeShim(
+    dir,
+    name,
+    `import fs from "node:fs";
+for await (const _chunk of process.stdin) {}
+fs.writeFileSync(${JSON.stringify(markerFile)}, "step-1-ran", "utf8");
+process.stdout.write("Status: PASS\\n");
+`
+  );
+}
+
+function createFastVerdictShim(dir, name, { verdict = "PASS", detail = "All checks passed." } = {}) {
+  return writeShim(
+    dir,
+    name,
+    `for await (const _chunk of process.stdin) {}
+process.stdout.write(${JSON.stringify(`${detail}\nStatus: ${verdict}\n`)});
+`
+  );
+}
+
+function createMutatingAcceptanceShim(dir, name) {
+  return writeShim(
+    dir,
+    name,
+    `import fs from "node:fs";
+import path from "node:path";
+for await (const _chunk of process.stdin) {}
+fs.writeFileSync(path.join(process.cwd(), "mutated-by-reviewer.txt"), "oops\\n", "utf8");
+process.stdout.write("Audit finished.\\nStatus: PASS\\n");
+`
+  );
+}
+
+function createFeatureRepo(dir, env, { withActivePlan = false } = {}) {
+  initGitRepo(dir, {
+    env,
+    files: {
+      ".gitignore": ".ignis-swarm/\n",
+      "app.js": "export const value = 1;\n",
+    },
+  });
+  runGit(dir, ["tag", "base-ref"], { env });
+  fs.writeFileSync(path.join(dir, "app.js"), "export const value = 2;\n", "utf8");
+  runGit(dir, ["add", "-A"], { env });
+  runGit(dir, ["commit", "-m", "feature change"], { env });
+  if (withActivePlan) {
+    const planPath = path.join(dir, ".ignis-swarm", "active", "plan.md");
+    fs.mkdirSync(path.dirname(planPath), { recursive: true });
+    fs.writeFileSync(planPath, "# Active Plan\n\nSECRET_PLAN_MARKER_DO_NOT_READ\n", "utf8");
+  }
+  return dir;
+}
+
+function listRunFiles(dataDir) {
+  const dir = path.join(dataDir, "review-runs");
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((entry) => entry.endsWith(".json"))
+    .map((entry) => path.join(dir, entry));
+}
+
+function readOnlyRunRecord(dataDir) {
+  const files = listRunFiles(dataDir);
+  if (files.length !== 1) return null;
+  try {
+    return JSON.parse(fs.readFileSync(files[0], "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function spawnNodeAsync(scriptPath, args, { env, cwd } = {}) {
+  const child = spawn(process.execPath, [scriptPath, ...args], {
+    env,
+    cwd,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk.toString("utf8");
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk.toString("utf8");
+  });
+  const done = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
+  });
+  return { child, done };
+}
+
+async function withEnv(fn) {
+  const iso = isolatedEnv();
+  const shimDir = path.join(iso.dirs.root, "shims");
+  fs.mkdirSync(shimDir, { recursive: true });
+  const repo = createFeatureRepo(path.join(iso.dirs.root, "repo"), iso.env, { withActivePlan: true });
+  const planPath = path.join(iso.dirs.root, "plan.md");
+  fs.writeFileSync(planPath, "# Feature Plan\n\n- Implement async review telemetry\n", "utf8");
+  try {
+    return await fn({ iso, dataDir: iso.dirs.brokerData, shimDir, repo, planPath });
+  } finally {
+    iso.cleanup();
+  }
+}
+
+async function withProcessEnv(overrides, fn) {
+  const saved = new Map();
+  for (const [key, value] of Object.entries(overrides)) {
+    saved.set(key, Object.hasOwn(process.env, key) ? process.env[key] : undefined);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [key, value] of saved.entries()) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
+  const cases = [
+    {
+      role: "plan",
+      runner: PLAN_RUNNER,
+      buildArgs: ({ repo, planPath }) => ["--plan", planPath, "--cwd", repo, "--json"],
+      onboarding: () => ({
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+        },
+      }),
+    },
+    {
+      role: "blind",
+      runner: BLIND_RUNNER,
+      buildArgs: ({ repo }) => ["--base", "base-ref", "--cwd", repo, "--json"],
+      onboarding: () => ({
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+        },
+      }),
+    },
+    {
+      role: "acceptance",
+      runner: ACCEPTANCE_RUNNER,
+      buildArgs: ({ repo, planPath }) => ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"],
+      onboarding: () => ({
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+        },
+      }),
+    },
+  ];
+
+  for (const spec of cases) {
+    it(`${spec.role} runner streams running record with childPid and chunks, then transitions to passed with null cost`, async () => {
+      await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+        writeOnboardingState(dataDir, spec.onboarding());
+        const gateFile = path.join(iso.dirs.root, `${spec.role}-release.flag`);
+        const claudeShim = createStreamingGateShim(shimDir, `${spec.role}-claude`, gateFile, { verdict: "PASS" });
+
+        const proc = spawnNodeAsync(spec.runner, spec.buildArgs({ repo, planPath }), {
+          env: { ...iso.env, IGNIS_CLAUDE_CMD: claudeShim },
+        });
+
+        let liveRecord = null;
+        await waitUntil(
+          `${spec.role} running telemetry with childPid and stream chunks`,
+          () => {
+            const rec = readOnlyRunRecord(dataDir);
+            if (!rec || rec.state !== "running") return false;
+            if (!Number.isInteger(rec.childPid) || rec.childPid <= 0) return false;
+            const hasStdout = rec.events.some(
+              (ev) => ev.type === "stdout" && typeof ev.data === "string" && ev.data.includes("streaming-stdout-chunk")
+            );
+            if (!hasStdout) return false;
+            liveRecord = rec;
+            return true;
+          },
+          15_000
+        );
+
+        assert.equal(liveRecord.role, spec.role);
+        assert.equal(liveRecord.state, "running");
+        assert.equal(liveRecord.runnerPid, proc.child.pid);
+        assert.ok(liveRecord.childPid > 0);
+        assert.equal(
+          liveRecord.events.some(
+            (ev) => ev.type === "stderr" && typeof ev.data === "string" && ev.data.includes("streaming-stderr-chunk")
+          ),
+          true
+        );
+
+        fs.writeFileSync(gateFile, "go", "utf8");
+        const exit = await proc.done;
+        assert.equal(exit.status, 0, exit.stderr);
+
+        const cliJson = JSON.parse(exit.stdout);
+        assert.equal(cliJson.completed, true);
+        assert.equal(cliJson.verdict, "PASS");
+        assert.equal(Object.hasOwn(cliJson, "cancelled"), false);
+
+        const finalRecord = readOnlyRunRecord(dataDir);
+        assert.equal(finalRecord.runId, liveRecord.runId);
+        assert.equal(finalRecord.state, "passed");
+        assert.equal(finalRecord.verdict, "PASS");
+        assert.equal(finalRecord.childPid, null);
+        assert.equal(typeof finalRecord.finishedAt, "string");
+        assert.ok(finalRecord.durationMs >= 0);
+        assert.match(finalRecord.outputPreview, /Status: PASS/);
+        assert.equal(finalRecord.usage.estimatedCostUsd, null);
+
+        const snapshot = readReviewRunsSnapshot({
+          dataDir,
+          selectedId: `reviewer:${finalRecord.runId}`,
+          isPidAlive: () => false,
+        });
+        assert.equal(snapshot.workers.length, 1);
+        assert.equal(snapshot.workers[0].state, "passed");
+        assert.equal(snapshot.workers[0].usage.estimatedCostUsd, null);
+      });
+    });
+  }
+
+  it("records agy token usage while keeping usage.estimatedCostUsd strictly null", async () => {
+    await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+        },
+      });
+      const gateFile = path.join(iso.dirs.root, "agy-release.flag");
+      fs.writeFileSync(gateFile, "go", "utf8");
+      const agyShim = createStreamingGateShim(shimDir, "agy-usage", gateFile, {
+        verdict: "ISSUES",
+        agy: true,
+        usage: { input_tokens: 1200, output_tokens: 340, cached_read_tokens: 200, total_tokens: 1540 },
+      });
+
+      const res = runNode(PLAN_RUNNER, ["--plan", planPath, "--cwd", repo, "--json"], {
+        env: { ...iso.env, IGNIS_AGY_CMD: agyShim },
+        timeoutMs: 30_000,
+      });
+      assert.equal(res.status, 0, res.stderr);
+      const out = JSON.parse(res.stdout);
+      assert.equal(out.completed, true);
+      assert.equal(out.verdict, "ISSUES");
+
+      const rec = readOnlyRunRecord(dataDir);
+      assert.equal(rec.state, "issues");
+      assert.equal(rec.verdict, "ISSUES");
+      assert.deepEqual(rec.usage, {
+        inputTokens: 1200,
+        outputTokens: 340,
+        cachedReadTokens: 200,
+        totalTokens: 1540,
+        estimatedCostUsd: null,
+      });
+    });
+  });
+});
+
+describe("review runners: external cooperative cancellation via cancelReviewRun", () => {
+  const cancelCases = [
+    {
+      role: "plan",
+      runner: PLAN_RUNNER,
+      buildArgs: ({ repo, planPath }) => ["--plan", planPath, "--cwd", repo, "--json"],
+      onboarding: () => ({
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ],
+        },
+      }),
+    },
+    {
+      role: "blind",
+      runner: BLIND_RUNNER,
+      buildArgs: ({ repo }) => ["--base", "base-ref", "--cwd", repo, "--json"],
+      onboarding: () => ({
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ],
+        },
+      }),
+    },
+    {
+      role: "acceptance",
+      runner: ACCEPTANCE_RUNNER,
+      buildArgs: ({ repo, planPath }) => ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"],
+      onboarding: () => ({
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ],
+        },
+      }),
+    },
+  ];
+
+  for (const spec of cancelCases) {
+    it(`${spec.role} runner aborts step 0 on cancelReviewRun, cleans temp dirs, skips step 1, and preserves cancelled state`, async () => {
+      await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+        writeOnboardingState(dataDir, spec.onboarding());
+        const tempRecordFile = path.join(iso.dirs.root, `${spec.role}-step0-temp.json`);
+        const step1Marker = path.join(iso.dirs.root, `${spec.role}-step1-ran.flag`);
+        const step0Shim = createBlockingCancelStep0Shim(shimDir, `${spec.role}-step0`, tempRecordFile);
+        const step1Shim = createStep1MarkerShim(shimDir, `${spec.role}-step1`, step1Marker, { agy: true });
+
+        const proc = spawnNodeAsync(spec.runner, spec.buildArgs({ repo, planPath }), {
+          env: {
+            ...iso.env,
+            IGNIS_CLAUDE_CMD: step0Shim,
+            IGNIS_AGY_CMD: step1Shim,
+          },
+        });
+
+        let runningRecord = null;
+        await waitUntil(
+          `${spec.role} step 0 running with childPid and temp dir`,
+          () => {
+            if (!fs.existsSync(tempRecordFile)) return false;
+            const rec = readOnlyRunRecord(dataDir);
+            if (!rec || rec.state !== "running" || !Number.isInteger(rec.childPid)) return false;
+            runningRecord = rec;
+            return true;
+          },
+          15_000
+        );
+
+        const step0Meta = JSON.parse(fs.readFileSync(tempRecordFile, "utf8"));
+        assert.ok(typeof step0Meta.configPath === "string" && step0Meta.configPath.length > 0);
+        const tempDir = path.dirname(step0Meta.configPath);
+        assert.equal(fs.existsSync(tempDir), true);
+
+        const cancelResult = cancelReviewRun({ dataDir, runId: runningRecord.runId });
+        assert.equal(cancelResult.state, "cancelled");
+
+        const exit = await proc.done;
+        assert.equal(exit.status, 0, exit.stderr);
+
+        const out = JSON.parse(exit.stdout);
+        assert.equal(out.completed, false);
+        assert.equal(out.blocked, true);
+        assert.equal(out.cancelled, true);
+
+        assert.equal(fs.existsSync(tempDir), false, `expected temp dir ${tempDir} to be cleaned up`);
+        assert.equal(fs.existsSync(step1Marker), false, "step 1 must never start after cancellation");
+
+        const finalRecord = readOnlyRunRecord(dataDir);
+        assert.equal(finalRecord.state, "cancelled");
+        assert.equal(finalRecord.childPid, null);
+      });
+    });
+  }
+});
+
+describe("review runners: fail-open telemetry when IGNIS_BROKER_DATA is unwritable", () => {
+  it("all 3 runners emit identical stdout JSON, text, and exit code 0 when IGNIS_BROKER_DATA is unwritable", async () => {
+    await withEnv(async ({ iso, shimDir, repo, planPath }) => {
+      const fastShim = createFastVerdictShim(shimDir, "fast-claude", {
+        verdict: "PASS",
+        detail: "Fail-open check passed.",
+      });
+      const unwritableDataPath = path.join(iso.dirs.root, "not-a-dir-broker-data");
+      fs.writeFileSync(unwritableDataPath, "blocker file", "utf8");
+
+      const runnerSpecs = [
+        {
+          name: "plan",
+          script: PLAN_RUNNER,
+          args: ["--plan", planPath, "--cwd", repo, "--backend", "claude", "--model", "opus"],
+        },
+        {
+          name: "blind",
+          script: BLIND_RUNNER,
+          args: ["--base", "base-ref", "--cwd", repo, "--backend", "claude", "--model", "opus"],
+        },
+        {
+          name: "acceptance",
+          script: ACCEPTANCE_RUNNER,
+          args: ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--backend", "claude", "--model", "opus"],
+        },
+      ];
+
+      for (const spec of runnerSpecs) {
+        const writableJson = runNode(spec.script, [...spec.args, "--json"], {
+          env: { ...iso.env, IGNIS_CLAUDE_CMD: fastShim },
+          timeoutMs: 30_000,
+        });
+        const unwritableJson = runNode(spec.script, [...spec.args, "--json"], {
+          env: {
+            ...iso.env,
+            IGNIS_BROKER_DATA: unwritableDataPath,
+            IGNIS_CLAUDE_CMD: fastShim,
+          },
+          timeoutMs: 30_000,
+        });
+        assert.equal(writableJson.status, 0, writableJson.stderr);
+        assert.equal(unwritableJson.status, 0, unwritableJson.stderr);
+        assert.equal(unwritableJson.stdout, writableJson.stdout, `${spec.name} JSON stdout drifted on unwritable dataDir`);
+
+        const writableText = runNode(spec.script, spec.args, {
+          env: { ...iso.env, IGNIS_CLAUDE_CMD: fastShim },
+          timeoutMs: 30_000,
+        });
+        const unwritableText = runNode(spec.script, spec.args, {
+          env: {
+            ...iso.env,
+            IGNIS_BROKER_DATA: unwritableDataPath,
+            IGNIS_CLAUDE_CMD: fastShim,
+          },
+          timeoutMs: 30_000,
+        });
+        assert.equal(writableText.status, 0, writableText.stderr);
+        assert.equal(unwritableText.status, 0, unwritableText.stderr);
+        assert.equal(unwritableText.stdout, writableText.stdout, `${spec.name} text stdout drifted on unwritable dataDir`);
+      }
+    });
+  });
+
+  it("telemetry fails open when only <dataDir>/review-runs is blocked while onboarding and review-state work", async () => {
+    await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        planReview: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+        reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+      });
+      fs.writeFileSync(path.join(dataDir, "review-runs"), "cannot create directory here", "utf8");
+      const fastShim = createFastVerdictShim(shimDir, "fast-claude-blocked-runs");
+
+      for (const [script, args] of [
+        [PLAN_RUNNER, ["--plan", planPath, "--cwd", repo, "--json"]],
+        [BLIND_RUNNER, ["--base", "base-ref", "--cwd", repo, "--json"]],
+        [ACCEPTANCE_RUNNER, ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"]],
+      ]) {
+        const res = runNode(script, args, {
+          env: { ...iso.env, IGNIS_CLAUDE_CMD: fastShim },
+          timeoutMs: 30_000,
+        });
+        assert.equal(res.status, 0, res.stderr);
+        const out = JSON.parse(res.stdout);
+        assert.equal(out.completed, true);
+        assert.equal(out.verdict, "PASS");
+        assert.equal(out.stateError, undefined);
+      }
+    });
+  });
+});
+
+describe("review runners: sync/async JS API parity, diff-only blind contract, and acceptance immutability", () => {
+  it("sync and async exports produce identical results across plan, blind, and acceptance runners", async () => {
+    await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        planReview: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+        reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+      });
+      const echoShim = writeShim(
+        shimDir,
+        "echo-parity",
+        `const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const stdin = Buffer.concat(chunks).toString("utf8");
+process.stdout.write(JSON.stringify({ stdin }) + "\\nStatus: PASS\\n");
+`
+      );
+
+      await withProcessEnv(
+        {
+          IGNIS_BROKER_HOME: iso.dirs.brokerHome,
+          IGNIS_BROKER_DATA: iso.dirs.brokerData,
+          IGNIS_CLAUDE_CMD: echoShim,
+        },
+        async () => {
+          const planSync = runPlanReview({ plan: planPath, cwd: repo });
+          const planAsync = await runPlanReviewAsync({ plan: planPath, cwd: repo });
+          assert.deepEqual(planAsync, planSync);
+
+          const blindSync = runBlindReview({ base: "base-ref", cwd: repo });
+          const blindAsync = await runBlindReviewAsync({ base: "base-ref", cwd: repo });
+          assert.deepEqual(blindAsync, blindSync);
+          assert.equal(blindAsync.output.includes("SECRET_PLAN_MARKER_DO_NOT_READ"), false);
+
+          const accSync = runAcceptanceReview({ base: "base-ref", plan: planPath, cwd: repo });
+          const accAsync = await runAcceptanceReviewAsync({ base: "base-ref", plan: planPath, cwd: repo });
+          assert.deepEqual(accAsync, accSync);
+        }
+      );
+    });
+  });
+
+  it("runAcceptanceReviewAsync detects working-tree mutation, blocks without starting step 1, and records blocked telemetry", async () => {
+    await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ],
+        },
+      });
+      const mutatingShim = createMutatingAcceptanceShim(shimDir, "mutating-acc");
+      const step1Marker = path.join(iso.dirs.root, "acc-mut-step1.flag");
+      const step1Shim = createStep1MarkerShim(shimDir, "acc-mut-step1", step1Marker, { agy: true });
+
+      const res = runNode(
+        ACCEPTANCE_RUNNER,
+        ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"],
+        {
+          env: {
+            ...iso.env,
+            IGNIS_CLAUDE_CMD: mutatingShim,
+            IGNIS_AGY_CMD: step1Shim,
+          },
+          timeoutMs: 30_000,
+        }
+      );
+      assert.equal(res.status, 0, res.stderr);
+      const out = JSON.parse(res.stdout);
+      assert.equal(out.completed, false);
+      assert.equal(out.blocked, true);
+      assert.equal(out.mutatedWorkingTree, true);
+      assert.deepEqual(out.mutatedPaths, ["mutated-by-reviewer.txt"]);
+      assert.equal(fs.existsSync(step1Marker), false);
+
+      const rec = readOnlyRunRecord(dataDir);
+      assert.equal(rec.state, "blocked");
+      assert.match(rec.reason, /mutated the working tree/);
+      assert.equal(rec.usage.estimatedCostUsd, null);
+    });
+  });
+});

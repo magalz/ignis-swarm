@@ -15,7 +15,9 @@ import {
   buildClaudeArgs,
   buildCodexArgs,
   executeFallbackChain,
+  executeFallbackChainAsync,
   invokeBackend,
+  invokeBackendAsync,
   noVerdictReason,
   parseVerdict,
   runSmokeTest,
@@ -28,6 +30,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
 
@@ -311,18 +314,145 @@ function resolveOverrideSteps(opts, configuredSteps) {
   return [{ provider: "agy", model, effort: null }];
 }
 
-function invokeBlindStep(step, diff, opts) {
+const NOOP_RECORDER = Object.freeze({
+  runId: null,
+  stepStart() {},
+  setChildPid() {},
+  pushStream() {},
+  stepFailed() {},
+  handoff() {},
+  finish() {},
+  cancel() {},
+  isCancelRequested() {
+    return false;
+  },
+  watchCancel() {
+    return () => {};
+  },
+});
+
+function safeRecorderCall(fn) {
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
+function createSafeReviewRecorder(options) {
+  let raw;
+  try {
+    raw = createReviewRunRecorder(options);
+  } catch {
+    return NOOP_RECORDER;
+  }
+  return {
+    runId: raw.runId,
+    stepStart: (...args) => safeRecorderCall(() => raw.stepStart(...args)),
+    setChildPid: (...args) => safeRecorderCall(() => raw.setChildPid(...args)),
+    pushStream: (...args) => safeRecorderCall(() => raw.pushStream(...args)),
+    stepFailed: (...args) => safeRecorderCall(() => raw.stepFailed(...args)),
+    handoff: (...args) => safeRecorderCall(() => raw.handoff(...args)),
+    finish: (...args) => safeRecorderCall(() => raw.finish(...args)),
+    cancel: (...args) => safeRecorderCall(() => raw.cancel(...args)),
+    isCancelRequested: () => Boolean(safeRecorderCall(() => raw.isCancelRequested())),
+    watchCancel: (abortController, intervalMs) => {
+      const stop = safeRecorderCall(() => raw.watchCancel(abortController, intervalMs));
+      return typeof stop === "function" ? () => safeRecorderCall(stop) : () => {};
+    },
+  };
+}
+
+function buildReviewUsage(raw) {
+  if (!raw || typeof raw !== "object") {
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: null,
+    };
+  }
+  return {
+    ...raw,
+    estimatedCostUsd: null,
+  };
+}
+
+function linkExternalSignal(externalSignal, abortController) {
+  if (!externalSignal) return () => {};
+  if (externalSignal.aborted) {
+    abortController.abort(externalSignal.reason);
+    return () => {};
+  }
+  const onAbort = () => abortController.abort(externalSignal.reason);
+  externalSignal.addEventListener("abort", onAbort, { once: true });
+  return () => externalSignal.removeEventListener("abort", onAbort);
+}
+
+function buildBlindStepInvocation(step, diff, opts) {
   if (step.provider === "agy") {
-    const res = invokeBackend("agy", BLIND_REVIEW_PROMPT, step.model, null, {
+    return {
+      provider: "agy",
+      prompt: BLIND_REVIEW_PROMPT,
+      model: step.model,
+      effort: null,
+      invokeOptions: {
+        mode: "blind",
+        isolateCwd: true,
+        cwd: opts.cwd,
+        input: diff,
+        timeoutMs: opts.timeoutMs,
+      },
+    };
+  }
+
+  if (step.provider === "codex") {
+    const resolvedModel = step.model || null;
+    return {
+      provider: "codex",
+      prompt: BLIND_REVIEW_PROMPT,
+      model: resolvedModel,
+      effort: null,
+      invokeOptions: {
+        mode: "blind",
+        isolateCwd: true,
+        cwd: opts.cwd,
+        input: `${BLIND_REVIEW_PROMPT}\n\n${diff}`,
+        timeoutMs: opts.timeoutMs,
+      },
+    };
+  }
+
+  const resolvedModel = step.model || DEFAULT_CLAUDE_CLI_MODEL;
+  const resolvedEffort = step.effort || DEFAULT_PHASE4_EFFORT;
+  return {
+    provider: "claude",
+    prompt: BLIND_REVIEW_PROMPT,
+    model: resolvedModel,
+    effort: resolvedEffort,
+    invokeOptions: {
       mode: "blind",
-      isolateCwd: true,
       cwd: opts.cwd,
       input: diff,
       timeoutMs: opts.timeoutMs,
-    });
-    if (res.error) {
-      return { ok: false, reason: res.error.message };
-    }
+    },
+  };
+}
+
+function parseBlindStepResult(step, resolvedModel, resolvedEffort, res) {
+  if (res.cancelled) {
+    return {
+      ok: false,
+      cancelled: true,
+      reason: res.error?.message || "cancelled from Ignis Workers UI",
+    };
+  }
+  if (res.error) {
+    return { ok: false, reason: res.error.message };
+  }
+
+  if (step.provider === "agy") {
     if (res.status !== 0) {
       const detail = (
         (res.stderr || "").trim() ||
@@ -339,47 +469,19 @@ function invokeBlindStep(step, diff, opts) {
     if (verdict === null) {
       return { ok: false, reason: noVerdictReason(output) };
     }
-    return { ok: true, model: step.model, verdict, output, stderr: res.stderr || "" };
+    return {
+      ok: true,
+      model: resolvedModel,
+      verdict,
+      output,
+      stderr: res.stderr || "",
+      usage: res.parsedAgyResult.usage ?? null,
+    };
   }
 
-  if (step.provider === "codex") {
-    const resolvedModel = step.model || null;
-    const res = invokeBackend("codex", BLIND_REVIEW_PROMPT, resolvedModel, null, {
-      mode: "blind",
-      isolateCwd: true,
-      cwd: opts.cwd,
-      input: `${BLIND_REVIEW_PROMPT}\n\n${diff}`,
-      timeoutMs: opts.timeoutMs,
-    });
-    if (res.error) {
-      return { ok: false, reason: res.error.message };
-    }
-    if (res.status !== 0) {
-      const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
-      return { ok: false, reason: `codex exited with status ${res.status}: ${detail}` };
-    }
-    const output = res.stdout || "";
-    const verdict = parseVerdict(output);
-    if (verdict === null) {
-      return { ok: false, reason: noVerdictReason(output) };
-    }
-    return { ok: true, model: resolvedModel, verdict, output, stderr: res.stderr || "" };
-  }
-
-  const resolvedModel = step.model || DEFAULT_CLAUDE_CLI_MODEL;
-  const resolvedEffort = step.effort || DEFAULT_PHASE4_EFFORT;
-  const res = invokeBackend("claude", BLIND_REVIEW_PROMPT, resolvedModel, resolvedEffort, {
-    mode: "blind",
-    cwd: opts.cwd,
-    input: diff,
-    timeoutMs: opts.timeoutMs,
-  });
-  if (res.error) {
-    return { ok: false, reason: res.error.message };
-  }
   if (res.status !== 0) {
     const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
-    return { ok: false, reason: `claude exited with status ${res.status}: ${detail}` };
+    return { ok: false, reason: `${step.provider} exited with status ${res.status}: ${detail}` };
   }
   const output = res.stdout || "";
   const verdict = parseVerdict(output);
@@ -389,14 +491,60 @@ function invokeBlindStep(step, diff, opts) {
   return {
     ok: true,
     model: resolvedModel,
-    effort: resolvedEffort,
+    ...(step.provider === "claude" ? { effort: resolvedEffort } : {}),
     verdict,
     output,
     stderr: res.stderr || "",
+    usage: null,
   };
 }
 
-export function runBlindReview(rawOpts) {
+function invokeBlindStep(step, diff, opts) {
+  const spec = buildBlindStepInvocation(step, diff, opts);
+  const res = invokeBackend(spec.provider, spec.prompt, spec.model, spec.effort, spec.invokeOptions);
+  return parseBlindStepResult(step, spec.model, spec.effort, res);
+}
+
+async function invokeBlindStepAsync(step, diff, opts, { signal, onSpawn, onChunk } = {}) {
+  const spec = buildBlindStepInvocation(step, diff, opts);
+  const res = await invokeBackendAsync(spec.provider, spec.prompt, spec.model, spec.effort, {
+    ...spec.invokeOptions,
+    signal,
+    onSpawn,
+    onChunk,
+  });
+  return parseBlindStepResult(step, spec.model, spec.effort, res);
+}
+
+function formatBlindChainResult(chainResult, base, diffBytes) {
+  const { cancelled, ...rest } = chainResult;
+  return {
+    ...rest,
+    ...(cancelled ? { cancelled: true } : {}),
+    useNative: false,
+    fallbackToNative: false,
+    base,
+    diffBytes,
+  };
+}
+
+function finalizeBlindReview(opts, configuredSteps, shouldPersist, snapshot, chainResult, diffBytes) {
+  const finalResult = formatBlindChainResult(chainResult, opts.base, diffBytes);
+  const persistResult =
+    shouldPersist &&
+    (!finalResult.swarmHandoff || canPersistSwarmHandoff(opts, configuredSteps, finalResult));
+
+  return withState(snapshot, finalResult, persistResult);
+}
+
+function formatBlindCliOutput(opts, result) {
+  if (opts.json || opts.smokeTest || !result.completed) {
+    return `${JSON.stringify(result, null, 2)}\n`;
+  }
+  return result.output || "";
+}
+
+function resolveBlindExecution(rawOpts) {
   const opts = {
     base: null,
     cwd: process.cwd(),
@@ -421,7 +569,7 @@ export function runBlindReview(rawOpts) {
     if (opts.backend === "agy" && !opts.model) {
       throw new Error("--smoke-test with --backend agy requires --model <slug>");
     }
-    return runSmokeTest(opts);
+    return { earlyResult: runSmokeTest(opts) };
   }
 
   validateBaseRef(opts.base);
@@ -445,21 +593,23 @@ export function runBlindReview(rawOpts) {
       const snapshot = repo.error
         ? { error: repo.error.message }
         : { root: repo.root, headSha: repo.headSha };
-      return withState(
-        snapshot,
-        {
-          completed: false,
-          blocked: true,
-          useNative: false,
-          fallbackToNative: false,
-          swarmHandoff: false,
-          swarmSteps: [],
-          nextResumeIndex: null,
-          attempts: [],
-          reason: UNCONFIGURED_REASON,
-        },
-        shouldPersist
-      );
+      return {
+        earlyResult: withState(
+          snapshot,
+          {
+            completed: false,
+            blocked: true,
+            useNative: false,
+            fallbackToNative: false,
+            swarmHandoff: false,
+            swarmSteps: [],
+            nextResumeIndex: null,
+            attempts: [],
+            reason: UNCONFIGURED_REASON,
+          },
+          shouldPersist
+        ),
+      };
     }
     steps = configuredSteps.map((step) => ({ ...step }));
     if (opts.model !== null) {
@@ -481,80 +631,202 @@ export function runBlindReview(rawOpts) {
 
   const extracted = extractGitDiff(opts.base, opts.cwd);
   if (extracted.failure) {
-    return withState(
-      extracted.snapshot,
-      {
-        completed: false,
-        blocked: true,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        attempts: [],
-        reason: `diff extraction failed: ${extracted.failure}`,
-        base: opts.base,
-      },
-      shouldPersist
-    );
+    return {
+      earlyResult: withState(
+        extracted.snapshot,
+        {
+          completed: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          attempts: [],
+          reason: `diff extraction failed: ${extracted.failure}`,
+          base: opts.base,
+        },
+        shouldPersist
+      ),
+    };
   }
 
-  const diff = extracted.diff;
-  const diffBytes = extracted.bytes;
-
-  if (diffBytes === 0) {
-    return withState(
-      extracted.snapshot,
-      {
-        completed: true,
-        blocked: false,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        backend: null,
-        model: null,
-        base: opts.base,
-        diffBytes: 0,
-        verdict: "PASS",
-        output: "No changes found in diff.\n",
-        stderr: "",
-        attempts: [],
-      },
-      shouldPersist
-    );
+  if (extracted.bytes === 0) {
+    return {
+      earlyResult: withState(
+        extracted.snapshot,
+        {
+          completed: true,
+          blocked: false,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          backend: null,
+          model: null,
+          base: opts.base,
+          diffBytes: 0,
+          verdict: "PASS",
+          output: "No changes found in diff.\n",
+          stderr: "",
+          attempts: [],
+        },
+        shouldPersist
+      ),
+    };
   }
+
+  return { opts, configuredSteps, shouldPersist, steps, extracted };
+}
+
+export function runBlindReview(rawOpts) {
+  const resolved = resolveBlindExecution(rawOpts);
+  if (resolved.earlyResult) return resolved.earlyResult;
+  const { opts, configuredSteps, shouldPersist, steps, extracted } = resolved;
 
   const chainResult = executeFallbackChain({
     steps,
     executionContext: opts.executionContext,
     startIndex: opts.startIndex,
-    invokeStep: (step) => invokeBlindStep(step, diff, opts),
+    invokeStep: (step) => invokeBlindStep(step, extracted.diff, opts),
   });
 
-  const finalResult = {
-    ...chainResult,
-    useNative: false,
-    fallbackToNative: false,
-    base: opts.base,
-    diffBytes,
-  };
-  const persistResult =
-    shouldPersist &&
-    (!finalResult.swarmHandoff || canPersistSwarmHandoff(opts, configuredSteps, finalResult));
-
-  return withState(extracted.snapshot, finalResult, persistResult);
+  return finalizeBlindReview(
+    opts,
+    configuredSteps,
+    shouldPersist,
+    extracted.snapshot,
+    chainResult,
+    extracted.bytes
+  );
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const result = runBlindReview(opts);
-  if (opts.json || opts.smokeTest || !result.completed) {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  } else {
-    process.stdout.write(result.output || "");
+export async function runBlindReviewAsync(rawOpts) {
+  const resolved = resolveBlindExecution(rawOpts);
+  if (resolved.earlyResult) return resolved.earlyResult;
+  const { opts, configuredSteps, shouldPersist, steps, extracted } = resolved;
+
+  const startedAtMs = Date.now();
+  const abortController = new AbortController();
+  const unlinkSignal = linkExternalSignal(rawOpts?.signal ?? null, abortController);
+  const recorder = createSafeReviewRecorder({
+    dataDir: brokerDataDir(brokerHome()),
+    role: "blind",
+    repoRoot: extracted.snapshot.root ?? null,
+    headSha: extracted.snapshot.headSha ?? null,
+    chain: steps,
+  });
+  const stopWatch = recorder.watchCancel(abortController);
+  let lastUsage = null;
+  let chainResult;
+
+  try {
+    chainResult = await executeFallbackChainAsync({
+      steps,
+      executionContext: opts.executionContext,
+      startIndex: opts.startIndex,
+      signal: abortController.signal,
+      onStepStart(step, idx) {
+        recorder.stepStart(idx, step);
+      },
+      onStepEnd(step, idx, stepResult, durationMs) {
+        if (stepResult?.usage) lastUsage = stepResult.usage;
+        if (!stepResult?.ok && !stepResult?.cancelled && !abortController.signal.aborted) {
+          recorder.stepFailed(idx, step, stepResult?.reason || "step failed", durationMs);
+        }
+      },
+      invokeStep: (step, _idx, { signal }) =>
+        invokeBlindStepAsync(step, extracted.diff, opts, {
+          signal,
+          onSpawn: (pid) => recorder.setChildPid(pid),
+          onChunk: (stream, text) => recorder.pushStream(stream, text),
+        }),
+    });
+  } catch (err) {
+    const durationMs = Math.max(0, Date.now() - startedAtMs);
+    const detail = err instanceof Error ? err.message : String(err);
+    if (abortController.signal.aborted || recorder.isCancelRequested()) {
+      if (!recorder.isCancelRequested()) recorder.cancel(detail);
+    } else {
+      recorder.finish({
+        state: "blocked",
+        verdict: null,
+        reason: detail,
+        outputPreview: "",
+        usage: buildReviewUsage(lastUsage),
+        durationMs,
+      });
+    }
+    throw err;
+  } finally {
+    stopWatch();
+    unlinkSignal();
   }
+
+  const durationMs = Math.max(0, Date.now() - startedAtMs);
+  if (chainResult.cancelled || abortController.signal.aborted || recorder.isCancelRequested()) {
+    if (!recorder.isCancelRequested()) {
+      recorder.cancel(chainResult.reason);
+    }
+  } else if (chainResult.swarmHandoff) {
+    recorder.handoff(chainResult.reason);
+    recorder.finish({
+      state: "blocked",
+      verdict: null,
+      reason: chainResult.reason,
+      outputPreview: "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  } else if (chainResult.completed) {
+    const state =
+      chainResult.verdict === "PASS" ? "passed" : chainResult.verdict === "ISSUES" ? "issues" : "blocked";
+    recorder.finish({
+      state,
+      verdict: chainResult.verdict,
+      reason: null,
+      outputPreview: chainResult.output || "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  } else {
+    recorder.finish({
+      state: "blocked",
+      verdict: null,
+      reason: chainResult.reason || "blind review blocked",
+      outputPreview: "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  }
+
+  return finalizeBlindReview(
+    opts,
+    configuredSteps,
+    shouldPersist,
+    extracted.snapshot,
+    chainResult,
+    extracted.bytes
+  );
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const sigtermController = new AbortController();
+  const onSigterm = () => {
+    if (!sigtermController.signal.aborted) {
+      sigtermController.abort(new Error("cancelled from Ignis Workers UI"));
+    }
+  };
+  process.on("SIGTERM", onSigterm);
+  let result;
+  try {
+    result = await runBlindReviewAsync({ ...opts, signal: sigtermController.signal });
+  } finally {
+    process.off("SIGTERM", onSigterm);
+  }
+  process.stdout.write(formatBlindCliOutput(opts, result));
   if (result.stateError) {
     process.stderr.write(
       `review state could not be recorded at ${stateHintPath(opts.cwd)}: ${result.stateError}\n`
@@ -565,10 +837,8 @@ function main() {
 const isEntrypoint = isMainModule(import.meta.url);
 
 if (isEntrypoint) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);
-  }
+  });
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { brokerDataDir, brokerHome } from "./broker/config.mjs";
+import { brokerDataDir, brokerHome, resolveRepoRoot } from "./broker/config.mjs";
 import {
   VALID_PLAN_REVIEW_EFFORTS,
   defaultOnboardingState,
@@ -12,7 +12,9 @@ import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
   executeFallbackChain,
+  executeFallbackChainAsync,
   invokeBackend,
+  invokeBackendAsync,
   noVerdictReason,
   parseVerdict,
 } from "./lib/headless-cli.mjs";
@@ -23,6 +25,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
 
@@ -282,17 +285,110 @@ function prepareChainSteps(steps, opts, planReview) {
   });
 }
 
-function invokePlanStep(step, opts, planText) {
+const NOOP_RECORDER = Object.freeze({
+  runId: null,
+  stepStart() {},
+  setChildPid() {},
+  pushStream() {},
+  stepFailed() {},
+  handoff() {},
+  finish() {},
+  cancel() {},
+  isCancelRequested() {
+    return false;
+  },
+  watchCancel() {
+    return () => {};
+  },
+});
+
+function safeRecorderCall(fn) {
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
+function createSafeReviewRecorder(options) {
+  let raw;
+  try {
+    raw = createReviewRunRecorder(options);
+  } catch {
+    return NOOP_RECORDER;
+  }
+  return {
+    runId: raw.runId,
+    stepStart: (...args) => safeRecorderCall(() => raw.stepStart(...args)),
+    setChildPid: (...args) => safeRecorderCall(() => raw.setChildPid(...args)),
+    pushStream: (...args) => safeRecorderCall(() => raw.pushStream(...args)),
+    stepFailed: (...args) => safeRecorderCall(() => raw.stepFailed(...args)),
+    handoff: (...args) => safeRecorderCall(() => raw.handoff(...args)),
+    finish: (...args) => safeRecorderCall(() => raw.finish(...args)),
+    cancel: (...args) => safeRecorderCall(() => raw.cancel(...args)),
+    isCancelRequested: () => Boolean(safeRecorderCall(() => raw.isCancelRequested())),
+    watchCancel: (abortController, intervalMs) => {
+      const stop = safeRecorderCall(() => raw.watchCancel(abortController, intervalMs));
+      return typeof stop === "function" ? () => safeRecorderCall(stop) : () => {};
+    },
+  };
+}
+
+function buildReviewUsage(raw) {
+  if (!raw || typeof raw !== "object") {
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: null,
+    };
+  }
+  return {
+    ...raw,
+    estimatedCostUsd: null,
+  };
+}
+
+function linkExternalSignal(externalSignal, abortController) {
+  if (!externalSignal) return () => {};
+  if (externalSignal.aborted) {
+    abortController.abort(externalSignal.reason);
+    return () => {};
+  }
+  const onAbort = () => abortController.abort(externalSignal.reason);
+  externalSignal.addEventListener("abort", onAbort, { once: true });
+  return () => externalSignal.removeEventListener("abort", onAbort);
+}
+
+function buildPlanStepInvocation(step, opts, planText) {
   const provider = step.provider;
   const stdinPayload =
     provider === "codex" ? `${PLAN_REVIEW_PROMPT}\n\n${planText}` : planText;
-  const res = invokeBackend(provider, PLAN_REVIEW_PROMPT, step.model, step.effort, {
-    mode: "plan",
-    cwd: opts.cwd,
-    input: stdinPayload,
-    timeoutMs: opts.timeoutMs,
-    isolateCwd: provider === "codex" || provider === "agy",
-  });
+  return {
+    provider,
+    prompt: PLAN_REVIEW_PROMPT,
+    model: step.model,
+    effort: step.effort,
+    invokeOptions: {
+      mode: "plan",
+      cwd: opts.cwd,
+      input: stdinPayload,
+      timeoutMs: opts.timeoutMs,
+      isolateCwd: provider === "codex" || provider === "agy",
+    },
+  };
+}
+
+function parsePlanStepResult(step, res) {
+  const provider = step.provider;
+  if (res.cancelled) {
+    return {
+      ok: false,
+      cancelled: true,
+      reason: res.error?.message || "cancelled from Ignis Workers UI",
+    };
+  }
 
   if (res.error) {
     return { ok: false, reason: res.error.message };
@@ -310,11 +406,13 @@ function invokePlanStep(step, opts, planText) {
   }
 
   let output;
+  let usage = null;
   if (provider === "agy") {
     if (!res.parsedAgyResult?.ok) {
       return { ok: false, reason: res.parsedAgyResult?.error || "agy returned no result" };
     }
     output = res.parsedAgyResult.response;
+    usage = res.parsedAgyResult.usage ?? null;
   } else {
     output = res.stdout || "";
   }
@@ -331,96 +429,34 @@ function invokePlanStep(step, opts, planText) {
     verdict,
     output,
     stderr: res.stderr || "",
+    usage,
   };
 }
 
-export function runPlanReview(rawOpts) {
-  const opts = validateOptions(rawOpts);
-  const { planText, planBytes } = readAndValidatePlan(opts);
+function invokePlanStep(step, opts, planText) {
+  const spec = buildPlanStepInvocation(step, opts, planText);
+  const res = invokeBackend(spec.provider, spec.prompt, spec.model, spec.effort, spec.invokeOptions);
+  return parsePlanStepResult(step, res);
+}
 
-  let onboarding;
-  let warnings = [];
-  let onboardingLoadError = null;
-  try {
-    const loaded = loadOnboardingWithDiagnostics(brokerDataDir(brokerHome()));
-    onboarding = loaded.state;
-    warnings = loaded.warnings || [];
-  } catch (err) {
-    onboardingLoadError = err?.message || String(err);
-    onboarding = defaultOnboardingState();
-  }
-  const planReview = onboarding.planReview || defaultOnboardingState().planReview;
-
-  if (opts.backend === "native") {
-    return {
-      completed: false,
-      skipped: false,
-      blocked: false,
-      useNative: true,
-      modelHint: "inherit",
-      fallbackToNative: false,
-      reason: "backend=native",
-    };
-  }
-
-  let steps;
-  if (opts.backend === "auto") {
-    const effective = resolveEffectiveChain(planReview, { phase: "phase0" });
-    if (effective.mode === "disabled") {
-      const planWarning = warnings.find((w) => w.code === "unknown_plan_review_strategy");
-      const reason = onboardingLoadError
-        ? `planReview.strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
-        : planWarning
-          ? `planReview.strategy=disabled (${planWarning.message})`
-          : "planReview.strategy=disabled";
-      return {
-        completed: false,
-        skipped: true,
-        blocked: false,
-        useNative: false,
-        fallbackToNative: false,
-        reason,
-      };
-    }
-    if (effective.mode === "native_inherit") {
-      return {
-        completed: false,
-        skipped: false,
-        blocked: false,
-        useNative: true,
-        modelHint: "inherit",
-        fallbackToNative: false,
-        reason: "strategy=native_subagent",
-      };
-    }
-    if (effective.mode === "unconfigured") {
-      return {
-        completed: false,
-        skipped: false,
-        blocked: true,
-        useNative: false,
-        fallbackToNative: false,
-        planBytes,
-        attempts: [],
-        reason: "plan review chain is unconfigured; run /ignis-onboarding",
-      };
-    }
-    steps = prepareChainSteps(effective.steps, opts, planReview);
-  } else {
-    steps = [buildExplicitStep(opts, planReview)];
-  }
-
-  const chainResult = executeFallbackChain({
-    steps,
-    executionContext: "standalone",
-    invokeStep: (step) => invokePlanStep(step, opts, planText),
+async function invokePlanStepAsync(step, opts, planText, { signal, onSpawn, onChunk } = {}) {
+  const spec = buildPlanStepInvocation(step, opts, planText);
+  const res = await invokeBackendAsync(spec.provider, spec.prompt, spec.model, spec.effort, {
+    ...spec.invokeOptions,
+    signal,
+    onSpawn,
+    onChunk,
   });
+  return parsePlanStepResult(step, res);
+}
 
+function formatPlanChainResult(chainResult, planBytes) {
   if (!chainResult.completed) {
     return {
       completed: false,
       skipped: false,
       blocked: true,
+      ...(chainResult.cancelled ? { cancelled: true } : {}),
       useNative: false,
       fallbackToNative: false,
       planBytes,
@@ -446,21 +482,226 @@ export function runPlanReview(rawOpts) {
   };
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const result = runPlanReview(opts);
+function formatPlanCliOutput(opts, result) {
   if (opts.json || result.useNative || result.skipped || result.blocked) {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  } else {
-    process.stdout.write(result.output || "");
+    return `${JSON.stringify(result, null, 2)}\n`;
   }
+  return result.output || "";
+}
+
+function resolvePlanExecution(rawOpts) {
+  const opts = validateOptions(rawOpts);
+  const { planText, planBytes } = readAndValidatePlan(opts);
+
+  let onboarding;
+  let warnings = [];
+  let onboardingLoadError = null;
+  try {
+    const loaded = loadOnboardingWithDiagnostics(brokerDataDir(brokerHome()));
+    onboarding = loaded.state;
+    warnings = loaded.warnings || [];
+  } catch (err) {
+    onboardingLoadError = err?.message || String(err);
+    onboarding = defaultOnboardingState();
+  }
+  const planReview = onboarding.planReview || defaultOnboardingState().planReview;
+
+  if (opts.backend === "native") {
+    return {
+      earlyResult: {
+        completed: false,
+        skipped: false,
+        blocked: false,
+        useNative: true,
+        modelHint: "inherit",
+        fallbackToNative: false,
+        reason: "backend=native",
+      },
+    };
+  }
+
+  let steps;
+  if (opts.backend === "auto") {
+    const effective = resolveEffectiveChain(planReview, { phase: "phase0" });
+    if (effective.mode === "disabled") {
+      const planWarning = warnings.find((w) => w.code === "unknown_plan_review_strategy");
+      const reason = onboardingLoadError
+        ? `planReview.strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
+        : planWarning
+          ? `planReview.strategy=disabled (${planWarning.message})`
+          : "planReview.strategy=disabled";
+      return {
+        earlyResult: {
+          completed: false,
+          skipped: true,
+          blocked: false,
+          useNative: false,
+          fallbackToNative: false,
+          reason,
+        },
+      };
+    }
+    if (effective.mode === "native_inherit") {
+      return {
+        earlyResult: {
+          completed: false,
+          skipped: false,
+          blocked: false,
+          useNative: true,
+          modelHint: "inherit",
+          fallbackToNative: false,
+          reason: "strategy=native_subagent",
+        },
+      };
+    }
+    if (effective.mode === "unconfigured") {
+      return {
+        earlyResult: {
+          completed: false,
+          skipped: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          planBytes,
+          attempts: [],
+          reason: "plan review chain is unconfigured; run /ignis-onboarding",
+        },
+      };
+    }
+    steps = prepareChainSteps(effective.steps, opts, planReview);
+  } else {
+    steps = [buildExplicitStep(opts, planReview)];
+  }
+
+  return { opts, planText, planBytes, steps };
+}
+
+export function runPlanReview(rawOpts) {
+  const resolved = resolvePlanExecution(rawOpts);
+  if (resolved.earlyResult) return resolved.earlyResult;
+  const { opts, planText, planBytes, steps } = resolved;
+
+  const chainResult = executeFallbackChain({
+    steps,
+    executionContext: "standalone",
+    invokeStep: (step) => invokePlanStep(step, opts, planText),
+  });
+
+  return formatPlanChainResult(chainResult, planBytes);
+}
+
+export async function runPlanReviewAsync(rawOpts) {
+  const resolved = resolvePlanExecution(rawOpts);
+  if (resolved.earlyResult) return resolved.earlyResult;
+  const { opts, planText, planBytes, steps } = resolved;
+
+  const startedAtMs = Date.now();
+  const abortController = new AbortController();
+  const unlinkSignal = linkExternalSignal(rawOpts?.signal ?? null, abortController);
+  const recorder = createSafeReviewRecorder({
+    dataDir: brokerDataDir(brokerHome()),
+    role: "plan",
+    repoRoot: opts.cwd ? resolveRepoRoot(opts.cwd) : null,
+    headSha: null,
+    chain: steps,
+  });
+  const stopWatch = recorder.watchCancel(abortController);
+  let lastUsage = null;
+  let chainResult;
+
+  try {
+    chainResult = await executeFallbackChainAsync({
+      steps,
+      executionContext: "standalone",
+      signal: abortController.signal,
+      onStepStart(step, idx) {
+        recorder.stepStart(idx, step);
+      },
+      onStepEnd(step, idx, stepResult, durationMs) {
+        if (stepResult?.usage) lastUsage = stepResult.usage;
+        if (!stepResult?.ok && !stepResult?.cancelled && !abortController.signal.aborted) {
+          recorder.stepFailed(idx, step, stepResult?.reason || "step failed", durationMs);
+        }
+      },
+      invokeStep: (step, _idx, { signal }) =>
+        invokePlanStepAsync(step, opts, planText, {
+          signal,
+          onSpawn: (pid) => recorder.setChildPid(pid),
+          onChunk: (stream, text) => recorder.pushStream(stream, text),
+        }),
+    });
+  } catch (err) {
+    const durationMs = Math.max(0, Date.now() - startedAtMs);
+    const detail = err instanceof Error ? err.message : String(err);
+    if (abortController.signal.aborted || recorder.isCancelRequested()) {
+      if (!recorder.isCancelRequested()) recorder.cancel(detail);
+    } else {
+      recorder.finish({
+        state: "blocked",
+        verdict: null,
+        reason: detail,
+        outputPreview: "",
+        usage: buildReviewUsage(lastUsage),
+        durationMs,
+      });
+    }
+    throw err;
+  } finally {
+    stopWatch();
+    unlinkSignal();
+  }
+
+  const durationMs = Math.max(0, Date.now() - startedAtMs);
+  if (chainResult.cancelled || abortController.signal.aborted || recorder.isCancelRequested()) {
+    if (!recorder.isCancelRequested()) {
+      recorder.cancel(chainResult.reason);
+    }
+  } else if (chainResult.completed) {
+    const state =
+      chainResult.verdict === "PASS" ? "passed" : chainResult.verdict === "ISSUES" ? "issues" : "blocked";
+    recorder.finish({
+      state,
+      verdict: chainResult.verdict,
+      reason: null,
+      outputPreview: chainResult.output || "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  } else {
+    recorder.finish({
+      state: "blocked",
+      verdict: null,
+      reason: chainResult.reason || "plan review blocked",
+      outputPreview: "",
+      usage: buildReviewUsage(lastUsage),
+      durationMs,
+    });
+  }
+
+  return formatPlanChainResult(chainResult, planBytes);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const sigtermController = new AbortController();
+  const onSigterm = () => {
+    if (!sigtermController.signal.aborted) {
+      sigtermController.abort(new Error("cancelled from Ignis Workers UI"));
+    }
+  };
+  process.on("SIGTERM", onSigterm);
+  let result;
+  try {
+    result = await runPlanReviewAsync({ ...opts, signal: sigtermController.signal });
+  } finally {
+    process.off("SIGTERM", onSigterm);
+  }
+  process.stdout.write(formatPlanCliOutput(opts, result));
 }
 
 if (isMainModule(import.meta.url)) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);
-  }
+  });
 }
