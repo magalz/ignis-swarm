@@ -51,8 +51,13 @@ Both Phase 4 reviewers route through `reviewRouting.fallbackChain` in `~/.ignis-
 | **`@blind-edge-hunter`** *(100% blind — ONLY `git diff`, zero plan or tracker)* | `scripts/run-blind-review.mjs` (diff-only; `agents/blind-edge-hunter.md` isolation preserved on swarm handoff) | Configured `reviewRouting.fallbackChain` (`--execution-context swarm` in `/swarm`, `standalone` outside); see "Phase 4 Review Routing" in `skills/ignis-review/SKILL.md` |
 | **`@acceptance-auditor`** *(read-only access to plan, issue tracker, and ADRs/BDRs; aborts on `mutatedWorkingTree`)* | `scripts/run-acceptance-review.mjs` (working-tree immutability enforced) | Same `reviewRouting.fallbackChain` (`--execution-context swarm` in `/swarm`, `standalone` outside); never `pro` / Hydrogen |
 
-## 5. Opt-In DeepSeek Direct API ACP Workers
-When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json`, you can optionally route coding or reasoning tasks to DeepSeek Direct API workers (`deepseek-chat` for standard/mechanical tasks, `deepseek-reasoner` for deeper reasoning) running over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, using your own `DEEPSEEK_API_KEY` through the broker's localhost loopback gateway):
-- **Broker MCP tools:** `worker_board` (renders the Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
+## 5. Unified Mission Control & Opt-In DeepSeek Direct API ACP Workers
+The `ignis-swarm_broker` tool `worker_board` opens the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`) in `/swarm` Phase 1 regardless of DeepSeek opt-in, aggregating three live sources in one view:
+- **Native `/swarm` (read-only observer):** Live swarm roster, board messages, token telemetry, and read-only worktree diffs for `share`/`branch` workers.
+- **Opt-in DeepSeek Direct API ACP workers:** When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json`, you can optionally route coding or reasoning tasks to DeepSeek Direct API workers (`deepseek-chat` for standard/mechanical tasks, `deepseek-reasoner` for deeper reasoning) running over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, using your own `DEEPSEEK_API_KEY` through the broker's localhost loopback gateway).
+- **Level 2 external/chain reviewers (`claude`, `codex`, `agy`):** Live streaming telemetry, fallback-chain progress, and cooperative cancel for active plan, blind, and acceptance review runs.
+
+Tools, CLI, and cost boundaries:
+- **Broker MCP tools:** `worker_board` (renders the unified Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
 - **Standalone CLI:** `scripts/ignis-workers.mjs` (`gateway`, `status`, `spawn`, `send`, `cancel`, `diff`, `stop`).
-- **Cost display:** All USD cost figures shown in worker status or the side panel are estimates (`Est. USD`) derived from published token rates, not billing invoices.
+- **DeepSeek-only API cost rule:** `Est. USD` applies exclusively to DeepSeek Direct API agents (estimates derived from published token rates, not billing invoices). Native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost.

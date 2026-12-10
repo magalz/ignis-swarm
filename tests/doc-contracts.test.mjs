@@ -682,3 +682,121 @@ test("hooks.json PreToolUse matcher includes swarm", () => {
     `hooks.json PreToolUse matcher must include swarm (found: ${[...matchedTools].join(", ")})`
   );
 });
+
+test("skills/ignis-swarm/SKILL.md Phase 1 requires unconditional worker_board auto-open and DeepSeek-only Est. USD", () => {
+  const skill = readRepoFile("skills", "ignis-swarm", "SKILL.md").replace(/\r\n/g, "\n");
+  const phase1Start = skill.indexOf("## Phase 1");
+  const phase2Start = skill.indexOf("## Phase 2");
+  assert.notEqual(phase1Start, -1, "skills/ignis-swarm/SKILL.md must contain ## Phase 1");
+  assert.notEqual(phase2Start, -1, "skills/ignis-swarm/SKILL.md must contain ## Phase 2");
+  const phase1 = skill.slice(phase1Start, phase2Start);
+
+  for (const anchor of ["worker_board", "aux_pane", "open_board", "DEEPSEEK_API_KEY"]) {
+    assert.ok(
+      phase1.includes(anchor),
+      `skills/ignis-swarm/SKILL.md Phase 1 missing required auto-open anchor: ${anchor}`
+    );
+  }
+  assert.match(
+    phase1,
+    /regardless of DeepSeek|even when DeepSeek|unconditional/i,
+    "skills/ignis-swarm/SKILL.md Phase 1 must state worker_board opens regardless of DeepSeek opt-in"
+  );
+
+  for (const anchor of ["Est. USD", "estimatedCostUsd: null"]) {
+    assert.ok(
+      skill.includes(anchor),
+      `skills/ignis-swarm/SKILL.md missing DeepSeek-only cost anchor: ${anchor}`
+    );
+  }
+  assert.match(
+    skill,
+    /exclusively to DeepSeek/i,
+    "skills/ignis-swarm/SKILL.md must state Est. USD applies exclusively to DeepSeek agents"
+  );
+});
+
+test("model-routing.md and README.md document unified Mission Control and DeepSeek-only API cost", () => {
+  const files = [
+    ["skills/ignis-swarm/references/model-routing.md", readRepoFile("skills", "ignis-swarm", "references", "model-routing.md")],
+    ["README.md", readRepoFile("README.md")],
+  ];
+
+  for (const [label, content] of files) {
+    for (const anchor of [
+      "worker_board",
+      "ui://ignis-swarm/workers.html",
+      "Native `/swarm`",
+      "claude",
+      "codex",
+      "agy",
+      "Est. USD",
+      "estimatedCostUsd: null",
+    ]) {
+      assert.ok(
+        content.includes(anchor),
+        `${label} missing unified Mission Control anchor: ${anchor}`
+      );
+    }
+    assert.match(
+      content,
+      /read-only/i,
+      `${label} must document read-only native /swarm observation`
+    );
+    assert.match(
+      content,
+      /live streaming/i,
+      `${label} must document live streaming for Level 2 external/chain reviewers`
+    );
+    assert.match(
+      content,
+      /cooperative cancel/i,
+      `${label} must document cooperative cancel for Level 2 external/chain reviewers`
+    );
+    assert.match(
+      content,
+      /exclusively to DeepSeek/i,
+      `${label} must state Est. USD applies exclusively to DeepSeek Direct API agents`
+    );
+  }
+});
+
+test("SECURITY.md documents unified board observer, worktree validation, cooperative cancel, and secret redaction", () => {
+  const security = readRepoFile("SECURITY.md");
+  const sectionStart = security.indexOf("### Unified Workers & Swarm Mission Control");
+  assert.notEqual(
+    sectionStart,
+    -1,
+    "SECURITY.md must contain a ### Unified Workers & Swarm Mission Control section"
+  );
+  const nextHeading = security.indexOf("\n### ", sectionStart + 1);
+  const section = security.slice(sectionStart, nextHeading === -1 ? security.length : nextHeading);
+
+  for (const anchor of [
+    ".system_generated/swarm/",
+    "read-only",
+    "brainDir",
+    "realpath",
+    "transcript.jsonl",
+    "member.workspace",
+    "share",
+    "branch",
+    "worktree",
+    ".cancel",
+    "SIGTERM",
+    "process.pid",
+    "process.ppid",
+    "redactSecretValues",
+    "review-runs",
+  ]) {
+    assert.ok(
+      section.includes(anchor),
+      `SECURITY.md Unified Workers & Swarm Mission Control section missing required anchor: ${anchor}`
+    );
+  }
+  assert.match(
+    section,
+    /POSIX-only/i,
+    "SECURITY.md must specify POSIX-only SIGTERM for cooperative reviewer cancellation"
+  );
+});
