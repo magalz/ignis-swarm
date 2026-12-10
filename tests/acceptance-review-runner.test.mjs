@@ -341,7 +341,7 @@ describe("acceptance-review runner: plan loading & empty diff", () => {
         );
         assert.equal(out.completed, true);
         assert.equal(out.verdict, "PASS");
-        assert.equal(out.planPath, fs.realpathSync(path.join(repo, ".ignis-swarm", "active", "plan.md")));
+        assert.equal(out.planPath, fs.realpathSync.native(path.join(repo, ".ignis-swarm", "active", "plan.md")));
         const payload = JSON.parse(out.output.split("\n")[0]);
         assert.match(payload.stdin, /Acceptance Criterion 1/);
         assertState("reviewed");
@@ -380,7 +380,7 @@ describe("acceptance-review runner: plan loading & empty diff", () => {
         );
         assert.equal(out.completed, true);
         assert.equal(out.diffBytes, 0);
-        assert.equal(out.planPath, fs.realpathSync(path.join(repo, ".ignis-swarm", "active", "plan.md")));
+        assert.equal(out.planPath, fs.realpathSync.native(path.join(repo, ".ignis-swarm", "active", "plan.md")));
         assert.equal(out.backend, "claude");
         assert.equal(out.verdict, "ISSUES");
         assert.equal(out.attempts.length, 1);
@@ -581,7 +581,7 @@ describe("acceptance-review runner: fallback chain, modes & swarm handoff", () =
         assert.equal(out.fallbackToNative, false);
         assert.equal(out.swarmHandoff, true);
         assert.equal(out.nextResumeIndex, null);
-        assert.equal(out.planPath, fs.realpathSync(path.join(repo, ".ignis-swarm", "active", "plan.md")));
+        assert.equal(out.planPath, fs.realpathSync.native(path.join(repo, ".ignis-swarm", "active", "plan.md")));
         assert.deepEqual(
           out.swarmSteps.map((s) => s.model),
           ["claude-opus-5-5-medium", "gemini-4-neon-high"]
