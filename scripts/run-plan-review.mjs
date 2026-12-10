@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import {
-  MODEL_SLUG_RE,
   VALID_PLAN_REVIEW_EFFORTS,
   defaultOnboardingState,
   loadOnboardingState,
@@ -11,10 +10,18 @@ import { isMainModule } from "./lib/common.mjs";
 import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
+  executeFallbackChain,
   invokeBackend,
   noVerdictReason,
   parseVerdict,
 } from "./lib/headless-cli.mjs";
+import {
+  DEFAULT_CLAUDE_CLI_MODEL,
+  DEFAULT_PHASE0_EFFORT,
+  MODEL_SLUG_RE,
+  isDisallowedReviewModel,
+  resolveEffectiveChain,
+} from "./lib/review-chain.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
 
@@ -56,6 +63,9 @@ function validateOptions(opts) {
   if (opts.model !== null && opts.model !== undefined) {
     if (typeof opts.model !== "string" || !MODEL_SLUG_RE.test(opts.model)) {
       throw new Error(`invalid --model: ${opts.model}`);
+    }
+    if (isDisallowedReviewModel(opts.model)) {
+      throw new Error(`disallowed --model: ${opts.model}`);
     }
   }
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -202,6 +212,127 @@ function readAndValidatePlan(opts) {
   return { planText, planBytes };
 }
 
+function singleConfiguredModel(planReview, provider) {
+  const chain = Array.isArray(planReview?.fallbackChain) ? planReview.fallbackChain : [];
+  const models = [
+    ...new Set(chain.filter((step) => step?.provider === provider && step.model).map((step) => step.model)),
+  ];
+  if (models.length === 1) return models[0];
+  if (models.length > 1) return null;
+  if (provider !== "agy" && planReview?.headlessBackend === provider && planReview.headlessModel) {
+    return planReview.headlessModel;
+  }
+  return null;
+}
+
+function singleConfiguredEffort(planReview) {
+  const chain = Array.isArray(planReview?.fallbackChain) ? planReview.fallbackChain : [];
+  const efforts = [
+    ...new Set(chain.filter((step) => step?.provider === "claude" && step.effort).map((step) => step.effort)),
+  ];
+  if (efforts.length === 1) return efforts[0];
+  return planReview?.effort || DEFAULT_PHASE0_EFFORT;
+}
+
+function buildExplicitStep(opts, planReview) {
+  const provider = opts.backend;
+  if (provider === "agy") {
+    const model = opts.model || singleConfiguredModel(planReview, "agy");
+    if (!model) {
+      throw new Error("--backend agy requires --model <slug> when no single agy model is configured");
+    }
+    return { provider: "agy", model, effort: null };
+  }
+  if (provider === "claude") {
+    const model = opts.model || singleConfiguredModel(planReview, "claude") || DEFAULT_CLAUDE_CLI_MODEL;
+    const effort = opts.effort || singleConfiguredEffort(planReview);
+    return { provider: "claude", model, effort };
+  }
+  const model = opts.model || singleConfiguredModel(planReview, "codex") || null;
+  return { provider: "codex", model, effort: null };
+}
+
+function prepareChainSteps(steps, opts, planReview) {
+  if (opts.model && steps.length > 1) {
+    throw new Error(
+      "--model cannot be combined with --backend auto on a multi-step fallback chain; specify --backend <claude|codex|agy>"
+    );
+  }
+  return steps.map((step) => {
+    if (step.provider === "claude") {
+      return {
+        provider: "claude",
+        model: opts.model || step.model || DEFAULT_CLAUDE_CLI_MODEL,
+        effort: opts.effort || step.effort || planReview.effort || DEFAULT_PHASE0_EFFORT,
+      };
+    }
+    if (step.provider === "codex") {
+      return {
+        provider: "codex",
+        model: opts.model || step.model || null,
+        effort: null,
+      };
+    }
+    return {
+      provider: "agy",
+      model: opts.model || step.model,
+      effort: null,
+    };
+  });
+}
+
+function invokePlanStep(step, opts, planText) {
+  const provider = step.provider;
+  const stdinPayload =
+    provider === "codex" ? `${PLAN_REVIEW_PROMPT}\n\n${planText}` : planText;
+  const res = invokeBackend(provider, PLAN_REVIEW_PROMPT, step.model, step.effort, {
+    mode: "plan",
+    cwd: opts.cwd,
+    input: stdinPayload,
+    timeoutMs: opts.timeoutMs,
+    isolateCwd: provider === "codex" || provider === "agy",
+  });
+
+  if (res.error) {
+    return { ok: false, reason: res.error.message };
+  }
+
+  if (res.status !== 0) {
+    const detail = (
+      (res.stderr || "").trim() ||
+      (provider === "agy" && res.parsedAgyResult && !res.parsedAgyResult.ok
+        ? res.parsedAgyResult.error
+        : "") ||
+      (res.stdout || "").trim()
+    ).slice(0, 400);
+    return { ok: false, reason: `${provider} exited with status ${res.status}: ${detail}` };
+  }
+
+  let output;
+  if (provider === "agy") {
+    if (!res.parsedAgyResult?.ok) {
+      return { ok: false, reason: res.parsedAgyResult?.error || "agy returned no result" };
+    }
+    output = res.parsedAgyResult.response;
+  } else {
+    output = res.stdout || "";
+  }
+
+  const verdict = parseVerdict(output);
+  if (verdict === null) {
+    return { ok: false, reason: noVerdictReason(output) };
+  }
+
+  return {
+    ok: true,
+    model: step.model,
+    ...(provider === "claude" ? { effort: step.effort } : {}),
+    verdict,
+    output,
+    stderr: res.stderr || "",
+  };
+}
+
 export function runPlanReview(rawOpts) {
   const opts = validateOptions(rawOpts);
   const { planText, planBytes } = readAndValidatePlan(opts);
@@ -216,116 +347,101 @@ export function runPlanReview(rawOpts) {
   }
   const planReview = onboarding.planReview || defaultOnboardingState().planReview;
 
-  let targetBackend = opts.backend;
-
-  if (targetBackend === "native") {
+  if (opts.backend === "native") {
     return {
-      useNative: true,
+      completed: false,
       skipped: false,
+      blocked: false,
+      useNative: true,
+      modelHint: "inherit",
       fallbackToNative: false,
       reason: "backend=native",
     };
   }
 
-  if (targetBackend === "auto") {
-    const strategy = planReview.strategy || "disabled";
-    if (strategy === "disabled") {
+  let steps;
+  if (opts.backend === "auto") {
+    const effective = resolveEffectiveChain(planReview, { phase: "phase0" });
+    if (effective.mode === "disabled") {
       return {
-        useNative: false,
+        completed: false,
         skipped: true,
+        blocked: false,
+        useNative: false,
         fallbackToNative: false,
         reason: onboardingLoadError
-          ? `strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
-          : "strategy=disabled",
+          ? `planReview.strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
+          : "planReview.strategy=disabled",
       };
     }
-    if (strategy === "native_subagent") {
+    if (effective.mode === "native_inherit") {
       return {
-        useNative: true,
+        completed: false,
         skipped: false,
+        blocked: false,
+        useNative: true,
+        modelHint: "inherit",
         fallbackToNative: false,
         reason: "strategy=native_subagent",
       };
     }
-    targetBackend = planReview.headlessBackend || null;
+    if (effective.mode === "unconfigured") {
+      return {
+        completed: false,
+        skipped: false,
+        blocked: true,
+        useNative: false,
+        fallbackToNative: false,
+        planBytes,
+        attempts: [],
+        reason: "plan review chain is unconfigured; run /ignis-onboarding",
+      };
+    }
+    steps = prepareChainSteps(effective.steps, opts, planReview);
+  } else {
+    steps = [buildExplicitStep(opts, planReview)];
   }
 
-  if (targetBackend !== "claude" && targetBackend !== "codex") {
-    return {
-      useNative: true,
-      skipped: false,
-      fallbackToNative: true,
-      reason: `invalid or unconfigured headless backend: ${String(targetBackend)}`,
-      planBytes,
-    };
-  }
-
-  const resolvedModel =
-    opts.model ||
-    (targetBackend === planReview.headlessBackend ? planReview.headlessModel : null) ||
-    (targetBackend === "claude" ? "opus" : null);
-  const effectiveEffort = opts.effort || planReview.effort || "medium";
-  const stdinPayload =
-    targetBackend === "claude" ? planText : `${PLAN_REVIEW_PROMPT}\n\n${planText}`;
-
-  const res = invokeBackend(targetBackend, PLAN_REVIEW_PROMPT, resolvedModel, effectiveEffort, {
-    cwd: opts.cwd,
-    input: stdinPayload,
-    timeoutMs: opts.timeoutMs,
-    isolateCwd: targetBackend === "codex",
+  const chainResult = executeFallbackChain({
+    steps,
+    executionContext: "standalone",
+    invokeStep: (step) => invokePlanStep(step, opts, planText),
   });
 
-  if (res.error) {
+  if (!chainResult.completed) {
     return {
-      useNative: true,
+      completed: false,
       skipped: false,
-      fallbackToNative: true,
-      reason: res.error.message,
+      blocked: true,
+      useNative: false,
+      fallbackToNative: false,
       planBytes,
-    };
-  }
-
-  if (res.status !== 0) {
-    const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
-    return {
-      useNative: true,
-      skipped: false,
-      fallbackToNative: true,
-      reason: `${targetBackend} exited with status ${res.status}: ${detail}`,
-      planBytes,
-    };
-  }
-
-  const output = res.stdout || "";
-  const verdict = parseVerdict(output);
-  if (verdict === null) {
-    return {
-      useNative: true,
-      skipped: false,
-      fallbackToNative: true,
-      reason: noVerdictReason(output),
-      planBytes,
+      attempts: chainResult.attempts,
+      reason: chainResult.reason,
     };
   }
 
   return {
-    useNative: false,
+    completed: true,
     skipped: false,
+    blocked: false,
+    useNative: false,
     fallbackToNative: false,
-    backend: targetBackend,
-    model: resolvedModel,
-    ...(targetBackend === "claude" ? { effort: effectiveEffort } : {}),
+    backend: chainResult.backend,
+    model: chainResult.model,
+    ...(chainResult.backend === "claude" ? { effort: chainResult.effort } : {}),
     planBytes,
-    verdict,
-    output,
-    stderr: res.stderr || "",
+    verdict: chainResult.verdict,
+    output: chainResult.output,
+    stderr: chainResult.stderr,
+    attempts: chainResult.attempts,
   };
 }
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const result = runPlanReview(opts);
-  if (opts.json || result.useNative || result.skipped) {
+  if (opts.json || result.useNative || result.skipped || result.blocked) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {
     process.stdout.write(result.output || "");

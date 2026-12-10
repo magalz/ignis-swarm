@@ -195,8 +195,6 @@ for (const command of ["npm test", "", "   ", undefined]) {
 for (const [label, payload] of [
   ["TypeName code-reviewer", subagentCall({ TypeName: "code-reviewer" })],
   ["typeName research", subagentCall({ typeName: "research" })],
-  ["no type name", subagentCall({})],
-  ["no tool call", {}],
 ]) {
   test(`evaluateSubagent returns null for ${label}`, () => {
     withSandbox("ignis-lib-gate-other-", (iso) => {
@@ -205,10 +203,29 @@ for (const [label, payload] of [
   });
 }
 
-test("evaluateSubagent returns null for blind-edge-hunter when routing is not headless_always", () => {
+for (const [label, payload] of [
+  ["no type name", subagentCall({})],
+  ["no tool call", {}],
+]) {
+  test(`evaluateSubagent fails closed with deny for ${label}`, () => {
+    withSandbox("ignis-lib-gate-missing-", (iso) => {
+      withBrokerEnv(iso, () => {
+        const result = evaluateSubagent(payload);
+        assert.equal(result?.decision, "deny");
+        assert.match(result?.reason || "", /could not read the subagent type/i);
+      });
+    });
+  });
+}
+
+test("evaluateSubagent denies un-routed invoke_subagent for blind-edge-hunter under default routing", () => {
   withSandbox("ignis-lib-gate-", (iso, root) => {
     withBrokerEnv(iso, () => {
-      assert.equal(evaluateSubagent({ cwd: root, ...subagentCall({ TypeName: "blind-edge-hunter" }) }), null);
+      const result = evaluateSubagent({ cwd: root, ...subagentCall({ TypeName: "blind-edge-hunter" }) });
+      assert.equal(result?.decision, "deny");
+      assert.match(result?.reason || "", /un-routed invoke_subagent/i);
+      assert.match(result?.reason || "", /blind-edge-hunter/);
+      assert.match(result?.reason || "", /run-blind-review\.mjs/);
     });
   });
 });

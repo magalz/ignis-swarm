@@ -16,7 +16,7 @@ description: Project facts for this repository, kept by ignis-swarm. Commands, c
 
 ## Layout (non-obvious locations only)
 - `hooks/` and `hooks.json`: lifecycle hooks (`SessionStart`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) and `hooks/command-rules.mjs` command guard.
-- `scripts/`: zero-dependency Node.js ESM CLIs (`ignis-broker.mjs`, `ignis-workers.mjs`, `ignis-update.mjs`, `ignis-workspace.mjs`, `ignis-project.mjs`, `run-blind-review.mjs`, `run-plan-review.mjs`), `scripts/lib/`, `scripts/broker/`, and `scripts/workers/`.
+- `scripts/`: zero-dependency Node.js ESM CLIs (`ignis-broker.mjs`, `ignis-workers.mjs`, `ignis-update.mjs`, `ignis-workspace.mjs`, `ignis-project.mjs`, `run-blind-review.mjs`, `run-acceptance-review.mjs`, `run-plan-review.mjs`), `scripts/lib/` (including `review-chain.mjs`), `scripts/broker/`, and `scripts/workers/`.
 - `ui/workers-panel.html`: single-file, zero-dependency SEP-1865 MCP App side panel served by `ignis-swarm_broker` at `ui://ignis-swarm/workers.html`.
 - `agents/`, `rules/`, `skills/`: Antigravity plugin components validated by `agy plugin validate --strict .`.
 - `docs/adr/INDEX.md`: accepted Architecture Decision Records (1 file per decision).
@@ -30,7 +30,7 @@ description: Project facts for this repository, kept by ignis-swarm. Commands, c
 
 ## Constraints
 - Minimum runtime is Node.js >= 22 (CI matrix: Node 22 & 24 on Ubuntu and Windows; Node 24 on macOS).
-- Cross-platform parity (macOS, Linux, Windows) across `hooks/`, `scripts/ignis-broker.mjs`, `scripts/ignis-workers.mjs`, `scripts/ignis-update.mjs`, `scripts/broker/*`, `scripts/workers/*`, and `scripts/run-blind-review.mjs` (handle `.cmd`/`.bat` shims, `path.join`, and case-insensitive paths).
+- Cross-platform parity (macOS, Linux, Windows) across `hooks/`, `scripts/ignis-broker.mjs`, `scripts/ignis-workers.mjs`, `scripts/ignis-update.mjs`, `scripts/broker/*`, `scripts/workers/*`, `scripts/run-blind-review.mjs`, and `scripts/run-acceptance-review.mjs` (handle `.cmd`/`.bat` shims, `path.join`, and case-insensitive paths).
 - Security boundaries (`SECURITY.md`): localhost-only broker and DeepSeek gateway with timing-safe Bearer auth; `${VAR}` expansion is global-only (never in repo-local `.agents/ignis-broker.json`); local broker configs require explicit SHA-256 trust; strict allowlisted child env for `agy acp` workers; forbidden `permissionMode: "full"` + `isolation: "shared"`; zero `innerHTML` and fixed-template `ui/message` in `ui/workers-panel.html`; secret redaction must hold across errors, probe output, and audit logs.
 - Never report security vulnerabilities in public issues or PRs.
 

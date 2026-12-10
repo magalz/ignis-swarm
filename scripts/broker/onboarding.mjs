@@ -2,8 +2,20 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveWindowsExecutable } from "./adapters.mjs";
+import { resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
 import { isPlainObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
+import {
+  DEFAULT_AGY_GEMINI_MODEL,
+  DEFAULT_PHASE0_EFFORT,
+  DEFAULT_PHASE4_EFFORT,
+  MAX_FALLBACK_CHAIN_LENGTH,
+  MODEL_SLUG_RE,
+  VALID_REVIEW_EFFORTS,
+  isDisallowedReviewModel,
+  parseAgyModelsOutput,
+  validateChainStep,
+  validateFallbackChain,
+} from "../lib/review-chain.mjs";
 import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./config.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
 import {
@@ -14,21 +26,29 @@ import {
 } from "../workers/constants.mjs";
 
 const VALID_TRACKER_KINDS = new Set(["none", "linear", "itsaplan", "github", "other"]);
-const VALID_REVIEW_STRATEGIES = new Set([
+export const VALID_REVIEW_STRATEGIES = new Set([
+  "chain",
   "antigravity_gemini_only",
   "antigravity_first",
   "headless_always",
 ]);
+const LEGACY_REVIEW_STRATEGIES = new Set([
+  "antigravity_gemini_only",
+  "antigravity_first",
+  "headless_always",
+]);
+const PLAN_NO_CHAIN_STRATEGIES = new Set(["disabled", "native_subagent"]);
 
 const VALID_HEADLESS_BACKENDS = new Set(["claude", "codex"]);
 const VALID_WORKER_PROVIDERS = new Set(["deepseek"]);
 export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
   "disabled",
+  "chain",
   "native_subagent",
   "headless_always",
 ]);
-export const VALID_PLAN_REVIEW_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-export const MODEL_SLUG_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
+export { MODEL_SLUG_RE, VALID_REVIEW_EFFORTS };
+export const VALID_PLAN_REVIEW_EFFORTS = VALID_REVIEW_EFFORTS;
 const STATE_KEYS = new Set([
   "version",
   "completed",
@@ -61,17 +81,19 @@ export function defaultOnboardingState() {
     trackers: [],
     memtrace: { enabled: false },
     reviewRouting: {
-      strategy: "antigravity_gemini_only",
+      strategy: "chain",
+      fallbackChain: [{ provider: "agy", model: DEFAULT_AGY_GEMINI_MODEL, effort: null }],
       headlessBackend: null,
       headlessModel: null,
-      effort: "high",
+      effort: DEFAULT_PHASE4_EFFORT,
     },
     compaction: { transcriptThresholdKb: 550 },
     planReview: {
       strategy: "disabled",
+      fallbackChain: null,
       headlessBackend: null,
       headlessModel: null,
-      effort: "medium",
+      effort: DEFAULT_PHASE0_EFFORT,
     },
     executionModes: {
       paidPlan: null,
@@ -104,7 +126,53 @@ function normalizeTrackerEntry(entry) {
   };
 }
 
+function isValidHeadlessModel(value) {
+  return (
+    value === null ||
+    (typeof value === "string" && MODEL_SLUG_RE.test(value) && !isDisallowedReviewModel(value))
+  );
+}
+
+function cloneChainStep(step) {
+  return {
+    provider: step.provider,
+    model: step.model ?? null,
+    effort: step.effort ?? null,
+  };
+}
+
+function sanitizeFallbackChainTolerant(rawChain) {
+  if (!Array.isArray(rawChain)) return null;
+  const valid = [];
+  for (const step of rawChain) {
+    if (validateChainStep(step) === null) {
+      valid.push(cloneChainStep(step));
+      if (valid.length >= MAX_FALLBACK_CHAIN_LENGTH) break;
+    }
+  }
+  return valid.length > 0 ? valid : null;
+}
+
+function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullStrategies) {
+  if (forbidNonNullStrategies?.has(strategy)) {
+    if (rawChain !== undefined && rawChain !== null) {
+      throw new Error(`${where} must be null when strategy is "${strategy}"`);
+    }
+    return null;
+  }
+  if (strategy === "chain") {
+    const err = validateFallbackChain(rawChain, where);
+    if (err) throw new Error(err);
+    return rawChain.map(cloneChainStep);
+  }
+  if (rawChain === undefined || rawChain === null) return null;
+  const err = validateFallbackChain(rawChain, where);
+  if (err) throw new Error(err);
+  return rawChain.map(cloneChainStep);
+}
+
 function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
+  const tolerant = Boolean(tolerantPlanReviewStrategy);
   const base = defaultOnboardingState();
   if (!raw || typeof raw !== "object") return base;
 
@@ -137,15 +205,71 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     throw new Error(`invalid reviewRouting.strategy: ${strategy}`);
   }
 
+  let reviewFallbackChain;
+  if (!tolerant) {
+    reviewFallbackChain = normalizeFallbackChainStrict(
+      raw.reviewRouting?.fallbackChain,
+      "reviewRouting.fallbackChain",
+      strategy,
+      null
+    );
+  } else if (raw.reviewRouting?.fallbackChain !== undefined) {
+    reviewFallbackChain = sanitizeFallbackChainTolerant(raw.reviewRouting.fallbackChain);
+  } else if (raw.reviewRouting?.strategy === undefined) {
+    reviewFallbackChain = base.reviewRouting.fallbackChain;
+  } else {
+    reviewFallbackChain = null;
+  }
+
+  const rawReviewBackend = raw.reviewRouting?.headlessBackend;
+  if (!tolerant && rawReviewBackend !== undefined && rawReviewBackend !== null && !VALID_HEADLESS_BACKENDS.has(rawReviewBackend)) {
+    throw new Error(`invalid reviewRouting.headlessBackend: ${rawReviewBackend}`);
+  }
+  const rawReviewModel = raw.reviewRouting?.headlessModel;
+  if (!tolerant && rawReviewModel !== undefined && !isValidHeadlessModel(rawReviewModel)) {
+    throw new Error(`invalid reviewRouting.headlessModel: ${rawReviewModel}`);
+  }
+  const rawReviewEffort = raw.reviewRouting?.effort;
+  if (!tolerant && rawReviewEffort !== undefined && !VALID_REVIEW_EFFORTS.has(rawReviewEffort)) {
+    throw new Error(`invalid reviewRouting.effort: ${rawReviewEffort}`);
+  }
+
   let planReviewStrategy = raw.planReview?.strategy ?? base.planReview.strategy;
-  if (tolerantPlanReviewStrategy && planReviewStrategy === "native_first") {
+  if (tolerant && planReviewStrategy === "native_first") {
     planReviewStrategy = "native_subagent";
   }
   if (!VALID_PLAN_REVIEW_STRATEGIES.has(planReviewStrategy)) {
-    if (!tolerantPlanReviewStrategy) {
+    if (!tolerant) {
       throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);
     }
     planReviewStrategy = base.planReview.strategy;
+  }
+
+  let planFallbackChain;
+  if (!tolerant) {
+    planFallbackChain = normalizeFallbackChainStrict(
+      raw.planReview?.fallbackChain,
+      "planReview.fallbackChain",
+      planReviewStrategy,
+      PLAN_NO_CHAIN_STRATEGIES
+    );
+  } else if (PLAN_NO_CHAIN_STRATEGIES.has(planReviewStrategy)) {
+    planFallbackChain = null;
+  } else {
+    planFallbackChain = sanitizeFallbackChainTolerant(raw.planReview?.fallbackChain);
+  }
+
+  const rawPlanBackend = raw.planReview?.headlessBackend;
+  if (!tolerant && rawPlanBackend !== undefined && rawPlanBackend !== null && !VALID_HEADLESS_BACKENDS.has(rawPlanBackend)) {
+    throw new Error(`invalid planReview.headlessBackend: ${rawPlanBackend}`);
+  }
+  const rawPlanModel = raw.planReview?.headlessModel;
+  if (!tolerant && rawPlanModel !== undefined && !isValidHeadlessModel(rawPlanModel)) {
+    throw new Error(`invalid planReview.headlessModel: ${rawPlanModel}`);
+  }
+  const rawPlanEffort = raw.planReview?.effort;
+  if (!tolerant && rawPlanEffort !== undefined && !VALID_REVIEW_EFFORTS.has(rawPlanEffort)) {
+    throw new Error(`invalid planReview.effort: ${rawPlanEffort}`);
   }
 
   return {
@@ -163,17 +287,18 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     },
     reviewRouting: {
       strategy,
+      fallbackChain: reviewFallbackChain,
       headlessBackend:
-        typeof raw.reviewRouting?.headlessBackend === "string"
-          ? raw.reviewRouting.headlessBackend
+        typeof rawReviewBackend === "string" && VALID_HEADLESS_BACKENDS.has(rawReviewBackend)
+          ? rawReviewBackend
           : null,
       headlessModel:
-        typeof raw.reviewRouting?.headlessModel === "string"
-          ? raw.reviewRouting.headlessModel
+        typeof rawReviewModel === "string" && isValidHeadlessModel(rawReviewModel)
+          ? rawReviewModel
           : null,
       effort:
-        typeof raw.reviewRouting?.effort === "string"
-          ? raw.reviewRouting.effort
+        typeof rawReviewEffort === "string" && VALID_REVIEW_EFFORTS.has(rawReviewEffort)
+          ? rawReviewEffort
           : base.reviewRouting.effort,
     },
     compaction: {
@@ -184,20 +309,18 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false } = {}) {
     },
     planReview: {
       strategy: planReviewStrategy,
+      fallbackChain: planFallbackChain,
       headlessBackend:
-        typeof raw.planReview?.headlessBackend === "string" &&
-        VALID_HEADLESS_BACKENDS.has(raw.planReview.headlessBackend)
-          ? raw.planReview.headlessBackend
+        typeof rawPlanBackend === "string" && VALID_HEADLESS_BACKENDS.has(rawPlanBackend)
+          ? rawPlanBackend
           : null,
       headlessModel:
-        typeof raw.planReview?.headlessModel === "string" &&
-        MODEL_SLUG_RE.test(raw.planReview.headlessModel)
-          ? raw.planReview.headlessModel
+        typeof rawPlanModel === "string" && isValidHeadlessModel(rawPlanModel)
+          ? rawPlanModel
           : null,
       effort:
-        typeof raw.planReview?.effort === "string" &&
-        VALID_PLAN_REVIEW_EFFORTS.has(raw.planReview.effort)
-          ? raw.planReview.effort
+        typeof rawPlanEffort === "string" && VALID_REVIEW_EFFORTS.has(rawPlanEffort)
+          ? rawPlanEffort
           : base.planReview.effort,
     },
     executionModes: {
@@ -260,6 +383,28 @@ export function storedLegacyPlanReviewStrategy(dataDir) {
   }
 }
 
+export function storedLegacyReviewRoutingStrategy(dataDir) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(onboardingPath(dataDir), "utf8"));
+    if (!isPlainObject(parsed)) return null;
+    const rr = parsed.reviewRouting;
+    if (!isPlainObject(rr)) return null;
+    if (typeof rr.strategy !== "string" || !LEGACY_REVIEW_STRATEGIES.has(rr.strategy)) {
+      return null;
+    }
+    if (
+      Array.isArray(rr.fallbackChain) &&
+      rr.fallbackChain.length > 0 &&
+      validateFallbackChain(rr.fallbackChain) === null
+    ) {
+      return null;
+    }
+    return rr.strategy;
+  } catch {
+    return null;
+  }
+}
+
 export function saveOnboardingState(dataDir, patch = {}) {
   const current = loadOnboardingState(dataDir);
   const patchHasTrackers = Array.isArray(patch.trackers);
@@ -276,6 +421,18 @@ export function saveOnboardingState(dataDir, patch = {}) {
   } else if (patchHasTracker) {
     nextTracker = normalizeTrackerEntry({ ...current.tracker, ...patch.tracker });
     nextTrackers = nextTracker.kind === "none" ? [] : [nextTracker];
+  }
+
+  const mergedPlanReview = {
+    ...current.planReview,
+    ...(patch.planReview && typeof patch.planReview === "object" ? patch.planReview : {}),
+  };
+  if (
+    isPlainObject(patch.planReview) &&
+    PLAN_NO_CHAIN_STRATEGIES.has(patch.planReview.strategy) &&
+    !Object.prototype.hasOwnProperty.call(patch.planReview, "fallbackChain")
+  ) {
+    mergedPlanReview.fallbackChain = null;
   }
 
   const merged = {
@@ -297,10 +454,7 @@ export function saveOnboardingState(dataDir, patch = {}) {
       ...current.compaction,
       ...(patch.compaction && typeof patch.compaction === "object" ? patch.compaction : {}),
     },
-    planReview: {
-      ...current.planReview,
-      ...(patch.planReview && typeof patch.planReview === "object" ? patch.planReview : {}),
-    },
+    planReview: mergedPlanReview,
     executionModes: {
       ...current.executionModes,
       ...(patch.executionModes && typeof patch.executionModes === "object"
@@ -368,6 +522,22 @@ const isStringOrNull = (v) => v === null || typeof v === "string";
 const isBoolean = (v) => typeof v === "boolean";
 const isNumber = (v) => typeof v === "number" && Number.isFinite(v);
 
+function validateChainSectionInput(section, where, forbidNonNullStrategies) {
+  if (!isPlainObject(section)) return null;
+  if (section.fallbackChain !== undefined && section.fallbackChain !== null) {
+    const err = validateFallbackChain(section.fallbackChain, `${where}.fallbackChain`);
+    if (err) return err;
+    if (forbidNonNullStrategies?.has(section.strategy)) {
+      return `${where}.fallbackChain must be null when ${where}.strategy is "${section.strategy}"`;
+    }
+  }
+  if (section.strategy === "chain") {
+    const err = validateFallbackChain(section.fallbackChain, `${where}.fallbackChain`);
+    if (err) return err;
+  }
+  return null;
+}
+
 function firstInputError(input) {
   for (const key of Object.keys(input)) {
     if (!STATE_KEYS.has(key)) return `unknown key ${key} (known keys: ${[...STATE_KEYS].join(", ")})`;
@@ -397,34 +567,34 @@ function firstInputError(input) {
     validateSection(input.memtrace, "memtrace", [["enabled", isBoolean, "a boolean"]]) ||
     validateSection(input.reviewRouting, "reviewRouting", [
       ["strategy", (v) => VALID_REVIEW_STRATEGIES.has(v), oneOf(VALID_REVIEW_STRATEGIES)],
+      ["fallbackChain", () => true, "null or a valid fallback chain"],
       [
         "headlessBackend",
         (v) => v === null || VALID_HEADLESS_BACKENDS.has(v),
         `null or ${oneOf(VALID_HEADLESS_BACKENDS)}`,
       ],
-      ["headlessModel", isStringOrNull, "a string or null"],
-      ["effort", isString, "a string"],
+      ["headlessModel", isValidHeadlessModel, "null or a valid allowed model slug"],
+      ["effort", (v) => VALID_REVIEW_EFFORTS.has(v), oneOf(VALID_REVIEW_EFFORTS)],
     ]) ||
+    validateChainSectionInput(input.reviewRouting, "reviewRouting", null) ||
     validateSection(input.compaction, "compaction", [["transcriptThresholdKb", isNumber, "a number"]]) ||
     validateSection(
       input.planReview,
       "planReview",
       [
         ["strategy", (v) => VALID_PLAN_REVIEW_STRATEGIES.has(v), oneOf(VALID_PLAN_REVIEW_STRATEGIES)],
+        ["fallbackChain", () => true, "null or a valid fallback chain"],
         [
           "headlessBackend",
           (v) => v === null || VALID_HEADLESS_BACKENDS.has(v),
           `null or ${oneOf(VALID_HEADLESS_BACKENDS)}`,
         ],
-        [
-          "headlessModel",
-          (v) => v === null || (isString(v) && MODEL_SLUG_RE.test(v)),
-          "null or a valid model slug",
-        ],
+        ["headlessModel", isValidHeadlessModel, "null or a valid allowed model slug"],
         ["effort", (v) => VALID_PLAN_REVIEW_EFFORTS.has(v), oneOf(VALID_PLAN_REVIEW_EFFORTS)],
       ],
       true
     ) ||
+    validateChainSectionInput(input.planReview, "planReview", PLAN_NO_CHAIN_STRATEGIES) ||
     validateSection(
       input.executionModes,
       "executionModes",
@@ -584,6 +754,72 @@ export function probeCodexModels(codexHome) {
   };
 }
 
+function resolveAgyCommand() {
+  const override = (process.env.IGNIS_AGY_CMD || "").trim();
+  if (override) {
+    const hasSep = override.includes("\\") || override.includes("/");
+    if (hasSep) {
+      const candidate =
+        process.platform === "win32" ? resolveWindowsExecutable(override, process.env) : override;
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {}
+      return null;
+    }
+    const detected = detectCli(override);
+    return detected.available ? detected.path : null;
+  }
+  const detected = detectCli("agy");
+  return detected.available ? detected.path : null;
+}
+
+export function probeAgyModels() {
+  const cmd = resolveAgyCommand();
+  if (!cmd) {
+    return {
+      cliAvailable: false,
+      available: false,
+      claudeModels: [],
+      geminiNeonModels: [],
+      otherModels: [],
+      allModels: [],
+    };
+  }
+  try {
+    const resolved = resolvePlatformCommand(cmd, ["models"], process.env);
+    const res = spawnSync(resolved.command, resolved.args, {
+      encoding: "utf8",
+      timeout: 3000,
+      windowsHide: true,
+      ...resolved.options,
+    });
+    if (res.error || res.status !== 0) {
+      return {
+        cliAvailable: true,
+        available: false,
+        claudeModels: [],
+        geminiNeonModels: [],
+        otherModels: [],
+        allModels: [],
+      };
+    }
+    return {
+      cliAvailable: true,
+      available: true,
+      ...parseAgyModelsOutput(res.stdout || ""),
+    };
+  } catch {
+    return {
+      cliAvailable: true,
+      available: false,
+      claudeModels: [],
+      geminiNeonModels: [],
+      otherModels: [],
+      allModels: [],
+    };
+  }
+}
+
 export function defaultMcpSourcePath(fromFlag) {
   return typeof fromFlag === "string"
     ? fromFlag
@@ -612,6 +848,7 @@ export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
       agy: detectCli("agy"),
     },
     codex: probeCodexModels(codexHome),
+    agy: probeAgyModels(),
     localBrokerConfig: probeLocalBrokerConfig(dataDir, cwd),
     workers: {
       deepseekKeySet: Boolean(resolveDeepSeekApiKey(home)),

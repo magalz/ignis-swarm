@@ -10,29 +10,51 @@ import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const HOOK = path.join(PLUGIN_ROOT, "hooks", "pre-tool-use.mjs");
-const RUNNER = path.join(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
+const BLIND_RUNNER = path.join(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
+const ACCEPTANCE_RUNNER = path.join(PLUGIN_ROOT, "scripts", "run-acceptance-review.mjs");
 const HOOK_TIMEOUT_MS = 60_000;
-const HUNTER = { TypeName: "blind-edge-hunter" };
-const HEADER = 'Blocked by ignis-swarm: reviewRouting.strategy is "headless_always" (backend=claude, model=opus)';
-const ALREADY_COMPLETED = "the headless reviewer already completed for every workspace root at the current HEAD.";
-const UNREADABLE_TYPE = "could not read the subagent type; refusing native review under headless_always";
+const NO_OPINION_STDOUT = '{"decision":"allow"}';
+const UNREADABLE_TYPE = "could not read the subagent type";
 
-function routing(strategy) {
-  return {
-    strategy,
-    headlessBackend: strategy === "antigravity_gemini_only" ? null : "claude",
-    headlessModel: null,
-    effort: "high",
-  };
-}
+const CHAIN_CLAUDE_THEN_AGY = {
+  strategy: "chain",
+  fallbackChain: [
+    { provider: "claude", model: "opus", effort: "medium" },
+    { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+    { provider: "agy", model: "gemini-4-neon-high", effort: null },
+  ],
+};
 
-function setup(t) {
+const CHAIN_AGY_CLAUDE_AGY = {
+  strategy: "chain",
+  fallbackChain: [
+    { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+    { provider: "claude", model: "opus", effort: "medium" },
+    { provider: "agy", model: "gemini-4-neon-high", effort: null },
+  ],
+};
+
+const CHAIN_CLAUDE_ONLY = {
+  strategy: "chain",
+  fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+};
+
+const CHAIN_UNCONFIGURED = {
+  strategy: "chain",
+  fallbackChain: null,
+};
+
+function setup(t, { git = false } = {}) {
   const iso = isolatedEnv();
   t.after(() => iso.cleanup());
   const { env, dirs } = iso;
   const workspace = path.join(dirs.root, "ws");
-  const repo = initGitRepo(path.join(workspace, "repo"), { env });
-  const other = initGitRepo(path.join(workspace, "repo-other"), { env });
+  const repo = git ? initGitRepo(path.join(workspace, "repo"), { env }) : path.join(workspace, "repo");
+  const other = git ? initGitRepo(path.join(workspace, "repo-other"), { env }) : path.join(workspace, "repo-other");
+  if (!git) {
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(other, { recursive: true });
+  }
   const plain = path.join(workspace, "plain");
   fs.mkdirSync(plain, { recursive: true });
   const sub = path.join(repo, "packages", "app");
@@ -41,14 +63,31 @@ function setup(t) {
   const mark = (dir, status, extra = {}) =>
     recordReviewState(dirs.brokerData, dir, { status, reason: null, headSha: headSha(dir, { env }), ...extra });
 
-  const gate = ({ strategy = "headless_always", args = HUNTER, cwd = repo, workspacePaths, reviewRouting, hookEnv = env } = {}) => {
-    writeOnboardingState(dirs.brokerData, { reviewRouting: reviewRouting ?? routing(strategy) });
-    const payload = { cwd, toolCall: { name: "invoke_subagent", args } };
+  const invoke = ({
+    toolName = "invoke_subagent",
+    args,
+    cwd = repo,
+    workspacePaths,
+    reviewRouting = CHAIN_CLAUDE_THEN_AGY,
+    hookEnv = env,
+  } = {}) => {
+    if (reviewRouting !== undefined) {
+      writeOnboardingState(dirs.brokerData, { reviewRouting });
+    }
+    const payload = { cwd, toolCall: { name: toolName, args } };
     if (workspacePaths !== undefined) payload.workspacePaths = workspacePaths;
-    const res = runNode(HOOK, [], { input: JSON.stringify(payload), env: hookEnv, cwd: PLUGIN_ROOT, timeoutMs: HOOK_TIMEOUT_MS });
+    const res = runNode(HOOK, [], {
+      input: JSON.stringify(payload),
+      env: hookEnv,
+      cwd: PLUGIN_ROOT,
+      timeoutMs: HOOK_TIMEOUT_MS,
+    });
     assert.equal(res.status, 0, `pre-tool-use hook failed: ${res.stderr}`);
-    return JSON.parse(res.stdout.trim());
+    return { out: JSON.parse(res.stdout.trim()), raw: res.stdout, stderr: res.stderr };
   };
+
+  const gate = (opts = {}) => invoke({ toolName: "invoke_subagent", args: { TypeName: "blind-edge-hunter" }, ...opts }).out;
+  const swarmGate = (opts = {}) => invoke({ toolName: "swarm", ...opts });
 
   const noGitEnv = () => {
     const emptyBin = path.join(dirs.root, "no-git-here");
@@ -58,264 +97,92 @@ function setup(t) {
   };
 
   const rootOf = (dir) => gitToplevel(dir, { env }).root;
-  const command = (dir) => `node "${RUNNER}" --base <base-sha> --backend auto --cwd "${rootOf(dir)}"`;
-  const line = (dir) => `- ${command(dir)}`;
 
-  return { env, dirs, repo, other, plain, sub, mark, gate, noGitEnv, command, line };
+  return { env, dirs, repo, other, plain, sub, mark, invoke, gate, swarmGate, noGitEnv, rootOf };
 }
 
-test("headless_always denies blind-edge-hunter without a review state and names the runner command", (t) => {
-  const { gate, repo, command } = setup(t);
-  const denied = gate();
-  assert.equal(denied.decision, "deny");
-  assert.ok(denied.reason.includes(command(repo)), denied.reason);
+test("agent definitions for blind-edge-hunter and acceptance-auditor declare model: inherit", () => {
+  for (const relPath of ["agents/blind-edge-hunter.md", "agents/acceptance-auditor.md"]) {
+    const content = fs.readFileSync(path.join(PLUGIN_ROOT, relPath), "utf8");
+    assert.match(content, /^model:\s*inherit\s*$/m, `${relPath} must declare model: inherit`);
+    assert.doesNotMatch(content, /^model:\s*pro\s*$/m, `${relPath} must not declare model: pro`);
+  }
 });
 
-const HUNTER_SPELLINGS = [
-  { typeName: "blind-edge-hunter" },
-  { TypeName: "", typeName: "blind-edge-hunter" },
-  { TypeName: "research", typeName: "blind-edge-hunter" },
-  { TypeName: "blind-edge-hunter", typeName: "research" },
-  { TypeName: "Blind-Edge-Hunter" },
-  { TypeName: "ignis-swarm:blind-edge-hunter" },
-  { TypeName: "ignis-swarm/blind-edge-hunter" },
-];
-
-for (const args of HUNTER_SPELLINGS) {
-  test(`headless_always denies blind-edge-hunter spelled ${JSON.stringify(args)}`, (t) => {
-    assert.equal(setup(t).gate({ args }).decision, "deny");
-  });
-}
-
-test("a fresh fallback record for the repository allows blind-edge-hunter", (t) => {
-  const { mark, gate, repo } = setup(t);
-  mark(repo, "fallback", { reason: "claude exited with status 3" });
-  assert.equal(gate().decision, "allow");
+test("hooks.json PreToolUse matcher includes run_command, invoke_subagent, and swarm", () => {
+  const hooksConfig = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "hooks.json"), "utf8"));
+  const matcher = hooksConfig["ignis-safety-guard"]?.PreToolUse?.[0]?.matcher;
+  assert.equal(matcher, "run_command|invoke_subagent|swarm");
 });
 
-test("a fresh fallback record for the repository allows blind-edge-hunter from a subdirectory", (t) => {
-  const { mark, gate, repo, sub } = setup(t);
-  mark(repo, "fallback", { reason: "claude exited with status 3" });
-  assert.equal(gate({ cwd: sub }).decision, "allow");
-});
-
-test("a record made from a subdirectory belongs to the repository root, not the subdirectory", (t) => {
-  const { mark, gate, repo, sub } = setup(t);
-  mark(sub, "fallback");
-  assert.equal(gate({ cwd: repo }).decision, "deny");
-});
-
-test("a record for one repository does not allow another repository", (t) => {
-  const { mark, gate, repo, other } = setup(t);
-  mark(repo, "fallback");
-  assert.equal(gate({ cwd: other }).decision, "deny");
-});
-
-test("a fallback record no longer allows once HEAD has moved", (t) => {
-  const { mark, gate, repo, env } = setup(t);
-  mark(repo, "fallback");
-  assert.equal(gate().decision, "allow");
-  runGit(repo, ["commit", "--allow-empty", "-m", "moved"], { env });
-  assert.equal(gate().decision, "deny");
-});
-
-test("a fallback record older than the time limit does not allow", (t) => {
-  const { mark, gate, repo } = setup(t);
-  mark(repo, "fallback", { nowMs: Date.now() - REVIEW_STATE_TTL_MS - 60_000 });
-  assert.equal(gate().decision, "deny");
-});
-
-for (const status of ["reviewed", "empty"]) {
-  test(`a ${status} record alone does not allow the native reviewer`, (t) => {
-    const { mark, gate, repo } = setup(t);
-    mark(repo, status);
-    assert.equal(gate().decision, "deny");
-  });
-}
-
-test("a workspace without a record denies even when another workspace has a fallback record", (t) => {
-  const { mark, gate, repo, other } = setup(t);
-  mark(repo, "fallback");
-  assert.equal(gate({ cwd: repo, workspacePaths: [repo, other] }).decision, "deny");
-});
-
-for (const otherStatus of ["empty", "reviewed", "fallback"]) {
-  test(`a fallback record plus a ${otherStatus} record for the other workspace allows`, (t) => {
-    const { mark, gate, repo, other } = setup(t);
-    mark(repo, "fallback");
-    mark(other, otherStatus);
-    assert.equal(gate({ cwd: repo, workspacePaths: [repo, other] }).decision, "allow");
-  });
-}
-
-test("a workspace path outside any git repository is ignored next to a repository with a record", (t) => {
-  const { mark, gate, repo, plain } = setup(t);
-  mark(repo, "fallback");
-  assert.equal(gate({ cwd: repo, workspacePaths: [repo, plain] }).decision, "allow");
-});
-
-test("a cwd outside any git repository is ignored when a workspace repository has a record", (t) => {
-  const { mark, gate, repo, plain } = setup(t);
-  mark(repo, "fallback");
-  assert.equal(gate({ cwd: plain, workspacePaths: [repo] }).decision, "allow");
-});
-
-test("a session whose cwd is outside a git repository is allowed", (t) => {
-  const { gate, plain } = setup(t);
-  assert.equal(gate({ cwd: plain }).decision, "allow");
-});
-
-test("a session whose every workspace path is outside a git repository is allowed", (t) => {
-  const { gate, plain, dirs } = setup(t);
-  const second = path.join(dirs.root, "ws", "plain-two");
-  fs.mkdirSync(second, { recursive: true });
-  assert.equal(gate({ cwd: plain, workspacePaths: [plain, second] }).decision, "allow");
-});
-
-test("empty workspace values deny and say that no workspace was supplied", (t) => {
-  const { mark, gate, repo } = setup(t);
-  mark(repo, "fallback");
-  const denied = gate({ cwd: "", workspacePaths: [""] });
-  assert.equal(denied.decision, "deny");
-  assert.match(denied.reason, /no workspace supplied/);
-});
-
-test("the gate denies when git cannot be run", (t) => {
-  const { mark, gate, repo, noGitEnv } = setup(t);
-  mark(repo, "fallback");
-  assert.equal(gate({ hookEnv: noGitEnv() }).decision, "deny");
-});
-
-test("the no-git denial names the directory, the git command and the error, and offers no runner command", (t) => {
-  const { mark, gate, repo, noGitEnv } = setup(t);
-  mark(repo, "fallback");
-  const denied = gate({ hookEnv: noGitEnv() });
-  assert.ok(denied.reason.includes(`${repo}: `), denied.reason);
-  assert.match(denied.reason, /git rev-parse --show-toplevel/);
-  assert.match(denied.reason, /ENOENT/);
-  assert.ok(!denied.reason.includes("--cwd"), denied.reason);
-});
-
-test("an unconfigured headless backend is named in the denial", (t) => {
-  const { gate } = setup(t);
-  const denied = gate({
-    reviewRouting: { strategy: "headless_always", headlessBackend: null, headlessModel: null, effort: "high" },
-  });
-  assert.equal(denied.decision, "deny");
-  assert.match(denied.reason, /\(backend=unconfigured, model=none\)/);
-});
-
-for (const strategy of ["antigravity_first", "antigravity_gemini_only"]) {
-  test(`the ${strategy} strategy does not gate blind-edge-hunter`, (t) => {
-    assert.equal(setup(t).gate({ strategy }).decision, "allow");
-  });
-}
-
-test("other subagent types are not gated under headless_always", (t) => {
-  assert.equal(setup(t).gate({ args: { TypeName: "research" } }).decision, "allow");
-});
-
-test("when every root already has a reviewed or empty record the denial says the headless review is complete", (t) => {
-  const { mark, gate, repo, other } = setup(t);
-  mark(repo, "reviewed");
-  mark(other, "empty");
-  const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
-  assert.equal(denied.decision, "deny");
-  assert.ok(denied.reason.includes(ALREADY_COMPLETED), denied.reason);
-});
-
-test("the headless-review-complete denial says the review is for the current HEAD and must be re-run when files changed", (t) => {
-  const { mark, gate, repo } = setup(t);
-  mark(repo, "reviewed");
-  const reason = gate({ cwd: repo }).reason;
-  assert.ok(reason.startsWith(HEADER), reason);
-  assert.ok(reason.includes("at the current HEAD"), reason);
-  assert.ok(reason.includes("If files changed since that review"), reason);
-});
-
-const commandLines = (reason) => reason.split("\n").filter((text) => text.includes("--cwd"));
-
-test("the headless-review-complete denial lists a runner command per distinct git root", (t) => {
-  const { mark, gate, repo, other, line } = setup(t);
-  mark(repo, "reviewed");
-  mark(other, "empty");
-  const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
-  assert.deepEqual(commandLines(denied.reason), [line(repo), line(other)], denied.reason);
-  assert.ok(
-    denied.reason.endsWith("Invoke native `blind-edge-hunter` ONLY if every command returns `fallbackToNative: true`."),
-    denied.reason,
-  );
-});
-
-test("the headless-review-complete denial lists no command for a workspace path outside any git repository", (t) => {
-  const { mark, gate, repo, other, plain, line } = setup(t);
-  mark(repo, "reviewed");
-  mark(other, "empty");
-  const denied = gate({ cwd: repo, workspacePaths: [repo, plain, other] });
-  assert.ok(denied.reason.includes(ALREADY_COMPLETED), denied.reason);
-  assert.ok(!denied.reason.includes(plain), denied.reason);
-  assert.deepEqual(commandLines(denied.reason), [line(repo), line(other)], denied.reason);
-});
-
-test("the headless-review-complete denial lists one command for a subdirectory and its repository top level", (t) => {
-  const { mark, gate, repo, sub, line } = setup(t);
-  mark(repo, "reviewed");
-  const denied = gate({ cwd: sub, workspacePaths: [repo] });
-  assert.ok(denied.reason.includes(ALREADY_COMPLETED), denied.reason);
-  assert.deepEqual(commandLines(denied.reason), [line(repo)], denied.reason);
-  assert.ok(!denied.reason.includes(sub), denied.reason);
-});
-
-test("the headless-review-complete denial also applies to a single reviewed workspace", (t) => {
-  const { mark, gate, repo } = setup(t);
-  mark(repo, "reviewed");
-  assert.ok(gate({ cwd: repo }).reason.includes(ALREADY_COMPLETED));
-});
-
-test("the denial lists only the roots that lack a current record, each with its own runner command", (t) => {
-  const { mark, gate, repo, other, command } = setup(t);
-  mark(repo, "fallback");
-  const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
-  assert.equal(denied.decision, "deny");
-  assert.ok(denied.reason.includes(command(other)), denied.reason);
-  assert.ok(!denied.reason.includes(command(repo)), denied.reason);
-});
-
-test("the denial for a partly covered session mentions fallbackToNative and not the completed message", (t) => {
-  const { mark, gate, repo, other } = setup(t);
-  mark(repo, "fallback");
-  const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
-  assert.ok(denied.reason.includes("fallbackToNative: true"), denied.reason);
-  assert.ok(!denied.reason.includes(ALREADY_COMPLETED), denied.reason);
-});
-
-test("when no root has a current record the denial lists every root", (t) => {
-  const { gate, repo, other, command } = setup(t);
-  const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
-  assert.equal(denied.decision, "deny");
-  assert.ok(denied.reason.includes(command(repo)), denied.reason);
-  assert.ok(denied.reason.includes(command(other)), denied.reason);
-});
-
-test("when no root has a current record the denial names the backend and model", (t) => {
-  const { gate, repo, other } = setup(t);
-  const denied = gate({ cwd: repo, workspacePaths: [repo, other] });
-  assert.match(denied.reason, /\(backend=claude, model=opus\)/);
-});
-
-/** Hook environments that point git at the other repository; root detection must ignore them. */
-for (const [label, extra] of [
-  ["GIT_DIR", () => ({})],
-  ["GIT_DIR and GIT_WORK_TREE", (other) => ({ GIT_WORK_TREE: other })],
+for (const [role, runner, spellings] of [
+  [
+    "blind",
+    BLIND_RUNNER,
+    [
+      { TypeName: "blind-edge-hunter" },
+      { typeName: "blind-edge-hunter" },
+      { TypeName: "", typeName: "blind-edge-hunter" },
+      { TypeName: "research", typeName: "blind-edge-hunter" },
+      { TypeName: "blind-edge-hunter", typeName: "research" },
+      { TypeName: "Blind-Edge-Hunter" },
+      { TypeName: "ignis-swarm:blind-edge-hunter" },
+      { TypeName: "ignis-swarm/blind-edge-hunter" },
+    ],
+  ],
+  [
+    "acceptance",
+    ACCEPTANCE_RUNNER,
+    [
+      { TypeName: "acceptance-auditor" },
+      { typeName: "acceptance-auditor" },
+      { TypeName: "Acceptance-Auditor" },
+      { TypeName: "ignis-swarm:acceptance-auditor" },
+      { TypeName: "ignis-swarm/acceptance-auditor" },
+    ],
+  ],
 ]) {
-  test(`${label} in the hook environment does not redirect root detection`, (t) => {
-    const { mark, gate, repo, other, sub, env } = setup(t);
-    runGit(other, ["commit", "--allow-empty", "-m", "other moved"], { env });
-    mark(repo, "fallback");
-    const hookEnv = { ...env, GIT_DIR: path.join(other, ".git"), ...extra(other) };
-    assert.equal(gate({ cwd: sub, hookEnv }).decision, "allow");
-  });
+  for (const args of spellings) {
+    test(`invoke_subagent denies ${role} reviewer spelled ${JSON.stringify(args)} and names its runner`, (t) => {
+      const denied = setup(t).gate({ args });
+      assert.equal(denied.decision, "deny");
+      assert.ok(denied.reason.includes(runner), denied.reason);
+    });
+  }
 }
+
+for (const [label, reviewRouting] of [
+  ["chain", CHAIN_CLAUDE_THEN_AGY],
+  ["leading agy chain", CHAIN_AGY_CLAUDE_AGY],
+  ["unconfigured", CHAIN_UNCONFIGURED],
+  ["legacy antigravity_gemini_only", { strategy: "antigravity_gemini_only", headlessBackend: null, headlessModel: null, effort: "high" }],
+]) {
+  for (const args of [
+    { TypeName: "blind-edge-hunter", Model: "pro" },
+    { TypeName: "blind-edge-hunter", model: "google:pro" },
+    { TypeName: "acceptance-auditor", Model: "pro" },
+    { TypeName: "acceptance-auditor", model: "gemini-hydrogen" },
+  ]) {
+    test(`invoke_subagent unconditionally denies disallowed model ${JSON.stringify(args)} under ${label}`, (t) => {
+      const denied = setup(t).gate({ args, reviewRouting });
+      assert.equal(denied.decision, "deny");
+      assert.match(denied.reason, /Hydrogen|"pro"/i);
+    });
+  }
+}
+
+test("invoke_subagent allows unrelated subagent research even with Model: pro", (t) => {
+  const { invoke } = setup(t);
+  const res = invoke({ args: { TypeName: "research", Model: "pro" } });
+  assert.equal(res.raw, NO_OPINION_STDOUT);
+  assert.equal(res.stderr, "");
+});
+
+test("invoke_subagent for reviewer under unconfigured reviewRouting points to /ignis-onboarding", (t) => {
+  const denied = setup(t).gate({ args: { TypeName: "blind-edge-hunter" }, reviewRouting: CHAIN_UNCONFIGURED });
+  assert.equal(denied.decision, "deny");
+  assert.match(denied.reason, /\/ignis-onboarding/);
+});
 
 const UNREADABLE_ARGS = [
   null,
@@ -325,42 +192,242 @@ const UNREADABLE_ARGS = [
   { Prompt: "review this" },
   { TypeName: 7 },
   { typeName: null },
+  { TypeName: "" },
+  { TypeName: "   " },
+  { TypeName: "", typeName: "  " },
 ];
 
 for (const args of UNREADABLE_ARGS) {
-  test(`an unreadable subagent payload ${JSON.stringify(args)} is denied under headless_always`, (t) => {
-    const denied = setup(t).gate({ args });
-    assert.equal(denied.decision, "deny");
-    assert.ok(denied.reason.includes(UNREADABLE_TYPE), denied.reason);
-  });
-
-  for (const strategy of ["antigravity_first", "antigravity_gemini_only"]) {
-    test(`an unreadable subagent payload ${JSON.stringify(args)} is ignored under ${strategy}`, (t) => {
-      assert.equal(setup(t).gate({ args, strategy }).decision, "allow");
+  for (const [label, reviewRouting] of [
+    ["chain", CHAIN_CLAUDE_THEN_AGY],
+    ["unconfigured", CHAIN_UNCONFIGURED],
+  ]) {
+    test(`unreadable subagent payload ${JSON.stringify(args)} fails closed under ${label}`, (t) => {
+      const denied = setup(t).gate({ args, reviewRouting });
+      assert.equal(denied.decision, "deny");
+      assert.ok(denied.reason.includes(UNREADABLE_TYPE), denied.reason);
     });
   }
 }
 
-test("a readable non-hunter payload with extra fields is allowed under headless_always", (t) => {
-  assert.equal(setup(t).gate({ args: { TypeName: "research", Prompt: "x", Role: "y" } }).decision, "allow");
+test("blank TypeName next to readable non-reviewer typeName is allowed", (t) => {
+  const { invoke } = setup(t);
+  const res = invoke({ args: { TypeName: "", typeName: "research" } });
+  assert.equal(res.raw, NO_OPINION_STDOUT);
+  assert.equal(res.stderr, "");
 });
 
-const BLANK_ARGS = [{ TypeName: "" }, { TypeName: "   " }, { TypeName: "", typeName: "  " }];
-
-for (const args of BLANK_ARGS) {
-  test(`a blank subagent type ${JSON.stringify(args)} is denied as unreadable under headless_always`, (t) => {
-    const denied = setup(t).gate({ args });
-    assert.equal(denied.decision, "deny");
-    assert.ok(denied.reason.includes(UNREADABLE_TYPE), denied.reason);
+for (const action of ["status", "models", "kill", "title"]) {
+  test(`swarm action=${action} is never blocked even on a reviewer name`, (t) => {
+    const { swarmGate } = setup(t);
+    const res = swarmGate({ args: { action, name: "blind-edge-hunter" } });
+    assert.equal(res.raw, NO_OPINION_STDOUT);
+    assert.equal(res.stderr, "");
   });
+}
 
-  for (const strategy of ["antigravity_first", "antigravity_gemini_only"]) {
-    test(`a blank subagent type ${JSON.stringify(args)} is ignored under ${strategy}`, (t) => {
-      assert.equal(setup(t).gate({ args, strategy }).decision, "allow");
-    });
+for (const args of [
+  { action: "add", name: "worker-auth", model: "pro" },
+  { action: "add", name: "verifier", model: "pro" },
+  { action: "add", name: "doc-auditor" },
+  { action: "model", model: "pro" },
+  { action: "model", name: "worker-auth" },
+]) {
+  test(`swarm ignores non-reviewer worker ${JSON.stringify(args)} with exact allow and empty stderr`, (t) => {
+    const { swarmGate } = setup(t);
+    const res = swarmGate({ args });
+    assert.equal(res.raw, NO_OPINION_STDOUT);
+    assert.equal(res.stderr, "");
+  });
+}
+
+const REVIEWER_SWARM_NAMES = [
+  ["blind", "blind-edge-hunter", BLIND_RUNNER],
+  ["blind", "blind-edge-hunter-opus-medium", BLIND_RUNNER],
+  ["blind", "ignis-swarm:blind-edge-hunter", BLIND_RUNNER],
+  ["blind", "ignis-swarm/blind-reviewer_1", BLIND_RUNNER],
+  ["acceptance", "acceptance-auditor", ACCEPTANCE_RUNNER],
+  ["acceptance", "acceptance-auditor-retry-2", ACCEPTANCE_RUNNER],
+  ["acceptance", "ignis-swarm:acceptance-reviewer-1", ACCEPTANCE_RUNNER],
+];
+
+for (const action of ["add", "model"]) {
+  for (const [, name] of REVIEWER_SWARM_NAMES) {
+    for (const badModel of [undefined, "", "   ", "pro", "google:pro", "gemini-hydrogen", "gemini-pro-orchestrator"]) {
+      test(`swarm ${action} denies ${name} with model=${JSON.stringify(badModel)}`, (t) => {
+        const { swarmGate } = setup(t);
+        const args = badModel === undefined ? { action, name } : { action, name, model: badModel };
+        const { out } = swarmGate({ args, reviewRouting: CHAIN_AGY_CLAUDE_AGY });
+        assert.equal(out.decision, "deny");
+      });
+    }
   }
 }
 
-test("a blank subagent type next to another real agent name is not gated under headless_always", (t) => {
-  assert.equal(setup(t).gate({ args: { TypeName: "", typeName: "research" } }).decision, "allow");
+test("swarm denies reviewer under unconfigured reviewRouting pointing to /ignis-onboarding", (t) => {
+  const { swarmGate } = setup(t);
+  const { out } = swarmGate({
+    args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" },
+    reviewRouting: CHAIN_UNCONFIGURED,
+  });
+  assert.equal(out.decision, "deny");
+  assert.match(out.reason, /\/ignis-onboarding/);
+});
+
+test("swarm denies reviewer under external-CLI-only chain and mentions BLOCKED", (t) => {
+  const { swarmGate } = setup(t);
+  const { out } = swarmGate({
+    args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" },
+    reviewRouting: CHAIN_CLAUDE_ONLY,
+  });
+  assert.equal(out.decision, "deny");
+  assert.match(out.reason, /BLOCKED/);
+});
+
+for (const [role, name, runner] of [
+  ["blind", "blind-edge-hunter-opus-medium", BLIND_RUNNER],
+  ["acceptance", "acceptance-auditor-retry-2", ACCEPTANCE_RUNNER],
+]) {
+  test(`swarm denies ${name} under [claude, agy(opus-medium), agy(neon-high)] without swarm_handoff and names --execution-context swarm`, (t) => {
+    const { swarmGate, repo, rootOf } = setup(t, { git: true });
+    const { out } = swarmGate({
+      args: { action: "add", name, model: "claude-opus-5-5-medium" },
+      reviewRouting: CHAIN_CLAUDE_THEN_AGY,
+    });
+    assert.equal(out.decision, "deny");
+    assert.ok(out.reason.includes(runner), out.reason);
+    assert.ok(out.reason.includes("--execution-context swarm"), out.reason);
+    assert.ok(out.reason.includes(rootOf(repo)), out.reason);
+  });
+
+  test(`swarm allows ${name} for either authorized model with fresh swarm_handoff and denies unauthorized model`, (t) => {
+    const { swarmGate, mark, repo } = setup(t, { git: true });
+    mark(repo, "swarm_handoff", {
+      role,
+      allowedSwarmModels: ["claude-opus-5-5-medium", "gemini-4-neon-high"],
+    });
+    for (const model of ["claude-opus-5-5-medium", "gemini-4-neon-high"]) {
+      const res = swarmGate({
+        args: { action: "add", name, model },
+        reviewRouting: CHAIN_CLAUDE_THEN_AGY,
+      });
+      assert.equal(res.raw, NO_OPINION_STDOUT);
+      assert.equal(res.stderr, "");
+    }
+    const denied = swarmGate({
+      args: { action: "model", name, model: "claude-sonnet-4-6" },
+      reviewRouting: CHAIN_CLAUDE_THEN_AGY,
+    }).out;
+    assert.equal(denied.decision, "deny");
+    assert.ok(denied.reason.includes("claude-opus-5-5-medium"), denied.reason);
+    assert.ok(denied.reason.includes("gemini-4-neon-high"), denied.reason);
+  });
+}
+
+test("swarm_handoff for blind does not authorize acceptance-auditor", (t) => {
+  const { swarmGate, mark, repo } = setup(t, { git: true });
+  mark(repo, "swarm_handoff", {
+    role: "blind",
+    allowedSwarmModels: ["claude-opus-5-5-medium"],
+  });
+  const denied = swarmGate({
+    args: { action: "add", name: "acceptance-auditor", model: "claude-opus-5-5-medium" },
+    reviewRouting: CHAIN_CLAUDE_THEN_AGY,
+  }).out;
+  assert.equal(denied.decision, "deny");
+  assert.ok(denied.reason.includes(ACCEPTANCE_RUNNER), denied.reason);
+});
+
+test("[agy(opus-medium), claude, agy(neon-high)] allows opus-medium immediately and denies neon-high until swarm_handoff", (t) => {
+  const { swarmGate, mark, repo } = setup(t, { git: true });
+  const allowedImmediate = swarmGate({
+    args: { action: "add", name: "ignis-swarm:blind-edge-hunter", model: "claude-opus-5-5-medium" },
+    reviewRouting: CHAIN_AGY_CLAUDE_AGY,
+  });
+  assert.equal(allowedImmediate.raw, NO_OPINION_STDOUT);
+  assert.equal(allowedImmediate.stderr, "");
+
+  const deniedBeforeHandoff = swarmGate({
+    args: { action: "model", name: "ignis-swarm:blind-edge-hunter", model: "gemini-4-neon-high" },
+    reviewRouting: CHAIN_AGY_CLAUDE_AGY,
+  }).out;
+  assert.equal(deniedBeforeHandoff.decision, "deny");
+  assert.ok(deniedBeforeHandoff.reason.includes("--execution-context swarm"), deniedBeforeHandoff.reason);
+
+  mark(repo, "swarm_handoff", {
+    role: "blind",
+    allowedSwarmModels: ["gemini-4-neon-high"],
+  });
+  const allowedAfterHandoff = swarmGate({
+    args: { action: "model", name: "ignis-swarm:blind-edge-hunter", model: "gemini-4-neon-high" },
+    reviewRouting: CHAIN_AGY_CLAUDE_AGY,
+  });
+  assert.equal(allowedAfterHandoff.raw, NO_OPINION_STDOUT);
+});
+
+test("swarm_handoff expires after TTL and invalidates when HEAD moves", (t) => {
+  const { swarmGate, mark, repo, env } = setup(t, { git: true });
+  mark(repo, "swarm_handoff", {
+    role: "blind",
+    allowedSwarmModels: ["claude-opus-5-5-medium"],
+    nowMs: Date.now() - REVIEW_STATE_TTL_MS - 60_000,
+  });
+  assert.equal(
+    swarmGate({ args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" } }).out.decision,
+    "deny",
+  );
+
+  mark(repo, "swarm_handoff", {
+    role: "blind",
+    allowedSwarmModels: ["claude-opus-5-5-medium"],
+  });
+  assert.equal(
+    swarmGate({ args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" } }).out.decision,
+    "allow",
+  );
+  runGit(repo, ["commit", "--allow-empty", "-m", "moved"], { env });
+  assert.equal(
+    swarmGate({ args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" } }).out.decision,
+    "deny",
+  );
+});
+
+test("swarm_handoff checks multi-workspace roots, ignores GIT_DIR in env, and denies on git error or missing workspace", (t) => {
+  const { swarmGate, mark, repo, other, sub, env, noGitEnv } = setup(t, { git: true });
+  mark(repo, "swarm_handoff", { role: "blind", allowedSwarmModels: ["claude-opus-5-5-medium"] });
+
+  assert.equal(
+    swarmGate({
+      args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" },
+      cwd: repo,
+      workspacePaths: [repo, other],
+    }).out.decision,
+    "deny",
+  );
+
+  mark(other, "swarm_handoff", { role: "blind", allowedSwarmModels: ["claude-opus-5-5-medium"] });
+  assert.equal(
+    swarmGate({
+      args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" },
+      cwd: sub,
+      workspacePaths: [repo, other],
+      hookEnv: { ...env, GIT_DIR: path.join(other, ".git") },
+    }).out.decision,
+    "allow",
+  );
+
+  const noGitDenied = swarmGate({
+    args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" },
+    hookEnv: noGitEnv(),
+  }).out;
+  assert.equal(noGitDenied.decision, "deny");
+  assert.match(noGitDenied.reason, /ENOENT/);
+
+  const noWsDenied = swarmGate({
+    args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" },
+    cwd: "",
+    workspacePaths: [""],
+  }).out;
+  assert.equal(noWsDenied.decision, "deny");
+  assert.match(noWsDenied.reason, /no workspace supplied/);
 });

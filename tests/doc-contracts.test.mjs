@@ -203,7 +203,24 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
     assert.equal(parsed.version, 1);
     assert.equal(typeof parsed.planReview?.strategy, "string");
     assert.ok("paidPlan" in (parsed.executionModes || {}));
-    assert.equal(typeof parsed.reviewRouting?.strategy, "string");
+    assert.equal(parsed.reviewRouting?.strategy, "chain");
+    assert.ok(
+      Array.isArray(parsed.reviewRouting?.fallbackChain) && parsed.reviewRouting.fallbackChain.length > 0,
+      "skills/ignis-onboarding/SKILL.md JSON save example must include a non-empty reviewRouting.fallbackChain"
+    );
+    for (const step of parsed.reviewRouting.fallbackChain) {
+      assert.ok(
+        ["claude", "codex", "agy"].includes(step.provider),
+        `skills/ignis-onboarding/SKILL.md fallbackChain step has invalid provider: ${step.provider}`
+      );
+      if (step.model !== null) {
+        assert.doesNotMatch(
+          step.model,
+          /(^|[-_/])(pro|hydrogen)([-_/]|$)/i,
+          `skills/ignis-onboarding/SKILL.md fallbackChain must not include disallowed model: ${step.model}`
+        );
+      }
+    }
     assert.equal(typeof parsed.updateAlerts?.enabled, "boolean");
     assert.equal(typeof parsed.workers?.enabled, "boolean");
     assert.equal(parsed.workers?.provider, "deepseek");
@@ -583,4 +600,85 @@ test("DeepSeek ACP workers, MCP App panel, ToS compliance, and Est. USD are docu
       `${label} must document ToS compliance (zero OAuth extraction)`
     );
   }
+});
+
+test("review agents declare model: inherit and never model: pro", () => {
+  for (const agentFile of ["blind-edge-hunter.md", "acceptance-auditor.md"]) {
+    const content = readRepoFile("agents", agentFile).replace(/\r\n/g, "\n");
+    const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
+    assert.ok(frontmatterMatch, `agents/${agentFile} must contain YAML frontmatter`);
+    const frontmatter = frontmatterMatch[1];
+    assert.match(
+      frontmatter,
+      /^model:\s*inherit\s*$/m,
+      `agents/${agentFile} must declare model: inherit`
+    );
+    assert.doesNotMatch(
+      frontmatter,
+      /^model:\s*["']?pro["']?\s*$/im,
+      `agents/${agentFile} must not declare model: pro`
+    );
+  }
+});
+
+test("skills/ignis-review references both Phase 4 runners, hybrid swarm execution, and bans model: pro", () => {
+  const content = readRepoFile("skills", "ignis-review", "SKILL.md").replace(/\r\n/g, "\n");
+
+  for (const anchor of [
+    "run-blind-review.mjs",
+    "run-acceptance-review.mjs",
+    "--execution-context swarm",
+  ]) {
+    assert.ok(
+      content.includes(anchor),
+      `skills/ignis-review/SKILL.md missing required anchor: ${anchor}`
+    );
+  }
+
+  const proLines = content
+    .split("\n")
+    .filter((line) => /\bmodel\s*:\s*["']?pro["']?\b|["']pro["']/i.test(line));
+  assert.ok(
+    proLines.length >= 1,
+    'skills/ignis-review/SKILL.md must explicitly document the ban on model: pro / Model: "pro"'
+  );
+  assert.ok(
+    proLines.some((line) => line.includes('Model: "pro"') && line.includes("model: pro")),
+    'skills/ignis-review/SKILL.md must explicitly prohibit both Model: "pro" and model: pro'
+  );
+  for (const line of proLines) {
+    assert.match(
+      line,
+      /\b(never|ban|forbid|prohibit|rejects?)\b/i,
+      `skills/ignis-review/SKILL.md may only mention pro to prohibit it: ${line}`
+    );
+  }
+
+  for (const block of extractFencedBlocks(content, "[A-Za-z0-9_-]*")) {
+    assert.doesNotMatch(
+      block,
+      /\bmodel\s*:\s*["']?pro["']?\b|--model\s+pro\b/i,
+      `skills/ignis-review/SKILL.md fenced block must not configure model: pro: ${block}`
+    );
+  }
+});
+
+test("hooks.json PreToolUse matcher includes swarm", () => {
+  const hooksConfig = JSON.parse(readRepoFile("hooks.json"));
+  const preToolUseEntries = Object.values(hooksConfig).flatMap((group) =>
+    Array.isArray(group?.PreToolUse) ? group.PreToolUse : []
+  );
+  assert.ok(preToolUseEntries.length >= 1, "hooks.json must define at least one PreToolUse entry");
+
+  const matchedTools = new Set(
+    preToolUseEntries.flatMap((entry) =>
+      typeof entry.matcher === "string"
+        ? entry.matcher.split("|").map((item) => item.trim()).filter(Boolean)
+        : []
+    )
+  );
+  assert.ok(
+    matchedTools.has("swarm"),
+    `hooks.json PreToolUse matcher must include swarm (found: ${[...matchedTools].join(", ")})`
+  );
 });

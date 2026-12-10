@@ -7,12 +7,16 @@ import {
   MODEL_SLUG_RE,
   VALID_PLAN_REVIEW_EFFORTS,
   VALID_PLAN_REVIEW_STRATEGIES,
+  VALID_REVIEW_EFFORTS,
+  VALID_REVIEW_STRATEGIES,
   loadOnboardingState,
   parseOnboardingInput,
+  probeAgyModels,
   probeEnvironment,
   saveOnboardingInput,
   saveOnboardingState,
   storedLegacyPlanReviewStrategy,
+  storedLegacyReviewRoutingStrategy,
 } from "../scripts/broker/onboarding.mjs";
 import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
@@ -255,10 +259,17 @@ test("onboarding --get on a fresh install returns the defaults", () => {
     assert.equal(initial.completed, false);
     assert.equal(initial.skipped, false);
     assert.equal(initial.tracker.kind, "none");
-    assert.equal(initial.reviewRouting.strategy, "antigravity_gemini_only");
+    assert.deepEqual(initial.reviewRouting, {
+      strategy: "chain",
+      fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
     assert.equal(initial.compaction.transcriptThresholdKb, 550);
     assert.deepEqual(initial.planReview, {
       strategy: "disabled",
+      fallbackChain: null,
       headlessBackend: null,
       headlessModel: null,
       effort: "medium",
@@ -697,15 +708,21 @@ test("probeEnvironment without a cwd reports localBrokerConfig null and does not
 
 test("onboarding schema exports frozen planReview constants and model slug regex", () => {
   assert.deepEqual(
-    [...VALID_PLAN_REVIEW_STRATEGIES],
-    ["disabled", "native_subagent", "headless_always"]
+    [...VALID_REVIEW_STRATEGIES],
+    ["chain", "antigravity_gemini_only", "antigravity_first", "headless_always"]
   );
+  assert.deepEqual(
+    [...VALID_PLAN_REVIEW_STRATEGIES],
+    ["disabled", "chain", "native_subagent", "headless_always"]
+  );
+  assert.equal(VALID_PLAN_REVIEW_EFFORTS, VALID_REVIEW_EFFORTS);
   assert.deepEqual(
     [...VALID_PLAN_REVIEW_EFFORTS],
     ["low", "medium", "high", "xhigh", "max"]
   );
   assert.equal(MODEL_SLUG_RE.test("claude-opus-4.6:2026/01_a"), true);
   assert.equal(MODEL_SLUG_RE.test("opus; rm -rf"), false);
+  assert.equal(MODEL_SLUG_RE.test("--flag"), false);
 });
 
 test("loadOnboardingState populates exact planReview and executionModes defaults for v1.1.0 files", () => {
@@ -734,6 +751,7 @@ test("loadOnboardingState populates exact planReview and executionModes defaults
     const state = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(state.planReview, {
       strategy: "disabled",
+      fallbackChain: null,
       headlessBackend: null,
       headlessModel: null,
       effort: "medium",
@@ -767,6 +785,7 @@ test("loadOnboardingState drops unknown nested keys and normalizes invalid planR
     const state = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(state.planReview, {
       strategy: "native_subagent",
+      fallbackChain: null,
       headlessBackend: null,
       headlessModel: null,
       effort: "medium",
@@ -801,12 +820,14 @@ test("loadOnboardingState degrades an unknown stored planReview.strategy to disa
     const state = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(state.planReview, {
       strategy: "disabled",
+      fallbackChain: null,
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "xhigh",
     });
     assert.deepEqual(state.reviewRouting, {
       strategy: "headless_always",
+      fallbackChain: null,
       headlessBackend: "codex",
       headlessModel: "gpt-6.2-sol",
       effort: "high",
@@ -834,11 +855,12 @@ test("loadOnboardingState maps a stored v1.2.0 native_first strategy to native_s
     const state = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(state.planReview, {
       strategy: "native_subagent",
+      fallbackChain: null,
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "xhigh",
     });
-    assert.deepEqual(state.reviewRouting, reviewRouting);
+    assert.deepEqual(state.reviewRouting, { ...reviewRouting, fallbackChain: null });
   });
 });
 
@@ -904,7 +926,7 @@ test("onboarding --stdin rejects native_first, names the three valid strategies 
     assert.notEqual(res.status, 0);
     assert.match(
       res.stderr,
-      /planReview\.strategy must be one of: disabled, native_subagent, headless_always/
+      /planReview\.strategy must be one of: disabled, chain, native_subagent, headless_always/
     );
     assert.equal(fs.readFileSync(file, "utf8"), before);
   });
@@ -925,6 +947,7 @@ test("a partial save over a stored native_first repairs it to native_subagent an
     });
     assert.deepEqual(saved.planReview, {
       strategy: "native_subagent",
+      fallbackChain: null,
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "xhigh",
@@ -960,12 +983,14 @@ test("storedLegacyPlanReviewStrategy reports only an exact stored native_first",
     const loaded = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(loaded.planReview, {
       strategy: "native_subagent",
+      fallbackChain: null,
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "xhigh",
     });
     assert.deepEqual(Object.keys(loaded.planReview).sort(), [
       "effort",
+      "fallbackChain",
       "headlessBackend",
       "headlessModel",
       "strategy",
@@ -1006,6 +1031,7 @@ test("a partial save over an unknown stored planReview.strategy repairs it to di
     assert.equal(saved.compaction.transcriptThresholdKb, 600);
     assert.deepEqual(saved.reviewRouting, {
       strategy: "headless_always",
+      fallbackChain: null,
       headlessBackend: "codex",
       headlessModel: "gpt-6.2-sol",
       effort: "high",
@@ -1054,6 +1080,7 @@ test("onboarding --save-file and --stdin persist planReview and executionModes a
     const saved = onbJson(iso, ["--save-file", initialInput]);
     assert.deepEqual(saved.planReview, {
       strategy: "native_subagent",
+      fallbackChain: null,
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "xhigh",
@@ -1067,6 +1094,7 @@ test("onboarding --save-file and --stdin persist planReview and executionModes a
     });
     assert.deepEqual(patched.planReview, {
       strategy: "native_subagent",
+      fallbackChain: null,
       headlessBackend: "claude",
       headlessModel: "claude-opus-4-6",
       effort: "max",
@@ -1430,5 +1458,374 @@ test("loadOnboardingState requires strict boolean true for updateAlerts.enabled"
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
     fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, updateAlerts: { enabled: true } }));
     assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).updateAlerts, { enabled: true });
+  });
+});
+
+test("fresh install defaults reviewRouting to chain with gemini-4-neon-high and storedLegacyReviewRoutingStrategy returns null", () => {
+  withIso((iso) => {
+    const state = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(state.reviewRouting, {
+      strategy: "chain",
+      fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.deepEqual(state.planReview, {
+      strategy: "disabled",
+      fallbackChain: null,
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    });
+    assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), null);
+  });
+});
+
+const CHAIN_CASES = [
+  [
+    "preset 1 (Claude CLI -> agy Claude -> agy Gemini)",
+    [
+      { provider: "claude", model: "opus", effort: "medium" },
+      { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ],
+  ],
+  [
+    "preset 2 (Codex -> agy Claude -> agy Gemini)",
+    [
+      { provider: "codex", model: "gpt-6.2-sol", effort: null },
+      { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ],
+  ],
+  [
+    "preset 3 (agy Gemini only)",
+    [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+  ],
+  [
+    "custom 5-step chain",
+    [
+      { provider: "claude", model: "opus", effort: "high" },
+      { provider: "codex", model: "gpt-6.2-sol", effort: null },
+      { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+      { provider: "agy", model: "claude-sonnet-4-6", effort: null },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ],
+  ],
+];
+
+for (const [label, chain] of CHAIN_CASES) {
+  test(`onboarding --save persists ${label} for reviewRouting and planReview and round-trips through --get`, () => {
+    withIso((iso) => {
+      const saved = onbJson(iso, [
+        "--save",
+        JSON.stringify({
+          reviewRouting: { strategy: "chain", fallbackChain: chain, effort: "medium" },
+          planReview: { strategy: "chain", fallbackChain: chain, effort: "medium" },
+        }),
+      ]);
+      assert.equal(saved.reviewRouting.strategy, "chain");
+      assert.deepEqual(saved.reviewRouting.fallbackChain, chain);
+      assert.equal(saved.planReview.strategy, "chain");
+      assert.deepEqual(saved.planReview.fallbackChain, chain);
+      assert.deepEqual(fs.readdirSync(iso.dirs.brokerData).filter((n) => n.endsWith(".tmp")), []);
+
+      const reloaded = onbJson(iso, ["--get"]);
+      assert.deepEqual(reloaded.reviewRouting.fallbackChain, chain);
+      assert.deepEqual(reloaded.planReview.fallbackChain, chain);
+      assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), null);
+    });
+  });
+}
+
+const REJECTED_CHAIN_CASES = [
+  ["reviewRouting strategy chain with null fallbackChain", { reviewRouting: { strategy: "chain", fallbackChain: null } }, /reviewRouting\.fallbackChain/],
+  ["reviewRouting strategy chain with empty fallbackChain", { reviewRouting: { strategy: "chain", fallbackChain: [] } }, /reviewRouting\.fallbackChain/],
+  ["reviewRouting strategy chain with omitted fallbackChain", { reviewRouting: { strategy: "chain" } }, /reviewRouting\.fallbackChain/],
+  ["planReview strategy chain with null fallbackChain", { planReview: { strategy: "chain", fallbackChain: null } }, /planReview\.fallbackChain/],
+  ["planReview strategy chain with empty fallbackChain", { planReview: { strategy: "chain", fallbackChain: [] } }, /planReview\.fallbackChain/],
+  ["planReview strategy chain with omitted fallbackChain", { planReview: { strategy: "chain" } }, /planReview\.fallbackChain/],
+  [
+    "planReview strategy disabled with non-null fallbackChain",
+    { planReview: { strategy: "disabled", fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }] } },
+    /planReview\.fallbackChain/,
+  ],
+  [
+    "planReview strategy native_subagent with non-null fallbackChain",
+    { planReview: { strategy: "native_subagent", fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }] } },
+    /planReview\.fallbackChain/,
+  ],
+  [
+    "fallbackChain with disallowed pro model",
+    { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "pro", effort: null }] } },
+    /disallowed/i,
+  ],
+  [
+    "fallbackChain with disallowed Hydrogen model",
+    { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "gemini-hydrogen-1", effort: null }] } },
+    /disallowed/i,
+  ],
+  [
+    "fallbackChain with disallowed Orchestrator model",
+    { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "gemini-pro-orchestrator", effort: null }] } },
+    /disallowed/i,
+  ],
+  [
+    "fallbackChain with leading-dash model",
+    { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "--flag", effort: null }] } },
+    /fallbackChain\[0\]\.model/,
+  ],
+  [
+    "fallbackChain exceeding 5 steps",
+    {
+      reviewRouting: {
+        strategy: "chain",
+        fallbackChain: Array.from({ length: 6 }, () => ({ provider: "agy", model: "gemini-4-neon-high", effort: null })),
+      },
+    },
+    /between 1 and 5/,
+  ],
+  ["reviewRouting.headlessModel matching pro", { reviewRouting: { headlessModel: "pro" } }, /reviewRouting\.headlessModel/],
+  ["reviewRouting.headlessModel matching Hydrogen", { reviewRouting: { headlessModel: "hydrogen-v2" } }, /reviewRouting\.headlessModel/],
+  ["reviewRouting.headlessModel matching Orchestrator", { reviewRouting: { headlessModel: "gemini-pro-orchestrator" } }, /reviewRouting\.headlessModel/],
+  ["reviewRouting.headlessModel leading dash", { reviewRouting: { headlessModel: "--flag" } }, /reviewRouting\.headlessModel/],
+  ["planReview.headlessModel matching pro", { planReview: { headlessModel: "google/pro" } }, /planReview\.headlessModel/],
+  ["planReview.headlessModel matching Hydrogen", { planReview: { headlessModel: "Hydrogen-1" } }, /planReview\.headlessModel/],
+  ["planReview.headlessModel matching Orchestrator", { planReview: { headlessModel: "gemini-pro-orchestrator" } }, /planReview\.headlessModel/],
+  ["planReview.headlessModel leading dash", { planReview: { headlessModel: "--flag" } }, /planReview\.headlessModel/],
+  ["reviewRouting.effort invalid value", { reviewRouting: { effort: "turbo" } }, /reviewRouting\.effort/],
+];
+
+for (const [label, bad, pattern] of REJECTED_CHAIN_CASES) {
+  test(`parseOnboardingInput and saveOnboardingState reject ${label} and leave disk untouched`, () => {
+    withIso((iso) => {
+      const file = writeOnboardingState(iso.dirs.brokerData);
+      const before = fs.readFileSync(file, "utf8");
+      assert.throws(() => parseOnboardingInput(JSON.stringify(bad)), pattern);
+      assert.throws(() => saveOnboardingState(iso.dirs.brokerData, bad), pattern);
+      assert.equal(fs.readFileSync(file, "utf8"), before);
+    });
+  });
+}
+
+test("saveOnboardingState clears stale planReview.fallbackChain when switching to disabled or native_subagent without specifying fallbackChain", () => {
+  for (const nextStrategy of ["disabled", "native_subagent"]) {
+    withIso((iso) => {
+      const chain = [{ provider: "agy", model: "gemini-4-neon-high", effort: null }];
+      const seeded = saveOnboardingState(iso.dirs.brokerData, {
+        planReview: { strategy: "chain", fallbackChain: chain, effort: "medium" },
+      });
+      assert.deepEqual(seeded.planReview.fallbackChain, chain);
+
+      const updated = saveOnboardingState(iso.dirs.brokerData, {
+        planReview: { strategy: nextStrategy },
+      });
+      assert.equal(updated.planReview.strategy, nextStrategy);
+      assert.equal(updated.planReview.fallbackChain, null);
+      const onDisk = JSON.parse(fs.readFileSync(stateFile(iso), "utf8"));
+      assert.equal(onDisk.planReview.fallbackChain, null);
+    });
+  }
+});
+
+test("legacy v1.5 onboarding files load cleanly and storedLegacyReviewRoutingStrategy detects only legacy strategies without valid fallbackChain", () => {
+  for (const legacyStrategy of ["antigravity_first", "headless_always", "antigravity_gemini_only"]) {
+    withIso((iso) => {
+      writeOnboardingState(iso.dirs.brokerData, {
+        reviewRouting: {
+          strategy: legacyStrategy,
+          headlessBackend: "codex",
+          headlessModel: "gpt-6.2-sol",
+          effort: "high",
+        },
+        planReview: {
+          strategy: "native_first",
+          headlessBackend: null,
+          headlessModel: null,
+          effort: "medium",
+        },
+      });
+      const loaded = loadOnboardingState(iso.dirs.brokerData);
+      assert.equal(loaded.reviewRouting.strategy, legacyStrategy);
+      assert.equal(loaded.reviewRouting.fallbackChain, null);
+      assert.equal(loaded.planReview.strategy, "native_subagent");
+      assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), legacyStrategy);
+    });
+  }
+
+  withIso((iso) => {
+    assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), null);
+
+    const writeRaw = (content) => {
+      fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+      fs.writeFileSync(stateFile(iso), content);
+    };
+
+    writeRaw("{ corrupt json");
+    assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), null);
+
+    writeRaw("[]");
+    assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), null);
+
+    writeRaw(
+      JSON.stringify({
+        version: 1,
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+        },
+      })
+    );
+    assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), null);
+
+    writeRaw(
+      JSON.stringify({
+        version: 1,
+        reviewRouting: {
+          strategy: "antigravity_first",
+          fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+        },
+      })
+    );
+    assert.equal(storedLegacyReviewRoutingStrategy(iso.dirs.brokerData), null);
+  });
+});
+
+test("loadOnboardingState safely drops invalid fallbackChain entries on corrupt files without throwing", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+            { provider: "agy", model: "gemini-hydrogen-1", effort: null },
+            { provider: "unknown", model: "x" },
+            "not-an-object",
+          ],
+          headlessModel: "--flag",
+          effort: "turbo",
+        },
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "agy", model: "pro" }, 42],
+        },
+      })
+    );
+    const loaded = loadOnboardingState(iso.dirs.brokerData);
+    assert.deepEqual(loaded.reviewRouting.fallbackChain, [
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ]);
+    assert.equal(loaded.reviewRouting.headlessModel, null);
+    assert.equal(loaded.reviewRouting.effort, "medium");
+    assert.equal(loaded.planReview.fallbackChain, null);
+  });
+});
+
+function writeFakeAgyShim(dir, { exitCode = 0, lines = [] } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform === "win32") {
+    const file = path.join(dir, "fake-agy.cmd");
+    const script = path.join(dir, "fake-agy.mjs");
+    fs.writeFileSync(
+      script,
+      `const lines = ${JSON.stringify(lines)};\nfor (const l of lines) process.stdout.write(l + "\\n");\nprocess.exit(${exitCode});\n`
+    );
+    fs.writeFileSync(file, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+    return file;
+  }
+  const file = path.join(dir, "fake-agy");
+  fs.writeFileSync(
+    file,
+    `#!/usr/bin/env node\nconst lines = ${JSON.stringify(lines)};\nfor (const l of lines) process.stdout.write(l + "\\n");\nprocess.exit(${exitCode});\n`
+  );
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+test("onboarding --probe populates agy models via IGNIS_AGY_CMD and filters Hydrogen and Orchestrator", () => {
+  withIso((iso) => {
+    const shim = writeFakeAgyShim(path.join(iso.dirs.root, "agy-ok"), {
+      exitCode: 0,
+      lines: [
+        "claude-opus-5-5-medium\tClaude Opus 5.5 Medium",
+        "gemini-4-neon-high\tGemini 4 Neon High",
+        "gemini-hydrogen-1\tGemini Hydrogen",
+        "gemini-pro-orchestrator\tGemini Pro Orchestrator",
+        "gpt-5.4\tGPT 5.4",
+      ],
+    });
+    const mcpPath = writeMcpConfig(iso, {});
+    const probed = cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], {
+      env: { ...iso.env, IGNIS_AGY_CMD: shim },
+    });
+    assert.deepEqual(probed.agy, {
+      cliAvailable: true,
+      available: true,
+      claudeModels: ["claude-opus-5-5-medium"],
+      geminiNeonModels: ["gemini-4-neon-high"],
+      otherModels: ["gpt-5.4"],
+      allModels: ["claude-opus-5-5-medium", "gemini-4-neon-high", "gpt-5.4"],
+    });
+  });
+});
+
+test("onboarding --probe reports agy cliAvailable true and available false when agy models exits non-zero", () => {
+  withIso((iso) => {
+    const shim = writeFakeAgyShim(path.join(iso.dirs.root, "agy-fail"), {
+      exitCode: 1,
+      lines: ["claude-opus-5-5-medium\tClaude Opus 5.5 Medium"],
+    });
+    const mcpPath = writeMcpConfig(iso, {});
+    const probed = cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], {
+      env: { ...iso.env, IGNIS_AGY_CMD: shim },
+    });
+    assert.deepEqual(probed.agy, {
+      cliAvailable: true,
+      available: false,
+      claudeModels: [],
+      geminiNeonModels: [],
+      otherModels: [],
+      allModels: [],
+    });
+  });
+});
+
+test("onboarding --probe reports agy cliAvailable false and available false when agy is missing without throwing", () => {
+  withIso((iso) => {
+    const emptyBin = path.join(iso.dirs.root, "empty-bin-agy-probe");
+    fs.mkdirSync(emptyBin);
+    const mcpPath = writeMcpConfig(iso, {});
+    const probed = cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], {
+      env: { ...iso.env, PATH: emptyBin },
+    });
+    assert.deepEqual(probed.agy, {
+      cliAvailable: false,
+      available: false,
+      claudeModels: [],
+      geminiNeonModels: [],
+      otherModels: [],
+      allModels: [],
+    });
+
+    const prev = process.env.IGNIS_AGY_CMD;
+    process.env.IGNIS_AGY_CMD = path.join(iso.dirs.root, "does-not-exist-agy");
+    try {
+      assert.deepEqual(probeAgyModels(), {
+        cliAvailable: false,
+        available: false,
+        claudeModels: [],
+        geminiNeonModels: [],
+        otherModels: [],
+        allModels: [],
+      });
+    } finally {
+      if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
+      else process.env.IGNIS_AGY_CMD = prev;
+    }
   });
 });

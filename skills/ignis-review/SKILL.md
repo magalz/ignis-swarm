@@ -16,30 +16,37 @@ Run after each nuclear worker reports completion on the `/swarm` board:
 ---
 
 ## Level 2: Slice-End 3-Lens Final Audit
-Run **once** after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non-overlapping lenses across 2 isolated reviewers:
+Run **once** after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non-overlapping lenses across 2 isolated reviewers — **Reviewer A (`@blind-edge-hunter`)** and **Reviewer B (`@acceptance-auditor`)** — both routed through `reviewRouting.fallbackChain` in `~/.ignis-broker/onboarding.json` (default: `agy/gemini-4-neon-high` (Gemini Neon High), configurable via `/ignis-onboarding`, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High).
+
+### Phase 4 Review Routing (Applies to BOTH `@blind-edge-hunter` and `@acceptance-auditor`)
+- **Absolute ban on `pro` / Hydrogen:** Never pass `Model: "pro"`, `model: pro`, or any Hydrogen-tiered model (e.g. `gemini-pro-orchestrator`) to `invoke_subagent`, `swarm`, or the Phase 4 runners. `PreToolUse` (`hooks/subagent-gate.mjs`) blocks un-routed `invoke_subagent` calls for `blind-edge-hunter` and `acceptance-auditor` and rejects any `pro` / Hydrogen model slug.
+- **Runners:**
+  - Reviewer A (`@blind-edge-hunter`):
+    ```bash
+    node "<plugin-root>/scripts/run-blind-review.mjs" --base <base-sha> --backend auto --execution-context <swarm|standalone> --json
+    ```
+  - Reviewer B (`@acceptance-auditor`):
+    ```bash
+    node "<plugin-root>/scripts/run-acceptance-review.mjs" --base <base-sha> --plan <plan-path> --backend auto --execution-context <swarm|standalone> --json
+    ```
+    (`--plan` is optional; when omitted, the runner auto-loads `.ignis-swarm/active/plan.md` if present.)
+- **Hybrid `/swarm` execution (`--execution-context swarm`):**
+  1. Run the runner with `--execution-context swarm`. External CLI steps (`claude`, `codex`) execute headlessly inside the runner.
+  2. When the chain reaches one or more consecutive `agy` steps, the runner stops before invoking `agy` headlessly, records a `swarm_handoff` state with `allowedSwarmModels`, and returns JSON with `swarmHandoff: true`, `swarmSteps` (ordered `{ provider: "agy", model: "<slug>" }` steps), and `nextResumeIndex`.
+  3. Spawn the reviewer as a dedicated swarm worker using the first slug in `swarmSteps`:
+     `swarm{action: "add", name: "blind-edge-hunter" | "acceptance-auditor", model: "<slug>", workspace: "inherit"}` (never `fork: "coordinator"`). Preserve strict diff-only isolation in the brief for `@blind-edge-hunter`.
+  4. If that worker hits quota exhaustion or capacity failure, switch it to the next slug in `swarmSteps` via `swarm{action: "model", name: "<worker>", model: "<next-slug>"}`.
+  5. If every `agy` step in `swarmSteps` is exhausted and `nextResumeIndex` is non-null, resume the runner with `--start-index <nextResumeIndex>` to execute the remaining external CLI steps.
+- **Standalone execution outside `/swarm` (`--execution-context standalone`, default):** Runs every step in `reviewRouting.fallbackChain` (`claude`, `codex`, and `agy`) headlessly in sequence with no swarm handoff.
+- **Working-tree immutability abort (`@acceptance-auditor`):** `scripts/run-acceptance-review.mjs` snapshots `HEAD`, `git status --porcelain`, and the working-tree diff before and after each step. If a reviewer modifies any file or commit, the runner aborts immediately (no further fallback steps) and returns `blocked: true`, `mutatedWorkingTree: true`, and `mutatedPaths`. Report `BLOCKED`, inspect the mutated paths, and restore a clean state before re-running.
+- **Fail-closed `BLOCKED` reporting:** When `reviewRouting` is unconfigured, when all chain steps fail, or when the runner returns `blocked: true`, report `BLOCKED` explicitly with the runner's `reason` and `attempts` (and direct the user to `/ignis-onboarding` if unconfigured). Never silently downgrade to `"pro"` or bypass the review gate.
 
 ### Reviewer A — `@blind-edge-hunter` (Blind Hunting + Edge Case Hunting)
-
-#### Phase 4 Review Routing
-Routes by `reviewRouting.strategy` in `~/.ignis-broker/onboarding.json` (set via `/ignis-onboarding`). Native `blind-edge-hunter` (`subagent: true`, `mainAgent: false`, `model: pro`, `inheritMcp: false`, read-only tools) runs Gemini Pro, not Claude Opus; the cross-family reviewers (`claude` Opus, `codex` Sol) run only through `scripts/run-blind-review.mjs`. For `headless_always` and `antigravity_first`, `SessionStart` injects `[ignis-swarm][Phase 4 Review Routing]` with the exact resolved script path.
-
-- **`antigravity_gemini_only`:** Invoke the native `blind-edge-hunter` subagent.
-- **`antigravity_first`:** Invoke the native `blind-edge-hunter` subagent first; if native quota is exhausted, run the headless fallback:
-  ```bash
-  node <plugin-root>/scripts/run-blind-review.mjs --base <base-sha> --backend auto --fallback
-  ```
-- **`headless_always`:** Run the headless reviewer BEFORE native `blind-edge-hunter`:
-  ```bash
-  node <plugin-root>/scripts/run-blind-review.mjs --base <base-sha> --backend auto
-  ```
-  `PreToolUse` blocks `invoke_subagent(TypeName: "blind-edge-hunter")` until `run-blind-review.mjs` records a fresh `fallbackToNative: true` marker; only then fall back to the native subagent.
-
-In all routing modes:
-1. Pass **only** the diff scope and repository path — **never** include implementation plan files, issue tracker notes, or author rationales. `run-blind-review.mjs --base <base-sha>` diffs from the merge-base of `<base-sha>` through the current working tree: committed, staged, unstaged and untracked non-ignored files. Native `blind-edge-hunter` only has `git diff`, which does not show untracked files: pass it `<base-sha>...HEAD` plus a second `git diff HEAD` for staged and unstaged tracked changes, and name any untracked file in the scope.
-2. Require concrete proof (`file:line` + trace or read-only command output) for every `HIGH`/`MEDIUM` finding and post the verbatim verdict (`PASS | ISSUES`) onto the `/swarm` board.
+1. Pass **only** the diff scope and repository path — **never** include implementation plan files, issue tracker notes, ADRs/BDRs, or author rationales (both in `run-blind-review.mjs` and in any `swarm{action: "add", name: "blind-edge-hunter", ...}` brief). `run-blind-review.mjs --base <base-sha>` diffs from the merge-base of `<base-sha>` through the current working tree: committed, staged, unstaged, and untracked non-ignored files. When running via a swarm worker (`workspace: "inherit"`), instruct it to inspect only `<base-sha>...HEAD` plus `git diff HEAD` and name any untracked files in scope.
+2. Require concrete proof (`file:line` + trace or read-only command output) for every `HIGH`/`MEDIUM` finding and post the verbatim verdict (`PASS | ISSUES | BLOCKED`) onto the `/swarm` board.
 
 ### Reviewer B — `@acceptance-auditor` (Acceptance + Integration + Audit Compliance)
-Runs as an independent high-reasoning reviewer with full access to the approved plan, the project's `trackers` from `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<repo root>"` (if any), and `docs/{adr,bdr}/`:
+Runs via `scripts/run-acceptance-review.mjs` (or its authorized swarm handoff worker) with full read-only access to the approved plan, the project's `trackers` from `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<repo root>"` (if any), and `docs/{adr,bdr}/`:
 
 - **Checklist:**
   1. Every planned task, issue, and checklist item in the slice is genuinely satisfied by code + passing behavioral tests.
