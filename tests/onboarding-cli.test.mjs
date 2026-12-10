@@ -2020,3 +2020,26 @@ test("loadOnboardingWithDiagnostics reads onboarding.json at most once and retur
     }
   });
 });
+
+test("onboarding --get surfaces warnings for unknown planReview or reviewRouting strategies and omits warnings when clean", () => {
+  withIso((iso) => {
+    const clean = onbJson(iso, ["--get"]);
+    assert.equal(Object.hasOwn(clean, "warnings"), false);
+
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        completed: true,
+        planReview: { strategy: "mystery_plan" },
+        reviewRouting: { strategy: "mystery_review" },
+      })
+    );
+    const warned = onbJson(iso, ["--get"]);
+    assert.ok(Array.isArray(warned.warnings));
+    assert.equal(warned.warnings.length, 2);
+    assert.ok(warned.warnings.some((m) => /reviewRouting\.strategy/.test(m)));
+    assert.ok(warned.warnings.some((m) => /planReview\.strategy/.test(m)));
+  });
+});

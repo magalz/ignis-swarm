@@ -145,3 +145,22 @@ test("trust refuses a linked .agents dir", (t) => {
   assert.doesNotMatch(res.stdout, /^trusted$/m);
   assert.equal(resolveConfig(victim.iso.dirs.brokerHome, clone, victim.iso.dirs.brokerData).localTrusted, false);
 });
+
+test("trust refuses mcpServers, null, and array local configs without writing trust store", (t) => {
+  const { iso, repo, file } = setup(t);
+  const storePath = path.join(iso.dirs.brokerData, "trusted-local-configs.json");
+
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { x: { command: "node" } } }));
+  const mcpRes = cli(iso, ["trust", "--cwd", repo]);
+  assert.equal(mcpRes.status, 1);
+  assert.match(mcpRes.stderr, /missing "servers" object \(found "mcpServers"; use "servers" instead\)/);
+  assert.equal(fs.existsSync(storePath), false);
+
+  for (const body of ["null", "[]"]) {
+    fs.writeFileSync(file, body);
+    const res = cli(iso, ["trust", "--cwd", repo]);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /object/i);
+    assert.equal(fs.existsSync(storePath), false);
+  }
+});

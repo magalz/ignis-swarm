@@ -173,6 +173,17 @@ export function resolveRepoRoot(cwd) {
   }
 }
 
+function validateServersShape(parsed, filePath) {
+  if (!isPlainObject(parsed)) {
+    throw new Error(`invalid servers config ${filePath}: the top-level value must be an object`);
+  }
+  for (const key of ["servers", "defaults"]) {
+    if (Object.hasOwn(parsed, key) && !isPlainObject(parsed[key])) {
+      throw new Error(`invalid servers config ${filePath}: ${key} must be an object`);
+    }
+  }
+}
+
 export function resolveConfig(home, cwd, dataDir = brokerDataDir(home)) {
   const globalPath = path.join(home, "servers.json");
   const dotenv = loadDotenv(home);
@@ -181,6 +192,7 @@ export function resolveConfig(home, cwd, dataDir = brokerDataDir(home)) {
   if (fs.existsSync(globalPath)) {
     try {
       const parsed = parseJsonSafely(fs.readFileSync(globalPath, "utf8"));
+      validateServersShape(parsed, globalPath);
       globalFile = {
         version: parsed.version ?? 1,
         defaults: parsed.defaults ?? {},
@@ -210,12 +222,17 @@ export function resolveConfig(home, cwd, dataDir = brokerDataDir(home)) {
         const why = read.status === "changed" ? "changed since it was trusted" : "not trusted yet";
         localConfigError = `untrusted local config ${found}: ${why}; review it, then run: ignis-broker trust --cwd "${dir}"`;
       } else {
-        localTrusted = true;
-        localFile = {
-          version: read.parsed.version ?? 1,
-          defaults: read.parsed.defaults ?? {},
-          servers: read.parsed.servers ?? {},
-        };
+        try {
+          validateServersShape(read.parsed, found);
+          localTrusted = true;
+          localFile = {
+            version: read.parsed.version ?? 1,
+            defaults: read.parsed.defaults ?? {},
+            servers: read.parsed.servers ?? {},
+          };
+        } catch (err) {
+          localConfigError = `invalid local config ${found}: ${err.message}`;
+        }
       }
     }
   }
@@ -385,14 +402,7 @@ function readServersFile(home) {
   } catch (err) {
     throw new Error(`invalid global config ${dest}: ${err.message}`);
   }
-  if (!isPlainObject(parsed)) {
-    throw new Error(`invalid servers config ${dest}: the top-level value must be an object`);
-  }
-  for (const key of ["servers", "defaults"]) {
-    if (Object.hasOwn(parsed, key) && !isPlainObject(parsed[key])) {
-      throw new Error(`invalid servers config ${dest}: ${key} must be an object`);
-    }
-  }
+  validateServersShape(parsed, dest);
   return {
     dest,
     data: {
@@ -403,11 +413,10 @@ function readServersFile(home) {
   };
 }
 
-function writeServersFile(home, dest, data) {
+function writeServersFile(dest, data) {
   const { defaults, ...rest } = data;
   const out = defaults && Object.keys(defaults).length > 0 ? { ...rest, defaults } : rest;
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(dest, JSON.stringify(out, null, 2), { encoding: "utf8", mode: 0o600 });
+  writePrivateFileAtomic(dest, JSON.stringify(out, null, 2));
 }
 
 export function discoverMcpConfig(fromPath, home) {
@@ -485,7 +494,7 @@ export function mergeServersConfig(home, incomingServers, opts = {}) {
     data.servers[name] = mergedEntry;
   }
 
-  writeServersFile(home, dest, data);
+  writeServersFile(dest, data);
   return { dest, ...data };
 }
 
@@ -604,6 +613,6 @@ export function removeServer(home, name) {
   const { data } = readServersFile(home);
   if (!Object.hasOwn(data.servers, name)) return false;
   delete data.servers[name];
-  writeServersFile(home, dest, data);
+  writeServersFile(dest, data);
   return true;
 }
