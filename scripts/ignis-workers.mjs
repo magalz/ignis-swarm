@@ -158,7 +158,7 @@ async function cmdGateway({ home, flags, asJson }) {
     return;
   }
 
-  const gateway = new DeepSeekGateway({ apiKey, upstreamBaseUrl });
+  const gateway = new DeepSeekGateway({ apiKey, upstreamBaseUrl, port });
   const started = await gateway.start();
 
   const envExports = {

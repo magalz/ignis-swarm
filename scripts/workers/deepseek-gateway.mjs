@@ -297,6 +297,7 @@ function buildModelsPayload() {
 export class DeepSeekGateway {
   #apiKey;
   #upstreamBaseUrl;
+  #requestedPort;
   #onUsage;
   #fetchImpl;
   #reasoningCache;
@@ -308,6 +309,7 @@ export class DeepSeekGateway {
   constructor({
     apiKey,
     upstreamBaseUrl,
+    port = 0,
     onUsage,
     maxReasoningEntries = DEFAULT_MAX_REASONING_ENTRIES,
     reasoningTtlMs = DEFAULT_REASONING_TTL_MS,
@@ -316,8 +318,12 @@ export class DeepSeekGateway {
     if (typeof apiKey !== "string" || !apiKey.trim()) {
       throw new Error("DeepSeekGateway requires a non-empty apiKey");
     }
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error(`Invalid gateway port: ${String(port)}`);
+    }
     this.#apiKey = apiKey.trim();
     this.#upstreamBaseUrl = normalizeUpstreamBaseUrl(upstreamBaseUrl);
+    this.#requestedPort = port;
     this.#onUsage = typeof onUsage === "function" ? onUsage : null;
     this.#fetchImpl = fetchImpl;
     this.#reasoningCache = new ReasoningCache({
@@ -333,18 +339,25 @@ export class DeepSeekGateway {
     if (this.#running && this.#server) {
       return { url: this.url, port: this.port, token: this.token };
     }
-    this.token = crypto.randomBytes(32).toString("hex");
+    const token = crypto.randomBytes(32).toString("hex");
     const server = http.createServer((req, res) => {
       void this.#handleRequest(req, res);
     });
     await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
+      const onError = (err) => {
+        server.off("listening", onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off("error", onError);
         resolve();
-      });
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(this.#requestedPort, "127.0.0.1");
     });
     const addr = server.address();
+    this.token = token;
     this.#server = server;
     this.port = addr.port;
     this.url = `http://127.0.0.1:${this.port}`;
