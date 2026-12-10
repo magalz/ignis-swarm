@@ -318,9 +318,15 @@ describe("ignis-workers CLI — gateway subcommand", () => {
       });
       assert.equal(resp.status, 200);
     } finally {
-      child.kill();
-      await new Promise((resolve) => child.once("exit", resolve));
-      fs.rmSync(home, { recursive: true, force: true });
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exitPromise = new Promise((resolve) => child.once("exit", resolve));
+          child.kill();
+          await exitPromise;
+        }
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
     }
   });
 });
