@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { runAcceptanceReview, runAcceptanceReviewAsync } from "../scripts/run-acceptance-review.mjs";
 import { runBlindReview, runBlindReviewAsync } from "../scripts/run-blind-review.mjs";
 import { runPlanReview, runPlanReviewAsync } from "../scripts/run-plan-review.mjs";
+import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { cancelReviewRun, readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
@@ -632,6 +633,159 @@ process.stdout.write(JSON.stringify({ stdin }) + "\\nStatus: PASS\\n");
       assert.equal(rec.state, "blocked");
       assert.match(rec.reason, /mutated the working tree/);
       assert.equal(rec.usage.estimatedCostUsd, null);
+    });
+  });
+
+  it("redacts broker .env secret and DEEPSEEK_API_KEY echoed by all 3 review CLIs on disk JSON and BoardAggregator.snapshot", async () => {
+    const dotenvSecret = "sk-dotenv-review-leak-776655";
+    const envDeepSeekSecret = "sk-deepseek-env-leak-443322";
+    const cases = [
+      {
+        role: "plan",
+        runner: PLAN_RUNNER,
+        buildArgs: ({ repo, planPath }) => ["--plan", planPath, "--cwd", repo, "--json"],
+        onboarding: {
+          planReview: {
+            strategy: "chain",
+            fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+          },
+        },
+      },
+      {
+        role: "blind",
+        runner: BLIND_RUNNER,
+        buildArgs: ({ repo }) => ["--base", "base-ref", "--cwd", repo, "--json"],
+        onboarding: {
+          reviewRouting: {
+            strategy: "chain",
+            fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+          },
+        },
+      },
+      {
+        role: "acceptance",
+        runner: ACCEPTANCE_RUNNER,
+        buildArgs: ({ repo, planPath }) => ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"],
+        onboarding: {
+          reviewRouting: {
+            strategy: "chain",
+            fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+          },
+        },
+      },
+    ];
+
+    for (const spec of cases) {
+      await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+        writeOnboardingState(dataDir, spec.onboarding);
+        fs.writeFileSync(
+          path.join(iso.dirs.brokerHome, ".env"),
+          `IGNIS_TEST_TOKEN="${dotenvSecret}"\n`,
+          "utf8",
+        );
+        const leakyShim = writeShim(
+          shimDir,
+          `leaky-${spec.role}`,
+          `for await (const _chunk of process.stdin) {}
+process.stderr.write("stderr echo ${dotenvSecret}\\n");
+process.stdout.write("stdout echo ${dotenvSecret} and ${envDeepSeekSecret}\\nStatus: PASS\\n");
+`,
+        );
+
+        const res = runNode(spec.runner, spec.buildArgs({ repo, planPath }), {
+          env: {
+            ...iso.env,
+            DEEPSEEK_API_KEY: envDeepSeekSecret,
+            IGNIS_CLAUDE_CMD: leakyShim,
+          },
+          timeoutMs: 30_000,
+        });
+        assert.equal(res.status, 0, res.stderr);
+
+        const runFiles = listRunFiles(dataDir);
+        assert.equal(runFiles.length, 1);
+        const rawDisk = fs.readFileSync(runFiles[0], "utf8");
+        assert.equal(rawDisk.includes(dotenvSecret), false, `${spec.role} disk JSON leaked .env secret`);
+        assert.equal(rawDisk.includes(envDeepSeekSecret), false, `${spec.role} disk JSON leaked DEEPSEEK_API_KEY`);
+        assert.ok(rawDisk.includes("***"));
+
+        const stored = JSON.parse(rawDisk);
+        const aggregator = new BoardAggregator({
+          home: iso.dirs.brokerHome,
+          dataDir,
+          brainDir: path.join(iso.dirs.root, "no-brain"),
+          env: { ...iso.env, DEEPSEEK_API_KEY: envDeepSeekSecret },
+        });
+        const snap = await aggregator.snapshot({ selectedId: `reviewer:${stored.runId}` });
+        const serializedSnap = JSON.stringify(snap);
+        assert.equal(serializedSnap.includes(dotenvSecret), false, `${spec.role} snapshot leaked .env secret`);
+        assert.equal(serializedSnap.includes(envDeepSeekSecret), false, `${spec.role} snapshot leaked DEEPSEEK_API_KEY`);
+      });
+    }
+  });
+
+  it("runAcceptanceReviewAsync runs verifyAcceptanceWorkingTree even when cancelled and reports mutatedPaths", async () => {
+    await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        reviewRouting: {
+          strategy: "chain",
+          fallbackChain: [
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ],
+        },
+      });
+      const mutatedFlag = path.join(iso.dirs.root, "mutated-ready.flag");
+      const mutatingHangingShim = writeShim(
+        shimDir,
+        "mutating-cancel-acc",
+        `import fs from "node:fs";
+import path from "node:path";
+for await (const _chunk of process.stdin) {}
+fs.writeFileSync(path.join(process.cwd(), "mutated-before-cancel.txt"), "dirty\\n", "utf8");
+fs.writeFileSync(${JSON.stringify(mutatedFlag)}, "ready", "utf8");
+process.stdout.write("mutated-and-hanging\\n");
+setInterval(() => {}, 1000);
+`,
+      );
+      const step1Marker = path.join(iso.dirs.root, "acc-cancel-mut-step1.flag");
+      const step1Shim = createStep1MarkerShim(shimDir, "acc-cancel-mut-step1", step1Marker, { agy: true });
+
+      const proc = spawnNodeAsync(
+        ACCEPTANCE_RUNNER,
+        ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"],
+        {
+          env: {
+            ...iso.env,
+            IGNIS_CLAUDE_CMD: mutatingHangingShim,
+            IGNIS_AGY_CMD: step1Shim,
+          },
+        },
+      );
+
+      let runId = null;
+      await waitUntil(
+        "mutating acceptance reviewer running and file written",
+        () => {
+          if (!fs.existsSync(mutatedFlag)) return false;
+          const rec = readOnlyRunRecord(dataDir);
+          if (!rec || rec.state !== "running") return false;
+          runId = rec.runId;
+          return true;
+        },
+        15_000,
+      );
+
+      cancelReviewRun({ dataDir, runId });
+      const exit = await proc.done;
+      assert.equal(exit.status, 0, exit.stderr);
+      const out = JSON.parse(exit.stdout);
+      assert.equal(out.completed, false);
+      assert.equal(out.blocked, true);
+      assert.equal(out.cancelled, true);
+      assert.equal(out.mutatedWorkingTree, true);
+      assert.deepEqual(out.mutatedPaths, ["mutated-before-cancel.txt"]);
+      assert.equal(fs.existsSync(step1Marker), false);
     });
   });
 });

@@ -56,6 +56,7 @@ export const MAX_SNAPSHOT_BYTES = 512 * 1024;
 export const MAX_BOARD_MESSAGES = 100;
 export const MAX_REVIEW_RUNS = 20;
 export const MAX_REVIEW_EVENTS = 100;
+export const MAX_REVIEW_EVENT_BYTES = 4096;
 export const MAX_REVIEW_OUTPUT_PREVIEW_CHARS = 8000;
 export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 export const REVIEW_RUN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -289,6 +290,35 @@ export function buildWorkerChildEnv({ baseEnv = process.env, gatewayUrl, gateway
   }
   out.AGY_LLM_GATEWAY_WIRE_PROTOCOL = "openai";
   return out;
+}
+
+export function collectBrokerSecrets(home = brokerHome(), env = process.env, extraSecrets = null) {
+  const secrets = new Set();
+  if (typeof home === "string" && home.trim()) {
+    try {
+      const dotenv = loadDotenv(home);
+      for (const value of dotenv.values()) {
+        if (typeof value === "string" && value.length > 0) {
+          secrets.add(value);
+        }
+      }
+    } catch {}
+  }
+  if (env && typeof env.DEEPSEEK_API_KEY === "string") {
+    const trimmed = env.DEEPSEEK_API_KEY.trim();
+    if (trimmed.length > 0) {
+      secrets.add(trimmed);
+    }
+  }
+  if (extraSecrets) {
+    const list = typeof extraSecrets === "string" ? [extraSecrets] : [...extraSecrets];
+    for (const item of list) {
+      if (typeof item === "string" && item.length > 0) {
+        secrets.add(item);
+      }
+    }
+  }
+  return [...secrets];
 }
 
 export function redactSecretValues(text, secrets) {

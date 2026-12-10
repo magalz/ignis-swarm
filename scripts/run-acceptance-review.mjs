@@ -29,6 +29,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { collectBrokerSecrets } from "./workers/constants.mjs";
 import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
@@ -786,6 +787,13 @@ async function runAcceptanceStepAsync(
     onSpawn,
     onChunk,
   });
+  const mutation = verifyAcceptanceWorkingTree(pre.before, { root, env, snapshot });
+  if (mutation) {
+    if (res.cancelled || signal?.aborted) {
+      return { ...mutation, cancelled: true };
+    }
+    return mutation;
+  }
   if (res.cancelled || signal?.aborted) {
     return {
       ok: false,
@@ -793,8 +801,6 @@ async function runAcceptanceStepAsync(
       reason: res.error?.message || "cancelled from Ignis Workers UI",
     };
   }
-  const mutation = verifyAcceptanceWorkingTree(pre.before, { root, env, snapshot });
-  if (mutation) return mutation;
   return parseAcceptanceStepResult(step, spec.model, spec.effort, res);
 }
 
@@ -1073,12 +1079,14 @@ export async function runAcceptanceReviewAsync(rawOpts) {
   const startedAtMs = Date.now();
   const abortController = new AbortController();
   const unlinkSignal = linkExternalSignal(rawOpts?.signal ?? null, abortController);
+  const home = brokerHome();
   const recorder = createSafeReviewRecorder({
-    dataDir: brokerDataDir(brokerHome()),
+    dataDir: brokerDataDir(home),
     role: "acceptance",
     repoRoot: extracted.snapshot.root ?? null,
     headSha: extracted.snapshot.headSha ?? null,
     chain: effectiveSteps,
+    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
   });
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;

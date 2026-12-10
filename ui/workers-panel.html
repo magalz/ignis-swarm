@@ -998,6 +998,8 @@
   let activeSourceFilter = "all";
   let activeSwarmId = null;
   let snapshotInFlight = false;
+  let viewGeneration = 0;
+  let queuedSnapshotOpts = null;
   let pollTimerId = null;
 
   const elGatewayDot = document.getElementById("gateway-dot");
@@ -1541,8 +1543,9 @@
 
       card.addEventListener("click", () => {
         selectedId = worker.id;
+        viewGeneration += 1;
         renderAll();
-        requestSnapshot(worker.id);
+        requestSnapshot({ selectedId: worker.id, userInitiated: true });
       });
 
       elRosterList.appendChild(card);
@@ -1981,8 +1984,9 @@
     if (filtered.length > 0 && !filtered.some((w) => w.id === selectedId)) {
       selectedId = filtered[0].id;
     }
+    viewGeneration += 1;
     renderAll();
-    requestSnapshot();
+    requestSnapshot({ userInitiated: true });
   }
 
   function renderAll() {
@@ -1993,8 +1997,9 @@
     updateActionButtons();
   }
 
-  function applySnapshot(nextSnapshot) {
+  function applySnapshot(nextSnapshot, expectedGeneration) {
     if (!nextSnapshot || typeof nextSnapshot !== "object") return;
+    if (expectedGeneration !== undefined && expectedGeneration !== viewGeneration) return;
     snapshot = nextSnapshot;
     const workers = getAllWorkers();
     if (snapshot.swarm && Array.isArray(snapshot.swarm.availableSwarms)) {
@@ -2013,10 +2018,26 @@
     renderAll();
   }
 
-  async function requestSnapshot(explicitId) {
-    if (snapshotInFlight) return;
+  async function requestSnapshot(options) {
+    const opts =
+      typeof options === "string"
+        ? { selectedId: options, userInitiated: true }
+        : options && typeof options === "object"
+          ? options
+          : {};
+    const isUserInitiated = Boolean(opts.userInitiated);
+    if (snapshotInFlight) {
+      if (isUserInitiated) {
+        queuedSnapshotOpts = {
+          selectedId: opts.selectedId !== undefined ? opts.selectedId : selectedId,
+          userInitiated: true,
+        };
+      }
+      return;
+    }
     snapshotInFlight = true;
-    const targetId = explicitId !== undefined ? explicitId : selectedId;
+    const reqGen = viewGeneration;
+    const targetId = opts.selectedId !== undefined ? opts.selectedId : selectedId;
     const args = { sourceFilter: activeSourceFilter };
     if (targetId) args.selectedId = targetId;
     if (activeSwarmId) args.swarmId = activeSwarmId;
@@ -2026,12 +2047,17 @@
         arguments: args,
       });
       if (result && result.structuredContent) {
-        applySnapshot(result.structuredContent);
+        applySnapshot(result.structuredContent, reqGen);
       }
     } catch (err) {
       showStatus("Snapshot error: " + String(err && err.message ? err.message : err), true);
     } finally {
       snapshotInFlight = false;
+      if (queuedSnapshotOpts !== null) {
+        const nextOpts = queuedSnapshotOpts;
+        queuedSnapshotOpts = null;
+        requestSnapshot(nextOpts);
+      }
     }
   }
 
@@ -2043,14 +2069,18 @@
     if (action === "send" && !caps.send) return;
     if (action === "cancel" && !caps.cancel) return;
     if (action === "stop" && !caps.stop) return;
-    const args = Object.assign({ action, id: worker.id }, extraArgs || {});
+    const actionGen = viewGeneration;
+    const args = Object.assign({ action, id: worker.id, sourceFilter: activeSourceFilter }, extraArgs || {});
+    if (activeSwarmId) {
+      args.swarmId = activeSwarmId;
+    }
     rpcRequest("tools/call", {
       name: "worker_ui_action",
       arguments: args,
     })
       .then((result) => {
         if (result && result.structuredContent) {
-          applySnapshot(result.structuredContent);
+          applySnapshot(result.structuredContent, actionGen);
         }
         showStatus("Action '" + action + "' sent to " + worker.id, false);
       })
@@ -2125,16 +2155,24 @@
     if (msg.method === "ui/notifications/tool-input") {
       const args = msg.params && msg.params.arguments;
       if (args && typeof args === "object") {
+        let changed = false;
         if (typeof args.selectedId === "string" && args.selectedId) {
           selectedId = args.selectedId;
+          changed = true;
         } else if (typeof args.id === "string" && args.id) {
           selectedId = args.id;
+          changed = true;
         }
         if (typeof args.sourceFilter === "string" && VALID_FILTERS.has(args.sourceFilter)) {
           activeSourceFilter = args.sourceFilter;
+          changed = true;
         }
         if (typeof args.swarmId === "string" && args.swarmId) {
           activeSwarmId = args.swarmId;
+          changed = true;
+        }
+        if (changed) {
+          viewGeneration += 1;
         }
       }
       return;
@@ -2155,7 +2193,8 @@
   if (elSwarmSelect) {
     elSwarmSelect.addEventListener("change", () => {
       activeSwarmId = elSwarmSelect.value || null;
-      requestSnapshot();
+      viewGeneration += 1;
+      requestSnapshot({ userInitiated: true });
     });
   }
   if (elTabFeed) elTabFeed.addEventListener("click", () => setActiveTab("feed"));

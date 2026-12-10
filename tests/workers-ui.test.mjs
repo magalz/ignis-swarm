@@ -737,9 +737,9 @@ test("dispatches cancel, stop, and send via worker_ui_action and opens diff file
     .map((m) => m.msg.params.arguments);
 
   assert.deepEqual(actionCalls, [
-    { action: "cancel", id: "w-alpha" },
-    { action: "stop", id: "w-alpha" },
-    { action: "send", id: "w-alpha", message: "Focus on edge cases in parser.js" },
+    { action: "cancel", id: "w-alpha", sourceFilter: "all" },
+    { action: "stop", id: "w-alpha", sourceFilter: "all" },
+    { action: "send", id: "w-alpha", sourceFilter: "all", message: "Focus on edge cases in parser.js" },
   ]);
 
   const fileBtn = document.querySelector("[data-diff-file='src/parser.js']");
@@ -1102,13 +1102,15 @@ test("renders 4 source filter pills with live counts, filters roster client-side
   assert.equal(swarmSelect.hidden, false, "Must show #swarm-select when availableSwarms.length > 1");
   assert.equal(swarmSelect.options.length, 2);
 
-  const firstPoll = postedMessages.find(
-    (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_snapshot"
-  );
-  if (firstPoll) {
+  for (;;) {
+    const pendingPoll = postedMessages.find(
+      (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_snapshot"
+    );
+    if (!pendingPoll) break;
+    postedMessages.length = 0;
     deliverFromHost({
       jsonrpc: "2.0",
-      id: firstPoll.msg.id,
+      id: pendingPoll.msg.id,
       result: { structuredContent: makeUnifiedSnapshot() },
     });
     await new Promise((resolve) => setImmediate(resolve));
@@ -1373,7 +1375,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   const reviewerActions = postedMessages
     .filter((m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_action")
     .map((m) => m.msg.params.arguments);
-  assert.deepEqual(reviewerActions, [{ action: "cancel", id: "reviewer:blind-1" }]);
+  assert.deepEqual(reviewerActions, [{ action: "cancel", id: "reviewer:blind-1", sourceFilter: "all" }]);
 
   deliverFromHost({
     jsonrpc: "2.0",
@@ -1486,4 +1488,109 @@ test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator meta
   assert.match(serialized, /reviewer:blind-1/);
   assert.match(serialized, /source: reviewer/);
   assert.equal(serialized.includes(secret), false, "Notify Coordinator must never leak review preview or board text");
+});
+
+test("runWorkerAction includes active swarmId and sourceFilter in worker_ui_action calls", async () => {
+  const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
+  completeHandshake();
+  await Promise.resolve();
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-input",
+    params: {
+      arguments: {
+        selectedId: "reviewer:blind-1",
+        sourceFilter: "reviewer",
+        swarmId: "swarm-beta",
+      },
+    },
+  });
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:blind-1" }) },
+  });
+
+  postedMessages.length = 0;
+  document.getElementById("btn-cancel").click();
+
+  const actions = postedMessages
+    .filter((m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_action")
+    .map((m) => m.msg.params.arguments);
+  assert.deepEqual(actions, [
+    {
+      action: "cancel",
+      id: "reviewer:blind-1",
+      sourceFilter: "reviewer",
+      swarmId: "swarm-beta",
+    },
+  ]);
+});
+
+test("queues user card/filter/swarm clicks during in-flight auto-poll and ignores stale poll responses", async () => {
+  const { document, postedMessages, deliverFromHost, tickIntervals, completeHandshake } = bootPanelSandbox();
+  completeHandshake();
+  await Promise.resolve();
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "w-ds-1" }) },
+  });
+
+  const snapshotCalls = () =>
+    postedMessages.filter(
+      (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_snapshot"
+    );
+
+  postedMessages.length = 0;
+  tickIntervals();
+  assert.equal(snapshotCalls().length, 1, "Expected in-flight auto-poll snapshot call");
+  const stalePollCall = snapshotCalls()[0];
+  assert.equal(stalePollCall.msg.params.arguments.selectedId, "w-ds-1");
+
+  const targetCard = document.querySelector("[data-worker-id='reviewer:blind-1']");
+  assert.ok(targetCard, "Expected reviewer:blind-1 card");
+  targetCard.click();
+
+  assert.equal(snapshotCalls().length, 1, "Queued click must wait for in-flight poll to settle");
+  assert.equal(document.getElementById("selected-worker-label").textContent, "blind-edge-hunter");
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    id: stalePollCall.msg.id,
+    result: {
+      structuredContent: makeUnifiedSnapshot({ selectedId: "w-ds-1" }),
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(
+    document.getElementById("selected-worker-label").textContent,
+    "blind-edge-hunter",
+    "Stale poll response from older generation must NOT revert newer user selection"
+  );
+  assert.equal(snapshotCalls().length, 2, "Queued user selection must flush immediately after in-flight poll settles");
+  const followUpCall = snapshotCalls()[1];
+  assert.equal(followUpCall.msg.params.arguments.selectedId, "reviewer:blind-1");
+
+  const swarmSelect = document.getElementById("swarm-select");
+  swarmSelect.value = "swarm-beta";
+  swarmSelect.dispatchEvent({ type: "change" });
+  document.getElementById("filter-native").click();
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    id: followUpCall.msg.id,
+    result: {
+      structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:blind-1" }),
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(snapshotCalls().length, 3, "Queued swarm+filter change must flush after settle");
+  const latestCall = snapshotCalls()[2];
+  assert.equal(latestCall.msg.params.arguments.swarmId, "swarm-beta");
+  assert.equal(latestCall.msg.params.arguments.sourceFilter, "native");
 });

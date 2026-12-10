@@ -25,6 +25,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { collectBrokerSecrets } from "./workers/constants.mjs";
 import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
@@ -598,12 +599,14 @@ export async function runPlanReviewAsync(rawOpts) {
   const startedAtMs = Date.now();
   const abortController = new AbortController();
   const unlinkSignal = linkExternalSignal(rawOpts?.signal ?? null, abortController);
+  const home = brokerHome();
   const recorder = createSafeReviewRecorder({
-    dataDir: brokerDataDir(brokerHome()),
+    dataDir: brokerDataDir(home),
     role: "plan",
     repoRoot: opts.cwd ? resolveRepoRoot(opts.cwd) : null,
     headSha: null,
     chain: steps,
+    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
   });
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;

@@ -318,6 +318,7 @@ export class BoardAggregator {
       dataDir: this.#dataDir,
       selectedId: requestedParsed?.source === "reviewer" ? requestedSelectedId : null,
       nowMs,
+      secrets,
       ...(typeof this.#isPidAlive === "function" ? { isPidAlive: this.#isPidAlive } : {}),
     };
     const reviewSnap = this.#readReviewRuns(reviewOpts);

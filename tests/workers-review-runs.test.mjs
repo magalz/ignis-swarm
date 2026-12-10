@@ -11,6 +11,7 @@ import {
   REVIEW_RUN_TTL_MS,
   WorkerError,
 } from "../scripts/workers/constants.mjs";
+import * as workerConstants from "../scripts/workers/constants.mjs";
 import {
   cancelReviewRun,
   createReviewRunRecorder,
@@ -703,5 +704,223 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     });
     const healedWorker = healedSnap.workers.find((w) => w.id === `reviewer:${healRec.runId}`);
     assert.equal(healedWorker.state, "cancelled");
+  });
+});
+
+describe("workers/review-runs Phase 4 audit regressions", () => {
+  it("redacts secrets on read in readReviewRunsSnapshot across outputPreview, reason, events, and attempts", () => {
+    const dataDir = makeTempDir();
+    const runsDir = path.join(dataDir, "review-runs");
+    fs.mkdirSync(runsDir, { recursive: true });
+    const secret = "sk-read-path-secret-99887766";
+    const runId = "blind-readredact-1";
+    const ts = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(runsDir, `${runId}.json`),
+      JSON.stringify({
+        version: 1,
+        runId,
+        role: "blind",
+        repoRoot: "/repo",
+        headSha: "abc123",
+        chain: [{ provider: "claude", model: "opus", effort: "high" }],
+        currentStepIndex: 0,
+        provider: "claude",
+        model: "opus",
+        runnerPid: 51234,
+        childPid: null,
+        state: "issues",
+        verdict: "ISSUES",
+        reason: `failed with ${secret}`,
+        durationMs: 100,
+        outputPreview: `preview leaked ${secret}`,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, totalTokens: 2, estimatedCostUsd: null },
+        attempts: [
+          {
+            stepIndex: 0,
+            provider: "claude",
+            model: "opus",
+            effort: "high",
+            status: "failed",
+            reason: `attempt error ${secret}`,
+            durationMs: 100,
+            startedAt: ts,
+            finishedAt: ts,
+          },
+        ],
+        events: [
+          { seq: 1, ts, type: "stdout", data: `stdout leaked ${secret}` },
+          { seq: 2, ts, type: "note", text: `event text leaked ${secret}`, data: { text: `nested ${secret}`, reason: `reason ${secret}` } },
+        ],
+        eventSeq: 2,
+        startedAt: ts,
+        updatedAt: ts,
+        finishedAt: ts,
+      }),
+      "utf8",
+    );
+
+    const snap = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${runId}`,
+      isPidAlive: () => false,
+      secrets: [secret],
+    });
+
+    const serialized = JSON.stringify(snap);
+    assert.equal(serialized.includes(secret), false, "readReviewRunsSnapshot must redact secret from all fields");
+    assert.ok(snap.workers[0].reason.includes("***"));
+    assert.ok(snap.selected.review.outputPreview.includes("***"));
+    assert.ok(snap.selected.review.reason.includes("***"));
+    assert.ok(snap.selected.review.attempts[0].reason.includes("***"));
+    assert.ok(snap.selected.events[0].data.includes("***"));
+    assert.ok(snap.selected.events[1].text.includes("***"));
+    assert.ok(snap.selected.events[1].data.text.includes("***"));
+    assert.ok(snap.selected.events[1].data.reason.includes("***"));
+  });
+
+  it("caps giant pushStream chunks to MAX_REVIEW_EVENT_BYTES with truncation marker and redacts before truncating", async () => {
+    const dataDir = makeTempDir();
+    const secret = "sk-giant-chunk-secret-554433";
+    const recorder = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "aaa111",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 62001,
+      secrets: [secret],
+    });
+
+    assert.equal(workerConstants.MAX_REVIEW_EVENT_BYTES, 4096);
+    const giantChunk = `prefix ${secret} ` + "A".repeat(12000) + ` tail ${secret}`;
+    recorder.pushStream("stdout", giantChunk);
+    recorder.finish({ state: "passed", verdict: "PASS", durationMs: 50 });
+
+    const runFile = path.join(dataDir, "review-runs", `${recorder.runId}.json`);
+    const raw = fs.readFileSync(runFile, "utf8");
+    assert.equal(raw.includes(secret), false);
+    const stored = JSON.parse(raw);
+    const stdoutEv = stored.events.find((e) => e.type === "stdout");
+    assert.ok(stdoutEv);
+    assert.ok(
+      Buffer.byteLength(stdoutEv.data, "utf8") <= workerConstants.MAX_REVIEW_EVENT_BYTES,
+      `expected event bytes <= ${workerConstants.MAX_REVIEW_EVENT_BYTES}, got ${Buffer.byteLength(stdoutEv.data, "utf8")}`,
+    );
+    assert.match(stdoutEv.data, /truncated/i);
+    assert.ok(stdoutEv.data.includes("***"));
+  });
+
+  it("reconciles running attempts to failed on stale-PID and cancelled on .cancel marker in readReviewRunsSnapshot", () => {
+    const dataDir = makeTempDir();
+    const staleRec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "111",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 99101,
+    });
+    staleRec.stepStart(0, { provider: "claude", model: "opus", effort: "high" });
+
+    const cancelRec = createReviewRunRecorder({
+      dataDir,
+      role: "plan",
+      repoRoot: "/repo",
+      headSha: "222",
+      chain: [{ provider: "codex", model: "o3", effort: null }],
+      runnerPid: 99102,
+    });
+    cancelRec.stepStart(0, { provider: "codex", model: "o3", effort: null });
+    fs.writeFileSync(
+      path.join(dataDir, "review-runs", `${cancelRec.runId}.cancel`),
+      JSON.stringify({ runId: cancelRec.runId }),
+      "utf8",
+    );
+
+    const staleSnap = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${staleRec.runId}`,
+      isPidAlive: (pid) => pid === 99102,
+    });
+    assert.equal(staleSnap.selected.worker.state, "blocked");
+    assert.equal(staleSnap.selected.review.attempts[0].status, "failed");
+    assert.ok(staleSnap.selected.review.attempts[0].finishedAt);
+
+    const cancelSnap = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${cancelRec.runId}`,
+      isPidAlive: (pid) => pid === 99102,
+    });
+    assert.equal(cancelSnap.selected.worker.state, "cancelled");
+    assert.equal(cancelSnap.selected.review.attempts[0].status, "cancelled");
+    assert.ok(cancelSnap.selected.review.attempts[0].finishedAt);
+  });
+
+  it("ignores recorder.cancel() after recorder.finish() without overwriting completed run or writing .cancel", () => {
+    const dataDir = makeTempDir();
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "333",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 99103,
+    });
+    rec.stepStart(0, { provider: "claude", model: "opus", effort: "high" });
+    rec.finish({ state: "passed", verdict: "PASS", outputPreview: "all clean", durationMs: 42 });
+
+    rec.cancel("late cancel after finish");
+
+    const runFile = path.join(dataDir, "review-runs", `${rec.runId}.json`);
+    const cancelFile = path.join(dataDir, "review-runs", `${rec.runId}.cancel`);
+    assert.equal(fs.existsSync(cancelFile), false, "cancel() after finish() must not write .cancel");
+    const stored = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.equal(stored.state, "passed");
+    assert.equal(stored.verdict, "PASS");
+    assert.equal(stored.attempts[0].status, "passed");
+  });
+
+  it("aborts watchCancel on SIGTERM/SIGINT and removes process listeners cleanly without leaks", () => {
+    const dataDir = makeTempDir();
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "plan",
+      repoRoot: "/repo",
+      headSha: "444",
+      chain: [],
+      runnerPid: 99104,
+    });
+
+    const beforeTerm = process.listenerCount("SIGTERM");
+    const beforeInt = process.listenerCount("SIGINT");
+
+    const ctrl1 = new AbortController();
+    const stop1 = rec.watchCancel(ctrl1, 50);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm + 1);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt + 1);
+
+    stop1();
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+
+    const ctrl2 = new AbortController();
+    const stop2 = rec.watchCancel(ctrl2, 50);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm + 1);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt + 1);
+
+    process.emit("SIGTERM", "SIGTERM");
+    assert.equal(ctrl2.signal.aborted, true);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+    stop2();
+
+    const ctrl3 = new AbortController();
+    const stop3 = rec.watchCancel(ctrl3, 50);
+    process.emit("SIGINT", "SIGINT");
+    assert.equal(ctrl3.signal.aborted, true);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+    stop3();
   });
 });

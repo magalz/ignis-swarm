@@ -901,7 +901,7 @@ export function executeFallbackChain({
   };
 }
 
-function buildCancelledChainResult(attempts) {
+function buildCancelledChainResult(attempts, extra = null, reason = CANCELLED_CHAIN_REASON) {
   return {
     completed: false,
     blocked: true,
@@ -910,7 +910,8 @@ function buildCancelledChainResult(attempts) {
     swarmSteps: [],
     nextResumeIndex: null,
     attempts,
-    reason: CANCELLED_CHAIN_REASON,
+    reason,
+    ...(isPlainObject(extra) ? extra : {}),
   };
 }
 
@@ -997,13 +998,18 @@ export async function executeFallbackChainAsync({
 
     if (signal?.aborted || result?.cancelled) {
       const reason = result?.reason || CANCELLED_CHAIN_REASON;
+      const extra = isPlainObject(result?.extra) ? result.extra : null;
       attempts.push({
         provider: step.provider,
         model: step.model ?? null,
         ok: false,
         reason,
       });
-      return buildCancelledChainResult(attempts);
+      return buildCancelledChainResult(
+        attempts,
+        extra,
+        result?.abort && result?.reason ? result.reason : CANCELLED_CHAIN_REASON,
+      );
     }
 
     if (result?.ok) {

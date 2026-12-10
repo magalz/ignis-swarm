@@ -27,7 +27,7 @@ import {
   shouldRefreshCache,
   writeUpdateState,
 } from "../scripts/lib/update-check.mjs";
-import { DEFAULT_MAX_WORKERS } from "../scripts/workers/constants.mjs";
+import { DEFAULT_MAX_WORKERS, resolveDeepSeekApiKey } from "../scripts/workers/constants.mjs";
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -381,10 +381,9 @@ function buildReviewRoutingNotice(routing, legacyStrategy = null) {
   return lines.join("\n");
 }
 
-export function buildWorkersNotice(workers, env = process.env) {
+export function buildWorkersNotice(workers, env = process.env, homeDir = brokerHome()) {
   if (workers?.enabled !== true) return null;
-  const hasKey =
-    typeof env?.DEEPSEEK_API_KEY === "string" && env.DEEPSEEK_API_KEY.trim().length > 0;
+  const hasKey = resolveDeepSeekApiKey(homeDir, env) !== null;
   const deepseekKey = hasKey ? "set" : "missing";
   const defaultModel =
     typeof workers.defaultModel === "string" && workers.defaultModel.trim()
@@ -540,7 +539,7 @@ async function main() {
   const routingNotice = interactive
     ? buildReviewRoutingNotice(onboarding?.reviewRouting, onboardingDiag?.legacyReviewRoutingStrategy ?? null)
     : null;
-  const workersNotice = interactive ? buildWorkersNotice(onboarding?.workers) : null;
+  const workersNotice = interactive ? buildWorkersNotice(onboarding?.workers, process.env, home) : null;
   const activePlanHint = interactive ? findActivePlanHint(cwd) : null;
   const indexHint = findDecisionIndexHint(cwd);
 

@@ -30,6 +30,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { collectBrokerSecrets } from "./workers/constants.mjs";
 import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
@@ -710,12 +711,14 @@ export async function runBlindReviewAsync(rawOpts) {
   const startedAtMs = Date.now();
   const abortController = new AbortController();
   const unlinkSignal = linkExternalSignal(rawOpts?.signal ?? null, abortController);
+  const home = brokerHome();
   const recorder = createSafeReviewRecorder({
-    dataDir: brokerDataDir(brokerHome()),
+    dataDir: brokerDataDir(home),
     role: "blind",
     repoRoot: extracted.snapshot.root ?? null,
     headSha: extracted.snapshot.headSha ?? null,
     chain: steps,
+    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
   });
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;

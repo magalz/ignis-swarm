@@ -673,6 +673,15 @@ test("unified worker_board, worker_ui_snapshot, and worker_ui_action succeed wit
     runnerPid: dummyRunner.pid,
   });
   rec.stepStart(0, { provider: "claude", model: "claude-sonnet-4-6", effort: "high" });
+  rec.pushStream("stdout", `raw stream with ${envSecret}`);
+  const recFile = path.join(iso.dirs.brokerData, "review-runs", `${rec.runId}.json`);
+  const rawRec = JSON.parse(fs.readFileSync(recFile, "utf8"));
+  rawRec.outputPreview = `unredacted disk preview ${envSecret}`;
+  rawRec.reason = `unredacted disk reason ${envSecret}`;
+  rawRec.attempts[0].reason = `unredacted attempt ${envSecret}`;
+  rawRec.events.push({ seq: rawRec.eventSeq + 1, ts: new Date().toISOString(), type: "stdout", data: `unredacted event ${envSecret}` });
+  rawRec.eventSeq += 1;
+  fs.writeFileSync(recFile, `${JSON.stringify(rawRec)}\n`, "utf8");
 
   const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
     DEEPSEEK_API_KEY: "",
@@ -722,6 +731,16 @@ test("unified worker_board, worker_ui_snapshot, and worker_ui_action succeed wit
   assert.equal(snapData.sourceFilter, "native");
   assert.equal(snapData.workers.length, 3);
   assert.equal(snapData.selected.worker.id, "native:w1");
+
+  const revSnapResp = await mcpRpc(info, 21, "tools/call", {
+    name: "worker_ui_snapshot",
+    arguments: { selectedId: `reviewer:${rec.runId}`, swarmId, sourceFilter: "reviewer" },
+  });
+  assert.equal(revSnapResp.result.isError, false);
+  const revSnapData = revSnapResp.result.structuredContent;
+  assert.equal(JSON.stringify(revSnapData).includes(envSecret), false, "worker_ui_snapshot must redact .env secret from reviewer run");
+  assert.ok(revSnapData.selected.review.outputPreview.includes("***"));
+  assert.ok(revSnapData.selected.review.attempts[0].reason.includes("***"));
 
   const nativeActionResp = await mcpRpc(info, 3, "tools/call", {
     name: "worker_ui_action",

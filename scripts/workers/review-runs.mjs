@@ -4,6 +4,7 @@ import path from "node:path";
 import { isPlainObject, pause } from "../lib/common.mjs";
 import {
   MAX_REVIEW_EVENTS,
+  MAX_REVIEW_EVENT_BYTES,
   MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
   MAX_REVIEW_RUNS,
   REVIEW_RUN_ID_RE,
@@ -12,6 +13,7 @@ import {
   VALID_REVIEW_RUN_STATES,
   WorkerError,
   redactSecretValues,
+  truncateUtf8,
   validateReviewRunId,
 } from "./constants.mjs";
 
@@ -22,6 +24,9 @@ const RETRYABLE_IO_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 const RETRY_BACKOFF_MS = Object.freeze([10, 20, 40, 60, 80]);
 const CANCEL_REASON_DEFAULT = "cancelled from Ignis Workers UI";
 const STALE_PID_REASON = "review process exited unexpectedly (stale PID)";
+const EVENT_TRUNCATION_MARKER = "...[truncated]";
+const EVENT_TRUNCATION_MARKER_BYTES = Buffer.byteLength(EVENT_TRUNCATION_MARKER, "utf8");
+const REDACTABLE_EVENT_DATA_KEYS = ["text", "reason", "verdict", "message", "detail", "output", "error"];
 
 const ROLE_DISPLAY_NAMES = Object.freeze({
   plan: "plan-reviewer",
@@ -114,6 +119,65 @@ function nonNegativeDuration(value) {
 function truncateChars(text, maxChars) {
   if (typeof text !== "string") return "";
   return text.length <= maxChars ? text : text.slice(0, maxChars);
+}
+
+function boundEventText(text) {
+  if (typeof text !== "string") return "";
+  if (Buffer.byteLength(text, "utf8") <= MAX_REVIEW_EVENT_BYTES) return text;
+  const keepBytes = Math.max(0, MAX_REVIEW_EVENT_BYTES - EVENT_TRUNCATION_MARKER_BYTES);
+  return `${truncateUtf8(text, keepBytes)}${EVENT_TRUNCATION_MARKER}`;
+}
+
+function redactEventForRead(event, secretList) {
+  if (!isPlainObject(event)) return event;
+  const copy = { ...event };
+  if (typeof copy.text === "string") {
+    copy.text = redactSecretValues(copy.text, secretList);
+  }
+  if (typeof copy.data === "string") {
+    copy.data = redactSecretValues(copy.data, secretList);
+  } else if (isPlainObject(copy.data)) {
+    const dataCopy = { ...copy.data };
+    for (const key of REDACTABLE_EVENT_DATA_KEYS) {
+      if (typeof dataCopy[key] === "string") {
+        dataCopy[key] = redactSecretValues(dataCopy[key], secretList);
+      }
+    }
+    copy.data = dataCopy;
+  }
+  return copy;
+}
+
+function redactRecordForRead(record, secretList) {
+  if (!secretList || secretList.length === 0) return record;
+  record.outputPreview = redactSecretValues(record.outputPreview, secretList);
+  if (typeof record.reason === "string") {
+    record.reason = redactSecretValues(record.reason, secretList);
+  }
+  if (typeof record.verdict === "string") {
+    record.verdict = redactSecretValues(record.verdict, secretList);
+  }
+  if (Array.isArray(record.attempts)) {
+    record.attempts = record.attempts.map((attempt) => {
+      if (!isPlainObject(attempt)) return attempt;
+      if (typeof attempt.reason !== "string") return attempt;
+      return { ...attempt, reason: redactSecretValues(attempt.reason, secretList) };
+    });
+  }
+  if (Array.isArray(record.events)) {
+    record.events = record.events.map((event) => redactEventForRead(event, secretList));
+  }
+  return record;
+}
+
+function reconcileRunningAttempts(attempts, status, reason, nowIso) {
+  if (!Array.isArray(attempts)) return;
+  for (const attempt of attempts) {
+    if (!attempt || attempt.status !== "running") continue;
+    attempt.status = status;
+    attempt.reason = attempt.reason || reason;
+    attempt.finishedAt = attempt.finishedAt ?? nowIso;
+  }
 }
 
 function normalizeSecrets(secrets) {
@@ -447,7 +511,7 @@ export function createReviewRunRecorder({
     if (typeof text !== "string" || text.length === 0) return;
     if (isCancelRequested() || record.state !== "running") return;
     const streamName = stream === "stderr" ? "stderr" : "stdout";
-    const redacted = redactSecretValues(text, secretList);
+    const redacted = boundEventText(redactSecretValues(text, secretList));
     pushEvent(streamName, redacted);
     scheduleThrottledFlush();
   }
@@ -583,7 +647,7 @@ export function createReviewRunRecorder({
 
   function cancel(reason) {
     clearFlushTimer();
-    if (record.state === "cancelled") return;
+    if (record.state !== "running") return;
     const ts = new Date().toISOString();
     const redactedReason =
       typeof reason === "string" && reason.trim()
@@ -623,6 +687,11 @@ export function createReviewRunRecorder({
       }
     };
 
+    const onSignal = () => {
+      stop();
+      triggerAbort();
+    };
+
     const stop = () => {
       if (stopped) return;
       stopped = true;
@@ -630,6 +699,8 @@ export function createReviewRunRecorder({
         clearInterval(timer);
         timer = null;
       }
+      process.off("SIGTERM", onSignal);
+      process.off("SIGINT", onSignal);
       if (abortController?.signal) {
         abortController.signal.removeEventListener("abort", stop);
       }
@@ -643,6 +714,9 @@ export function createReviewRunRecorder({
     if (abortController?.signal?.aborted) {
       return stop;
     }
+
+    process.on("SIGTERM", onSignal);
+    process.on("SIGINT", onSignal);
 
     if (abortController?.signal) {
       abortController.signal.addEventListener("abort", stop, { once: true });
@@ -679,11 +753,13 @@ export function readReviewRunsSnapshot({
   selectedId = null,
   nowMs = Date.now(),
   isPidAlive = defaultIsPidAlive,
+  secrets = [],
 } = {}) {
   if (typeof dataDir !== "string" || !dataDir.trim()) {
     return { workers: [], selected: null };
   }
 
+  const secretList = normalizeSecrets(secrets);
   const dir = runsDirectory(dataDir);
   let entries;
   try {
@@ -705,7 +781,7 @@ export function readReviewRunsSnapshot({
     const raw = readRecordOrNull(filePath);
     if (!raw || raw.runId !== runId) continue;
 
-    const record = normalizeStoredRecord(raw);
+    const record = redactRecordForRead(normalizeStoredRecord(raw), secretList);
     const cPath = cancelFilePath(dataDir, runId);
 
     if (record.state === "running") {
@@ -715,6 +791,7 @@ export function readReviewRunsSnapshot({
         record.childPid = null;
         record.finishedAt = record.finishedAt ?? nowIso;
         record.updatedAt = nowIso;
+        reconcileRunningAttempts(record.attempts, "cancelled", record.reason, nowIso);
         try {
           writeJsonAtomic(filePath, record);
         } catch {}
@@ -727,6 +804,7 @@ export function readReviewRunsSnapshot({
           record.childPid = null;
           record.finishedAt = record.finishedAt ?? nowIso;
           record.updatedAt = nowIso;
+          reconcileRunningAttempts(record.attempts, "failed", record.reason, nowIso);
           if (!fs.existsSync(cPath)) {
             try {
               writeJsonAtomic(filePath, record);
