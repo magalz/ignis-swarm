@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
-import { isMainModule, isPlainObject, stripBom } from "./lib/common.mjs";
+import { isMainModule, parseJsonObject } from "./lib/common.mjs";
 import { gitEnv } from "./lib/git-changes.mjs";
 import {
   archiveActivePlan,
@@ -99,17 +99,7 @@ function cmdInit(flags) {
 }
 
 function parseManifestInput(rawText) {
-  const source = stripBom(rawText);
-  let input;
-  try {
-    input = JSON.parse(source);
-  } catch (err) {
-    throw new Error(`invalid manifest JSON: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!isPlainObject(input)) {
-    throw new Error("manifest input must be a JSON object");
-  }
-  return input;
+  return parseJsonObject(rawText, "manifest input");
 }
 
 function carryStoredPlanFields(cwd, manifest) {

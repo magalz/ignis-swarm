@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONTROL_CHARS_RE, isPlainObject, lstatOrNull, renameWithRetry, writePrivateFileAtomic } from "./common.mjs";
+import { CONTROL_CHARS_RE, isPlainObject, lstatOrNull, renameWithRetry, stripBom, writePrivateFileAtomic } from "./common.mjs";
 
 export const WORKSPACE_STATE_DIR = ".ignis-swarm";
 export const ACTIVE_DIR = "active";
@@ -21,6 +21,11 @@ export const LEGACY_EXECUTION_MODES = new Set(["mixed"]);
 export const LEGACY_PLAN_STATUSES = new Set(["completed"]);
 
 const UPDATABLE_STATUSES = new Set(["prepared", "in_progress"]);
+const ALLOWED_STATUS_TRANSITIONS = new Map([
+  ["prepared", new Set(["in_progress"])],
+  ["archived", new Set(["prepared", "in_progress"])],
+  ["completed", new Set(["in_progress"])],
+]);
 const SLICE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
@@ -294,7 +299,7 @@ function loadManifestFile(manifestPath, options) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
   try {
-    return { manifest: validateManifest(JSON.parse(rawText), options) };
+    return { manifest: validateManifest(JSON.parse(stripBom(rawText)), options) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err), invalid: true };
   }
@@ -493,6 +498,9 @@ export function prepareActivePlan(cwd, { manifest, planText, briefs = [] } = {})
           `failed to activate prepared plan: ${message}; prior plan archived at ${archivedPrevious.archiveDir} (restore failed: ${restoreMessage})`
         );
       }
+      try {
+        fs.rmdirSync(path.join(stateDir, ARCHIVE_DIR));
+      } catch {}
       if (archivedPrevious.manifest && previousManifestText !== null) {
         try {
           writePrivateFileAtomic(path.join(activeDir, MANIFEST_FILE), previousManifestText);
@@ -529,8 +537,13 @@ export function updateActiveStatus(cwd, nextStatus) {
   if (current.error) {
     throw new Error(`invalid active manifest: ${current.error}`);
   }
+  const currentStatus = current.manifest.status;
+  if (!ALLOWED_STATUS_TRANSITIONS.get(currentStatus)?.has(nextStatus)) {
+    throw new Error(`invalid status transition: ${currentStatus} -> ${nextStatus}`);
+  }
+  const { archivedAt: _archivedAt, archiveReason: _archiveReason, ...baseManifest } = current.manifest;
   const updated = validateManifest({
-    ...current.manifest,
+    ...baseManifest,
     status: nextStatus,
     updatedAt: new Date().toISOString(),
   }, { legacy: true });
@@ -570,7 +583,22 @@ export function readActiveFile(cwd, relativePath) {
   return fs.readFileSync(currentDir, "utf8");
 }
 
+function validateArchiveReason(reason) {
+  if (typeof reason !== "string") {
+    throw new Error("archive reason must be a string");
+  }
+  if (CONTROL_CHARS_RE.test(reason)) {
+    throw new Error("archive reason must not contain ASCII control characters");
+  }
+  const trimmed = reason.trim();
+  if (trimmed.length === 0 || trimmed.length > 160) {
+    throw new Error("archive reason must be a non-empty string of at most 160 characters");
+  }
+  return trimmed;
+}
+
 export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
+  const cleanReason = validateArchiveReason(reason);
   const root = resolveWorkspaceRoot(cwd);
   const stateDir = path.join(root, WORKSPACE_STATE_DIR);
   const activeDir = path.join(stateDir, ACTIVE_DIR);
@@ -609,7 +637,7 @@ export function archiveActivePlan(cwd, { reason = "completed" } = {}) {
   const archivedManifest = validateManifest({
     ...current,
     status: "archived",
-    archiveReason: String(reason),
+    archiveReason: cleanReason,
     archivedAt: now.toISOString(),
     updatedAt: now.toISOString(),
   }, { legacy: true });
