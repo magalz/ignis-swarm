@@ -285,3 +285,99 @@ for (const [label, command] of [
     assert.equal(record.command, command.slice(0, 240));
   });
 }
+
+function runWithError(convId, error) {
+  const input = { conversationId: convId, stepIdx: 3, toolCall: { name: "run_command", args: { CommandLine: "echo hi" } } };
+  if (error !== undefined) input.error = error;
+  runHook(input);
+  const entries = readEntries(auditPath(convId));
+  return entries[entries.length - 1];
+}
+
+const ERROR_REDACTION_CASES = [
+  {
+    name: "Bearer token in string error",
+    error: "HTTP 401: Authorization: Bearer secret-bearer-123",
+    expected: "HTTP 401: Authorization: Bearer [REDACTED]",
+    leaks: ["secret-bearer-123"],
+  },
+  {
+    name: "GitHub PAT in string error",
+    error: `Push failed for ${TOKENS.githubClassic}`,
+    expected: "Push failed for [REDACTED]",
+    leaks: [TOKENS.githubClassic],
+  },
+  {
+    name: "URL credential in string error",
+    error: "Fetch failed: https://user:supersecret@api.example.com/v1",
+    expected: "Fetch failed: https://user:[REDACTED]@api.example.com/v1",
+    leaks: ["supersecret"],
+  },
+  {
+    name: "api_key query param in string error",
+    error: "Request failed: https://api.example.com/v1?api_key=sk_live_secret123&retry=1",
+    expected: "Request failed: https://api.example.com/v1?api_key=[REDACTED]&retry=1",
+    leaks: ["sk_live_secret123"],
+  },
+];
+
+for (const [index, { name, error, expected, leaks }] of ERROR_REDACTION_CASES.entries()) {
+  test(`post-tool-use redacts error field: ${name}`, () => {
+    const record = runWithError(`error-redact-${index}`, error);
+    assert.equal(record.error, expected);
+    for (const secret of leaks) {
+      assert.equal(record.error.includes(secret), false);
+    }
+  });
+}
+
+test("post-tool-use redacts secrets nested in an object payload.error", () => {
+  const record = runWithError("error-object", {
+    message: "Authorization: Bearer nested-secret-123",
+    headers: { Authorization: "Bearer header-secret-456" },
+    url: "https://user:objpass@host.example.com/x",
+    detail: { api_key: "nested_api_key_789", token: TOKENS.githubClassic },
+  });
+  assert.equal(typeof record.error, "string");
+  assert.ok(record.error.includes("[REDACTED]"));
+  for (const secret of ["nested-secret-123", "header-secret-456", "objpass", "nested_api_key_789", TOKENS.githubClassic]) {
+    assert.equal(record.error.includes(secret), false, `leaked ${secret} in ${record.error}`);
+  }
+});
+
+test("post-tool-use preserves a clean string payload.error", () => {
+  const record = runWithError("error-clean", "ENOENT: no such file or directory");
+  assert.equal(record.error, "ENOENT: no such file or directory");
+});
+
+for (const [label, value] of [
+  ["absent", undefined],
+  ["null", null],
+  ["empty string", ""],
+]) {
+  test(`post-tool-use stores null when payload.error is ${label}`, () => {
+    const record = runWithError(`error-empty-${label.replace(/\s+/g, "-")}`, value);
+    assert.equal(record.error, null);
+  });
+}
+
+test("post-tool-use redacts string error before truncating to 1000 characters", () => {
+  const record = runWithError("error-straddle", `${"e".repeat(990)} TOKEN=${TOKENS.githubClassic} tail`);
+  assert.equal(record.error.length, 1000);
+  assert.equal(record.error, `${"e".repeat(990)} TOKEN=[RE`);
+  assert.equal(record.error.includes(TOKENS.githubClassic.slice(0, 8)), false);
+});
+
+test("post-tool-use truncates a long plain string error to 1000 characters", () => {
+  const record = runWithError("error-long-plain", "z".repeat(1500));
+  assert.equal(record.error, "z".repeat(1000));
+});
+
+test("post-tool-use redacts object error before truncating to 1000 characters", () => {
+  const record = runWithError("error-object-straddle", {
+    msg: `${"e".repeat(980)} TOKEN=${TOKENS.githubClassic} tail`,
+  });
+  assert.equal(typeof record.error, "string");
+  assert.equal(record.error.length, 1000);
+  assert.equal(record.error.includes(TOKENS.githubClassic.slice(0, 8)), false);
+});

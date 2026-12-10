@@ -6,6 +6,7 @@ import { readStdin, sanitizeConversationId } from "./lib.mjs";
 const REDACTED = "[REDACTED]";
 const MAX_SCANNED_CHARS = 8192;
 const MAX_STORED_COMMAND_CHARS = 240;
+const MAX_STORED_ERROR_CHARS = 1000;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 const SECRET_KEYWORD = String.raw`(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|private[-_]?key)`;
@@ -13,7 +14,7 @@ const VALUE = String.raw`(?!\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s"';&|]+)`;
 
 const REDACTION_RULES = [
   [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s/'"]+@/gi, `$1${REDACTED}@`],
-  [/(\bauthorization\s*[:=]\s*(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']+/gi, `$1${REDACTED}`],
+  [/(\bauthorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']+/gi, `$1${REDACTED}`],
   [new RegExp(String.raw`(${SECRET_KEYWORD}[\w-]*["']?\s*[:=]\s*)${VALUE}`, "gi"), `$1${REDACTED}`],
   [new RegExp(String.raw`((?<![\w.-])--[\w.-]*${SECRET_KEYWORD}[\w.-]*\s+)(?!--)${VALUE}`, "gi"), `$1${REDACTED}`],
   [
@@ -24,6 +25,22 @@ const REDACTION_RULES = [
 
 function redactSecrets(text) {
   return REDACTION_RULES.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
+}
+
+function redactError(raw) {
+  if (raw == null || raw === "") return null;
+  let text;
+  if (typeof raw === "string") {
+    text = raw;
+  } else {
+    try {
+      const serialized = JSON.stringify(raw);
+      text = typeof serialized === "string" ? serialized : String(raw);
+    } catch {
+      text = String(raw);
+    }
+  }
+  return redactSecrets(text.slice(0, MAX_SCANNED_CHARS)).slice(0, MAX_STORED_ERROR_CHARS);
 }
 
 function isTestCommand(cmd) {
@@ -51,7 +68,7 @@ function main() {
       ts: new Date().toISOString(),
       stepIdx: payload.stepIdx ?? null,
       tool: toolName,
-      error: payload.error || null,
+      error: redactError(payload.error),
     };
 
     if (toolName === "run_command") {
