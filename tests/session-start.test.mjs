@@ -6,7 +6,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
-import { CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
+import { buildWorkersNotice, CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
 import {
   ensureWorkspaceStateDir,
   MANIFEST_FILE,
@@ -1891,4 +1891,168 @@ test("session-start reads onboarding.json at most once during an interactive ses
     const reads = Number(fs.readFileSync(countFile, "utf8").trim());
     assert.equal(reads, 1, `expected onboarding.json to be read once, got ${reads}`);
   });
+});
+
+function envWithoutDeepSeekKey(baseEnv) {
+  return Object.fromEntries(
+    Object.entries(baseEnv).filter(([key]) => key.toUpperCase() !== "DEEPSEEK_API_KEY")
+  );
+}
+
+function runHookWithExactEnv(iso, payload, env, timeoutMs = 8000) {
+  const res = runNode(HOOK, [], {
+    input: JSON.stringify(payload),
+    env,
+    cwd: iso.dirs.root,
+    timeoutMs,
+  });
+  assert.equal(res.timedOut, false, "the hook timed out");
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout.trim());
+}
+
+test("session-start emits Workers discovery notice with deepseekKey=set without leaking the key", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { markers: [".git"] });
+    writeOnboardingState(iso.dirs.brokerData, {
+      workers: {
+        enabled: true,
+        provider: "deepseek",
+        defaultModel: "deepseek-reasoner",
+        reasoningModel: "deepseek-reasoner",
+        maxWorkers: 6,
+        sandbox: true,
+      },
+    });
+    const secretKey = "sk-deepseek-secret-sentinel-98765";
+    const env = { ...envWithoutDeepSeekKey(iso.env), DEEPSEEK_API_KEY: `  ${secretKey}  ` };
+    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
+    const msg = nonRoutingText(out);
+    assert.equal(
+      msg,
+      "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-reasoner, maxWorkers=6). Unified board tool: `worker_board`."
+    );
+    assert.equal(msg.includes(secretKey), false);
+    assert.equal(msg.includes("sk-deepseek"), false);
+  });
+});
+
+for (const [label, keyValue] of [
+  ["unset", undefined],
+  ["empty", ""],
+  ["whitespace-only", "   \t  "],
+]) {
+  test(`session-start emits Workers discovery notice with deepseekKey=missing when DEEPSEEK_API_KEY is ${label}`, () => {
+    withIso((iso) => {
+      const dir = projectDir(iso, { markers: [".git"] });
+      writeOnboardingState(iso.dirs.brokerData, {
+        workers: {
+          enabled: true,
+        },
+      });
+      const env = envWithoutDeepSeekKey(iso.env);
+      if (keyValue !== undefined) env.DEEPSEEK_API_KEY = keyValue;
+      const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
+      const msg = nonRoutingText(out);
+      assert.equal(
+        msg,
+        "[ignis-swarm][Workers] enabled (deepseekKey=missing, defaultModel=deepseek-chat, maxWorkers=4). Unified board tool: `worker_board`."
+      );
+    });
+  });
+}
+
+for (const [label, state] of [
+  ["workers.enabled is false", { workers: { enabled: false } }],
+  ["workers section is absent", {}],
+]) {
+  test(`session-start emits no Workers notice when ${label}`, () => {
+    withIso((iso) => {
+      const dir = projectDir(iso, { markers: [".git"] });
+      writeOnboardingState(iso.dirs.brokerData, state);
+      const env = { ...envWithoutDeepSeekKey(iso.env), DEEPSEEK_API_KEY: "sk-deepseek-unused-key" };
+      const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
+      assert.equal(nonRoutingText(out), "");
+      assert.equal(sessionText(out).includes("[ignis-swarm][Workers]"), false);
+    });
+  });
+}
+
+for (const [label, extra] of [
+  ["isSubagent", { lastUserInput: "audit", isSubagent: true }],
+  ["parentConversationId", { lastUserInput: "audit", parentConversationId: "parent-1" }],
+  ["missing user input", {}],
+]) {
+  test(`session-start emits no Workers notice for non-interactive payload (${label})`, () => {
+    withIso((iso) => {
+      const dir = projectDir(iso, { markers: [".git"] });
+      writeOnboardingState(iso.dirs.brokerData, { workers: { enabled: true } });
+      const env = { ...envWithoutDeepSeekKey(iso.env), DEEPSEEK_API_KEY: "sk-deepseek-subagent-key" };
+      const out = runHookWithExactEnv(iso, { cwd: dir, ...extra }, env);
+      assert.deepEqual(out, {});
+    });
+  });
+}
+
+test("session-start reads onboarding.json at most once when workers.enabled is true", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { markers: [".git"] });
+    writeOnboardingState(iso.dirs.brokerData, {
+      completed: true,
+      workers: { enabled: true, defaultModel: "deepseek-chat", maxWorkers: 3 },
+    });
+    const targetFile = path.join(iso.dirs.brokerData, "onboarding.json");
+    const countFile = path.join(iso.dirs.root, "read-count-workers.txt");
+    const spyScript = path.join(iso.dirs.root, "count-reads-workers.mjs");
+    fs.writeFileSync(
+      spyScript,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        `const target = path.resolve(${JSON.stringify(targetFile)}).toLowerCase();`,
+        `const countFile = ${JSON.stringify(countFile)};`,
+        "let count = 0;",
+        "const orig = fs.readFileSync;",
+        "fs.readFileSync = function (...args) {",
+        '  if (typeof args[0] === "string" && path.resolve(args[0]).toLowerCase() === target) {',
+        "    count += 1;",
+        "    fs.writeFileSync(countFile, String(count));",
+        "  }",
+        "  return orig.apply(this, args);",
+        "};",
+        "",
+      ].join("\n")
+    );
+    const env = {
+      ...envWithoutDeepSeekKey(iso.env),
+      DEEPSEEK_API_KEY: "sk-single-read-check",
+      NODE_OPTIONS: `--import ${pathToFileURL(spyScript).href}`,
+    };
+    const res = runNode(HOOK, [], {
+      input: JSON.stringify({ cwd: dir, lastUserInput: "hi" }),
+      env,
+      cwd: iso.dirs.root,
+      timeoutMs: 8000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout.trim());
+    assert.ok(sessionText(out).includes("[ignis-swarm][Workers]"));
+    const reads = Number(fs.readFileSync(countFile, "utf8").trim());
+    assert.equal(reads, 1, `expected onboarding.json to be read once, got ${reads}`);
+  });
+});
+
+test("buildWorkersNotice returns null unless workers.enabled is strictly true and falls back cleanly on defaults", () => {
+  assert.equal(buildWorkersNotice(null, { DEEPSEEK_API_KEY: "sk-abc" }), null);
+  assert.equal(buildWorkersNotice(undefined, { DEEPSEEK_API_KEY: "sk-abc" }), null);
+  assert.equal(buildWorkersNotice({ enabled: false }, { DEEPSEEK_API_KEY: "sk-abc" }), null);
+  assert.equal(buildWorkersNotice({ enabled: "true" }, { DEEPSEEK_API_KEY: "sk-abc" }), null);
+  assert.equal(
+    buildWorkersNotice({ enabled: true, defaultModel: "", maxWorkers: 0 }, { DEEPSEEK_API_KEY: "sk-secret" }),
+    "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-chat, maxWorkers=4). Unified board tool: `worker_board`."
+  );
+  assert.equal(
+    buildWorkersNotice({ enabled: true, defaultModel: "deepseek-reasoner", maxWorkers: 2 }, {}),
+    "[ignis-swarm][Workers] enabled (deepseekKey=missing, defaultModel=deepseek-reasoner, maxWorkers=2). Unified board tool: `worker_board`."
+  );
 });

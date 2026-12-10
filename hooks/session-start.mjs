@@ -27,6 +27,7 @@ import {
   shouldRefreshCache,
   writeUpdateState,
 } from "../scripts/lib/update-check.mjs";
+import { DEFAULT_MAX_WORKERS } from "../scripts/workers/constants.mjs";
 import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -380,6 +381,22 @@ function buildReviewRoutingNotice(routing, legacyStrategy = null) {
   return lines.join("\n");
 }
 
+export function buildWorkersNotice(workers, env = process.env) {
+  if (workers?.enabled !== true) return null;
+  const hasKey =
+    typeof env?.DEEPSEEK_API_KEY === "string" && env.DEEPSEEK_API_KEY.trim().length > 0;
+  const deepseekKey = hasKey ? "set" : "missing";
+  const defaultModel =
+    typeof workers.defaultModel === "string" && workers.defaultModel.trim()
+      ? workers.defaultModel.trim()
+      : "deepseek-chat";
+  const maxWorkers =
+    Number.isInteger(workers.maxWorkers) && workers.maxWorkers >= 1
+      ? workers.maxWorkers
+      : DEFAULT_MAX_WORKERS;
+  return `[ignis-swarm][Workers] enabled (deepseekKey=${deepseekKey}, defaultModel=${defaultModel}, maxWorkers=${maxWorkers}). Unified board tool: \`worker_board\`.`;
+}
+
 async function checkMemtraceStatus(cwd) {
   const cmd = (process.env.IGNIS_MEMTRACE_CMD || "").trim() || "memtrace";
   let resolved;
@@ -523,6 +540,7 @@ async function main() {
   const routingNotice = interactive
     ? buildReviewRoutingNotice(onboarding?.reviewRouting, onboardingDiag?.legacyReviewRoutingStrategy ?? null)
     : null;
+  const workersNotice = interactive ? buildWorkersNotice(onboarding?.workers) : null;
   const activePlanHint = interactive ? findActivePlanHint(cwd) : null;
   const indexHint = findDecisionIndexHint(cwd);
 
@@ -537,6 +555,7 @@ async function main() {
     memtrace,
     planReviewNotice,
     routingNotice,
+    workersNotice,
     activePlanHint,
     indexHint,
     broker,
