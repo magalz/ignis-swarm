@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { McpStdioAdapter } from "../scripts/broker/adapters.mjs";
+import { killProcessTree, McpStdioAdapter } from "../scripts/broker/adapters.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
 import { mkTemp, writeMockStdioServer } from "./helpers.mjs";
@@ -392,6 +392,120 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       assert.equal(err.kind, "transport");
       assert.ok(err.message.includes("stdio child stdout closed (EOF)"), err.message);
       assert.ok(err.message.includes("eof detail ***"), err.message);
+      assert.equal(err.message.includes(TOKEN), false, err.message);
+      return true;
+    }
+  );
+});
+
+test("McpStdioAdapter marks adapter not alive promptly on idle stdout EOF", async (t) => {
+  const { home } = setup(t);
+  const script = path.join(home, "idle-stdout-eof.mjs");
+  fs.writeFileSync(
+    script,
+    `import fs from "node:fs";
+import readline from "node:readline";
+const keepAlive = setInterval(() => {}, 1000);
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } }) + "\\n", () => {
+      process.stdout.end();
+      if (process.platform !== "win32") {
+        try { fs.closeSync(1); } catch {}
+      }
+    });
+  }
+});
+process.on("SIGTERM", () => {
+  clearInterval(keepAlive);
+  process.exit(0);
+});
+`
+  );
+  const adapter = await McpStdioAdapter.start({
+    command: process.execPath,
+    args: [script],
+    startupTimeoutMs: 5000,
+    requestTimeoutMs: 2000,
+  });
+  t.after(() => adapter.shutdown());
+  if (process.platform === "win32") {
+    adapter.proc.stdout.push(null);
+  }
+
+  const deadline = Date.now() + 800;
+  let alive = await adapter.isAlive();
+  while (alive && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+    alive = await adapter.isAlive();
+  }
+  assert.equal(alive, false, "expected adapter.isAlive() to become false promptly after idle stdout EOF");
+  await assert.rejects(
+    () => adapter.callTool("echo", {}),
+    (err) => {
+      assert.equal(err.kind, "transport");
+      assert.ok(err.message.includes("not alive"), err.message);
+      return true;
+    }
+  );
+});
+
+test("McpStdioAdapter fails pending call promptly with exit code and redacted stderr when detached grandchild inherits stdout and stderr", async (t) => {
+  const { home } = setup(t);
+  const TOKEN = mkSecret("gc");
+  const pidFile = path.join(home, "grandchild.pid");
+  const script = path.join(home, "inherited-stdio-exit.mjs");
+  fs.writeFileSync(
+    script,
+    `import fs from "node:fs";
+import { spawn } from "node:child_process";
+import readline from "node:readline";
+const pidFile = process.argv[2];
+const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
+  } else if (msg.method === "tools/call") {
+    const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], {
+      stdio: ["ignore", "inherit", "inherit"],
+      detached: true,
+      windowsHide: true,
+    });
+    fs.writeFileSync(pidFile, String(gc.pid));
+    gc.unref();
+    process.stderr.write("grandchild exit " + process.env.API_TOKEN + "\\n");
+    process.exit(1);
+  }
+});
+`
+  );
+  const adapter = await McpStdioAdapter.start({
+    command: process.execPath,
+    args: [script, pidFile],
+    env: { API_TOKEN: TOKEN },
+    startupTimeoutMs: 5000,
+    requestTimeoutMs: 2000,
+    redact: { env: { API_TOKEN: TOKEN } },
+  });
+  t.after(async () => {
+    await adapter.shutdown();
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) await killProcessTree(pid);
+    }
+  });
+
+  const startedAt = Date.now();
+  await assert.rejects(
+    () => adapter.callTool("echo", {}),
+    (err) => {
+      const elapsedMs = Date.now() - startedAt;
+      assert.ok(elapsedMs < 1000, `expected prompt failure (<1000ms), took ${elapsedMs}ms: ${err.message}`);
+      assert.equal(err.kind, "transport");
+      assert.ok(err.message.includes("code=1"), err.message);
+      assert.ok(err.message.includes("grandchild exit ***"), err.message);
       assert.equal(err.message.includes(TOKEN), false, err.message);
       return true;
     }

@@ -321,6 +321,34 @@ export class McpStdioAdapter extends McpAdapterBase {
 
     this.alive = true;
     let procClosed = false;
+    let stdoutClosed = false;
+
+    const armFallbackTimer = () => {
+      if (procClosed || this.pending.size === 0 || this.eofTimer) return;
+      this.eofTimer = setTimeout(() => {
+        this.eofTimer = null;
+        if (procClosed || this.pending.size === 0) return;
+        const tail = this.stderrRing.slice(-5).join(" | ");
+        if (stdoutClosed) {
+          const parts = ["stdio child stdout closed (EOF)"];
+          if (this.exitInfo) {
+            parts.push(`code=${this.exitInfo.code}, signal=${this.exitInfo.signal}`);
+          }
+          if (tail) {
+            parts.push(`stderr: ${tail}`);
+          }
+          this._failAll(this._err("transport", parts.join("; ")));
+          return;
+        }
+        const exitCode = this.exitInfo?.code ?? null;
+        const exitSignal = this.exitInfo?.signal ?? null;
+        const msg = tail
+          ? `stdio child exited (code=${exitCode}, signal=${exitSignal}); stderr: ${tail}`
+          : `stdio child exited (code=${exitCode}, signal=${exitSignal})`;
+        this._failAll(this._err("transport", msg));
+      }, 250);
+      this.eofTimer.unref?.();
+    };
 
     this.proc.on("error", (err) => {
       this._failAll(this._err("startup", `spawn error for \`${this.command}\`: ${err.message}`));
@@ -333,6 +361,7 @@ export class McpStdioAdapter extends McpAdapterBase {
     this.proc.on("exit", (code, signal) => {
       this.exitInfo = { code, signal };
       this.alive = false;
+      armFallbackTimer();
     });
 
     this.proc.on("close", (code, signal) => {
@@ -394,21 +423,9 @@ export class McpStdioAdapter extends McpAdapterBase {
         }
       });
       outRl.on("close", () => {
-        if (procClosed || this.pending.size === 0 || this.eofTimer) return;
-        this.eofTimer = setTimeout(() => {
-          this.eofTimer = null;
-          if (procClosed || this.pending.size === 0) return;
-          const parts = ["stdio child stdout closed (EOF)"];
-          if (this.exitInfo) {
-            parts.push(`code=${this.exitInfo.code}, signal=${this.exitInfo.signal}`);
-          }
-          const tail = this.stderrRing.slice(-5).join(" | ");
-          if (tail) {
-            parts.push(`stderr: ${tail}`);
-          }
-          this._failAll(this._err("transport", parts.join("; ")));
-        }, 250);
-        this.eofTimer.unref?.();
+        stdoutClosed = true;
+        this.alive = false;
+        armFallbackTimer();
       });
     }
 

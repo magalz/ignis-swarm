@@ -47,5 +47,5 @@ On success, `trustLocalConfig` returns `{ path, sha256, parsed }` computed from 
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/trust.mjs` (`validateLocalTrustShape`, `trustLocalConfig`), `scripts/ignis-broker.mjs` (`cmdTrust`), `scripts/broker/config.mjs` (`validateServersShape`, `resolveConfig`, `readServersFile`, `writeServersFile`)
-- **Tests:** `tests/broker-trust.test.mjs`, `tests/broker-trust-cli.test.mjs`
+- **Tests:** `tests/broker-trust.test.mjs`, `tests/broker-trust-cli.test.mjs`, `tests/broker-config-spill.test.mjs`
 - **Tracker:** AGYSWM-67; see also ADR-007
