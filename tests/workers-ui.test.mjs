@@ -84,8 +84,13 @@ function createMockDom(html) {
       this.checked = false;
       this.disabled = false;
       this.hidden = false;
+      this.selected = false;
       this.type = "";
       this.title = "";
+      this.placeholder = "";
+    }
+    get options() {
+      return this.children.filter((c) => c.tagName === "OPTION");
     }
     get className() {
       return this._className;
@@ -247,6 +252,11 @@ function createMockDom(html) {
     if (typeMatch) el.setAttribute("type", typeMatch[1]);
     const classMatch = /\bclass=["']([^"']+)["']/i.exec(attrs);
     if (classMatch) el.setAttribute("class", classMatch[1]);
+    const dataRe = /\b(data-[a-z0-9-]+)=["']([^"']+)["']/gi;
+    let dataMatch;
+    while ((dataMatch = dataRe.exec(attrs)) !== null) {
+      el.setAttribute(dataMatch[1], dataMatch[2]);
+    }
     if (/\bchecked\b/i.test(attrs)) el.checked = true;
     if (/\bdisabled\b/i.test(attrs)) el.disabled = true;
     if (/\bhidden\b/i.test(attrs)) el.hidden = true;
@@ -802,4 +812,678 @@ test("gates Notify Coordinator on hostCapabilities.message and sends fixed metad
     false,
     "Notify Coordinator MUST NEVER forward raw worker output or prompt-injection text"
   );
+});
+
+function makeUnifiedSnapshot(overrides = {}) {
+  return {
+    version: 1,
+    generatedAt: "2026-12-10T18:50:00.000Z",
+    gateway: {
+      running: true,
+      requests: 8,
+      reasoningCacheHits: 3,
+      reasoningCacheMisses: 1,
+    },
+    totals: {
+      active: 1,
+      working: 1,
+      waiting: 0,
+      inputTokens: 9000,
+      cachedReadTokens: 4000,
+      outputTokens: 1500,
+      totalTokens: 10500,
+      estimatedCostUsd: 0.0042,
+      allActive: 4,
+      allWorking: 3,
+      allWaiting: 1,
+      bySource: {
+        deepseek: 1,
+        native: 2,
+        reviewer: 2,
+      },
+    },
+    selectedId: "w-ds-1",
+    workers: [
+      {
+        id: "w-ds-1",
+        displayName: "w-ds-1",
+        source: "deepseek",
+        role: "worker",
+        provider: "deepseek",
+        model: "deepseek-reasoner",
+        state: "working",
+        isolation: "worktree",
+        permissionMode: "accept-edits",
+        cwd: "/repo/.worktrees/w-ds-1",
+        repoRoot: "/repo",
+        turns: 2,
+        filesChanged: 1,
+        threadTitle: null,
+        taskSummary: "Implement parser patch",
+        usage: {
+          inputTokens: 9000,
+          outputTokens: 1500,
+          cachedReadTokens: 4000,
+          totalTokens: 10500,
+          estimatedCostUsd: 0.0042,
+        },
+        capabilities: {
+          send: true,
+          cancel: true,
+          stop: true,
+          applyDiff: false,
+          openFiles: true,
+        },
+        lastError: null,
+        lastResponsePreview: "Updating parser logic.",
+      },
+      {
+        id: "native:coordinator",
+        displayName: "coordinator",
+        source: "native",
+        role: "coordinator",
+        provider: "antigravity",
+        model: "claude-sonnet-4-5",
+        state: "waiting",
+        workspaceMode: "inherit",
+        cwd: null,
+        repoRoot: "/repo",
+        threadTitle: "Wave 2 Coordination",
+        taskSummary: "Orchestrate Wave 2 slices",
+        usage: {
+          inputTokens: 4000,
+          outputTokens: 900,
+          cachedReadTokens: 1200,
+          totalTokens: 6100,
+          estimatedCostUsd: 0.9999,
+        },
+        capabilities: {
+          send: false,
+          cancel: false,
+          stop: false,
+          applyDiff: false,
+          openFiles: false,
+        },
+        lastResponsePreview: "Wave 2 started.",
+      },
+      {
+        id: "native:worker-w2",
+        displayName: "worker-w2",
+        source: "native",
+        role: "worker",
+        provider: "antigravity",
+        model: "gemini-2.5-pro",
+        state: "working",
+        workspaceMode: "share",
+        cwd: "C:\\Repos\\ignis\\.worktrees\\worker-w2",
+        repoRoot: "C:\\Repos\\ignis",
+        threadTitle: "UI Upgrade",
+        taskSummary: "Build unified Mission Control",
+        usage: {
+          inputTokens: 12000,
+          outputTokens: 3000,
+          cachedReadTokens: 2000,
+          totalTokens: 17000,
+          estimatedCostUsd: null,
+        },
+        capabilities: {
+          send: false,
+          cancel: false,
+          stop: false,
+          applyDiff: false,
+          openFiles: true,
+        },
+        lastResponsePreview: "Editing workers-panel.html",
+      },
+      {
+        id: "reviewer:blind-1",
+        displayName: "blind-edge-hunter",
+        source: "reviewer",
+        role: "blind",
+        provider: "codex",
+        model: "o3",
+        state: "running",
+        cwd: null,
+        repoRoot: "/repo",
+        threadTitle: null,
+        taskSummary: null,
+        verdict: null,
+        reason: null,
+        durationMs: 4200,
+        usage: {
+          inputTokens: 3000,
+          outputTokens: 500,
+          cachedReadTokens: 0,
+          totalTokens: 3500,
+          estimatedCostUsd: 0.5555,
+        },
+        capabilities: {
+          send: false,
+          cancel: true,
+          stop: false,
+          applyDiff: false,
+          openFiles: false,
+        },
+      },
+      {
+        id: "reviewer:plan-2",
+        displayName: "plan-reviewer",
+        source: "reviewer",
+        role: "plan",
+        provider: "claude",
+        model: "claude-opus-4-1",
+        state: "passed",
+        cwd: null,
+        repoRoot: "/repo",
+        threadTitle: null,
+        taskSummary: null,
+        verdict: "PASS",
+        reason: "All invariants satisfied",
+        durationMs: 8400,
+        usage: {
+          inputTokens: 5000,
+          outputTokens: 1200,
+          cachedReadTokens: 0,
+          totalTokens: 6200,
+          estimatedCostUsd: null,
+        },
+        capabilities: {
+          send: false,
+          cancel: false,
+          stop: false,
+          applyDiff: false,
+          openFiles: false,
+        },
+      },
+    ],
+    swarm: {
+      id: "swarm-alpha",
+      title: "Unified Mission Control",
+      plan: {
+        goal: { title: "Ship unified board", summary: "Merge all 3 worker sources" },
+        tasks: { "worker-w2": "Upgrade workers-panel.html" },
+        threads: [
+          {
+            id: "t-ui",
+            title: "UI Upgrade",
+            goal: "Unified filter pills and tabs",
+            tasks: ["worker-w2"],
+          },
+        ],
+      },
+      head: 22,
+      boardMessages: [
+        { seq: 21, agent: "coordinator", text: "@worker-w2 start t6", time: "2026-12-10T18:49:06Z" },
+        { seq: 22, agent: "worker-w2", text: "Implementing unified UI", time: "2026-12-10T18:49:40Z" },
+      ],
+      availableSwarms: [
+        {
+          id: "swarm-alpha",
+          title: "Unified Mission Control",
+          updatedAt: "2026-12-10T18:49:40Z",
+          memberCount: 2,
+          workingCount: 1,
+        },
+        {
+          id: "swarm-beta",
+          title: "Backlog Cleanup",
+          updatedAt: "2026-12-10T17:10:00Z",
+          memberCount: 3,
+          workingCount: 0,
+        },
+      ],
+    },
+    selected: {
+      worker: {
+        id: "w-ds-1",
+        source: "deepseek",
+        cwd: "/repo/.worktrees/w-ds-1",
+        repoRoot: "/repo",
+      },
+      events: [
+        { seq: 1, ts: "2026-12-10T18:49:10Z", type: "turn_started", data: { turn: 1 } },
+      ],
+      diff: {
+        files: [{ path: "src/parser.mjs", status: "M" }],
+        stat: " src/parser.mjs | 4 ++--",
+        patch: "@@ -1 +1 @@\n-old\n+new\n",
+        truncated: false,
+        bytes: 40,
+      },
+    },
+    ...overrides,
+  };
+}
+
+test("renders 4 source filter pills with live counts, filters roster client-side, and switches swarms via #swarm-select", async () => {
+  const { document, postedMessages, deliverFromHost, tickIntervals, completeHandshake } = bootPanelSandbox();
+  completeHandshake();
+  await Promise.resolve();
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot() },
+  });
+
+  const pillAll = document.getElementById("filter-all");
+  const pillNative = document.getElementById("filter-native");
+  const pillDeepSeek = document.getElementById("filter-deepseek");
+  const pillReviewers = document.getElementById("filter-reviewer");
+
+  assert.ok(pillAll, "Expected #filter-all pill");
+  assert.ok(pillNative, "Expected #filter-native pill");
+  assert.ok(pillDeepSeek, "Expected #filter-deepseek pill");
+  assert.ok(pillReviewers, "Expected #filter-reviewer pill");
+
+  assert.match(pillAll.textContent, /All\s*\(5\)/);
+  assert.match(pillNative.textContent, /Native\s*\(2\)/);
+  assert.match(pillDeepSeek.textContent, /DeepSeek\s*\(1\)/);
+  assert.match(pillReviewers.textContent, /Reviewers\s*\(2\)/);
+
+  const rosterCards = () => document.getElementById("roster-list").querySelectorAll(".worker-card");
+  assert.equal(rosterCards().length, 5, "All filter must render all 5 workers");
+
+  pillNative.click();
+  assert.equal(rosterCards().length, 2, "Native filter must render only the 2 native workers");
+  assert.ok(rosterCards().every((c) => c.getAttribute("data-worker-source") === "native"));
+  assert.match(pillAll.textContent, /All\s*\(5\)/, "Filter counts must stay computed from full snapshot.workers");
+
+  pillReviewers.click();
+  assert.equal(rosterCards().length, 2, "Reviewers filter must render only the 2 reviewers");
+  assert.ok(rosterCards().every((c) => c.getAttribute("data-worker-source") === "reviewer"));
+
+  pillDeepSeek.click();
+  assert.equal(rosterCards().length, 1, "DeepSeek filter must render only the 1 DeepSeek worker");
+  assert.equal(rosterCards()[0].getAttribute("data-worker-id"), "w-ds-1");
+
+  const swarmSelect = document.getElementById("swarm-select");
+  assert.ok(swarmSelect, "Expected #swarm-select switcher");
+  assert.equal(swarmSelect.hidden, false, "Must show #swarm-select when availableSwarms.length > 1");
+  assert.equal(swarmSelect.options.length, 2);
+
+  const firstPoll = postedMessages.find(
+    (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_snapshot"
+  );
+  if (firstPoll) {
+    deliverFromHost({
+      jsonrpc: "2.0",
+      id: firstPoll.msg.id,
+      result: { structuredContent: makeUnifiedSnapshot() },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  postedMessages.length = 0;
+  swarmSelect.value = "swarm-beta";
+  swarmSelect.dispatchEvent({ type: "change" });
+
+  const switchCall = postedMessages.find(
+    (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_snapshot"
+  );
+  assert.ok(switchCall, "Changing #swarm-select must trigger worker_ui_snapshot");
+  assert.equal(switchCall.msg.params.arguments.swarmId, "swarm-beta");
+  assert.equal(switchCall.msg.params.arguments.sourceFilter, "deepseek");
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    id: switchCall.msg.id,
+    result: {
+      structuredContent: makeUnifiedSnapshot({
+        swarm: {
+          id: "swarm-beta",
+          title: "Backlog Cleanup",
+          plan: null,
+          head: 3,
+          boardMessages: [],
+          availableSwarms: [
+            { id: "swarm-beta", title: "Backlog Cleanup", updatedAt: "2026-12-10T17:10:00Z", memberCount: 1, workingCount: 0 },
+          ],
+        },
+      }),
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(swarmSelect.hidden, true, "Must hide #swarm-select when availableSwarms.length <= 1");
+
+  postedMessages.length = 0;
+  tickIntervals();
+  const pollCall = postedMessages.find(
+    (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_snapshot"
+  );
+  assert.ok(pollCall, "Auto-poll must send worker_ui_snapshot");
+  assert.equal(pollCall.msg.params.arguments.sourceFilter, "deepseek");
+  assert.equal(pollCall.msg.params.arguments.swarmId, "swarm-beta");
+});
+
+test("enforces HARD COST RULE: only DeepSeek cards and top DeepSeek Est. USD card show USD cost", async () => {
+  const { html, document, deliverFromHost, completeHandshake } = bootPanelSandbox();
+  completeHandshake();
+  await Promise.resolve();
+
+  assert.match(html, /DeepSeek Est\. USD/, "Top cost metric card must be labeled DeepSeek Est. USD");
+  assert.match(html, /DeepSeek API only/, "Top cost metric card sublabel must say DeepSeek API only");
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot() },
+  });
+
+  assert.equal(document.getElementById("metric-cost").textContent, "Est. $0.0042");
+  assert.equal(document.getElementById("metric-cost-sub").textContent, "DeepSeek API only");
+  assert.equal(document.getElementById("metric-active").textContent, "4");
+  assert.match(document.getElementById("metric-active-sub").textContent, /3 working.*1 waiting/);
+
+  const cards = document.getElementById("roster-list").querySelectorAll(".worker-card");
+  const dsCard = cards.find((c) => c.getAttribute("data-worker-id") === "w-ds-1");
+  const nativeCoordCard = cards.find((c) => c.getAttribute("data-worker-id") === "native:coordinator");
+  const nativeWorkerCard = cards.find((c) => c.getAttribute("data-worker-id") === "native:worker-w2");
+  const reviewerRunCard = cards.find((c) => c.getAttribute("data-worker-id") === "reviewer:blind-1");
+  const reviewerPassCard = cards.find((c) => c.getAttribute("data-worker-id") === "reviewer:plan-2");
+
+  assert.ok(dsCard && dsCard.textContent.includes("Est. $0.0042"), "DeepSeek card must show Est. $0.0042");
+
+  for (const card of [nativeCoordCard, nativeWorkerCard, reviewerRunCard, reviewerPassCard]) {
+    assert.ok(card, "Expected non-DeepSeek card");
+    assert.equal(card.textContent.includes("$"), false, `Non-DeepSeek card ${card.getAttribute("data-worker-id")} must never render $`);
+    assert.equal(/Est\.\s*USD/i.test(card.textContent), false, `Non-DeepSeek card ${card.getAttribute("data-worker-id")} must never render Est. USD`);
+  }
+});
+
+test("renders Live Feed reviewer fallback chain, Swarm Board tab, and opens Native + DeepSeek diff files via fileView", async () => {
+  const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
+  completeHandshake();
+  await Promise.resolve();
+
+  const xss = "<script>alert('xss')</script><img src=x onerror=alert(1)>";
+  const reviewerSnapshot = makeUnifiedSnapshot({
+    selectedId: "reviewer:blind-1",
+    selected: {
+      worker: {
+        id: "reviewer:blind-1",
+        source: "reviewer",
+        role: "blind",
+        state: "running",
+      },
+      events: [
+        { seq: 1, ts: "2026-12-10T18:49:10Z", type: "step_start", data: { stepIndex: 0, provider: "codex", model: "o3" } },
+        { seq: 2, ts: "2026-12-10T18:49:15Z", type: "stdout", data: `Reviewing edge cases ${xss}` },
+      ],
+      diff: null,
+      review: {
+        runId: "blind-1",
+        role: "blind",
+        chain: [
+          { provider: "codex", model: "o3", effort: "high" },
+          { provider: "claude", model: "claude-opus-4-1", effort: "high" },
+        ],
+        currentStepIndex: 1,
+        attempts: [
+          {
+            stepIndex: 0,
+            provider: "codex",
+            model: "o3",
+            effort: "high",
+            status: "failed",
+            reason: `rate limit ${xss}`,
+            durationMs: 1200,
+          },
+          {
+            stepIndex: 1,
+            provider: "claude",
+            model: "claude-opus-4-1",
+            effort: "high",
+            status: "running",
+            reason: null,
+            durationMs: null,
+          },
+        ],
+        verdict: "ISSUES",
+        reason: "Found edge case",
+        durationMs: 4200,
+        outputPreview: `Line 1 finding ${xss}`,
+      },
+    },
+  });
+  reviewerSnapshot.swarm.boardMessages.push({
+    seq: 23,
+    agent: "worker-w2",
+    text: `Board note ${xss}`,
+    time: "2026-12-10T18:50:00Z",
+  });
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: reviewerSnapshot },
+  });
+
+  const feedText = document.getElementById("pane-feed").textContent;
+  assert.match(feedText, /codex/i);
+  assert.match(feedText, /claude-opus-4-1/i);
+  assert.match(feedText, /ISSUES/);
+  assert.match(feedText, /4\.2s|4200/);
+  assert.match(feedText, /Line 1 finding/);
+  assert.ok(feedText.includes(xss), "XSS payload in reviewer preview must stay literal textContent");
+
+  const tabBoard = document.getElementById("tab-board");
+  const paneBoard = document.getElementById("pane-board");
+  assert.ok(tabBoard, "Expected #tab-board tab button");
+  assert.ok(paneBoard, "Expected #pane-board tab pane");
+
+  tabBoard.click();
+  assert.equal(paneBoard.hidden, false, "Swarm Board pane must become visible on click");
+  assert.equal(document.getElementById("pane-feed").hidden, true);
+  assert.equal(document.getElementById("pane-diff").hidden, true);
+
+  const boardText = paneBoard.textContent;
+  assert.match(boardText, /Ship unified board/);
+  assert.match(boardText, /UI Upgrade/);
+  assert.match(boardText, /@worker-w2 start t6/);
+  assert.match(boardText, /Implementing unified UI/);
+  assert.ok(boardText.includes(xss), "XSS payload in board messages must stay literal textContent");
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: makeUnifiedSnapshot({
+        swarm: null,
+        selectedId: "native:worker-w2",
+        selected: {
+          worker: {
+            id: "native:worker-w2",
+            source: "native",
+            cwd: "C:\\Repos\\ignis\\.worktrees\\worker-w2",
+            repoRoot: "C:\\Repos\\ignis",
+          },
+          events: [
+            { seq: 22, agent: "worker-w2", text: "Completed UI edit", time: "2026-12-10T18:50:10Z" },
+          ],
+          diff: {
+            files: [{ path: "ui/workers-panel.html", status: "M" }],
+            stat: " ui/workers-panel.html | 42 ++++----",
+            patch: "@@ -1 +1 @@\n-a\n+b\n",
+            truncated: false,
+            bytes: 60,
+          },
+        },
+      }),
+    },
+  });
+
+  assert.match(paneBoard.textContent, /no active/i, "Swarm Board must show graceful empty state when swarm is null");
+
+  const nativeFeedText = document.getElementById("pane-feed").textContent;
+  assert.match(nativeFeedText, /worker-w2/);
+  assert.match(nativeFeedText, /Completed UI edit/);
+
+  const tabDiff = document.getElementById("tab-diff");
+  tabDiff.click();
+  assert.equal(document.getElementById("pane-diff").hidden, false);
+
+  const nativeFileBtn = document.querySelector("[data-diff-file='ui/workers-panel.html']");
+  assert.ok(nativeFileBtn, "Expected clickable diff file button for native worker");
+  nativeFileBtn.click();
+
+  const nativePaneCall = postedMessages.find(
+    (m) =>
+      m.msg.method === "com.google.antigravity/toggle-aux-pane" &&
+      m.msg.params?.uri === "file:///C:/Repos/ignis/.worktrees/worker-w2/ui/workers-panel.html"
+  );
+  assert.ok(nativePaneCall, "Clicking native diff file must invoke toggle-aux-pane fileView with file:/// URI");
+  assert.equal(nativePaneCall.msg.params.tabType, "fileView");
+
+  assert.equal(document.querySelectorAll("script").length, 0);
+  assert.equal(document.querySelectorAll("img").length, 0);
+});
+
+test("gates action controls strictly on worker.capabilities for DeepSeek, running Reviewer, and read-only Native", async () => {
+  const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
+  completeHandshake();
+  await Promise.resolve();
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:blind-1" }) },
+  });
+
+  const btnSend = document.getElementById("btn-send");
+  const btnCancel = document.getElementById("btn-cancel");
+  const btnStop = document.getElementById("btn-stop");
+  const input = document.getElementById("steering-input");
+  const readOnlyBadge = document.getElementById("readonly-badge");
+
+  assert.ok(readOnlyBadge, "Expected #readonly-badge element");
+  assert.equal(btnSend.disabled, true, "Running Reviewer must disable Send");
+  assert.equal(input.disabled, true, "Running Reviewer must disable steering input");
+  assert.equal(btnStop.disabled, true, "Running Reviewer must disable Stop");
+  assert.equal(btnCancel.disabled, false, "Running Reviewer must enable Cancel Review");
+  assert.equal(btnCancel.textContent, "Cancel Review");
+
+  postedMessages.length = 0;
+  input.value = "should not send";
+  btnSend.click();
+  btnStop.click();
+  btnCancel.click();
+
+  const reviewerActions = postedMessages
+    .filter((m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_action")
+    .map((m) => m.msg.params.arguments);
+  assert.deepEqual(reviewerActions, [{ action: "cancel", id: "reviewer:blind-1" }]);
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "native:worker-w2" }) },
+  });
+
+  assert.equal(btnSend.disabled, true, "Native worker must disable Send");
+  assert.equal(input.disabled, true, "Native worker must disable steering input");
+  assert.equal(btnCancel.disabled, true, "Native worker must disable Cancel");
+  assert.equal(btnStop.disabled, true, "Native worker must disable Stop");
+  assert.equal(readOnlyBadge.hidden, false, "Native worker must show read-only badge");
+  assert.match(readOnlyBadge.textContent, /read-only/i);
+
+  postedMessages.length = 0;
+  btnSend.click();
+  btnCancel.click();
+  btnStop.click();
+  const nativeActions = postedMessages.filter(
+    (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_action"
+  );
+  assert.equal(nativeActions.length, 0, "Native worker must never dispatch mutating worker_ui_action calls");
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "w-ds-1" }) },
+  });
+
+  assert.equal(btnSend.disabled, false, "DeepSeek worker must enable Send");
+  assert.equal(input.disabled, false, "DeepSeek worker must enable steering input");
+  assert.equal(btnCancel.disabled, false, "DeepSeek worker must enable Cancel");
+  assert.equal(btnCancel.textContent, "Cancel Turn");
+  assert.equal(btnStop.disabled, false, "DeepSeek worker must enable Stop");
+  assert.equal(readOnlyBadge.hidden, true, "DeepSeek worker must hide read-only badge");
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:plan-2" }) },
+  });
+
+  assert.equal(btnSend.disabled, true, "Finished Reviewer must disable Send");
+  assert.equal(btnCancel.disabled, true, "Finished Reviewer must disable Cancel Review");
+  assert.equal(btnCancel.textContent, "Cancel Review");
+  assert.equal(btnStop.disabled, true, "Finished Reviewer must disable Stop");
+});
+
+test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator metadata-only for Reviewer and Native", async () => {
+  const { document, postedMessages, deliverFromHost, tickIntervals, completeHandshake } = bootPanelSandbox();
+  completeHandshake({ capabilities: { message: true, serverTools: true } });
+  await Promise.resolve();
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-input",
+    params: {
+      arguments: {
+        selectedId: "reviewer:blind-1",
+        sourceFilter: "reviewer",
+        swarmId: "swarm-beta",
+      },
+    },
+  });
+
+  const secret = "PROMPT_INJECTION_SECRET_TOKEN_999";
+  const snap = makeUnifiedSnapshot({
+    selectedId: "reviewer:blind-1",
+    selected: {
+      worker: { id: "reviewer:blind-1", source: "reviewer", role: "blind", state: "running" },
+      events: [{ seq: 1, ts: "2026-12-10T18:50:00Z", type: "stdout", data: secret }],
+      diff: null,
+      review: {
+        runId: "blind-1",
+        role: "blind",
+        chain: [{ provider: "codex", model: "o3", effort: "high" }],
+        currentStepIndex: 0,
+        attempts: [],
+        verdict: null,
+        reason: secret,
+        durationMs: 500,
+        outputPreview: secret,
+      },
+    },
+  });
+  snap.swarm.boardMessages.push({ seq: 24, agent: "worker-w2", text: secret, time: "2026-12-10T18:50:01Z" });
+
+  deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: snap },
+  });
+
+  const cards = document.getElementById("roster-list").querySelectorAll(".worker-card");
+  assert.equal(cards.length, 2, "tool-input sourceFilter=reviewer must filter roster to reviewers");
+
+  postedMessages.length = 0;
+  tickIntervals();
+  const pollCall = postedMessages.find(
+    (m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_snapshot"
+  );
+  assert.ok(pollCall, "Expected snapshot poll");
+  assert.equal(pollCall.msg.params.arguments.sourceFilter, "reviewer");
+  assert.equal(pollCall.msg.params.arguments.swarmId, "swarm-beta");
+
+  document.getElementById("btn-notify").click();
+  const uiMsg = postedMessages.find((m) => m.msg.method === "ui/message");
+  assert.ok(uiMsg, "Expected ui/message for selected reviewer");
+  const serialized = JSON.stringify(uiMsg.msg.params);
+  assert.match(serialized, /reviewer:blind-1/);
+  assert.match(serialized, /source: reviewer/);
+  assert.equal(serialized.includes(secret), false, "Notify Coordinator must never leak review preview or board text");
 });
