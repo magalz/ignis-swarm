@@ -28,6 +28,18 @@ export const VALID_ISOLATION_MODES = new Set(["worktree", "shared"]);
 export const VALID_DIFF_MODES = new Set(["diff", "check", "apply"]);
 export const VALID_WORKER_STATES = new Set(["starting", "working", "waiting", "error", "stopped"]);
 export const VALID_UI_ACTIONS = new Set(["cancel", "stop", "send"]);
+export const VALID_WORKER_ERROR_KINDS = new Set(["validation", "config", "not_found", "conflict"]);
+
+export class WorkerError extends Error {
+  constructor(kind, message) {
+    if (!VALID_WORKER_ERROR_KINDS.has(kind)) {
+      throw new Error(`Invalid WorkerError kind: ${String(kind)}`);
+    }
+    super(message);
+    this.name = "WorkerError";
+    this.kind = kind;
+  }
+}
 
 export const DEFAULT_MAX_WORKERS = 4;
 export const MAX_WORKERS_LIMIT = 8;
@@ -79,29 +91,52 @@ function nonNegativeNumber(value) {
 
 export function validateWorkerId(id) {
   if (typeof id !== "string" || !WORKER_ID_RE.test(id)) {
-    throw new Error(`Invalid worker ID: ${String(id)}`);
+    throw new WorkerError("validation", `Invalid worker ID: ${String(id)}`);
   }
   return id;
 }
 
 export function validateWorkerModel(model) {
   if (typeof model !== "string" || !VALID_WORKER_MODELS.has(model)) {
-    throw new Error(`Invalid worker model: ${String(model)}`);
+    throw new WorkerError("validation", `Invalid worker model: ${String(model)}`);
   }
   return model;
 }
 
 export function validatePermissionAndIsolation(permissionMode, isolation) {
   if (typeof permissionMode !== "string" || !VALID_PERMISSION_MODES.has(permissionMode)) {
-    throw new Error(`Invalid permission mode: ${String(permissionMode)}`);
+    throw new WorkerError("validation", `Invalid permission mode: ${String(permissionMode)}`);
   }
   if (typeof isolation !== "string" || !VALID_ISOLATION_MODES.has(isolation)) {
-    throw new Error(`Invalid isolation mode: ${String(isolation)}`);
+    throw new WorkerError("validation", `Invalid isolation mode: ${String(isolation)}`);
   }
   if (permissionMode === "full" && isolation === "shared") {
-    throw new Error('Permission mode "full" cannot be combined with isolation "shared"');
+    throw new WorkerError("validation", 'Permission mode "full" cannot be combined with isolation "shared"');
   }
   return { permissionMode, isolation };
+}
+
+export function truncateUtf8Buffer(buf, maxBytes) {
+  if (!Buffer.isBuffer(buf)) return "";
+  if (maxBytes === Infinity) return buf.toString("utf8");
+  if (!Number.isFinite(maxBytes)) return "";
+  const limit = Math.trunc(maxBytes);
+  if (limit <= 0) return "";
+  if (buf.length <= limit) return buf.toString("utf8");
+  let end = limit;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return buf.subarray(0, end).toString("utf8");
+}
+
+export function truncateUtf8(text, maxBytes) {
+  if (typeof text !== "string") return "";
+  if (maxBytes === Infinity) return text;
+  if (!Number.isFinite(maxBytes)) return "";
+  const limit = Math.trunc(maxBytes);
+  if (limit <= 0) return "";
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= limit) return text;
+  return truncateUtf8Buffer(buf, limit);
 }
 
 export function estimateCostUsd(model, usage) {

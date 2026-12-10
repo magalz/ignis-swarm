@@ -1407,3 +1407,28 @@ test("onboarding --probe reports workers.deepseekKeySet true from brokerHome .en
     assert.deepEqual(probed.workers, { deepseekKeySet: true });
   });
 });
+
+test("loadOnboardingState requires strict boolean true for updateAlerts.enabled", () => {
+  const falsyOrNonTrue = [
+    ["string false", { updateAlerts: { enabled: "false" } }],
+    ["string true", { updateAlerts: { enabled: "true" } }],
+    ["number 1", { updateAlerts: { enabled: 1 } }],
+    ["empty object", { updateAlerts: { enabled: {} } }],
+    ["boolean false", { updateAlerts: { enabled: false } }],
+    ["null", { updateAlerts: { enabled: null } }],
+    ["omitted enabled", { updateAlerts: {} }],
+    ["omitted updateAlerts", {}],
+  ];
+  for (const [label, payload] of falsyOrNonTrue) {
+    withIso((iso) => {
+      fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+      fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, ...payload }));
+      assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).updateAlerts, { enabled: false }, label);
+    });
+  }
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, updateAlerts: { enabled: true } }));
+    assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).updateAlerts, { enabled: true });
+  });
+});

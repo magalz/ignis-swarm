@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES } from "../scripts/workers/constants.mjs";
+import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
@@ -198,7 +198,10 @@ describe("WorkerPool", () => {
 
       await assert.rejects(
         () => pool.spawn({ id: "w1", task: "Implement feature", cwd: tmp }),
-        /DEEPSEEK_API_KEY not configured in environment or ~\/\.ignis-broker\/\.env/,
+        (err) =>
+          err instanceof WorkerError &&
+          err.kind === "config" &&
+          /DEEPSEEK_API_KEY not configured in environment or ~\/\.ignis-broker\/\.env/.test(err.message),
       );
       assert.equal(gwTracker.created, 0);
       assert.equal(wtTracker.created.length, 0);
@@ -338,7 +341,7 @@ describe("WorkerPool", () => {
 
       await assert.rejects(
         () => pool.spawn({ id: "worker-1", task: "Reuse with existing worktree", cwd: tmp, isolation: "worktree" }),
-        /worktree/i,
+        (err) => err instanceof WorkerError && err.kind === "conflict" && /worktree/i.test(err.message),
       );
 
       const stoppedRemoved = await pool.stop({ id: "worker-1", removeWorktree: true });
@@ -376,27 +379,31 @@ describe("WorkerPool", () => {
 
       await assert.rejects(
         () => pool.spawn({ id: "BAD ID!", task: "x", cwd: tmp }),
-        /Invalid worker ID/,
+        (err) => err instanceof WorkerError && err.kind === "validation" && /Invalid worker ID/.test(err.message),
+      );
+      await assert.rejects(
+        () => pool.spawn({ id: "w1", task: "   ", cwd: tmp }),
+        (err) => err instanceof WorkerError && err.kind === "validation",
       );
       await assert.rejects(
         () => pool.spawn({ id: "w1", task: "x", model: "gpt-4", cwd: tmp }),
-        /Invalid worker model/,
+        (err) => err instanceof WorkerError && err.kind === "validation" && /Invalid worker model/.test(err.message),
       );
       await assert.rejects(
         () => pool.spawn({ id: "w1", task: "x", permissionMode: "full", isolation: "shared", cwd: tmp }),
-        /cannot be combined/,
+        (err) => err instanceof WorkerError && err.kind === "validation" && /cannot be combined/.test(err.message),
       );
 
       await pool.spawn({ id: "w1", task: "Task 1", cwd: tmp, isolation: "shared" });
       await assert.rejects(
         () => pool.spawn({ id: "w1", task: "Duplicate", cwd: tmp, isolation: "shared" }),
-        /already exists/i,
+        (err) => err instanceof WorkerError && err.kind === "conflict" && /already exists/i.test(err.message),
       );
 
       await pool.spawn({ id: "w2", task: "Task 2", cwd: tmp, isolation: "shared" });
       await assert.rejects(
         () => pool.spawn({ id: "w3", task: "Task 3", cwd: tmp, isolation: "shared" }),
-        /maxWorkers|maximum/i,
+        (err) => err instanceof WorkerError && err.kind === "conflict" && /maxWorkers|maximum/i.test(err.message),
       );
 
       await pool.shutdown();
@@ -608,6 +615,7 @@ describe("WorkerPool", () => {
     const tmp = makeTempDir();
     try {
       const acpTracker = {};
+      const baseAcpFactory = makeFakeAcpFactory(acpTracker);
       const pool = new WorkerPool({
         home: tmp,
         dataDir: tmp,
@@ -615,7 +623,7 @@ describe("WorkerPool", () => {
         gatewayFactory: makeFakeGatewayFactory(),
         worktreeOps: makeFakeWorktreeOps(),
         acpFactory: (opts) => {
-          const client = makeFakeAcpFactory(acpTracker)(opts);
+          const client = baseAcpFactory(opts);
           if (opts.workerId === "fail-start") {
             client.start = async () => {
               throw new Error("boom with sk-secret-xyz");
@@ -627,21 +635,60 @@ describe("WorkerPool", () => {
 
       await assert.rejects(
         () => pool.spawn({ id: "fail-start", task: "Start fails", cwd: tmp, isolation: "shared" }),
-        /boom with \*\*\*/,
+        (err) =>
+          err instanceof Error &&
+          !(err instanceof WorkerError) &&
+          /boom with \*\*\*/.test(err.message),
       );
       const failedStatus = await pool.status({ id: "fail-start", includeEvents: false });
       assert.equal(failedStatus.state, "error");
       assert.equal(failedStatus.lastError, "boom with ***");
       assert.equal(pool.hasActiveWorkers(), false);
 
+      await assert.rejects(
+        () => pool.status({ id: "missing-w" }),
+        (err) => err instanceof WorkerError && err.kind === "not_found",
+      );
+
       await pool.spawn({ id: "shared-w", task: "Work", cwd: tmp, isolation: "shared" });
       await assert.rejects(
+        () => pool.send({ id: "shared-w", message: "  " }),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+      await assert.rejects(
         () => pool.send({ id: "shared-w", message: "Too early" }),
-        /cannot accept messages in state "working"/,
+        (err) =>
+          err instanceof WorkerError &&
+          err.kind === "conflict" &&
+          /cannot accept messages in state "working"/.test(err.message),
+      );
+      await assert.rejects(
+        () => pool.diff({ id: "shared-w", mode: "bogus" }),
+        (err) => err instanceof WorkerError && err.kind === "validation",
       );
       await assert.rejects(
         () => pool.diff({ id: "shared-w", mode: "diff" }),
-        /does not use worktree isolation/,
+        (err) =>
+          err instanceof WorkerError &&
+          err.kind === "conflict" &&
+          /does not use worktree isolation/.test(err.message),
+      );
+
+      await pool.spawn({ id: "wt-removed", task: "Work", cwd: tmp, isolation: "worktree" });
+      await pool.stop({ id: "wt-removed", removeWorktree: true });
+      await assert.rejects(
+        () => pool.diff({ id: "wt-removed", mode: "diff" }),
+        (err) =>
+          err instanceof WorkerError &&
+          err.kind === "conflict" &&
+          /already been removed/.test(err.message),
+      );
+      await assert.rejects(
+        () => pool.send({ id: "wt-removed", message: "After stop" }),
+        (err) =>
+          err instanceof WorkerError &&
+          err.kind === "conflict" &&
+          /cannot accept messages in state "stopped"/.test(err.message),
       );
 
       const sharedClient = acpTracker.clients.get("shared-w");

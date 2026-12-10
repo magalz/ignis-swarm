@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v1.4.0"><img src="https://img.shields.io/badge/release-v1.4.0-orange" alt="Release v1.4.0" /></a>
+  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/release-v1.5.0-orange" alt="Release v1.5.0" /></a>
   <a href="https://codecov.io/gh/magalz/ignis-swarm"><img src="https://codecov.io/gh/magalz/ignis-swarm/graph/badge.svg" alt="Codecov Coverage" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
   <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" />
@@ -62,7 +62,7 @@ agy plugin install ./ignis-swarm
 agy plugin list
 ```
 
-You should see `ignis-swarm (enabled, 1.4.0)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
+You should see `ignis-swarm (enabled, 1.5.0)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
 
 ### Updating & Opt-In Update Alerts
 
@@ -232,7 +232,7 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 | Wiki Page | What you'll find |
 | :--- | :--- |
 | **[Home](https://github.com/magalz/ignis-swarm/wiki)** | Documentation map by role and task |
-| **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)** | Install methods, Q1–Q6 + Q7–Q8 wizard walkthrough, project setup, `onboarding.json` schema, CLI management |
+| **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)** | Install methods, Q1–Q7 + Q8–Q9 wizard walkthrough, project setup, `onboarding.json` schema, CLI management |
 | **[Commands & Skills Reference](https://github.com/magalz/ignis-swarm/wiki/Commands-and-Skills-Reference)** | All 11 skills, native `/plan` & `/swarm` rules, triggers, and standalone examples |
 | **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)** | Adaptive `/plan` (3 archetypes plus Split Gate, mode selection, Phase 0.5 `.ignis-swarm/`), 5-field nuclear briefs, cache-preserving escalation, compaction checkpoints |
 | **[TDD/BDD & Audit Documentation](https://github.com/magalz/ignis-swarm/wiki/TDD-BDD-and-Audit-Documentation)** | BDD+TDD loop, anti-Goodhart rules, mutation testing, ADR/BDR templates, tracker profiles |

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 
 const REPO_ROOT = process.cwd();
 const PANEL_PATH = path.join(REPO_ROOT, "ui", "workers-panel.html");
@@ -537,7 +538,7 @@ test("completes SEP-1865 ui/initialize handshake, responds to ping, and applies 
   assert.equal(initMsg.jsonrpc, "2.0");
   assert.equal(initMsg.method, "ui/initialize");
   assert.equal(initMsg.params.protocolVersion, "2026-01-26");
-  assert.deepEqual(initMsg.params.appInfo, { name: "ignis-workers", version: "1.4.0" });
+  assert.deepEqual(initMsg.params.appInfo, { name: "ignis-workers", version: BROKER_VERSION });
   assert.deepEqual(initMsg.params.appCapabilities, { availableDisplayModes: ["inline"] });
 
   await Promise.resolve();

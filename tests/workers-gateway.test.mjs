@@ -672,4 +672,58 @@ describe("DeepSeekGateway", () => {
       await upstream.close();
     }
   });
+
+  it("binds to an explicit free port when port > 0 is provided", async () => {
+    const probe = http.createServer();
+    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const freePort = probe.address().port;
+    await new Promise((resolve) => probe.close(resolve));
+
+    const gw = new DeepSeekGateway({ apiKey: "sk-port-test", port: freePort });
+    try {
+      const started = await gw.start();
+      assert.equal(started.port, freePort);
+      assert.equal(started.url, `http://127.0.0.1:${freePort}`);
+      assert.equal(gw.port, freePort);
+      assert.equal(gw.url, `http://127.0.0.1:${freePort}`);
+
+      const res = await fetch(`http://127.0.0.1:${freePort}/v1/models`, {
+        headers: { Authorization: `Bearer ${started.token}` },
+      });
+      assert.equal(res.status, 200);
+    } finally {
+      await gw.close();
+    }
+  });
+
+  it("validates port synchronously in constructor and rejects invalid values", () => {
+    const invalidPorts = [-1, 65536, 1.5, "8080", null, true, Infinity, Number.NaN];
+    for (const invalid of invalidPorts) {
+      assert.throws(
+        () => new DeepSeekGateway({ apiKey: "sk-port-invalid", port: invalid }),
+        new RegExp(`Invalid gateway port: ${String(invalid).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+      );
+    }
+  });
+
+  it("rejects start() cleanly on EADDRINUSE without mutating gateway state", async () => {
+    const blocker = http.createServer();
+    await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const occupiedPort = blocker.address().port;
+
+    const gw = new DeepSeekGateway({ apiKey: "sk-port-busy", port: occupiedPort });
+    try {
+      await assert.rejects(
+        () => gw.start(),
+        (err) => err && err.code === "EADDRINUSE",
+      );
+      assert.equal(gw.port, null);
+      assert.equal(gw.url, null);
+      assert.equal(gw.stats().running, false);
+    } finally {
+      await gw.close();
+      blocker.closeAllConnections?.();
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+  });
 });

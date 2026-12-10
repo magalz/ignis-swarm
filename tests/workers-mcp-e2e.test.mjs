@@ -437,12 +437,81 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   });
   assert.equal(rejectApplyAction.result.isError, true);
 
+  const missingStatusRes = await postRoute(info, "/v1/workers/status", { id: "no-such-worker" });
+  assert.equal(missingStatusRes.status, 404);
+
+  const missingMcpResp = await mcpRpc(info, 50, "tools/call", {
+    name: "worker_status",
+    arguments: { id: "no-such-worker" },
+  });
+  assert.equal(missingMcpResp.result.isError, true);
+  assert.match(missingMcpResp.result.content[0].text, /Worker not found/);
+
+  const dupSpawnRes = await postRoute(info, "/v1/workers/spawn", {
+    id: "w1",
+    task: "duplicate active worker",
+    cwd: repoDir,
+    isolation: "worktree",
+  });
+  assert.equal(dupSpawnRes.status, 409);
+
+  const dupMcpResp = await mcpRpc(info, 51, "tools/call", {
+    name: "worker_spawn",
+    arguments: {
+      id: "w1",
+      task: "duplicate via mcp",
+      cwd: repoDir,
+      isolation: "worktree",
+    },
+  });
+  assert.equal(dupMcpResp.result.isError, true);
+  assert.match(dupMcpResp.result.content[0].text, /already exists/i);
+
   const stopResp = await mcpRpc(info, 16, "tools/call", {
     name: "worker_stop",
     arguments: { id: "w1", removeWorktree: false },
   });
   assert.equal(stopResp.result.isError, false);
   assert.equal(JSON.parse(stopResp.result.content[0].text).worktreeRemoved, false);
+
+  const sendStoppedRes = await postRoute(info, "/v1/workers/send", {
+    id: "w1",
+    message: "should conflict on stopped worker",
+  });
+  assert.equal(sendStoppedRes.status, 409);
+
+  const stopRemoveW1 = await postRoute(info, "/v1/workers/stop", {
+    id: "w1",
+    removeWorktree: true,
+  });
+  assert.equal(stopRemoveW1.status, 200);
+
+  const diffRemovedRes = await postRoute(info, "/v1/workers/diff", {
+    id: "w1",
+    mode: "diff",
+  });
+  assert.equal(diffRemovedRes.status, 409);
+
+  const sharedSpawnRes = await postRoute(info, "/v1/workers/spawn", {
+    id: "w-shared",
+    task: "shared isolation worker",
+    cwd: repoDir,
+    isolation: "shared",
+    wait: true,
+  });
+  assert.equal(sharedSpawnRes.status, 200);
+
+  const diffSharedRes = await postRoute(info, "/v1/workers/diff", {
+    id: "w-shared",
+    mode: "diff",
+  });
+  assert.equal(diffSharedRes.status, 409);
+
+  const stopSharedRes = await postRoute(info, "/v1/workers/stop", {
+    id: "w-shared",
+    removeWorktree: false,
+  });
+  assert.equal(stopSharedRes.status, 200);
 
   const spawn2Resp = await postRoute(info, "/v1/workers/spawn", {
     id: "w2",
@@ -469,4 +538,93 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   const childExited = await waitFor(() => !isPidAlive(w2Pid), 10_000);
   assert.equal(childExited, true, "ACP child should exit on daemon shutdown");
   assert.equal(fs.existsSync(w2WorktreePath), true, "unremoved worktree must remain preserved on disk");
+});
+
+test("/v1/workers/spawn returns 400 when DEEPSEEK_API_KEY is not configured", { timeout: 60_000 }, async (t) => {
+  const iso = isolatedEnv();
+  const workDir = mkTemp("ignis-workers-nokey-");
+  const repoDir = initTempGitRepo(workDir);
+
+  const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
+    DEEPSEEK_API_KEY: "",
+  });
+
+  t.after(() => {
+    try {
+      if (daemonProc.exitCode === null && daemonProc.signalCode === null) {
+        daemonProc.kill("SIGKILL");
+      }
+    } catch {}
+    iso.cleanup();
+    removeTree(workDir);
+  });
+
+  const ready = await waitFor(() => Boolean(readDaemonInfo(iso.dirs.brokerData)), 15_000);
+  assert.equal(ready, true, `daemon did not start: ${getStderr()}`);
+  const info = readDaemonInfo(iso.dirs.brokerData);
+
+  const res = await postRoute(info, "/v1/workers/spawn", {
+    id: "w-nokey",
+    task: "missing key check",
+    cwd: repoDir,
+    isolation: "worktree",
+  });
+  assert.equal(res.status, 400);
+  const body = await res.json();
+  assert.match(body.error, /DEEPSEEK_API_KEY/);
+
+  const mcpResp = await mcpRpc(info, 1, "tools/call", {
+    name: "worker_spawn",
+    arguments: {
+      id: "w-nokey",
+      task: "missing key check via mcp",
+      cwd: repoDir,
+      isolation: "worktree",
+    },
+  });
+  assert.equal(mcpResp.result.isError, true);
+  assert.match(mcpResp.result.content[0].text, /DEEPSEEK_API_KEY/);
+
+  await postRoute(info, "/admin/shutdown", {});
+  await waitFor(() => daemonProc.exitCode !== null, 15_000);
+});
+
+test("/v1/workers/spawn returns 502 when ACP subprocess startup fails with a plain Error", { timeout: 60_000 }, async (t) => {
+  const iso = isolatedEnv();
+  const workDir = mkTemp("ignis-workers-acpfail-");
+  const repoDir = initTempGitRepo(workDir);
+  const failingAgyPath = path.join(workDir, "mock-agy-fail.mjs");
+  fs.writeFileSync(failingAgyPath, 'process.stderr.write("acp startup boom\\n"); process.exit(1);\n');
+
+  const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
+    DEEPSEEK_API_KEY: "sk-test-acp-fail-key",
+    IGNIS_AGY_CMD: failingAgyPath,
+  });
+
+  t.after(() => {
+    try {
+      if (daemonProc.exitCode === null && daemonProc.signalCode === null) {
+        daemonProc.kill("SIGKILL");
+      }
+    } catch {}
+    iso.cleanup();
+    removeTree(workDir);
+  });
+
+  const ready = await waitFor(() => Boolean(readDaemonInfo(iso.dirs.brokerData)), 15_000);
+  assert.equal(ready, true, `daemon did not start: ${getStderr()}`);
+  const info = readDaemonInfo(iso.dirs.brokerData);
+
+  const res = await postRoute(info, "/v1/workers/spawn", {
+    id: "w-acp-fail",
+    task: "trigger acp startup failure",
+    cwd: repoDir,
+    isolation: "shared",
+  });
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.match(body.error, /acp startup boom|exited/i);
+
+  await postRoute(info, "/admin/shutdown", {});
+  await waitFor(() => daemonProc.exitCode !== null, 15_000);
 });

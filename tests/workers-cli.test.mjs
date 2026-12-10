@@ -265,6 +265,70 @@ describe("ignis-workers CLI — gateway subcommand", () => {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("binds live gateway to explicit --port <N> and serves /v1/models on port N", async () => {
+    const probe = http.createServer();
+    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const freePort = probe.address().port;
+    await new Promise((resolve) => probe.close(resolve));
+
+    const home = makeTempDir("ignis-workers-gw-explicit-port-");
+    const secretKey = "sk-live-explicit-port-secret-789";
+    const env = { ...process.env, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home, DEEPSEEK_API_KEY: secretKey };
+    delete env.DEEPSEEK_BASE_URL;
+
+    const child = spawn(process.execPath, [CLI_SCRIPT, "gateway", "--port", String(freePort), "--json"], {
+      cwd: REPO_ROOT,
+      env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`gateway --port ${freePort} --json timed out; stdout=${stdout} stderr=${stderr}`)),
+          10_000
+        );
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk.toString("utf8");
+          if (stdout.includes("\n")) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.once("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`gateway --port ${freePort} exited early with code ${code}; stderr=${stderr}`));
+        });
+      });
+
+      const info = JSON.parse(stdout.trim());
+      assert.equal(info.port, freePort);
+      assert.equal(info.url, `http://127.0.0.1:${freePort}`);
+      assert.equal(info.env.AGY_LLM_GATEWAY_URL, `http://127.0.0.1:${freePort}`);
+
+      const resp = await fetch(`http://127.0.0.1:${freePort}/v1/models`, {
+        headers: { Authorization: `Bearer ${info.env.AGY_LLM_GATEWAY_API_KEY}` },
+      });
+      assert.equal(resp.status, 200);
+    } finally {
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exitPromise = new Promise((resolve) => child.once("exit", resolve));
+          child.kill();
+          await exitPromise;
+        }
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    }
+  });
 });
 
 describe("ignis-workers CLI — daemon subcommands", () => {
@@ -551,11 +615,13 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     assert.match(helpRes.stdout, /ignis-workers/);
     assert.match(helpRes.stdout, /gateway/);
 
-    const badPort = await runCliSubprocess(["gateway", "--dry-run", "--port", "70000"], {
-      env: { DEEPSEEK_API_KEY: "sk-test-port-validation" },
-    });
-    assert.notEqual(badPort.code, 0);
-    assert.match(badPort.stderr, /Invalid port/i);
+    for (const invalidPort of ["-1", "65536", "1.5", "abc"]) {
+      const badPort = await runCliSubprocess(["gateway", "--dry-run", "--port", invalidPort], {
+        env: { DEEPSEEK_API_KEY: "sk-test-port-validation" },
+      });
+      assert.notEqual(badPort.code, 0, `expected non-zero exit for --port ${invalidPort}`);
+      assert.match(badPort.stderr, /Invalid port/i);
+    }
 
     const badId = await runCliSubprocess(["cancel", "--id", "INVALID ID!"]);
     assert.notEqual(badId.code, 0);

@@ -11,7 +11,7 @@ import {
   applyWorktreeDiff,
   removeWorktree,
 } from "../scripts/workers/worktree.mjs";
-import { MAX_DIFF_PREVIEW_BYTES } from "../scripts/workers/constants.mjs";
+import { MAX_DIFF_PREVIEW_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 
 function git(cwd, args) {
   const res = spawnSync("git", args, {
@@ -62,8 +62,14 @@ describe("worktreeRootDir", () => {
   it("returns <dataDir>/worktrees and rejects invalid dataDir", () => {
     const dir = path.join(os.tmpdir(), "ignis-data");
     assert.equal(worktreeRootDir(dir), path.join(dir, "worktrees"));
-    assert.throws(() => worktreeRootDir(""), Error);
-    assert.throws(() => worktreeRootDir(null), Error);
+    assert.throws(
+      () => worktreeRootDir(""),
+      (err) => err instanceof WorkerError && err.kind === "validation",
+    );
+    assert.throws(
+      () => worktreeRootDir(null),
+      (err) => err instanceof WorkerError && err.kind === "validation",
+    );
   });
 });
 
@@ -93,7 +99,7 @@ describe("createWorktree and removeWorktree lifecycle", () => {
             repoRoot: fx.repoRoot,
             workerId: "worker-01",
           }),
-        /already exists/i,
+        (err) => err instanceof WorkerError && err.kind === "conflict" && /already exists/i.test(err.message),
       );
 
       removeWorktree({
@@ -119,21 +125,32 @@ describe("createWorktree and removeWorktree lifecycle", () => {
     }
   });
 
-  it("rejects invalid workerId and non-git repoRoot", () => {
+  it("rejects invalid workerId, repoRoot, unborn HEAD, and non-git repoRoot with WorkerError(validation)", () => {
     const fx = makeTempFixture();
     const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-nongit-"));
+    const unbornRepo = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-unborn-"));
     try {
+      git(unbornRepo, ["init"]);
       assert.throws(
         () => createWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, workerId: "../escape" }),
-        Error,
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+      assert.throws(
+        () => createWorktree({ dataDir: fx.dataDir, repoRoot: "", workerId: "worker-01" }),
+        (err) => err instanceof WorkerError && err.kind === "validation",
       );
       assert.throws(
         () => createWorktree({ dataDir: fx.dataDir, repoRoot: nonGit, workerId: "worker-01" }),
-        Error,
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+      assert.throws(
+        () => createWorktree({ dataDir: fx.dataDir, repoRoot: unbornRepo, workerId: "worker-01" }),
+        (err) => err instanceof WorkerError && err.kind === "validation" && /unborn HEAD/i.test(err.message),
       );
     } finally {
       fx.cleanup();
       fs.rmSync(nonGit, { recursive: true, force: true });
+      fs.rmSync(unbornRepo, { recursive: true, force: true });
     }
   });
 });
@@ -195,6 +212,49 @@ describe("diffWorktree", () => {
       fx.cleanup();
     }
   });
+
+  it("truncates multi-byte UTF-8 diffs without producing U+FFFD replacement characters", () => {
+    const fx = makeTempFixture();
+    try {
+      const wt = createWorktree({
+        dataDir: fx.dataDir,
+        repoRoot: fx.repoRoot,
+        workerId: "utf8-worker",
+      });
+
+      const payload = "café 中文 🚀 emoji café 中文 🚀\n";
+      fs.writeFileSync(path.join(wt.worktreePath, "utf8.txt"), payload, "utf8");
+
+      const full = diffWorktree({ worktreePath: wt.worktreePath });
+      const fullBuf = Buffer.from(full.patch, "utf8");
+      const markerOffset = fullBuf.indexOf(Buffer.from("café", "utf8"));
+      assert.ok(markerOffset > 0);
+
+      for (const offset of [
+        markerOffset + 4,
+        fullBuf.indexOf(Buffer.from("中", "utf8")) + 1,
+        fullBuf.indexOf(Buffer.from("中", "utf8")) + 2,
+        fullBuf.indexOf(Buffer.from("🚀", "utf8")) + 1,
+        fullBuf.indexOf(Buffer.from("🚀", "utf8")) + 2,
+        fullBuf.indexOf(Buffer.from("🚀", "utf8")) + 3,
+      ]) {
+        const res = diffWorktree({ worktreePath: wt.worktreePath, maxBytes: offset });
+        assert.equal(res.truncated, true);
+        assert.equal(res.bytes, full.bytes);
+        assert.ok(Buffer.byteLength(res.patch, "utf8") <= offset);
+        assert.equal(res.patch.includes("\uFFFD"), false);
+      }
+
+      assert.throws(
+        () => diffWorktree({ worktreePath: "" }),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+
+      removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath: wt.worktreePath });
+    } finally {
+      fx.cleanup();
+    }
+  });
 });
 
 describe("applyWorktreeDiff", () => {
@@ -222,7 +282,7 @@ describe("applyWorktreeDiff", () => {
             baseSha: wt.baseSha,
             mode: "invalid",
           }),
-        Error,
+        (err) => err instanceof WorkerError && err.kind === "validation",
       );
 
       const diffMode = applyWorktreeDiff({
@@ -350,9 +410,16 @@ describe("removeWorktree path-traversal protection", () => {
       ]) {
         assert.throws(
           () => removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath: badPath }),
-          /path traversal|outside/i,
+          (err) =>
+            err instanceof WorkerError &&
+            err.kind === "validation" &&
+            /path traversal|outside/i.test(err.message),
         );
       }
+      assert.throws(
+        () => removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath: "" }),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
       assert.equal(fs.existsSync(sibling), true);
     } finally {
       fx.cleanup();
