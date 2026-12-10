@@ -257,6 +257,31 @@ test("write-brief refuses an invalid brief and writes nothing", () => {
         text: briefWithDescription("Facts\t#1"),
         pattern: /frontmatter|quote/i,
       },
+      {
+        name: "unquoted description starting with a YAML sequence indicator",
+        text: briefWithDescription("- x"),
+        pattern: /quote the value/,
+      },
+      {
+        name: "unquoted description starting with a YAML mapping key indicator",
+        text: briefWithDescription("? x"),
+        pattern: /quote the value/,
+      },
+      {
+        name: "unquoted description starting with a comma",
+        text: briefWithDescription(",x"),
+        pattern: /quote the value/,
+      },
+      {
+        name: "unquoted description that is a bare dash",
+        text: briefWithDescription("-"),
+        pattern: /quote the value/,
+      },
+      {
+        name: "unquoted description that is a bare question mark",
+        text: briefWithDescription("?"),
+        pattern: /quote the value/,
+      },
     ];
 
     for (const [index, entry] of cases.entries()) {
@@ -296,6 +321,26 @@ test("write-brief accepts a quoted description containing a colon", () => {
     const res = cli(iso, ["write-brief", "--file", file, "--location", "shared", "--cwd", repo]);
     assert.equal(res.status, 0, res.stderr);
     assert.equal(fs.readFileSync(path.join(repo, SHARED_BRIEF_PATH), "utf8"), text);
+  });
+});
+
+test("write-brief accepts quoted YAML indicator descriptions and safe unquoted scalars", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": '{"name":"fixture"}\n' });
+    const accepted = [
+      ["quoted-dash", '"- x"'],
+      ["quoted-question", "'? x'"],
+      ["quoted-comma", '",x"'],
+      ["unquoted-leading-dash-word", "-foo"],
+      ["unquoted-inner-dash", "a-b"],
+    ];
+    for (const [label, description] of accepted) {
+      const text = briefWithDescription(description);
+      const file = writeBriefFile(iso, text, `${label}.md`);
+      const res = cli(iso, ["write-brief", "--file", file, "--location", "shared", "--cwd", repo]);
+      assert.equal(res.status, 0, `${label}: ${res.stderr}`);
+      assert.equal(fs.readFileSync(path.join(repo, SHARED_BRIEF_PATH), "utf8"), text, label);
+    }
   });
 });
 

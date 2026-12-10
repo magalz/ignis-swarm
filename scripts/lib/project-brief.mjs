@@ -65,7 +65,7 @@ function validateValue(lineNumber, value) {
     validateQuotedValue(lineNumber, value);
     return;
   }
-  if (/^["'#[\]{}&*!|>%@`]|:(\s|$)|\s#/.test(value)) {
+  if (/^(?:["'#[\]{}&*!|>%@`,]|[-?](?:\s|$))|:(\s|$)|\s#/.test(value)) {
     throw new Error(`brief frontmatter line ${lineNumber}: quote the value`);
   }
 }

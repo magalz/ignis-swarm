@@ -374,3 +374,49 @@ test("detectProject reports non-git empty folders by their non-state entries", (
   assert.equal(withFileProject.git, false);
   assert.equal(withFileProject.empty, false);
 });
+
+function isSameOrInside(parent, candidate) {
+  const rel = path.relative(parent, candidate);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+test("listKeyFiles never lists a linked .github directory or reads outside the root", (t) => {
+  const base = mkTemp("ignis-project-detect-linked-github-");
+  t.after(() => removeTree(base));
+
+  const outsideDir = path.join(base, "outside");
+  writeFiles(outsideDir, { "workflows/ci.yml": "name: ci\n" });
+
+  const root = path.join(base, "repo");
+  writeFiles(root, { "package.json": '{"name":"fixture"}\n' });
+
+  const githubLink = path.join(root, ".github");
+  if (!trySymlink(outsideDir, githubLink, "dir")) {
+    t.skip("the platform refused to create a directory symlink or junction");
+    return;
+  }
+
+  const outsideReal = fs.realpathSync.native(outsideDir);
+  const githubResolved = path.resolve(githubLink);
+  const readdirSpy = t.mock.method(fs, "readdirSync");
+
+  const files = listKeyFiles(root);
+  assert.ok(files.includes("package.json"), JSON.stringify(files));
+  assert.equal(files.includes(".github/workflows/ci.yml"), false, JSON.stringify(files));
+  assert.ok(readdirSpy.mock.calls.length > 0, "expected listKeyFiles to invoke fs.readdirSync");
+
+  for (const call of readdirSpy.mock.calls) {
+    const target = path.resolve(String(call.arguments[0]));
+    assert.equal(
+      isSameOrInside(githubResolved, target),
+      false,
+      `readdirSync targeted linked .github path: ${target}`
+    );
+    const realTarget = fs.realpathSync.native(target);
+    assert.equal(
+      isSameOrInside(outsideReal, realTarget),
+      false,
+      `readdirSync resolved inside outsideDir: ${realTarget}`
+    );
+  }
+});
