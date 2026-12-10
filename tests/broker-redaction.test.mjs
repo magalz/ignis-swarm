@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { McpStdioAdapter } from "../scripts/broker/adapters.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
 import { mkTemp, writeMockStdioServer } from "./helpers.mjs";
@@ -319,4 +320,80 @@ test("a value shorter than 4 characters is left as is and the message is not man
   assert.ok(!err.message.includes("***"), err.message);
   assert.ok(err.message.includes("HTTP 500"), err.message);
   assert.ok(err.message.includes("abc service unavailable"), err.message);
+});
+
+test("McpStdioAdapter.start reports exit code and redacted stderr when child exits immediately before initialize", async (t) => {
+  const { home } = setup(t);
+  const TOKEN = mkSecret("imm");
+  const script = path.join(home, "immediate-exit.mjs");
+  fs.writeFileSync(
+    script,
+    `process.stderr.write("boot failed with " + process.env.API_TOKEN + "\\n");
+process.exit(1);
+`
+  );
+  await assert.rejects(
+    () =>
+      McpStdioAdapter.start({
+        command: process.execPath,
+        args: [script],
+        env: { API_TOKEN: TOKEN },
+        startupTimeoutMs: 5000,
+        requestTimeoutMs: 5000,
+        redact: { env: { API_TOKEN: TOKEN } },
+      }),
+    (err) => {
+      assert.equal(err.kind, "startup");
+      assert.ok(err.message.includes("code=1"), err.message);
+      assert.ok(err.message.includes("boot failed with ***"), err.message);
+      assert.equal(err.message.includes(TOKEN), false, err.message);
+      return true;
+    }
+  );
+});
+
+test("McpStdioAdapter rejects with EOF and redacted stderr tail when stdout closes before proc close", async (t) => {
+  const { home } = setup(t);
+  const TOKEN = mkSecret("eof");
+  const script = path.join(home, "eof-before-close.mjs");
+  fs.writeFileSync(
+    script,
+    `import { spawn } from "node:child_process";
+import readline from "node:readline";
+const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
+  } else if (msg.method === "tools/call") {
+    spawn(process.execPath, ["-e", "setTimeout(() => {}, 2000)"], {
+      stdio: ["ignore", "ignore", "inherit"],
+      detached: true,
+      windowsHide: true,
+    }).unref();
+    process.stderr.write("eof detail " + process.env.API_TOKEN + "\\n");
+    process.exit(1);
+  }
+});
+`
+  );
+  const adapter = await McpStdioAdapter.start({
+    command: process.execPath,
+    args: [script],
+    env: { API_TOKEN: TOKEN },
+    startupTimeoutMs: 5000,
+    requestTimeoutMs: 5000,
+    redact: { env: { API_TOKEN: TOKEN } },
+  });
+  t.after(() => adapter.shutdown());
+  await assert.rejects(
+    () => adapter.callTool("echo", {}),
+    (err) => {
+      assert.equal(err.kind, "transport");
+      assert.ok(err.message.includes("stdio child stdout closed (EOF)"), err.message);
+      assert.ok(err.message.includes("eof detail ***"), err.message);
+      assert.equal(err.message.includes(TOKEN), false, err.message);
+      return true;
+    }
+  );
 });

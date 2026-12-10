@@ -293,6 +293,8 @@ export class McpStdioAdapter extends McpAdapterBase {
     this.pending = new Map();
     this.alive = false;
     this.stderrRing = [];
+    this.exitInfo = null;
+    this.eofTimer = null;
   }
 
   static async start(opts) {
@@ -318,6 +320,7 @@ export class McpStdioAdapter extends McpAdapterBase {
     }
 
     this.alive = true;
+    let procClosed = false;
 
     this.proc.on("error", (err) => {
       this._failAll(this._err("startup", `spawn error for \`${this.command}\`: ${err.message}`));
@@ -328,10 +331,22 @@ export class McpStdioAdapter extends McpAdapterBase {
     });
 
     this.proc.on("exit", (code, signal) => {
+      this.exitInfo = { code, signal };
+      this.alive = false;
+    });
+
+    this.proc.on("close", (code, signal) => {
+      procClosed = true;
+      if (this.eofTimer) {
+        clearTimeout(this.eofTimer);
+        this.eofTimer = null;
+      }
+      const exitCode = code ?? this.exitInfo?.code ?? null;
+      const exitSignal = signal ?? this.exitInfo?.signal ?? null;
       const tail = this.stderrRing.slice(-5).join(" | ");
       const msg = tail
-        ? `stdio child exited (code=${code}, signal=${signal}); stderr: ${tail}`
-        : `stdio child exited (code=${code}, signal=${signal})`;
+        ? `stdio child exited (code=${exitCode}, signal=${exitSignal}); stderr: ${tail}`
+        : `stdio child exited (code=${exitCode}, signal=${exitSignal})`;
       this._failAll(this._err("transport", msg));
     });
 
@@ -379,7 +394,21 @@ export class McpStdioAdapter extends McpAdapterBase {
         }
       });
       outRl.on("close", () => {
-        this._failAll(this._err("transport", "stdio child stdout closed (EOF)"));
+        if (procClosed || this.pending.size === 0 || this.eofTimer) return;
+        this.eofTimer = setTimeout(() => {
+          this.eofTimer = null;
+          if (procClosed || this.pending.size === 0) return;
+          const parts = ["stdio child stdout closed (EOF)"];
+          if (this.exitInfo) {
+            parts.push(`code=${this.exitInfo.code}, signal=${this.exitInfo.signal}`);
+          }
+          const tail = this.stderrRing.slice(-5).join(" | ");
+          if (tail) {
+            parts.push(`stderr: ${tail}`);
+          }
+          this._failAll(this._err("transport", parts.join("; ")));
+        }, 250);
+        this.eofTimer.unref?.();
       });
     }
 
@@ -459,12 +488,18 @@ export class McpStdioAdapter extends McpAdapterBase {
 
   async shutdown() {
     this.alive = false;
-    const pid = this.proc?.pid;
+    if (this.eofTimer) {
+      clearTimeout(this.eofTimer);
+      this.eofTimer = null;
+    }
+    const proc = this.proc;
+    const pid = proc?.pid;
+    const alreadyExited = !proc || proc.exitCode !== null || proc.signalCode !== null;
     try {
-      this.proc?.stdin?.end();
+      proc?.stdin?.end();
     } catch {}
     this.proc = null;
-    if (pid) await killProcessTree(pid);
+    if (pid && !alreadyExited) await killProcessTree(pid);
   }
 }
 

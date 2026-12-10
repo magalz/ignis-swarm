@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { McpHttpAdapter, tryCliFallback } from "../scripts/broker/adapters.mjs";
-import { isDaemonVersionAcceptable } from "../scripts/broker/lifecycle.mjs";
+import { McpHttpAdapter, McpStdioAdapter, tryCliFallback } from "../scripts/broker/adapters.mjs";
+import { isDaemonVersionAcceptable, isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
-import { mkTemp, writeMockStdioServer } from "./helpers.mjs";
+import { mk, writeMockStdioServer } from "./helpers.mjs";
 
 const WAIT_MS = 30_000;
 
@@ -19,14 +20,6 @@ function within(promise, label, ms = WAIT_MS) {
     timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms waiting for ${label}`)), ms);
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
-}
-
-// A temp dir removed by t.after, so it goes away when an assertion fails too.
-// A stdio child holds its cwd on Windows, so tests shut the supervisor down in finally first.
-function mk(t, prefix) {
-  const dir = mkTemp(prefix);
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 }));
-  return dir;
 }
 
 // Set (or delete, with undefined) an environment variable until the test ends.
@@ -616,5 +609,38 @@ test("supervisor sends a local http entry's ${VAR} headers and url literally, ne
     assert.equal(hit.auth, "Bearer ${SECRET_X}");
     assert.ok(!String(hit.auth).includes(secret));
     assert.ok(!hit.url.includes(secret));
+  }
+});
+
+test("McpStdioAdapter.shutdown skips killProcessTree when child has already exited", async (t) => {
+  const decoy = spawn(process.execPath, ["-e", "setInterval(() => {}, 10_000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  t.after(() => {
+    try {
+      decoy.kill();
+    } catch {}
+  });
+  assert.equal(isPidAlive(decoy.pid), true);
+
+  for (const state of [
+    { exitCode: 0, signalCode: null },
+    { exitCode: null, signalCode: "SIGTERM" },
+  ]) {
+    const adapter = new McpStdioAdapter({
+      command: process.execPath,
+      args: [],
+      startupTimeoutMs: 5000,
+      requestTimeoutMs: 5000,
+    });
+    adapter.proc = {
+      pid: decoy.pid,
+      exitCode: state.exitCode,
+      signalCode: state.signalCode,
+      stdin: { end() {} },
+    };
+    await adapter.shutdown();
+    assert.equal(isPidAlive(decoy.pid), true, `killProcessTree ran despite ${JSON.stringify(state)}`);
   }
 });

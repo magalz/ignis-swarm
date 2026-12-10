@@ -6,52 +6,29 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { isolatedEnv, waitUntil } from "./helpers.mjs";
+import { BROKER_ENTRY, isolatedEnv, waitUntil, writeMockStdioServer } from "./helpers.mjs";
 
-const BROKER_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "ignis-broker.mjs");
 const CLI_TIMEOUT_MS = 60_000;
 const BODY_CAP_BYTES = 16 * 1024 * 1024;
-
-function writeCountingMock(dir) {
-  const script = path.join(dir, "mock-counting.mjs");
-  const callLog = path.join(dir, "calls.log");
-  fs.writeFileSync(
-    script,
-    `import fs from "node:fs";
-import readline from "node:readline";
-const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  const msg = JSON.parse(line);
-  if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
-  else if (msg.method === "tools/list") send({ id: msg.id, result: { tools: [{ name: "echo", description: "Echo back.", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } });
-  else if (msg.method === "tools/call") {
-    fs.appendFileSync(${JSON.stringify(callLog)}, process.pid + "\\n");
-    send({ id: msg.id, result: { content: [{ type: "text", text: "echo-ok" }], isError: false } });
-  }
-});
-`
-  );
-  return { script, callLog };
-}
 
 // Isolated env plus a servers.json with one stdio server, "demo", running the counting mock.
 function setup(t) {
   const iso = isolatedEnv();
-  const mock = writeCountingMock(iso.dirs.root);
+  const callLog = path.join(iso.dirs.root, "calls.log");
+  const script = writeMockStdioServer(iso.dirs.root, { label: "echo-ok", banner: false, callLogFile: callLog });
   fs.writeFileSync(
     path.join(iso.dirs.brokerHome, "servers.json"),
     JSON.stringify({
       version: 1,
-      servers: { demo: { transport: "stdio", command: process.execPath, args: [mock.script], perWorkspace: true, requestTimeoutMs: 10_000 } },
+      servers: { demo: { transport: "stdio", command: process.execPath, args: [script], perWorkspace: true, requestTimeoutMs: 10_000 } },
     })
   );
   t.after(() => iso.cleanup());
   const cli = (...args) =>
     spawnSync(process.execPath, [BROKER_ENTRY, ...args], { encoding: "utf8", env: iso.env, cwd: iso.dirs.root, timeout: CLI_TIMEOUT_MS, windowsHide: true });
   const readInfo = () => JSON.parse(fs.readFileSync(path.join(iso.dirs.brokerData, "daemon.json"), "utf8"));
-  const callCount = () => (fs.existsSync(mock.callLog) ? fs.readFileSync(mock.callLog, "utf8").split("\n").filter(Boolean).length : 0);
+  const callCount = () => (fs.existsSync(callLog) ? fs.readFileSync(callLog, "utf8").split("\n").filter(Boolean).length : 0);
   return { iso, cli, readInfo, callCount };
 }
 
@@ -137,10 +114,10 @@ test("a request body over the cap is refused and the daemon keeps serving", { ti
     pump();
   });
   // The daemon answers 400 and destroys the request while the client is still writing, so a
-  // socket reset is the usual outcome (on Windows the pending write can end as ECANCELED);
-  // any other client error (refused, timeout) is a failure.
+  // socket reset is the usual outcome (on Windows the pending write can end as ECANCELED or
+  // ECONNABORTED); any other client error (refused, timeout) is a failure.
   if (outcome.error) {
-    assert.match(String(outcome.error.code), /^(ECONNRESET|EPIPE|ECANCELED)$/, `unexpected client error: ${outcome.error.message}`);
+    assert.match(String(outcome.error.code), /^(ECONNRESET|EPIPE|ECANCELED|ECONNABORTED)$/, `unexpected client error: ${outcome.error.message}`);
   } else {
     assert.equal(outcome.status, 400, "oversized body is a protocol error (400)");
     assert.match(outcome.text, /exceeds/);
@@ -162,7 +139,7 @@ test("describe, call, status and restart work over the HTTP API against a mock s
   assert.equal(describe.status, 200);
   const described = await describe.json();
   assert.equal(described.schema.name, "echo");
-  assert.equal(described.schema.inputSchema.properties.text.type, "string");
+  assert.equal(described.schema.inputSchema.type, "object");
 
   for (const [body, label] of [[{ server: "demo", tool: "missing", cwd }, "unknown tool"], [{ server: "nope", tool: "echo", cwd }, "unknown server"]]) {
     const res = await api(info, "POST", "/v1/describe", { body });
@@ -171,7 +148,7 @@ test("describe, call, status and restart work over the HTTP API against a mock s
   }
 
   const call = await api(info, "POST", "/v1/call", { body: { server: "demo", tool: "echo", arguments: {}, cwd } });
-  assert.equal((await call.json()).content[0].text, "echo-ok");
+  assert.ok((await call.json()).content[0].text.startsWith("echo-ok:"));
   assert.equal(ctx.callCount(), 1);
 
   const status = await (await api(info, "POST", "/v1/status", { body: { cwd } })).json();
@@ -186,7 +163,7 @@ test("describe, call, status and restart work over the HTTP API against a mock s
   assert.equal(after.pool.length, 0, "restart emptied the pool");
 
   const again = await api(info, "POST", "/v1/call", { body: { server: "demo", tool: "echo", arguments: {}, cwd } });
-  assert.equal((await again.json()).content[0].text, "echo-ok", "the next call reconnects");
+  assert.ok((await again.json()).content[0].text.startsWith("echo-ok:"), "the next call reconnects");
   assert.equal(ctx.callCount(), 2);
 });
 
