@@ -214,10 +214,11 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
   }
 });
 
-test("plugin.json version, BROKER_VERSION, and README.md release markers stay aligned", () => {
+test("plugin.json version, BROKER_VERSION, README.md, issue template, and workers panel stay aligned", () => {
   const plugin = JSON.parse(readRepoFile("plugin.json"));
   const readme = readRepoFile("README.md");
   const issueTemplate = readRepoFile(".github", "ISSUE_TEMPLATE", "bug_report.yml");
+  const workersPanel = readRepoFile("ui", "workers-panel.html");
 
   assert.match(plugin.version, /^\d+\.\d+\.\d+$/, "plugin.json version must be semver MAJOR.MINOR.PATCH");
   assert.equal(plugin.version, BROKER_VERSION);
@@ -237,6 +238,27 @@ test("plugin.json version, BROKER_VERSION, and README.md release markers stay al
   assert.ok(
     issueTemplate.includes(`ignis-swarm ${plugin.version},`),
     `issue template placeholder must reference ignis-swarm ${plugin.version}`
+  );
+  const appInfoMatch = workersPanel.match(
+    /const\s+APP_INFO\s*=\s*\{\s*name:\s*"ignis-workers",\s*version:\s*"([^"]+)"\s*\}/
+  );
+  assert.ok(appInfoMatch, "ui/workers-panel.html must define APP_INFO with version");
+  assert.equal(
+    appInfoMatch[1],
+    plugin.version,
+    `ui/workers-panel.html APP_INFO.version must match plugin.json (${plugin.version})`
+  );
+});
+
+test("README.md onboarding wizard label matches Q1–Q7 + Q8–Q9", () => {
+  const readme = readRepoFile("README.md");
+  assert.ok(
+    readme.includes("Q1–Q7 + Q8–Q9 wizard walkthrough"),
+    "README.md must reference Q1–Q7 + Q8–Q9 wizard walkthrough"
+  );
+  assert.ok(
+    !readme.includes("Q1–Q6 + Q7–Q8"),
+    "README.md must not reference stale Q1–Q6 + Q7–Q8 wizard label"
   );
 });
 
