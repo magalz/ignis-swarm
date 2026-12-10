@@ -588,3 +588,43 @@ test("/v1/workers/spawn returns 400 when DEEPSEEK_API_KEY is not configured", { 
   await postRoute(info, "/admin/shutdown", {});
   await waitFor(() => daemonProc.exitCode !== null, 15_000);
 });
+
+test("/v1/workers/spawn returns 502 when ACP subprocess startup fails with a plain Error", { timeout: 60_000 }, async (t) => {
+  const iso = isolatedEnv();
+  const workDir = mkTemp("ignis-workers-acpfail-");
+  const repoDir = initTempGitRepo(workDir);
+  const failingAgyPath = path.join(workDir, "mock-agy-fail.mjs");
+  fs.writeFileSync(failingAgyPath, 'process.stderr.write("acp startup boom\\n"); process.exit(1);\n');
+
+  const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
+    DEEPSEEK_API_KEY: "sk-test-acp-fail-key",
+    IGNIS_AGY_CMD: failingAgyPath,
+  });
+
+  t.after(() => {
+    try {
+      if (daemonProc.exitCode === null && daemonProc.signalCode === null) {
+        daemonProc.kill("SIGKILL");
+      }
+    } catch {}
+    iso.cleanup();
+    removeTree(workDir);
+  });
+
+  const ready = await waitFor(() => Boolean(readDaemonInfo(iso.dirs.brokerData)), 15_000);
+  assert.equal(ready, true, `daemon did not start: ${getStderr()}`);
+  const info = readDaemonInfo(iso.dirs.brokerData);
+
+  const res = await postRoute(info, "/v1/workers/spawn", {
+    id: "w-acp-fail",
+    task: "trigger acp startup failure",
+    cwd: repoDir,
+    isolation: "shared",
+  });
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.match(body.error, /acp startup boom|exited/i);
+
+  await postRoute(info, "/admin/shutdown", {});
+  await waitFor(() => daemonProc.exitCode !== null, 15_000);
+});
