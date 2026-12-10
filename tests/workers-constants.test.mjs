@@ -21,9 +21,29 @@ import {
   MAX_SNAPSHOT_BYTES,
   WORKERS_UI_URI,
   WORKERS_UI_MIME,
+  VALID_WORKER_SOURCES,
+  VALID_SOURCE_FILTERS,
+  VALID_REVIEW_RUN_ROLES,
+  VALID_REVIEW_RUN_STATES,
+  SWARM_ID_RE,
+  NATIVE_MEMBER_ID_RE,
+  REVIEW_RUN_ID_RE,
+  MAX_BOARD_MESSAGES,
+  MAX_REVIEW_RUNS,
+  MAX_REVIEW_EVENTS,
+  MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
+  MAX_TRANSCRIPT_TAIL_BYTES,
+  REVIEW_RUN_TTL_MS,
   validateWorkerId,
   validateWorkerModel,
   validatePermissionAndIsolation,
+  parseBoardItemId,
+  validateBoardItemId,
+  validateSwarmId,
+  validateReviewRunId,
+  validateSourceFilter,
+  normalizeHostPath,
+  boundSnapshotPayload,
   truncateUtf8Buffer,
   truncateUtf8,
   estimateCostUsd,
@@ -73,6 +93,22 @@ describe("workers/constants frozen exports", () => {
     assert.equal(MAX_SNAPSHOT_BYTES, 512 * 1024);
     assert.equal(WORKERS_UI_URI, "ui://ignis-swarm/workers.html");
     assert.equal(WORKERS_UI_MIME, "text/html;profile=mcp-app");
+  });
+
+  it("exports unified-board enum sets, ID regexes, and limits", () => {
+    assert.deepEqual([...VALID_WORKER_SOURCES], ["deepseek", "native", "reviewer"]);
+    assert.deepEqual([...VALID_SOURCE_FILTERS], ["all", "deepseek", "native", "reviewer"]);
+    assert.deepEqual([...VALID_REVIEW_RUN_ROLES], ["plan", "blind", "acceptance"]);
+    assert.deepEqual([...VALID_REVIEW_RUN_STATES], ["running", "passed", "issues", "blocked", "cancelled"]);
+    assert.deepEqual(SWARM_ID_RE, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
+    assert.deepEqual(NATIVE_MEMBER_ID_RE, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
+    assert.deepEqual(REVIEW_RUN_ID_RE, /^[a-z0-9][a-z0-9_-]{0,63}$/);
+    assert.equal(MAX_BOARD_MESSAGES, 100);
+    assert.equal(MAX_REVIEW_RUNS, 20);
+    assert.equal(MAX_REVIEW_EVENTS, 100);
+    assert.equal(MAX_REVIEW_OUTPUT_PREVIEW_CHARS, 8000);
+    assert.equal(MAX_TRANSCRIPT_TAIL_BYTES, 512 * 1024);
+    assert.equal(REVIEW_RUN_TTL_MS, 24 * 60 * 60 * 1000);
   });
 });
 
@@ -398,5 +434,315 @@ describe("redactSecretValues", () => {
     assert.equal(redactSecretValues(text, ["secret", "secret123456"]), "val=***");
     assert.equal(redactSecretValues("", ["secret1234"]), "");
     assert.equal(redactSecretValues("hello", null), "hello");
+  });
+});
+
+describe("parseBoardItemId and validateBoardItemId", () => {
+  it("parses and validates plain deepseek, native, and reviewer board item IDs", () => {
+    assert.deepEqual(parseBoardItemId("w1"), { source: "deepseek", rawId: "w1" });
+    assert.deepEqual(parseBoardItemId("native:worker-w0-1"), {
+      source: "native",
+      rawId: "worker-w0-1",
+    });
+    assert.deepEqual(parseBoardItemId("native:Coordinator_01"), {
+      source: "native",
+      rawId: "Coordinator_01",
+    });
+    assert.deepEqual(parseBoardItemId("reviewer:blind-1733840000-a1b2"), {
+      source: "reviewer",
+      rawId: "blind-1733840000-a1b2",
+    });
+
+    assert.equal(validateBoardItemId("w1"), "w1");
+    assert.equal(validateBoardItemId("  w1  "), "w1");
+    assert.equal(validateBoardItemId("native:worker-w0-1"), "native:worker-w0-1");
+    assert.equal(validateBoardItemId("  native:worker-w0-1  "), "native:worker-w0-1");
+    assert.equal(
+      validateBoardItemId("reviewer:blind-1733840000-a1b2"),
+      "reviewer:blind-1733840000-a1b2",
+    );
+    assert.equal(validateBoardItemId("a".repeat(32)), "a".repeat(32));
+    assert.equal(validateBoardItemId(`native:${"A".repeat(64)}`), `native:${"A".repeat(64)}`);
+    assert.equal(validateBoardItemId(`reviewer:${"a".repeat(64)}`), `reviewer:${"a".repeat(64)}`);
+  });
+
+  it("rejects invalid, traversal, unknown-prefix, oversized, empty, and non-string IDs", () => {
+    const invalidIds = [
+      "native:../etc",
+      "reviewer:Foo.Bar",
+      "reviewer:a.",
+      "other:foo",
+      "deepseek:w1",
+      "native:",
+      "reviewer:",
+      "native:a:b",
+      "native:-lead",
+      "reviewer:-lead",
+      "Worker1",
+      "../x",
+      "a".repeat(33),
+      `native:${"a".repeat(65)}`,
+      `reviewer:${"a".repeat(65)}`,
+      "",
+      "   ",
+      null,
+      undefined,
+      123,
+      {},
+    ];
+
+    for (const bad of invalidIds) {
+      assert.throws(
+        () => parseBoardItemId(bad),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+      assert.throws(
+        () => validateBoardItemId(bad),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+    }
+  });
+});
+
+describe("validateSwarmId, validateReviewRunId, and validateSourceFilter", () => {
+  it("validates and normalizes valid swarm IDs and rejects invalid ones", () => {
+    assert.equal(validateSwarmId("swarm-1"), "swarm-1");
+    assert.equal(validateSwarmId("  Swarm_ABC-01  "), "Swarm_ABC-01");
+    assert.equal(validateSwarmId("A".repeat(64)), "A".repeat(64));
+
+    for (const bad of ["../x", "-lead", "_lead", "a.b", "a b", "a".repeat(65), "", "   ", null, undefined, 42]) {
+      assert.throws(
+        () => validateSwarmId(bad),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+    }
+  });
+
+  it("validates and normalizes valid review run IDs and rejects invalid ones", () => {
+    assert.equal(validateReviewRunId("blind-1733840000-a1b2"), "blind-1733840000-a1b2");
+    assert.equal(validateReviewRunId("  plan_01  "), "plan_01");
+    assert.equal(validateReviewRunId("a".repeat(64)), "a".repeat(64));
+
+    for (const bad of [
+      "Foo.Bar",
+      "Blind-1",
+      "a.",
+      "../etc",
+      "-lead",
+      "_lead",
+      "a b",
+      "a".repeat(65),
+      "",
+      "   ",
+      null,
+      undefined,
+      99,
+    ]) {
+      assert.throws(
+        () => validateReviewRunId(bad),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+    }
+  });
+
+  it("normalizes empty/nullish source filters to 'all', accepts valid filters, and rejects invalid ones", () => {
+    assert.equal(validateSourceFilter(undefined), "all");
+    assert.equal(validateSourceFilter(null), "all");
+    assert.equal(validateSourceFilter(""), "all");
+    assert.equal(validateSourceFilter("   "), "all");
+    assert.equal(validateSourceFilter("all"), "all");
+    assert.equal(validateSourceFilter("deepseek"), "deepseek");
+    assert.equal(validateSourceFilter("native"), "native");
+    assert.equal(validateSourceFilter("reviewer"), "reviewer");
+    assert.equal(validateSourceFilter("  native  "), "native");
+
+    for (const bad of ["other", "DEEPSEEK", "worker", 123, false, {}]) {
+      assert.throws(
+        () => validateSourceFilter(bad),
+        (err) => err instanceof WorkerError && err.kind === "validation",
+      );
+    }
+  });
+});
+
+describe("normalizeHostPath", () => {
+  it("strips only a single leading slash before a Windows drive letter on win32", () => {
+    assert.equal(normalizeHostPath("/C:/Users/magal/worktree", "win32"), "C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath("/c:\\Users\\magal\\worktree", "win32"), "c:\\Users\\magal\\worktree");
+    assert.equal(normalizeHostPath("//C:/Users/magal/worktree", "win32"), "//C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath("C:/Users/magal/worktree", "win32"), "C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath("/home/user/wt", "win32"), "/home/user/wt");
+    assert.equal(normalizeHostPath("/C:", "win32"), "/C:");
+  });
+
+  it("leaves POSIX and non-win32 paths unchanged and handles non-strings", () => {
+    assert.equal(normalizeHostPath("/home/user/wt", "linux"), "/home/user/wt");
+    assert.equal(normalizeHostPath("/C:/Users/magal/worktree", "linux"), "/C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath("/Users/dev/repo", "darwin"), "/Users/dev/repo");
+    assert.equal(normalizeHostPath("/C:/Users/magal/worktree", "darwin"), "/C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath(null, "win32"), "");
+    assert.equal(normalizeHostPath(undefined, "linux"), "");
+  });
+});
+
+describe("boundSnapshotPayload", () => {
+  function byteLen(obj) {
+    return Buffer.byteLength(JSON.stringify(obj), "utf8");
+  }
+
+  it("returns payloads already within maxBytes unmodified", () => {
+    const payload = {
+      selected: {
+        events: [{ seq: 1, text: "a" }, { seq: 2, text: "b" }],
+        review: { outputPreview: "review ok" },
+        diff: { patch: "+line", stat: "1 file", files: [{ path: "a.mjs" }], truncated: false },
+      },
+      swarm: { boardMessages: [{ seq: 1, text: "msg" }] },
+      workers: [{ id: "w1", lastResponsePreview: "ok", lastError: null }],
+    };
+    const result = boundSnapshotPayload(payload, 4096);
+    assert.equal(result, payload);
+    assert.equal(result.selected.events.length, 2);
+    assert.equal(result.swarm.boardMessages.length, 1);
+    assert.equal(result.selected.review.outputPreview, "review ok");
+    assert.equal(result.selected.diff.truncated, false);
+    assert.equal(result.workers[0].lastResponsePreview, "ok");
+  });
+
+  it("trims oversized payloads in strict priority order: events -> boardMessages -> review.outputPreview -> diff -> workers", () => {
+    const events = Array.from({ length: 20 }, (_, i) => ({ seq: i + 1, data: "e".repeat(120) }));
+    const boardMessages = Array.from({ length: 15 }, (_, i) => ({ seq: i + 1, text: "m".repeat(120) }));
+    const reviewPreview = "r".repeat(600);
+    const diffPatch = "p".repeat(600);
+    const diffStat = "s".repeat(200);
+    const diffFiles = Array.from({ length: 10 }, (_, i) => ({ path: `src/file-${i}.mjs`, status: "M" }));
+    const respPreview = "w".repeat(600);
+    const errText = "x".repeat(500);
+
+    const makePayload = () => ({
+      selected: {
+        events: events.map((e) => ({ ...e })),
+        review: { outputPreview: reviewPreview },
+        diff: {
+          patch: diffPatch,
+          stat: diffStat,
+          files: diffFiles.map((f) => ({ ...f })),
+          truncated: false,
+        },
+      },
+      swarm: { boardMessages: boardMessages.map((m) => ({ ...m })) },
+      workers: [{ id: "w1", lastResponsePreview: respPreview, lastError: errText }],
+    });
+
+    const stage1 = makePayload();
+    const stage1Budget = byteLen(stage1) - 1200;
+    boundSnapshotPayload(stage1, stage1Budget);
+    assert.ok(byteLen(stage1) <= stage1Budget);
+    assert.ok(stage1.selected.events.length > 0 && stage1.selected.events.length < 20);
+    assert.equal(stage1.selected.events[stage1.selected.events.length - 1].seq, 20);
+    assert.equal(stage1.swarm.boardMessages.length, 15);
+    assert.equal(stage1.selected.review.outputPreview, reviewPreview);
+    assert.equal(stage1.selected.diff.patch, diffPatch);
+    assert.equal(stage1.workers[0].lastResponsePreview, respPreview);
+
+    const stage2 = makePayload();
+    const withoutEvents = makePayload();
+    withoutEvents.selected.events = [];
+    const stage2Budget = byteLen(withoutEvents) - 900;
+    boundSnapshotPayload(stage2, stage2Budget);
+    assert.ok(byteLen(stage2) <= stage2Budget);
+    assert.equal(stage2.selected.events.length, 0);
+    assert.ok(stage2.swarm.boardMessages.length > 0 && stage2.swarm.boardMessages.length < 15);
+    assert.equal(stage2.swarm.boardMessages[stage2.swarm.boardMessages.length - 1].seq, 15);
+    assert.equal(stage2.selected.review.outputPreview, reviewPreview);
+    assert.equal(stage2.selected.diff.patch, diffPatch);
+    assert.equal(stage2.workers[0].lastResponsePreview, respPreview);
+
+    const stage3 = makePayload();
+    const withoutEventsOrBoard = makePayload();
+    withoutEventsOrBoard.selected.events = [];
+    withoutEventsOrBoard.swarm.boardMessages = [];
+    const stage3Budget = byteLen(withoutEventsOrBoard) - 300;
+    boundSnapshotPayload(stage3, stage3Budget);
+    assert.ok(byteLen(stage3) <= stage3Budget);
+    assert.equal(stage3.selected.events.length, 0);
+    assert.equal(stage3.swarm.boardMessages.length, 0);
+    assert.ok(stage3.selected.review.outputPreview.length < reviewPreview.length);
+    assert.equal(stage3.selected.diff.patch, diffPatch);
+    assert.equal(stage3.workers[0].lastResponsePreview, respPreview);
+
+    const stage4 = makePayload();
+    const withoutReview = makePayload();
+    withoutReview.selected.events = [];
+    withoutReview.swarm.boardMessages = [];
+    withoutReview.selected.review.outputPreview = "";
+    const stage4Budget = byteLen(withoutReview) - 700;
+    boundSnapshotPayload(stage4, stage4Budget);
+    assert.ok(byteLen(stage4) <= stage4Budget);
+    assert.equal(stage4.selected.events.length, 0);
+    assert.equal(stage4.swarm.boardMessages.length, 0);
+    assert.equal(stage4.selected.review.outputPreview, "");
+    assert.equal(stage4.selected.diff.truncated, true);
+    assert.equal(stage4.selected.diff.patch, "");
+    assert.equal(stage4.selected.diff.stat, "");
+    assert.equal(stage4.workers[0].lastResponsePreview, respPreview);
+
+    const stage5 = makePayload();
+    const withoutDiff = makePayload();
+    withoutDiff.selected.events = [];
+    withoutDiff.swarm.boardMessages = [];
+    withoutDiff.selected.review.outputPreview = "";
+    withoutDiff.selected.diff.patch = "";
+    withoutDiff.selected.diff.stat = "";
+    withoutDiff.selected.diff.files = [];
+    withoutDiff.selected.diff.truncated = true;
+    const stage5Budget = byteLen(withoutDiff) - 700;
+    boundSnapshotPayload(stage5, stage5Budget);
+    assert.ok(byteLen(stage5) <= stage5Budget);
+    assert.equal(stage5.selected.diff.files.length, 0);
+    assert.equal(stage5.workers[0].lastResponsePreview, "");
+    assert.ok(stage5.workers[0].lastError.length <= 256);
+  });
+
+  it("enforces default MAX_SNAPSHOT_BYTES and preserves valid UTF-8 on multi-byte strings", () => {
+    const payload = {
+      selected: {
+        events: [],
+        review: { outputPreview: "🚀".repeat(200_000) },
+        diff: { patch: "中".repeat(50_000), stat: "", files: [], truncated: false },
+      },
+      swarm: { boardMessages: [] },
+      workers: [{ id: "w1", lastResponsePreview: "", lastError: "é".repeat(500) }],
+    };
+    const bounded = boundSnapshotPayload(payload);
+    assert.ok(byteLen(bounded) <= MAX_SNAPSHOT_BYTES);
+    assert.equal(bounded.selected.review.outputPreview.includes("\uFFFD"), false);
+    assert.equal(bounded.selected.diff.patch.includes("\uFFFD"), false);
+  });
+
+  it("handles JSON-escaped expansion in diff.patch and clears worker lastError when 256-byte cap still exceeds budget", () => {
+    const escapedPatchPayload = {
+      selected: {
+        diff: { patch: "\n".repeat(400), stat: "keep-stat", files: [{ path: "a.mjs" }], truncated: false },
+      },
+      workers: [],
+    };
+    const patchBudget = byteLen(escapedPatchPayload) - 100;
+    boundSnapshotPayload(escapedPatchPayload, patchBudget);
+    assert.ok(byteLen(escapedPatchPayload) <= patchBudget);
+    assert.equal(escapedPatchPayload.selected.diff.truncated, true);
+    assert.equal(escapedPatchPayload.selected.diff.stat, "keep-stat");
+
+    const tightWorkerPayload = {
+      workers: [
+        { id: "w1", lastResponsePreview: "resp", lastError: "e".repeat(400) },
+        { id: "w2", lastResponsePreview: "resp", lastError: "f".repeat(400) },
+      ],
+    };
+    const tightBudget = 320;
+    boundSnapshotPayload(tightWorkerPayload, tightBudget);
+    assert.ok(byteLen(tightWorkerPayload) <= tightBudget);
+    assert.equal(tightWorkerPayload.workers[0].lastResponsePreview, "");
+    assert.equal(tightWorkerPayload.workers[0].lastError, "");
   });
 });

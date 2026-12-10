@@ -22,6 +22,9 @@ export const DEEPSEEK_MODELS = Object.freeze({
 });
 
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const NATIVE_MEMBER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const REVIEW_RUN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const VALID_WORKER_MODELS = new Set(Object.keys(DEEPSEEK_MODELS));
 export const VALID_PERMISSION_MODES = new Set(["accept-edits", "sandbox", "full"]);
 export const VALID_ISOLATION_MODES = new Set(["worktree", "shared"]);
@@ -29,6 +32,10 @@ export const VALID_DIFF_MODES = new Set(["diff", "check", "apply"]);
 export const VALID_WORKER_STATES = new Set(["starting", "working", "waiting", "error", "stopped"]);
 export const VALID_UI_ACTIONS = new Set(["cancel", "stop", "send"]);
 export const VALID_WORKER_ERROR_KINDS = new Set(["validation", "config", "not_found", "conflict"]);
+export const VALID_WORKER_SOURCES = new Set(["deepseek", "native", "reviewer"]);
+export const VALID_SOURCE_FILTERS = new Set(["all", "deepseek", "native", "reviewer"]);
+export const VALID_REVIEW_RUN_ROLES = new Set(["plan", "blind", "acceptance"]);
+export const VALID_REVIEW_RUN_STATES = new Set(["running", "passed", "issues", "blocked", "cancelled"]);
 
 export class WorkerError extends Error {
   constructor(kind, message) {
@@ -46,6 +53,12 @@ export const MAX_WORKERS_LIMIT = 8;
 export const MAX_EVENTS_PER_WORKER = 250;
 export const MAX_DIFF_PREVIEW_BYTES = 128 * 1024;
 export const MAX_SNAPSHOT_BYTES = 512 * 1024;
+export const MAX_BOARD_MESSAGES = 100;
+export const MAX_REVIEW_RUNS = 20;
+export const MAX_REVIEW_EVENTS = 100;
+export const MAX_REVIEW_OUTPUT_PREVIEW_CHARS = 8000;
+export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+export const REVIEW_RUN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const WORKERS_UI_URI = "ui://ignis-swarm/workers.html";
 export const WORKERS_UI_MIME = "text/html;profile=mcp-app";
@@ -114,6 +127,90 @@ export function validatePermissionAndIsolation(permissionMode, isolation) {
     throw new WorkerError("validation", 'Permission mode "full" cannot be combined with isolation "shared"');
   }
   return { permissionMode, isolation };
+}
+
+export function parseBoardItemId(id) {
+  if (typeof id !== "string") {
+    throw new WorkerError("validation", `Invalid board item ID: ${String(id)}`);
+  }
+  const trimmed = id.trim();
+  if (!trimmed) {
+    throw new WorkerError("validation", `Invalid board item ID: ${String(id)}`);
+  }
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx === -1) {
+    if (!WORKER_ID_RE.test(trimmed)) {
+      throw new WorkerError("validation", `Invalid board item ID: ${String(id)}`);
+    }
+    return { source: "deepseek", rawId: trimmed };
+  }
+  const prefix = trimmed.slice(0, colonIdx);
+  const rawId = trimmed.slice(colonIdx + 1);
+  if (prefix === "native") {
+    if (!NATIVE_MEMBER_ID_RE.test(rawId)) {
+      throw new WorkerError("validation", `Invalid board item ID: ${String(id)}`);
+    }
+    return { source: "native", rawId };
+  }
+  if (prefix === "reviewer") {
+    if (!REVIEW_RUN_ID_RE.test(rawId)) {
+      throw new WorkerError("validation", `Invalid board item ID: ${String(id)}`);
+    }
+    return { source: "reviewer", rawId };
+  }
+  throw new WorkerError("validation", `Invalid board item ID: ${String(id)}`);
+}
+
+export function validateBoardItemId(id) {
+  const parsed = parseBoardItemId(id);
+  return parsed.source === "deepseek" ? parsed.rawId : `${parsed.source}:${parsed.rawId}`;
+}
+
+export function validateSwarmId(id) {
+  if (typeof id !== "string") {
+    throw new WorkerError("validation", `Invalid swarm ID: ${String(id)}`);
+  }
+  const trimmed = id.trim();
+  if (!SWARM_ID_RE.test(trimmed)) {
+    throw new WorkerError("validation", `Invalid swarm ID: ${String(id)}`);
+  }
+  return trimmed;
+}
+
+export function validateReviewRunId(id) {
+  if (typeof id !== "string") {
+    throw new WorkerError("validation", `Invalid review run ID: ${String(id)}`);
+  }
+  const trimmed = id.trim();
+  if (!REVIEW_RUN_ID_RE.test(trimmed)) {
+    throw new WorkerError("validation", `Invalid review run ID: ${String(id)}`);
+  }
+  return trimmed;
+}
+
+export function validateSourceFilter(filter) {
+  if (filter === undefined || filter === null) {
+    return "all";
+  }
+  if (typeof filter !== "string") {
+    throw new WorkerError("validation", `Invalid source filter: ${String(filter)}`);
+  }
+  const trimmed = filter.trim();
+  if (!trimmed) {
+    return "all";
+  }
+  if (!VALID_SOURCE_FILTERS.has(trimmed)) {
+    throw new WorkerError("validation", `Invalid source filter: ${String(filter)}`);
+  }
+  return trimmed;
+}
+
+export function normalizeHostPath(rawPath, platform = process.platform) {
+  if (typeof rawPath !== "string") return "";
+  if (platform === "win32") {
+    return rawPath.replace(/^\/([A-Za-z]:[\\/])/, "$1");
+  }
+  return rawPath;
 }
 
 export function truncateUtf8Buffer(buf, maxBytes) {
@@ -206,4 +303,116 @@ export function redactSecretValues(text, secrets) {
     result = result.replaceAll(secret, "***");
   }
   return result;
+}
+
+function jsonByteLength(obj) {
+  return Buffer.byteLength(JSON.stringify(obj), "utf8");
+}
+
+function trimArrayTailToFit(payload, container, key, limit) {
+  if (!container || !Array.isArray(container[key]) || container[key].length === 0) {
+    return false;
+  }
+  const allItems = container[key];
+  let lo = 0;
+  let hi = allItems.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    container[key] = allItems.slice(mid);
+    if (jsonByteLength(payload) <= limit) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  container[key] = allItems.slice(lo);
+  return jsonByteLength(payload) <= limit;
+}
+
+function trimStringFieldToFit(payload, container, key, limit, onTruncate) {
+  if (!container || typeof container[key] !== "string" || container[key].length === 0) {
+    return false;
+  }
+  const excess = jsonByteLength(payload) - limit;
+  const currentBytes = Buffer.byteLength(container[key], "utf8");
+  const targetBytes = Math.max(0, currentBytes - excess - 64);
+  container[key] = truncateUtf8(container[key], targetBytes);
+  onTruncate?.();
+  while (container[key].length > 0 && jsonByteLength(payload) > limit) {
+    const nextBytes = Math.floor(Buffer.byteLength(container[key], "utf8") / 2);
+    container[key] = truncateUtf8(container[key], nextBytes);
+  }
+  return jsonByteLength(payload) <= limit;
+}
+
+export function boundSnapshotPayload(payload, maxBytes = MAX_SNAPSHOT_BYTES) {
+  if (!payload || typeof payload !== "object") {
+    return payload;
+  }
+  const limit = Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.trunc(maxBytes) : MAX_SNAPSHOT_BYTES;
+  if (jsonByteLength(payload) <= limit) {
+    return payload;
+  }
+
+  if (trimArrayTailToFit(payload, payload.selected, "events", limit)) {
+    return payload;
+  }
+
+  if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
+    return payload;
+  }
+
+  if (trimStringFieldToFit(payload, payload.selected?.review, "outputPreview", limit)) {
+    return payload;
+  }
+
+  if (payload.selected && payload.selected.diff) {
+    const diff = payload.selected.diff;
+    if (
+      trimStringFieldToFit(payload, diff, "patch", limit, () => {
+        diff.truncated = true;
+      })
+    ) {
+      return payload;
+    }
+    if (jsonByteLength(payload) > limit && typeof diff.stat === "string") {
+      diff.stat = "";
+      diff.truncated = true;
+    }
+    if (jsonByteLength(payload) > limit && Array.isArray(diff.files)) {
+      diff.files = [];
+      diff.truncated = true;
+    }
+    if (jsonByteLength(payload) <= limit) {
+      return payload;
+    }
+  }
+
+  if (Array.isArray(payload.workers)) {
+    for (const w of payload.workers) {
+      if (jsonByteLength(payload) <= limit) break;
+      if (!w || typeof w !== "object") continue;
+      if (typeof w.lastResponsePreview === "string" && w.lastResponsePreview.length > 0) {
+        w.lastResponsePreview = "";
+      }
+      if (
+        jsonByteLength(payload) > limit &&
+        typeof w.lastError === "string" &&
+        Buffer.byteLength(w.lastError, "utf8") > 256
+      ) {
+        w.lastError = truncateUtf8(w.lastError, 256);
+      }
+    }
+    if (jsonByteLength(payload) > limit) {
+      for (const w of payload.workers) {
+        if (jsonByteLength(payload) <= limit) break;
+        if (!w || typeof w !== "object") continue;
+        if (typeof w.lastError === "string" && w.lastError.length > 0) {
+          w.lastError = "";
+        }
+      }
+    }
+  }
+
+  return payload;
 }
