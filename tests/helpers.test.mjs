@@ -10,6 +10,7 @@ import {
   BROKER_ENTRY,
   initGitRepo,
   isolatedEnv,
+  mk,
   mkTemp,
   runGit,
   runNode,
@@ -80,6 +81,18 @@ test("mkTemp creates a unique directory under os.tmpdir() with the given prefix"
   } finally {
     rmTemp(first, second);
   }
+});
+
+test("mk creates a temp directory with the given prefix and removes it after the test finishes", async (t) => {
+  let createdDir;
+  await t.test("inner", (inner) => {
+    createdDir = mk(inner, "ignis-mk-");
+    assert.ok(fs.statSync(createdDir).isDirectory());
+    assert.ok(path.basename(createdDir).startsWith("ignis-mk-"));
+    assert.equal(path.dirname(createdDir), path.join(os.tmpdir()));
+    fs.writeFileSync(path.join(createdDir, "nested.txt"), "data");
+  });
+  assert.equal(fs.existsSync(createdDir), false);
 });
 
 test("isolatedEnv strips IGNIS_* variables and isolates the git config and home", () => {
@@ -394,6 +407,34 @@ test("writeMockStdioServer gives two servers with the same label distinct script
   } finally {
     rmTemp(dir);
   }
+});
+
+test("writeMockStdioServer appends the mock server PID to callLogFile on every tools/call", (t) => {
+  const dir = mk(t, "ignis-call-log-");
+  const callLogFile = path.join(dir, "calls.log");
+  const script = writeMockStdioServer(dir, { banner: false, callLogFile });
+  const requests = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "echo", arguments: { n: 1 } } },
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "echo", arguments: { n: 2 } } },
+  ];
+  const res = runNode(script, [], { input: requests.map((r) => JSON.stringify(r)).join("\n") + "\n" });
+  assert.equal(res.status, 0, res.stderr);
+
+  const responses = res.stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    responses.map((m) => m.id),
+    [1, 2, 3, 4]
+  );
+
+  const lines = fs.readFileSync(callLogFile, "utf8").split(/\r?\n/).filter(Boolean);
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((line) => /^\d+$/.test(line)));
+  assert.equal(lines[0], lines[1]);
 });
 
 test("runNode returns status, stdout and stderr and passes input, env and cwd to the child", () => {
