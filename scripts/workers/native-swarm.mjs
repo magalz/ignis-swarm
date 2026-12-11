@@ -75,11 +75,22 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function tryRealpath(targetPath) {
+  try {
+    return typeof fs.realpathSync.native === "function"
+      ? fs.realpathSync.native(targetPath)
+      : fs.realpathSync(targetPath);
+  } catch {
+    return targetPath;
+  }
+}
+
 function normalizeComparePath(rawPath, platform = process.platform) {
   const normalized = normalizeHostPath(rawPath, platform);
   if (!normalized) return "";
   const resolved = path.resolve(normalized);
-  return platform === "win32" ? resolved.toLowerCase() : resolved;
+  const canonical = platform === process.platform ? tryRealpath(resolved) : resolved;
+  return platform === "win32" ? canonical.toLowerCase() : canonical;
 }
 
 function isStrictlyInside(canonicalRoot, canonicalTarget) {

@@ -431,6 +431,11 @@ describe("readNativeSwarmSnapshot multi-swarm selection and graceful fallbacks",
 
       const snap = readNativeSwarmSnapshot({ brainDir, cwd: repoRoot });
       assert.equal(snap.swarm.id, "swarm-via-wt");
+
+      const symlinkedCwd = path.join(root, "repo-alias");
+      fs.symlinkSync(repoRoot, symlinkedCwd, process.platform === "win32" ? "junction" : "dir");
+      const snapViaAlias = readNativeSwarmSnapshot({ brainDir, cwd: symlinkedCwd });
+      assert.equal(snapViaAlias.swarm.id, "swarm-via-wt");
     } finally {
       removeDirQuiet(root);
     }
