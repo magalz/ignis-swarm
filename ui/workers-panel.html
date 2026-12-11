@@ -373,13 +373,15 @@
     font-family: var(--font-mono);
   }
 
-  .pill-state-working {
+  .pill-state-working,
+  .pill-state-running {
     color: var(--ignis-ember-start);
     border-color: var(--ignis-ember-border);
     background: var(--ignis-ember-soft);
   }
 
-  .pill-state-waiting {
+  .pill-state-waiting,
+  .pill-state-issues {
     color: var(--state-waiting);
     border-color: rgba(245, 158, 11, 0.35);
   }
@@ -389,13 +391,222 @@
     border-color: rgba(56, 189, 248, 0.35);
   }
 
-  .pill-state-error {
+  .pill-state-passed {
+    color: var(--diff-add-fg);
+    border-color: rgba(34, 197, 94, 0.35);
+    background: var(--diff-add-bg);
+  }
+
+  .pill-state-error,
+  .pill-state-blocked {
     color: var(--state-error);
     border-color: rgba(239, 68, 68, 0.45);
   }
 
-  .pill-state-stopped {
+  .pill-state-stopped,
+  .pill-state-cancelled {
     color: var(--state-stopped);
+  }
+
+  .pill-source-deepseek {
+    color: var(--ignis-ember-start);
+    border-color: var(--ignis-ember-border);
+  }
+
+  .pill-source-native {
+    color: var(--state-starting);
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .pill-source-reviewer {
+    color: #C084FC;
+    border-color: rgba(192, 132, 252, 0.35);
+  }
+
+  .filter-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .filter-pills {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .filter-pill {
+    appearance: none;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .filter-pill:hover {
+    border-color: var(--border-secondary);
+    color: var(--text-primary);
+  }
+
+  .filter-pill.active {
+    color: var(--text-primary);
+    border-color: var(--ignis-ember-border);
+    background: var(--ignis-ember-soft);
+  }
+
+  .swarm-select {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-secondary);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    padding: 3px 6px;
+    max-width: 220px;
+  }
+
+  .swarm-select[hidden] {
+    display: none;
+  }
+
+  .review-summary {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 8px;
+    margin-bottom: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .review-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  .chain-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .chain-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 4px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+  }
+
+  .chain-step.current {
+    border-color: var(--ignis-ember-border);
+    background: var(--ignis-ember-soft);
+  }
+
+  .review-preview {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 160px;
+    overflow-y: auto;
+  }
+
+  .board-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .board-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .board-plan {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 8px;
+    margin-bottom: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .board-goal {
+    font-size: 12px;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .board-threads {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .board-thread {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 5px 7px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .board-thread-title {
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 2px;
+  }
+
+  .readonly-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: rgba(56, 189, 248, 0.10);
+    color: var(--state-starting);
+    font-family: var(--font-mono);
+  }
+
+  .readonly-badge[hidden] {
+    display: none;
   }
 
   .worker-meta {
@@ -694,7 +905,7 @@
 
     <div class="telemetry-bar">
       <div class="metric-card">
-        <div class="metric-label">Active Workers</div>
+        <div class="metric-label">Active</div>
         <div class="metric-value" id="metric-active">0</div>
         <div class="metric-sub" id="metric-active-sub">0 working · 0 waiting</div>
       </div>
@@ -703,11 +914,21 @@
         <div class="metric-value" id="metric-tokens">0</div>
         <div class="metric-sub" id="metric-tokens-sub">0 cached</div>
       </div>
-      <div class="metric-card" title="Estimated USD cost based on DeepSeek public token rates">
-        <div class="metric-label">Est. USD</div>
+      <div class="metric-card" title="Estimated USD cost based on DeepSeek public token rates (DeepSeek API only)">
+        <div class="metric-label" id="metric-cost-label">DeepSeek Est. USD</div>
         <div class="metric-value cost-est" id="metric-cost">Est. $0.0000</div>
-        <div class="metric-sub" id="metric-cost-sub">Estimate only</div>
+        <div class="metric-sub" id="metric-cost-sub">DeepSeek API only</div>
       </div>
+    </div>
+
+    <div class="filter-toolbar">
+      <div class="filter-pills" id="source-filter-bar" role="group" aria-label="Filter by source">
+        <button type="button" class="filter-pill active" id="filter-all" data-source-filter="all">All (0)</button>
+        <button type="button" class="filter-pill" id="filter-native" data-source-filter="native">Native (0)</button>
+        <button type="button" class="filter-pill" id="filter-deepseek" data-source-filter="deepseek">DeepSeek (0)</button>
+        <button type="button" class="filter-pill" id="filter-reviewer" data-source-filter="reviewer">Reviewers (0)</button>
+      </div>
+      <select class="swarm-select" id="swarm-select" aria-label="Switch active swarm" hidden></select>
     </div>
   </header>
 
@@ -728,12 +949,16 @@
       <div class="tab-bar">
         <div class="tabs" role="tablist">
           <button type="button" class="tab-btn active" id="tab-feed" role="tab" aria-selected="true">Live Feed</button>
+          <button type="button" class="tab-btn" id="tab-board" role="tab" aria-selected="false">Swarm Board</button>
           <button type="button" class="tab-btn" id="tab-diff" role="tab" aria-selected="false">Diff</button>
         </div>
         <span class="selected-label" id="selected-worker-label">No worker selected</span>
       </div>
       <div class="tab-pane" id="pane-feed" role="tabpanel">
         <div class="empty-state">Select a worker to view live events.</div>
+      </div>
+      <div class="tab-pane" id="pane-board" role="tabpanel" hidden>
+        <div class="empty-state">No active native /swarm session.</div>
       </div>
       <div class="tab-pane" id="pane-diff" role="tabpanel" hidden>
         <div class="empty-state">Select a worker to inspect file changes.</div>
@@ -750,6 +975,7 @@
       <button type="button" class="btn" id="btn-cancel" disabled>Cancel Turn</button>
       <button type="button" class="btn btn-danger" id="btn-stop" disabled>Stop Worker</button>
       <button type="button" class="btn" id="btn-notify" hidden disabled>Notify Coordinator</button>
+      <span class="readonly-badge" id="readonly-badge" hidden>Read-only</span>
     </div>
   </footer>
 </div>
@@ -761,6 +987,7 @@
   const PROTOCOL_VERSION = "2026-01-26";
   const APP_INFO = { name: "ignis-workers", version: "1.5.0" };
   const POLL_INTERVAL_MS = 3000;
+  const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
   let nextRpcId = 1;
   const pendingRpc = new Map();
@@ -768,7 +995,11 @@
   let snapshot = null;
   let selectedId = null;
   let activeTab = "feed";
+  let activeSourceFilter = "all";
+  let activeSwarmId = null;
   let snapshotInFlight = false;
+  let viewGeneration = 0;
+  let queuedSnapshotOpts = null;
   let pollTimerId = null;
 
   const elGatewayDot = document.getElementById("gateway-dot");
@@ -779,20 +1010,30 @@
   const elMetricActiveSub = document.getElementById("metric-active-sub");
   const elMetricTokens = document.getElementById("metric-tokens");
   const elMetricTokensSub = document.getElementById("metric-tokens-sub");
+  const elMetricCostLabel = document.getElementById("metric-cost-label");
   const elMetricCost = document.getElementById("metric-cost");
+  const elMetricCostSub = document.getElementById("metric-cost-sub");
+  const elFilterAll = document.getElementById("filter-all");
+  const elFilterNative = document.getElementById("filter-native");
+  const elFilterDeepSeek = document.getElementById("filter-deepseek");
+  const elFilterReviewer = document.getElementById("filter-reviewer");
+  const elSwarmSelect = document.getElementById("swarm-select");
   const elStatusBanner = document.getElementById("status-banner");
   const elSnapshotUpdated = document.getElementById("snapshot-updated");
   const elRosterList = document.getElementById("roster-list");
   const elTabFeed = document.getElementById("tab-feed");
+  const elTabBoard = document.getElementById("tab-board");
   const elTabDiff = document.getElementById("tab-diff");
   const elSelectedWorkerLabel = document.getElementById("selected-worker-label");
   const elPaneFeed = document.getElementById("pane-feed");
+  const elPaneBoard = document.getElementById("pane-board");
   const elPaneDiff = document.getElementById("pane-diff");
   const elSteeringInput = document.getElementById("steering-input");
   const elBtnSend = document.getElementById("btn-send");
   const elBtnCancel = document.getElementById("btn-cancel");
   const elBtnStop = document.getElementById("btn-stop");
   const elBtnNotify = document.getElementById("btn-notify");
+  const elReadonlyBadge = document.getElementById("readonly-badge");
 
   function postToHost(payload) {
     if (window.parent && typeof window.parent.postMessage === "function") {
@@ -875,6 +1116,14 @@
     return "Est. $" + safe.toFixed(4);
   }
 
+  function formatDuration(ms) {
+    const num = Number(ms);
+    if (!Number.isFinite(num) || num < 0) return "";
+    if (num >= 60_000) return (num / 60_000).toFixed(1) + "m";
+    if (num >= 1_000) return (num / 1_000).toFixed(1) + "s";
+    return Math.round(num) + "ms";
+  }
+
   function shortTime(iso) {
     if (typeof iso !== "string" || !iso) return "";
     const tIndex = iso.indexOf("T");
@@ -902,7 +1151,10 @@
   }
 
   function toFileUri(baseDir, relPath) {
-    const base = String(baseDir || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const base = String(baseDir || "")
+      .replace(/^\/([A-Za-z]:[\\/])/, "$1")
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
     const rel = sanitizeRelativePath(relPath).replace(/^\.\//, "");
     if (!base || !rel) return null;
     const rawParts = (base + "/" + rel).split("/").filter((part, idx) => idx === 0 || part.length > 0);
@@ -928,18 +1180,100 @@
     return "file:///" + encoded.replace(/^\/+/, "");
   }
 
+  function getWorkerSource(worker) {
+    if (!worker || typeof worker !== "object") return "deepseek";
+    if (worker.source === "deepseek" || worker.source === "native" || worker.source === "reviewer") {
+      return worker.source;
+    }
+    const id = String(worker.id || "");
+    if (id.startsWith("native:")) return "native";
+    if (id.startsWith("reviewer:")) return "reviewer";
+    return "deepseek";
+  }
+
+  function getSourceLabel(source) {
+    if (source === "native") return "Native";
+    if (source === "reviewer") return "Reviewer";
+    return "DeepSeek";
+  }
+
+  function getWorkerCapabilities(worker) {
+    if (!worker || typeof worker !== "object") {
+      return { send: false, cancel: false, stop: false, applyDiff: false, openFiles: false };
+    }
+    if (worker.capabilities && typeof worker.capabilities === "object") {
+      return {
+        send: Boolean(worker.capabilities.send),
+        cancel: Boolean(worker.capabilities.cancel),
+        stop: Boolean(worker.capabilities.stop),
+        applyDiff: Boolean(worker.capabilities.applyDiff),
+        openFiles: Boolean(worker.capabilities.openFiles),
+      };
+    }
+    const source = getWorkerSource(worker);
+    if (source === "native") {
+      return {
+        send: false,
+        cancel: false,
+        stop: false,
+        applyDiff: false,
+        openFiles: Boolean(worker.cwd || worker.repoRoot),
+      };
+    }
+    if (source === "reviewer") {
+      return {
+        send: false,
+        cancel: worker.state === "running",
+        stop: false,
+        applyDiff: false,
+        openFiles: false,
+      };
+    }
+    return { send: true, cancel: true, stop: true, applyDiff: false, openFiles: true };
+  }
+
+  function getAllWorkers() {
+    if (!snapshot || !Array.isArray(snapshot.workers)) return [];
+    return snapshot.workers.filter((w) => w && typeof w === "object");
+  }
+
+  function getFilteredWorkers() {
+    const all = getAllWorkers();
+    if (activeSourceFilter === "all") return all;
+    return all.filter((w) => getWorkerSource(w) === activeSourceFilter);
+  }
+
+  function getSelectedIdFromDetail(detail) {
+    if (!detail || typeof detail !== "object") return null;
+    if (typeof detail.id === "string" && detail.id) return detail.id;
+    if (detail.worker && typeof detail.worker.id === "string" && detail.worker.id) return detail.worker.id;
+    return null;
+  }
+
+  function getSelectedDetail() {
+    if (!snapshot || !snapshot.selected || typeof snapshot.selected !== "object") return null;
+    const detailId = getSelectedIdFromDetail(snapshot.selected);
+    if (detailId && selectedId && detailId !== selectedId) return null;
+    return snapshot.selected;
+  }
+
   function getSelectedWorker() {
-    if (!snapshot || !Array.isArray(snapshot.workers)) return null;
-    return snapshot.workers.find((w) => w && w.id === selectedId) || null;
+    const all = getAllWorkers();
+    const found = all.find((w) => w.id === selectedId) || null;
+    if (found) return found;
+    const detail = getSelectedDetail();
+    if (detail && detail.worker && detail.worker.id === selectedId) return detail.worker;
+    return null;
   }
 
   function buildCoordinatorMetadataMessage(worker, selected) {
     const workerId = sanitizeMetaField(worker.id);
+    const source = sanitizeMetaField(getWorkerSource(worker));
     const model = sanitizeMetaField(worker.model);
     const state = sanitizeMetaField(worker.state);
     const filesChanged = Number.isFinite(Number(worker.filesChanged)) ? Number(worker.filesChanged) : 0;
     const rawFiles =
-      selected && selected.id === worker.id && selected.diff && Array.isArray(selected.diff.files)
+      selected && getSelectedIdFromDetail(selected) === worker.id && selected.diff && Array.isArray(selected.diff.files)
         ? selected.diff.files
         : [];
     const paths = rawFiles
@@ -950,6 +1284,7 @@
     return [
       "[ignis-workers metadata]",
       "workerId: " + workerId,
+      "source: " + source,
       "model: " + model,
       "state: " + state,
       "filesChanged: " + String(filesChanged),
@@ -960,10 +1295,33 @@
   function updateActionButtons() {
     const worker = getSelectedWorker();
     const hasWorker = Boolean(worker);
-    if (elBtnCancel) elBtnCancel.disabled = !hasWorker;
-    if (elBtnStop) elBtnStop.disabled = !hasWorker;
-    if (elBtnSend) elBtnSend.disabled = !hasWorker;
-    if (elSteeringInput) elSteeringInput.disabled = !hasWorker;
+    const source = worker ? getWorkerSource(worker) : null;
+    const caps = getWorkerCapabilities(worker);
+
+    if (elBtnCancel) {
+      elBtnCancel.disabled = !hasWorker || !caps.cancel;
+      elBtnCancel.textContent = source === "reviewer" ? "Cancel Review" : "Cancel Turn";
+    }
+    if (elBtnStop) elBtnStop.disabled = !hasWorker || !caps.stop;
+    if (elBtnSend) elBtnSend.disabled = !hasWorker || !caps.send;
+    if (elSteeringInput) {
+      elSteeringInput.disabled = !hasWorker || !caps.send;
+      if (!hasWorker || caps.send) {
+        elSteeringInput.placeholder = "Send steering note to selected worker…";
+      } else if (source === "native") {
+        elSteeringInput.placeholder = "Native /swarm members are read-only in this panel";
+      } else {
+        elSteeringInput.placeholder = "Selected item does not accept steering notes";
+      }
+    }
+
+    if (elReadonlyBadge) {
+      const isNativeReadOnly = hasWorker && source === "native";
+      elReadonlyBadge.hidden = !isNativeReadOnly;
+      if (isNativeReadOnly) {
+        elReadonlyBadge.textContent = "Read-only · Native /swarm";
+      }
+    }
 
     const canMessage = Boolean(hostCapabilities && hostCapabilities.message);
     if (elBtnNotify) {
@@ -983,11 +1341,24 @@
       elGatewayLabel.textContent = gw && gw.running ? "Gateway live" : "Gateway idle";
     }
     if (elMetricActive) {
-      elMetricActive.textContent = String(totals ? totals.active || 0 : 0);
+      const activeCount = totals
+        ? totals.allActive !== undefined
+          ? totals.allActive
+          : totals.active || 0
+        : 0;
+      elMetricActive.textContent = String(activeCount);
     }
     if (elMetricActiveSub) {
-      const working = totals ? totals.working || 0 : 0;
-      const waiting = totals ? totals.waiting || 0 : 0;
+      const working = totals
+        ? totals.allWorking !== undefined
+          ? totals.allWorking
+          : totals.working || 0
+        : 0;
+      const waiting = totals
+        ? totals.allWaiting !== undefined
+          ? totals.allWaiting
+          : totals.waiting || 0
+        : 0;
       elMetricActiveSub.textContent = working + " working · " + waiting + " waiting";
     }
     if (elMetricTokens) {
@@ -996,47 +1367,120 @@
     if (elMetricTokensSub) {
       elMetricTokensSub.textContent = formatNumber(totals ? totals.cachedReadTokens : 0) + " cached";
     }
+    if (elMetricCostLabel) {
+      elMetricCostLabel.textContent = "DeepSeek Est. USD";
+    }
     if (elMetricCost) {
       elMetricCost.textContent = formatEstUsd(totals ? totals.estimatedCostUsd : 0);
+    }
+    if (elMetricCostSub) {
+      elMetricCostSub.textContent = "DeepSeek API only";
     }
     if (elSnapshotUpdated) {
       elSnapshotUpdated.textContent = snapshot && snapshot.generatedAt ? shortTime(snapshot.generatedAt) : "";
     }
   }
 
+  function renderFilterBar() {
+    const all = getAllWorkers();
+    const counts = { all: all.length, native: 0, deepseek: 0, reviewer: 0 };
+    for (const w of all) {
+      const src = getWorkerSource(w);
+      if (src === "native") counts.native += 1;
+      else if (src === "reviewer") counts.reviewer += 1;
+      else counts.deepseek += 1;
+    }
+
+    const pills = [
+      [elFilterAll, "all", "All (" + String(counts.all) + ")"],
+      [elFilterNative, "native", "Native (" + String(counts.native) + ")"],
+      [elFilterDeepSeek, "deepseek", "DeepSeek (" + String(counts.deepseek) + ")"],
+      [elFilterReviewer, "reviewer", "Reviewers (" + String(counts.reviewer) + ")"],
+    ];
+
+    for (const [el, filterKey, label] of pills) {
+      if (!el) continue;
+      el.textContent = label;
+      const isActive = activeSourceFilter === filterKey;
+      el.classList.toggle("active", isActive);
+      el.setAttribute("aria-pressed", isActive ? "true" : "false");
+    }
+
+    if (elSwarmSelect) {
+      const swarm = snapshot && snapshot.swarm ? snapshot.swarm : null;
+      const available = swarm && Array.isArray(swarm.availableSwarms) ? swarm.availableSwarms : [];
+      if (available.length > 1) {
+        clearNode(elSwarmSelect);
+        const currentId = activeSwarmId || swarm.id || "";
+        for (const item of available) {
+          if (!item || typeof item !== "object" || !item.id) continue;
+          const opt = document.createElement("option");
+          opt.value = String(item.id);
+          const title = String(item.title || item.id);
+          const countSummary =
+            item.memberCount !== undefined
+              ? " (" + String(item.workingCount || 0) + "/" + String(item.memberCount || 0) + ")"
+              : "";
+          opt.textContent = title + countSummary;
+          if (item.id === currentId) opt.selected = true;
+          elSwarmSelect.appendChild(opt);
+        }
+        elSwarmSelect.value = currentId;
+        elSwarmSelect.hidden = false;
+      } else {
+        clearNode(elSwarmSelect);
+        elSwarmSelect.hidden = true;
+      }
+    }
+  }
+
   function renderRoster() {
     clearNode(elRosterList);
-    const workers = snapshot && Array.isArray(snapshot.workers) ? snapshot.workers : [];
+    const allWorkers = getAllWorkers();
+    const workers = getFilteredWorkers();
+
     if (workers.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "No active workers.";
+      empty.textContent = allWorkers.length === 0 ? "No active workers." : "No workers match the selected filter.";
       elRosterList.appendChild(empty);
       return;
     }
 
     for (const worker of workers) {
-      if (!worker || typeof worker !== "object") continue;
+      const source = getWorkerSource(worker);
       const card = document.createElement("button");
       card.type = "button";
       card.className = "worker-card" + (worker.id === selectedId ? " selected" : "");
       card.setAttribute("data-worker-id", String(worker.id || ""));
+      card.setAttribute("data-worker-source", source);
 
       const top = document.createElement("div");
       top.className = "worker-card-top";
 
       const idSpan = document.createElement("span");
       idSpan.className = "worker-id";
-      idSpan.textContent = String(worker.id || "");
+      idSpan.textContent = String(worker.displayName || worker.id || "");
       top.appendChild(idSpan);
 
       const badges = document.createElement("div");
       badges.className = "worker-badges";
 
-      const modelPill = document.createElement("span");
-      modelPill.className = "pill";
-      modelPill.textContent = String(worker.model || "");
-      badges.appendChild(modelPill);
+      const sourcePill = document.createElement("span");
+      sourcePill.className = "pill pill-source-" + source;
+      sourcePill.textContent = getSourceLabel(source);
+      badges.appendChild(sourcePill);
+
+      const modelText =
+        source === "reviewer" && worker.provider && worker.model
+          ? String(worker.provider) + "/" + String(worker.model)
+          : String(worker.model || worker.provider || "");
+      if (modelText) {
+        const modelPill = document.createElement("span");
+        modelPill.className = "pill";
+        modelPill.textContent = modelText;
+        badges.appendChild(modelPill);
+      }
 
       const statePill = document.createElement("span");
       const safeState = String(worker.state || "stopped").replace(/[^a-z-]/g, "");
@@ -1050,16 +1494,29 @@
       const meta = document.createElement("div");
       meta.className = "worker-meta";
       const usage = worker.usage || {};
-      meta.textContent = [
-        String(worker.isolation || ""),
-        String(worker.permissionMode || ""),
-        "turns:" + String(worker.turns || 0),
-        "files:" + String(worker.filesChanged || 0),
-        formatNumber(usage.totalTokens) + " tok",
-        formatEstUsd(usage.estimatedCostUsd),
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      const metaParts = [];
+
+      if (source === "deepseek") {
+        if (worker.isolation) metaParts.push(String(worker.isolation));
+        if (worker.permissionMode) metaParts.push(String(worker.permissionMode));
+        metaParts.push("turns:" + String(worker.turns || 0));
+        metaParts.push("files:" + String(worker.filesChanged || 0));
+        metaParts.push(formatNumber(usage.totalTokens) + " tok");
+        metaParts.push(formatEstUsd(usage.estimatedCostUsd));
+      } else if (source === "native") {
+        if (worker.role) metaParts.push(String(worker.role));
+        if (worker.workspaceMode) metaParts.push(String(worker.workspaceMode));
+        if (worker.threadTitle) metaParts.push(String(worker.threadTitle));
+        if (Number(usage.totalTokens) > 0) metaParts.push(formatNumber(usage.totalTokens) + " tok");
+      } else {
+        if (worker.role) metaParts.push(String(worker.role));
+        if (worker.verdict) metaParts.push("verdict:" + String(worker.verdict));
+        const dur = formatDuration(worker.durationMs);
+        if (dur) metaParts.push(dur);
+        if (Number(usage.totalTokens) > 0) metaParts.push(formatNumber(usage.totalTokens) + " tok");
+      }
+
+      meta.textContent = metaParts.filter(Boolean).join(" · ");
       card.appendChild(meta);
 
       if (worker.lastError) {
@@ -1067,6 +1524,16 @@
         errEl.className = "worker-error";
         errEl.textContent = String(worker.lastError);
         card.appendChild(errEl);
+      } else if (source === "reviewer" && worker.reason) {
+        const reasonEl = document.createElement("div");
+        reasonEl.className = "worker-preview";
+        reasonEl.textContent = String(worker.reason);
+        card.appendChild(reasonEl);
+      } else if (worker.taskSummary) {
+        const taskEl = document.createElement("div");
+        taskEl.className = "worker-preview";
+        taskEl.textContent = String(worker.taskSummary);
+        card.appendChild(taskEl);
       } else if (worker.lastResponsePreview) {
         const prevEl = document.createElement("div");
         prevEl.className = "worker-preview";
@@ -1076,22 +1543,134 @@
 
       card.addEventListener("click", () => {
         selectedId = worker.id;
+        viewGeneration += 1;
         renderAll();
-        requestSnapshot(worker.id);
+        requestSnapshot({ selectedId: worker.id, userInitiated: true });
       });
 
       elRosterList.appendChild(card);
     }
   }
 
-  function renderFeed(selected) {
+  function renderReviewerSection(worker, review) {
+    const box = document.createElement("div");
+    box.className = "review-summary";
+
+    const head = document.createElement("div");
+    head.className = "review-head";
+
+    const title = document.createElement("span");
+    const roleLabel = review.role || (worker && worker.role) || "review";
+    title.textContent = "Review Run · " + String(roleLabel) + (review.runId ? " (" + String(review.runId) + ")" : "");
+    head.appendChild(title);
+
+    const metaBadges = document.createElement("div");
+    metaBadges.className = "worker-badges";
+
+    const verdict = review.verdict || (worker && worker.verdict) || null;
+    if (verdict) {
+      const verdictPill = document.createElement("span");
+      const vState = verdict === "PASS" ? "passed" : verdict === "ISSUES" ? "issues" : "blocked";
+      verdictPill.className = "pill pill-state-" + vState;
+      verdictPill.textContent = String(verdict);
+      metaBadges.appendChild(verdictPill);
+    }
+
+    const dur = formatDuration(review.durationMs != null ? review.durationMs : worker && worker.durationMs);
+    if (dur) {
+      const durPill = document.createElement("span");
+      durPill.className = "pill";
+      durPill.textContent = dur;
+      metaBadges.appendChild(durPill);
+    }
+
+    head.appendChild(metaBadges);
+    box.appendChild(head);
+
+    if (review.reason) {
+      const reasonEl = document.createElement("div");
+      reasonEl.className = "worker-preview";
+      reasonEl.textContent = String(review.reason);
+      box.appendChild(reasonEl);
+    }
+
+    const chain = Array.isArray(review.chain) ? review.chain : [];
+    const attempts = Array.isArray(review.attempts) ? review.attempts : [];
+    const attemptByStep = new Map();
+    for (const att of attempts) {
+      if (att && typeof att === "object" && Number.isInteger(att.stepIndex)) {
+        attemptByStep.set(att.stepIndex, att);
+      }
+    }
+
+    if (chain.length > 0) {
+      const stepsWrap = document.createElement("div");
+      stepsWrap.className = "chain-steps";
+      for (let i = 0; i < chain.length; i += 1) {
+        const step = chain[i] || {};
+        const att = attemptByStep.get(i) || null;
+        const isCurrent = Number.isInteger(review.currentStepIndex) && review.currentStepIndex === i;
+
+        const stepEl = document.createElement("div");
+        stepEl.className = "chain-step" + (isCurrent ? " current" : "");
+
+        const left = document.createElement("span");
+        const stepLabel = [
+          String(i + 1) + ".",
+          step.provider ? String(step.provider) : "provider",
+          step.model ? "/ " + String(step.model) : "",
+          step.effort ? "(" + String(step.effort) + ")" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        left.textContent = stepLabel;
+        stepEl.appendChild(left);
+
+        const right = document.createElement("span");
+        const stepStatus = att && att.status ? String(att.status) : isCurrent ? "current" : "pending";
+        const rightParts = [stepStatus];
+        if (att && att.durationMs != null) {
+          const attDur = formatDuration(att.durationMs);
+          if (attDur) rightParts.push(attDur);
+        }
+        if (att && att.reason) {
+          rightParts.push(String(att.reason));
+        }
+        right.textContent = rightParts.join(" · ");
+        stepEl.appendChild(right);
+
+        stepsWrap.appendChild(stepEl);
+      }
+      box.appendChild(stepsWrap);
+    }
+
+    if (review.outputPreview) {
+      const pre = document.createElement("pre");
+      pre.className = "review-preview";
+      pre.textContent = String(review.outputPreview);
+      box.appendChild(pre);
+    }
+
+    return box;
+  }
+
+  function renderFeed(worker, selected) {
     clearNode(elPaneFeed);
+    const source = worker ? getWorkerSource(worker) : null;
+    const review = selected && selected.review && typeof selected.review === "object" ? selected.review : null;
     const events = selected && Array.isArray(selected.events) ? selected.events : [];
+
+    if (source === "reviewer" && review) {
+      elPaneFeed.appendChild(renderReviewerSection(worker, review));
+    }
+
     if (events.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      empty.textContent = selected ? "No events recorded yet." : "Select a worker to view live events.";
-      elPaneFeed.appendChild(empty);
+      if (!(source === "reviewer" && review)) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = selected ? "No events recorded yet." : "Select a worker to view live events.";
+        elPaneFeed.appendChild(empty);
+      }
       return;
     }
 
@@ -1108,20 +1687,22 @@
 
       const typeEl = document.createElement("span");
       typeEl.className = "event-type";
-      typeEl.textContent = "#" + String(evt.seq ?? "") + " " + String(evt.type || "event");
+      const evtLabel = evt.type ? String(evt.type) : evt.agent ? String(evt.agent) : "event";
+      typeEl.textContent = "#" + String(evt.seq ?? "") + " " + evtLabel;
       head.appendChild(typeEl);
 
       const tsEl = document.createElement("span");
       tsEl.className = "event-ts";
-      tsEl.textContent = shortTime(evt.ts);
+      tsEl.textContent = shortTime(evt.ts || evt.time);
       head.appendChild(tsEl);
 
       row.appendChild(head);
 
-      if (evt.data !== undefined && evt.data !== null) {
+      const bodyValue = evt.data !== undefined && evt.data !== null ? evt.data : evt.text;
+      if (bodyValue !== undefined && bodyValue !== null && bodyValue !== "") {
         const body = document.createElement("pre");
         body.className = "event-body";
-        body.textContent = typeof evt.data === "string" ? evt.data : JSON.stringify(evt.data);
+        body.textContent = typeof bodyValue === "string" ? bodyValue : JSON.stringify(bodyValue);
         row.appendChild(body);
       }
 
@@ -1129,6 +1710,143 @@
     }
 
     elPaneFeed.appendChild(list);
+  }
+
+  function formatPlanGoal(goal) {
+    if (!goal) return "";
+    if (typeof goal === "string") return goal;
+    if (typeof goal === "object") {
+      const parts = [];
+      if (goal.title) parts.push(String(goal.title));
+      if (goal.summary) parts.push(String(goal.summary));
+      if (goal.description) parts.push(String(goal.description));
+      if (parts.length > 0) return parts.join(" — ");
+      return JSON.stringify(goal);
+    }
+    return String(goal);
+  }
+
+  function renderSwarmBoard() {
+    clearNode(elPaneBoard);
+    const swarm = snapshot && snapshot.swarm && typeof snapshot.swarm === "object" ? snapshot.swarm : null;
+    const messages = swarm && Array.isArray(swarm.boardMessages) ? swarm.boardMessages : [];
+
+    if (elTabBoard) {
+      elTabBoard.textContent = messages.length > 0 ? "Swarm Board (" + String(messages.length) + ")" : "Swarm Board";
+    }
+
+    if (!swarm) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No active native /swarm session.";
+      elPaneBoard.appendChild(empty);
+      return;
+    }
+
+    const header = document.createElement("div");
+    header.className = "board-header";
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "board-title";
+    titleEl.textContent = String(swarm.title || swarm.id || "Swarm");
+    header.appendChild(titleEl);
+
+    const headEl = document.createElement("span");
+    headEl.className = "selected-label";
+    headEl.textContent = "head #" + String(swarm.head || 0);
+    header.appendChild(headEl);
+
+    elPaneBoard.appendChild(header);
+
+    const plan = swarm.plan && typeof swarm.plan === "object" ? swarm.plan : null;
+    const goalText = plan ? formatPlanGoal(plan.goal) : "";
+    const threads = plan && Array.isArray(plan.threads) ? plan.threads : [];
+
+    if (goalText || threads.length > 0) {
+      const planWrap = document.createElement("div");
+      planWrap.className = "board-plan";
+
+      if (goalText) {
+        const goalEl = document.createElement("div");
+        goalEl.className = "board-goal";
+        goalEl.textContent = "Goal: " + goalText;
+        planWrap.appendChild(goalEl);
+      }
+
+      if (threads.length > 0) {
+        const threadsWrap = document.createElement("div");
+        threadsWrap.className = "board-threads";
+        for (const thread of threads) {
+          if (!thread || typeof thread !== "object") continue;
+          const tEl = document.createElement("div");
+          tEl.className = "board-thread";
+
+          const tTitle = document.createElement("div");
+          tTitle.className = "board-thread-title";
+          tTitle.textContent = String(thread.title || thread.id || "Thread");
+          tEl.appendChild(tTitle);
+
+          const tParts = [];
+          if (thread.goal) tParts.push(String(thread.goal));
+          if (Array.isArray(thread.tasks) && thread.tasks.length > 0) {
+            tParts.push("members: " + thread.tasks.join(", "));
+          }
+          if (tParts.length > 0) {
+            const tMeta = document.createElement("div");
+            tMeta.textContent = tParts.join(" · ");
+            tEl.appendChild(tMeta);
+          }
+
+          threadsWrap.appendChild(tEl);
+        }
+        planWrap.appendChild(threadsWrap);
+      }
+
+      elPaneBoard.appendChild(planWrap);
+    }
+
+    if (messages.length === 0) {
+      const emptyMsgs = document.createElement("div");
+      emptyMsgs.className = "empty-state";
+      emptyMsgs.textContent = "No swarm board messages yet.";
+      elPaneBoard.appendChild(emptyMsgs);
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "event-list";
+
+    for (const msg of messages) {
+      if (!msg || typeof msg !== "object") continue;
+      const row = document.createElement("div");
+      row.className = "event-row";
+
+      const head = document.createElement("div");
+      head.className = "event-head";
+
+      const agentEl = document.createElement("span");
+      agentEl.className = "event-type";
+      agentEl.textContent = "#" + String(msg.seq ?? "") + " " + String(msg.agent || "board");
+      head.appendChild(agentEl);
+
+      const timeEl = document.createElement("span");
+      timeEl.className = "event-ts";
+      timeEl.textContent = shortTime(msg.time);
+      head.appendChild(timeEl);
+
+      row.appendChild(head);
+
+      if (msg.text) {
+        const body = document.createElement("pre");
+        body.className = "event-body";
+        body.textContent = String(msg.text);
+        row.appendChild(body);
+      }
+
+      list.appendChild(row);
+    }
+
+    elPaneBoard.appendChild(list);
   }
 
   function openDiffFile(worker, filePath) {
@@ -1157,6 +1875,8 @@
       return;
     }
 
+    const diffWorker = worker || (selected && selected.worker) || null;
+
     if (files.length > 0) {
       const filesWrap = document.createElement("div");
       filesWrap.className = "diff-files";
@@ -1178,7 +1898,7 @@
         btn.appendChild(pathSpan);
 
         btn.addEventListener("click", () => {
-          openDiffFile(worker, file.path);
+          openDiffFile(diffWorker, file.path);
         });
         filesWrap.appendChild(btn);
       }
@@ -1222,71 +1942,122 @@
 
   function renderDetails() {
     const worker = getSelectedWorker();
-    const selected = snapshot && snapshot.selected && snapshot.selected.id === selectedId ? snapshot.selected : null;
+    const selected = getSelectedDetail();
     const diffCount =
       selected && selected.diff && Array.isArray(selected.diff.files) ? selected.diff.files.length : 0;
 
     if (elSelectedWorkerLabel) {
-      elSelectedWorkerLabel.textContent = worker ? worker.id : "No worker selected";
+      elSelectedWorkerLabel.textContent = worker ? worker.displayName || worker.id : "No worker selected";
     }
     if (elTabDiff) {
       elTabDiff.textContent = diffCount > 0 ? "Diff (" + String(diffCount) + ")" : "Diff";
     }
 
-    renderFeed(selected);
+    renderFeed(worker, selected);
+    renderSwarmBoard();
     renderDiff(worker, selected);
   }
 
   function setActiveTab(tab) {
-    activeTab = tab === "diff" ? "diff" : "feed";
+    activeTab = tab === "diff" || tab === "board" ? tab : "feed";
     if (elTabFeed) {
       elTabFeed.classList.toggle("active", activeTab === "feed");
       elTabFeed.setAttribute("aria-selected", activeTab === "feed" ? "true" : "false");
+    }
+    if (elTabBoard) {
+      elTabBoard.classList.toggle("active", activeTab === "board");
+      elTabBoard.setAttribute("aria-selected", activeTab === "board" ? "true" : "false");
     }
     if (elTabDiff) {
       elTabDiff.classList.toggle("active", activeTab === "diff");
       elTabDiff.setAttribute("aria-selected", activeTab === "diff" ? "true" : "false");
     }
     if (elPaneFeed) elPaneFeed.hidden = activeTab !== "feed";
+    if (elPaneBoard) elPaneBoard.hidden = activeTab !== "board";
     if (elPaneDiff) elPaneDiff.hidden = activeTab !== "diff";
+  }
+
+  function setSourceFilter(nextFilter) {
+    if (!VALID_FILTERS.has(nextFilter)) return;
+    activeSourceFilter = nextFilter;
+    const filtered = getFilteredWorkers();
+    if (filtered.length > 0 && !filtered.some((w) => w.id === selectedId)) {
+      selectedId = filtered[0].id;
+    }
+    viewGeneration += 1;
+    renderAll();
+    requestSnapshot({ userInitiated: true });
   }
 
   function renderAll() {
     renderTelemetry();
+    renderFilterBar();
     renderRoster();
     renderDetails();
     updateActionButtons();
   }
 
-  function applySnapshot(nextSnapshot) {
+  function applySnapshot(nextSnapshot, expectedGeneration) {
     if (!nextSnapshot || typeof nextSnapshot !== "object") return;
+    if (expectedGeneration !== undefined && expectedGeneration !== viewGeneration) return;
     snapshot = nextSnapshot;
-    const workers = Array.isArray(snapshot.workers) ? snapshot.workers : [];
-    if (snapshot.selectedId && workers.some((w) => w && w.id === snapshot.selectedId)) {
-      selectedId = snapshot.selectedId;
-    } else if (!selectedId || !workers.some((w) => w && w.id === selectedId)) {
-      selectedId = workers[0] ? workers[0].id : null;
+    const workers = getAllWorkers();
+    if (snapshot.swarm && Array.isArray(snapshot.swarm.availableSwarms)) {
+      if (activeSwarmId && !snapshot.swarm.availableSwarms.some((s) => s && s.id === activeSwarmId)) {
+        activeSwarmId = snapshot.swarm.id || null;
+      }
+    }
+    const incomingSelectedId = snapshot.selectedId || getSelectedIdFromDetail(snapshot.selected);
+    if (incomingSelectedId && workers.some((w) => w.id === incomingSelectedId)) {
+      selectedId = incomingSelectedId;
+    } else if (!selectedId || !workers.some((w) => w.id === selectedId)) {
+      const visible = getFilteredWorkers();
+      const first = visible[0] || workers[0] || null;
+      selectedId = first ? first.id : null;
     }
     renderAll();
   }
 
-  async function requestSnapshot(explicitId) {
-    if (snapshotInFlight) return;
+  async function requestSnapshot(options) {
+    const opts =
+      typeof options === "string"
+        ? { selectedId: options, userInitiated: true }
+        : options && typeof options === "object"
+          ? options
+          : {};
+    const isUserInitiated = Boolean(opts.userInitiated);
+    if (snapshotInFlight) {
+      if (isUserInitiated) {
+        queuedSnapshotOpts = {
+          selectedId: opts.selectedId !== undefined ? opts.selectedId : selectedId,
+          userInitiated: true,
+        };
+      }
+      return;
+    }
     snapshotInFlight = true;
-    const targetId = explicitId !== undefined ? explicitId : selectedId;
-    const args = targetId ? { selectedId: targetId } : {};
+    const reqGen = viewGeneration;
+    const targetId = opts.selectedId !== undefined ? opts.selectedId : selectedId;
+    const args = { sourceFilter: activeSourceFilter };
+    if (targetId) args.selectedId = targetId;
+    if (activeSwarmId) args.swarmId = activeSwarmId;
     try {
       const result = await rpcRequest("tools/call", {
         name: "worker_ui_snapshot",
         arguments: args,
       });
       if (result && result.structuredContent) {
-        applySnapshot(result.structuredContent);
+        applySnapshot(result.structuredContent, reqGen);
       }
     } catch (err) {
       showStatus("Snapshot error: " + String(err && err.message ? err.message : err), true);
     } finally {
       snapshotInFlight = false;
+      if (queuedSnapshotOpts !== null) {
+        const nextOpts = queuedSnapshotOpts;
+        queuedSnapshotOpts = null;
+        requestSnapshot(nextOpts);
+      }
     }
   }
 
@@ -1294,14 +2065,22 @@
     const worker = getSelectedWorker();
     if (!worker) return;
     if (action !== "cancel" && action !== "stop" && action !== "send") return;
-    const args = Object.assign({ action, id: worker.id }, extraArgs || {});
+    const caps = getWorkerCapabilities(worker);
+    if (action === "send" && !caps.send) return;
+    if (action === "cancel" && !caps.cancel) return;
+    if (action === "stop" && !caps.stop) return;
+    const actionGen = viewGeneration;
+    const args = Object.assign({ action, id: worker.id, sourceFilter: activeSourceFilter }, extraArgs || {});
+    if (activeSwarmId) {
+      args.swarmId = activeSwarmId;
+    }
     rpcRequest("tools/call", {
       name: "worker_ui_action",
       arguments: args,
     })
       .then((result) => {
         if (result && result.structuredContent) {
-          applySnapshot(result.structuredContent);
+          applySnapshot(result.structuredContent, actionGen);
         }
         showStatus("Action '" + action + "' sent to " + worker.id, false);
       })
@@ -1314,7 +2093,7 @@
     if (!hostCapabilities || !hostCapabilities.message) return;
     const worker = getSelectedWorker();
     if (!worker) return;
-    const selected = snapshot && snapshot.selected && snapshot.selected.id === worker.id ? snapshot.selected : null;
+    const selected = getSelectedDetail();
     const metadataText = buildCoordinatorMetadataMessage(worker, selected);
     rpcRequest("ui/message", {
       role: "user",
@@ -1376,10 +2155,24 @@
     if (msg.method === "ui/notifications/tool-input") {
       const args = msg.params && msg.params.arguments;
       if (args && typeof args === "object") {
+        let changed = false;
         if (typeof args.selectedId === "string" && args.selectedId) {
           selectedId = args.selectedId;
+          changed = true;
         } else if (typeof args.id === "string" && args.id) {
           selectedId = args.id;
+          changed = true;
+        }
+        if (typeof args.sourceFilter === "string" && VALID_FILTERS.has(args.sourceFilter)) {
+          activeSourceFilter = args.sourceFilter;
+          changed = true;
+        }
+        if (typeof args.swarmId === "string" && args.swarmId) {
+          activeSwarmId = args.swarmId;
+          changed = true;
+        }
+        if (changed) {
+          viewGeneration += 1;
         }
       }
       return;
@@ -1393,7 +2186,19 @@
     }
   }
 
+  if (elFilterAll) elFilterAll.addEventListener("click", () => setSourceFilter("all"));
+  if (elFilterNative) elFilterNative.addEventListener("click", () => setSourceFilter("native"));
+  if (elFilterDeepSeek) elFilterDeepSeek.addEventListener("click", () => setSourceFilter("deepseek"));
+  if (elFilterReviewer) elFilterReviewer.addEventListener("click", () => setSourceFilter("reviewer"));
+  if (elSwarmSelect) {
+    elSwarmSelect.addEventListener("change", () => {
+      activeSwarmId = elSwarmSelect.value || null;
+      viewGeneration += 1;
+      requestSnapshot({ userInitiated: true });
+    });
+  }
   if (elTabFeed) elTabFeed.addEventListener("click", () => setActiveTab("feed"));
+  if (elTabBoard) elTabBoard.addEventListener("click", () => setActiveTab("board"));
   if (elTabDiff) elTabDiff.addEventListener("click", () => setActiveTab("diff"));
   if (elBtnRefresh) elBtnRefresh.addEventListener("click", () => requestSnapshot());
   if (elTogglePoll) elTogglePoll.addEventListener("change", () => syncPolling());

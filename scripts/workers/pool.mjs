@@ -9,6 +9,7 @@ import {
   MAX_WORKERS_LIMIT,
   VALID_DIFF_MODES,
   WorkerError,
+  boundSnapshotPayload,
   estimateCostUsd,
   redactSecretValues,
   resolveDeepSeekApiKey,
@@ -98,71 +99,6 @@ function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
     out[k] = sanitizeValue(v, secrets, maxStringBytes, depth + 1);
   }
   return out;
-}
-
-function jsonByteLength(obj) {
-  return Buffer.byteLength(JSON.stringify(obj), "utf8");
-}
-
-function boundSnapshotPayload(payload) {
-  if (jsonByteLength(payload) <= MAX_SNAPSHOT_BYTES) {
-    return payload;
-  }
-
-  if (payload.selected && Array.isArray(payload.selected.events) && payload.selected.events.length > 0) {
-    const allEvents = payload.selected.events;
-    let lo = 0;
-    let hi = allEvents.length;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      payload.selected.events = allEvents.slice(mid);
-      if (jsonByteLength(payload) <= MAX_SNAPSHOT_BYTES) {
-        hi = mid;
-      } else {
-        lo = mid + 1;
-      }
-    }
-    payload.selected.events = allEvents.slice(lo);
-    if (jsonByteLength(payload) <= MAX_SNAPSHOT_BYTES) {
-      return payload;
-    }
-  }
-
-  if (payload.selected && payload.selected.diff) {
-    const diff = payload.selected.diff;
-    if (typeof diff.patch === "string" && diff.patch.length > 0) {
-      const excess = jsonByteLength(payload) - MAX_SNAPSHOT_BYTES;
-      const patchBytes = Buffer.byteLength(diff.patch, "utf8");
-      const targetBytes = Math.max(0, patchBytes - excess - 64);
-      diff.patch = truncateUtf8(diff.patch, targetBytes);
-      diff.truncated = true;
-      while (diff.patch.length > 0 && jsonByteLength(payload) > MAX_SNAPSHOT_BYTES) {
-        const nextBytes = Math.floor(Buffer.byteLength(diff.patch, "utf8") / 2);
-        diff.patch = truncateUtf8(diff.patch, nextBytes);
-      }
-    }
-    if (jsonByteLength(payload) > MAX_SNAPSHOT_BYTES && typeof diff.stat === "string") {
-      diff.stat = "";
-      diff.truncated = true;
-    }
-    if (jsonByteLength(payload) > MAX_SNAPSHOT_BYTES && Array.isArray(diff.files)) {
-      diff.files = [];
-      diff.truncated = true;
-    }
-    if (jsonByteLength(payload) <= MAX_SNAPSHOT_BYTES) {
-      return payload;
-    }
-  }
-
-  for (const w of payload.workers) {
-    if (jsonByteLength(payload) <= MAX_SNAPSHOT_BYTES) break;
-    w.lastResponsePreview = "";
-    if (typeof w.lastError === "string" && w.lastError.length > 256) {
-      w.lastError = truncateUtf8(w.lastError, 256);
-    }
-  }
-
-  return payload;
 }
 
 export class WorkerPool {
@@ -764,7 +700,7 @@ export class WorkerPool {
       selected,
     };
 
-    return boundSnapshotPayload(payload);
+    return boundSnapshotPayload(payload, MAX_SNAPSHOT_BYTES);
   }
 
   async shutdown() {

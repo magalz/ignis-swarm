@@ -206,13 +206,15 @@ How the broker behaves:
 - **Lifecycle.** `stop` waits for the daemon and fails, naming its pid, if it survives. The daemon is started with `--data-dir <dir>`, and the broker hard-kills only a daemon that serves the same data dir. A daemon started by an older version has no `--data-dir`: it is asked to shut down, and if it ignores that, stop it by hand once. An explicit `restart` stops busy servers at once. A config change lets in-flight calls finish first. The daemon exits after `idleTimeoutSecs` (default 900) without traffic.
 - **Errors mask known secrets.** In errors the broker returns, including fallback errors, expanded `${VAR}` values, header values, URL credentials and query values, and every stdio `env` value are replaced with `***` when they are 4 or more characters long. `import-mcp --dry-run`, `trust` and `onboarding --probe` print server configs with every `env` and header value as `***REDACTED***` and URLs without credentials or query; `discover-mcp` prints only server names and flags.
 
-### Opt-In DeepSeek ACP Workers & Ignis Workers Side Panel
-When enabled via `/ignis-onboarding` (Q7) with your own `DEEPSEEK_API_KEY`, the existing `ignis-swarm_broker` MCP server also powers opt-in DeepSeek Direct API workers (`deepseek-chat` and `deepseek-reasoner`) over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through a `127.0.0.1` loopback gateway with per-run ephemeral Bearer auth):
+### Unified Ignis Workers Mission Control & Opt-In DeepSeek ACP Workers
+The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`), opened automatically via `worker_board` in `/swarm` Phase 1 (even when DeepSeek workers are disabled or `DEEPSEEK_API_KEY` is unset). It brings three execution sources into one zero-external-URL, zero-`innerHTML` `aux_pane`:
 
+- **Native `/swarm` (read-only observer):** Tracks the active swarm roster, board messages, per-member token usage, and read-only worktree diffs for `share`/`branch` workers without mutating host swarm state.
+- **Opt-in DeepSeek Direct API ACP workers:** When enabled via `/ignis-onboarding` (Q7) with your own `DEEPSEEK_API_KEY`, dispatches `deepseek-chat` and `deepseek-reasoner` workers over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through a `127.0.0.1` loopback gateway with per-run ephemeral Bearer auth).
+- **Level 2 external/chain reviewers (`claude`, `codex`, `agy`):** Shows live streaming output, fallback-chain attempts, and cooperative cancel controls for active plan, blind, and acceptance review runs.
 - **Worker MCP tools (`ignis-swarm_broker`):** `worker_board`, `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
-- **Ignis Workers MCP App side panel (`ui://ignis-swarm/workers.html`):** Opened via `worker_board`, showing live worker states, streaming activity, worktree diffs, and safe interactive controls with zero external URLs and zero `innerHTML`.
 - **Standalone CLI (`scripts/ignis-workers.mjs`):** Run `node scripts/ignis-workers.mjs <gateway|status|spawn|send|cancel|diff|stop>` directly from any terminal.
-- **Cost transparency:** All USD figures reported in worker status and the side panel are estimates (`Est. USD`), not billing invoices. See [SECURITY.md](SECURITY.md) for isolation and sandbox boundaries.
+- **DeepSeek-only API cost transparency:** `Est. USD` applies exclusively to DeepSeek Direct API agents (estimates from published token rates, not billing invoices). Native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost. See [SECURITY.md](SECURITY.md) for isolation, observer, and cancellation boundaries.
 
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |

@@ -16,9 +16,12 @@ import {
   buildClaudeArgs,
   buildCodexArgs,
   executeFallbackChain,
+  executeFallbackChainAsync,
   formatAgyPromptMessage,
   invokeBackend,
+  invokeBackendAsync,
   invokeCli,
+  invokeCliAsync,
   noVerdictReason,
   parseAgyStreamResult,
   parseVerdict,
@@ -867,6 +870,673 @@ describe("headless-cli: executeFallbackChain", () => {
     );
     assert.throws(
       () => executeFallbackChain({ steps: sampleSteps, startIndex: -1 }),
+      /startIndex/
+    );
+  });
+});
+
+async function withTempDirAsync(fn) {
+  const dir = mkTemp("ignis-headless-cli-async-");
+  try {
+    return await fn(dir);
+  } finally {
+    removeTree(dir);
+  }
+}
+
+async function withEnvAsync(overrides, fn) {
+  const previous = new Map();
+  for (const [key, value] of Object.entries(overrides)) {
+    previous.set(key, Object.hasOwn(process.env, key) ? process.env[key] : undefined);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [key, value] of previous.entries()) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+describe("headless-cli: invokeCliAsync", () => {
+  it("fires onSpawn with positive PID, streams live multi-chunk UTF-8 stdout/stderr before exit, and resolves status 0", async () => {
+    await withTempDirAsync(async (dir) => {
+      const stub = writeStub(
+        dir,
+        "stream-stub.mjs",
+        `const emoji = Buffer.from("🚀", "utf8");
+const cjk = Buffer.from("日本語", "utf8");
+process.stdout.write(Buffer.concat([Buffer.from("part1-"), emoji.subarray(0, 2)]));
+setTimeout(() => {
+  process.stderr.write(Buffer.concat([Buffer.from("err1-"), cjk.subarray(0, 4)]));
+  setTimeout(() => {
+    process.stdout.write(Buffer.concat([emoji.subarray(2), Buffer.from("-part2\\n")]));
+    process.stderr.write(Buffer.concat([cjk.subarray(4), Buffer.from("-err2\\n")]));
+  }, 40);
+}, 40);
+`
+      );
+      let spawnedPid = null;
+      const chunks = [];
+      let settled = false;
+      let chunksReceivedBeforeExit = 0;
+
+      const res = await invokeCliAsync(stub, [], {
+        cwd: dir,
+        input: "",
+        timeoutMs: 15_000,
+        onSpawn(pid) {
+          spawnedPid = pid;
+        },
+        onChunk(stream, text) {
+          chunks.push({ stream, text });
+          if (!settled) chunksReceivedBeforeExit += 1;
+        },
+      });
+      settled = true;
+
+      assert.equal(Number.isInteger(spawnedPid) && spawnedPid > 0, true);
+      assert.equal(res.error, null);
+      assert.equal(res.status, 0);
+      assert.equal(res.cancelled, false);
+      assert.equal(res.stdout, "part1-🚀-part2\n");
+      assert.equal(res.stderr, "err1-日本語-err2\n");
+      assert.equal(chunksReceivedBeforeExit >= 2, true);
+      assert.equal(chunks.filter((c) => c.stream === "stdout").map((c) => c.text).join(""), res.stdout);
+      assert.equal(chunks.filter((c) => c.stream === "stderr").map((c) => c.text).join(""), res.stderr);
+      assert.equal(res.stdout.includes("\uFFFD"), false);
+      assert.equal(res.stderr.includes("\uFFFD"), false);
+    });
+  });
+
+  it("returns ENOENT for missing bare binary and preserves non-zero exit status", async () => {
+    const missing = await invokeCliAsync("ignis-missing-async-cli-9999", [], {
+      cwd: process.cwd(),
+      input: "",
+      timeoutMs: 5_000,
+    });
+    assert.equal(missing.status, null);
+    assert.equal(missing.cancelled, false);
+    assert.equal(missing.error?.code, "ENOENT");
+    assert.match(missing.error?.message ?? "", /ignis-missing-async-cli-9999/);
+
+    await withTempDirAsync(async (dir) => {
+      const failStub = writeStub(
+        dir,
+        "fail-async.mjs",
+        `process.stdout.write("partial\\n");
+process.stderr.write("boom\\n");
+process.exit(3);
+`
+      );
+      const failed = await invokeCliAsync(failStub, [], {
+        cwd: dir,
+        input: "",
+        timeoutMs: 15_000,
+      });
+      assert.equal(failed.error, null);
+      assert.equal(failed.status, 3);
+      assert.equal(failed.cancelled, false);
+      assert.equal(failed.stdout, "partial\n");
+      assert.equal(failed.stderr, "boom\n");
+    });
+  });
+
+  it("handles pre-aborted AbortSignal without spawning the child", async () => {
+    await withTempDirAsync(async (dir) => {
+      const marker = path.join(dir, "should-not-exist.txt");
+      const stub = writeStub(
+        dir,
+        "pre-abort-stub.mjs",
+        `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(marker)}, "ran", "utf8");
+`
+      );
+      const controller = new AbortController();
+      controller.abort("already cancelled");
+      let spawned = false;
+
+      const res = await invokeCliAsync(stub, [], {
+        cwd: dir,
+        signal: controller.signal,
+        onSpawn() {
+          spawned = true;
+        },
+      });
+
+      assert.equal(spawned, false);
+      assert.equal(fs.existsSync(marker), false);
+      assert.equal(res.cancelled, true);
+      assert.equal(res.status, null);
+      assert.equal(res.error?.code, "ABORT_ERR");
+    });
+  });
+
+  it("kills child process tree cleanly on mid-flight AbortSignal", async () => {
+    await withTempDirAsync(async (dir) => {
+      const childPidFile = path.join(dir, "grandchild.pid");
+      const stub = writeStub(
+        dir,
+        "slow-tree-abort.mjs",
+        `import { spawn } from "node:child_process";
+import fs from "node:fs";
+const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+fs.writeFileSync(${JSON.stringify(childPidFile)}, String(grand.pid), "utf8");
+process.stdout.write("ready\\n");
+setInterval(() => {}, 1000);
+`
+      );
+      const controller = new AbortController();
+      let spawnedPid = null;
+
+      const res = await invokeCliAsync(stub, [], {
+        cwd: dir,
+        timeoutMs: 30_000,
+        signal: controller.signal,
+        onSpawn(pid) {
+          spawnedPid = pid;
+        },
+        onChunk(stream, text) {
+          if (stream === "stdout" && text.includes("ready")) {
+            controller.abort();
+          }
+        },
+      });
+
+      assert.equal(Number.isInteger(spawnedPid) && spawnedPid > 0, true);
+      assert.equal(res.cancelled, true);
+      assert.equal(res.status, null);
+      assert.equal(res.error?.code, "ABORT_ERR");
+      assert.equal(res.stdout.includes("ready"), true);
+      assert.equal(isPidAlive(spawnedPid), false);
+      const grandchildPid = Number(fs.readFileSync(childPidFile, "utf8").trim());
+      assert.equal(isPidAlive(grandchildPid), false);
+
+      const onSpawnController = new AbortController();
+      let onSpawnPid = null;
+      const immediateAbort = await invokeCliAsync(stub, [], {
+        cwd: dir,
+        timeoutMs: 30_000,
+        signal: onSpawnController.signal,
+        onSpawn(pid) {
+          onSpawnPid = pid;
+          onSpawnController.abort(new Error("aborted in onSpawn"));
+        },
+      });
+      assert.equal(Number.isInteger(onSpawnPid) && onSpawnPid > 0, true);
+      assert.equal(immediateAbort.cancelled, true);
+      assert.equal(immediateAbort.status, null);
+      assert.equal(immediateAbort.error?.code, "ABORT_ERR");
+      assert.equal(immediateAbort.error?.message, "aborted in onSpawn");
+      assert.equal(isPidAlive(onSpawnPid), false);
+    });
+  });
+
+  it("kills slow child cleanly on timeoutMs with ETIMEDOUT error and cancelled: false", async () => {
+    await withTempDirAsync(async (dir) => {
+      const stub = writeStub(
+        dir,
+        "slow-timeout.mjs",
+        `process.stdout.write("tick\\n");
+setInterval(() => {}, 1000);
+`
+      );
+      let spawnedPid = null;
+      const res = await invokeCliAsync(stub, [], {
+        cwd: dir,
+        timeoutMs: 180,
+        onSpawn(pid) {
+          spawnedPid = pid;
+        },
+      });
+
+      assert.equal(Number.isInteger(spawnedPid) && spawnedPid > 0, true);
+      assert.equal(res.cancelled, false);
+      assert.equal(res.status, null);
+      assert.equal(res.error?.code, "ETIMEDOUT");
+      assert.equal(isPidAlive(spawnedPid), false);
+    });
+  });
+
+  it("forwards custom env and supports Windows .cmd shims", async () => {
+    await withTempDirAsync(async (dir) => {
+      const envStub = writeStub(
+        dir,
+        "env-stub.mjs",
+        `process.stdout.write(String(process.env.IGNIS_ASYNC_TEST_MARKER || ""));
+`
+      );
+      const envRes = await invokeCliAsync(envStub, [], {
+        cwd: dir,
+        env: { ...process.env, IGNIS_ASYNC_TEST_MARKER: "hello-env" },
+        timeoutMs: 15_000,
+      });
+      assert.equal(envRes.error, null);
+      assert.equal(envRes.status, 0);
+      assert.equal(envRes.stdout, "hello-env");
+
+      if (process.platform === "win32") {
+        const cmdPath = path.join(dir, "echo-async.cmd");
+        fs.writeFileSync(cmdPath, "@echo off\r\nfor %%A in (%*) do echo ARG=%%~A\r\n", "utf8");
+        const cmdRes = await invokeCliAsync(
+          cmdPath,
+          ["--tools", "Read,Grep,Glob,Bash", "approval_policy=never"],
+          { cwd: dir, timeoutMs: 15_000 }
+        );
+        assert.equal(cmdRes.error, null);
+        assert.equal(cmdRes.status, 0);
+        const lines = cmdRes.stdout.trim().split(/\r?\n/);
+        assert.equal(lines.includes("ARG=Read,Grep,Glob,Bash"), true);
+      }
+    });
+  });
+});
+
+describe("headless-cli: invokeBackendAsync", () => {
+  it("streams agy NDJSON split across multibyte UTF-8 chunks, forwards callbacks, and cleans up temp dirs", async () => {
+    await withTempDirAsync(async (dir) => {
+      const stub = writeStub(
+        dir,
+        "agy-async-split.mjs",
+        `import fs from "node:fs";
+const argv = process.argv.slice(2);
+const settingsPath = argv[argv.indexOf("--settings") + 1];
+const payload = JSON.stringify({
+  event: "result",
+  result: {
+    status: "SUCCESS",
+    response: JSON.stringify({ cwd: process.cwd(), settingsPath, note: "ok-🚀-日本語" }),
+    usage: { totalTokens: 77 },
+  },
+}) + "\\n";
+const buf = Buffer.from(payload, "utf8");
+const cut1 = Math.floor(buf.length / 3);
+const cut2 = Math.floor((buf.length * 2) / 3);
+process.stdout.write("[dcg] noise\\n");
+process.stdout.write(buf.subarray(0, cut1));
+setTimeout(() => {
+  process.stdout.write(buf.subarray(cut1, cut2));
+  setTimeout(() => {
+    process.stdout.write(buf.subarray(cut2));
+  }, 30);
+}, 30);
+`
+      );
+      let spawnedPid = null;
+      const seenChunks = [];
+
+      const res = await withEnvAsync({ IGNIS_AGY_CMD: stub }, () =>
+        invokeBackendAsync("agy", "Review diff", "gemini-4-neon-high", null, {
+          mode: "blind",
+          cwd: dir,
+          input: "diff --git a/a.mjs b/a.mjs",
+          timeoutMs: 15_000,
+          onSpawn(pid) {
+            spawnedPid = pid;
+          },
+          onChunk(stream, text) {
+            seenChunks.push({ stream, text });
+          },
+        })
+      );
+
+      assert.equal(Number.isInteger(spawnedPid) && spawnedPid > 0, true);
+      assert.equal(seenChunks.length >= 2, true);
+      assert.equal(res.error, null);
+      assert.equal(res.status, 0);
+      assert.equal(res.cancelled, false);
+      assert.deepEqual(res.parsedAgyResult, parseAgyStreamResult(res.stdout));
+      assert.equal(res.parsedAgyResult.ok, true);
+      assert.deepEqual(res.parsedAgyResult.usage, { totalTokens: 77 });
+
+      const seen = JSON.parse(res.parsedAgyResult.response);
+      assert.equal(seen.note, "ok-🚀-日本語");
+      assert.equal(fs.existsSync(seen.cwd), false);
+      assert.equal(fs.existsSync(path.dirname(seen.settingsPath)), false);
+    });
+  });
+
+  it("cleans up agy, claude, and codex temp directories in finally even when aborted mid-flight", async () => {
+    await withTempDirAsync(async (dir) => {
+      const agyPathsFile = path.join(dir, "agy-abort-paths.json");
+      const agyStub = writeStub(
+        dir,
+        "agy-abort-stub.mjs",
+        `import fs from "node:fs";
+const argv = process.argv.slice(2);
+const settingsPath = argv[argv.indexOf("--settings") + 1];
+fs.writeFileSync(${JSON.stringify(agyPathsFile)}, JSON.stringify({ cwd: process.cwd(), settingsPath }), "utf8");
+process.stdout.write("ready\\n");
+setInterval(() => {}, 1000);
+`
+      );
+      const agyController = new AbortController();
+      const agyRes = await withEnvAsync({ IGNIS_AGY_CMD: agyStub }, () =>
+        invokeBackendAsync("agy", "Review", "gemini-4-neon-high", null, {
+          mode: "blind",
+          cwd: dir,
+          input: "diff",
+          timeoutMs: 15_000,
+          signal: agyController.signal,
+          onChunk(stream, text) {
+            if (stream === "stdout" && text.includes("ready")) agyController.abort();
+          },
+        })
+      );
+      assert.equal(agyRes.cancelled, true);
+      const agyRecorded = JSON.parse(fs.readFileSync(agyPathsFile, "utf8"));
+      assert.equal(fs.existsSync(agyRecorded.cwd), false);
+      assert.equal(fs.existsSync(path.dirname(agyRecorded.settingsPath)), false);
+
+      const claudePathFile = path.join(dir, "claude-abort-path.txt");
+      const claudeStub = writeStub(
+        dir,
+        "claude-abort-stub.mjs",
+        `import fs from "node:fs";
+const argv = process.argv.slice(2);
+fs.writeFileSync(${JSON.stringify(claudePathFile)}, argv[argv.indexOf("--mcp-config") + 1], "utf8");
+process.stdout.write("ready\\n");
+setInterval(() => {}, 1000);
+`
+      );
+      const claudeController = new AbortController();
+      const claudeRes = await withEnvAsync({ IGNIS_CLAUDE_CMD: claudeStub }, () =>
+        invokeBackendAsync("claude", "Review", "sonnet", "medium", {
+          mode: "blind",
+          cwd: dir,
+          input: "diff",
+          timeoutMs: 15_000,
+          signal: claudeController.signal,
+          onChunk(stream, text) {
+            if (stream === "stdout" && text.includes("ready")) claudeController.abort();
+          },
+        })
+      );
+      assert.equal(claudeRes.cancelled, true);
+      const claudeMcpPath = fs.readFileSync(claudePathFile, "utf8");
+      assert.equal(fs.existsSync(path.dirname(claudeMcpPath)), false);
+
+      const codexPathFile = path.join(dir, "codex-abort-path.txt");
+      const codexStub = writeStub(
+        dir,
+        "codex-abort-stub.mjs",
+        `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(codexPathFile)}, process.cwd(), "utf8");
+process.stdout.write("ready\\n");
+setInterval(() => {}, 1000);
+`
+      );
+      const codexController = new AbortController();
+      const codexRes = await withEnvAsync({ IGNIS_CODEX_CMD: codexStub }, () =>
+        invokeBackendAsync("codex", "Review", "gpt-5.4", null, {
+          mode: "blind",
+          isolateCwd: true,
+          cwd: dir,
+          input: "diff",
+          timeoutMs: 15_000,
+          signal: codexController.signal,
+          onChunk(stream, text) {
+            if (stream === "stdout" && text.includes("ready")) codexController.abort();
+          },
+        })
+      );
+      assert.equal(codexRes.cancelled, true);
+      const codexCwd = fs.readFileSync(codexPathFile, "utf8");
+      assert.notEqual(codexCwd, dir);
+      assert.equal(fs.existsSync(codexCwd), false);
+    });
+  });
+
+  it("forwards claude and codex invocations cleanly and rejects disallowed agy models before spawning", async () => {
+    await withTempDirAsync(async (dir) => {
+      const echoStub = createEchoStub(dir, "async-echo.mjs");
+      let claudePid = null;
+      const claudeRes = await withEnvAsync({ IGNIS_CLAUDE_CMD: echoStub }, () =>
+        invokeBackendAsync("claude", "Review stdin.", "sonnet", "low", {
+          cwd: dir,
+          input: "diff body",
+          timeoutMs: 15_000,
+          onSpawn(pid) {
+            claudePid = pid;
+          },
+        })
+      );
+      assert.equal(Number.isInteger(claudePid) && claudePid > 0, true);
+      assert.equal(claudeRes.error, null);
+      assert.equal(claudeRes.status, 0);
+      assert.equal(claudeRes.cancelled, false);
+      const seenClaude = JSON.parse(claudeRes.stdout);
+      assert.equal(seenClaude.stdin, "diff body");
+      assert.equal(fs.existsSync(path.dirname(seenClaude.mcpConfig.path)), false);
+
+      let codexPid = null;
+      const codexRes = await withEnvAsync({ IGNIS_CODEX_CMD: echoStub }, () =>
+        invokeBackendAsync("codex", "unused", "gpt-5.4", null, {
+          cwd: dir,
+          input: "codex payload",
+          timeoutMs: 15_000,
+          onSpawn(pid) {
+            codexPid = pid;
+          },
+        })
+      );
+      assert.equal(Number.isInteger(codexPid) && codexPid > 0, true);
+      assert.equal(codexRes.error, null);
+      assert.equal(codexRes.status, 0);
+      assert.equal(codexRes.cancelled, false);
+      const seenCodex = JSON.parse(codexRes.stdout);
+      assert.equal(seenCodex.stdin, "codex payload");
+
+      const badAgy = await invokeBackendAsync("agy", "Review", "pro", null, { cwd: dir });
+      assert.equal(badAgy.cancelled, false);
+      assert.equal(badAgy.parsedAgyResult.ok, false);
+      assert.match(badAgy.error?.message ?? "", /disallowed/);
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const cancelledAgy = await invokeBackendAsync("agy", "Review", "gemini-4-neon-high", null, {
+        cwd: dir,
+        signal: preAborted.signal,
+      });
+      assert.equal(cancelledAgy.cancelled, true);
+      assert.equal(cancelledAgy.status, null);
+      assert.equal(cancelledAgy.parsedAgyResult.ok, false);
+    });
+  });
+});
+
+describe("headless-cli: executeFallbackChainAsync", () => {
+  const twoSteps = [
+    { provider: "claude", model: "opus", effort: "medium" },
+    { provider: "codex", model: "gpt-5.4", effort: null },
+  ];
+
+  it("fires onStepStart and onStepEnd in order, passes signal, and completes on step 1", async () => {
+    const controller = new AbortController();
+    const trace = [];
+    const seenSignals = [];
+
+    const res = await executeFallbackChainAsync({
+      steps: twoSteps,
+      executionContext: "standalone",
+      signal: controller.signal,
+      onStepStart(step, index) {
+        trace.push(`start:${index}:${step.provider}`);
+      },
+      onStepEnd(step, index, result, durationMs) {
+        assert.equal(typeof durationMs === "number" && durationMs >= 0, true);
+        trace.push(`end:${index}:${step.provider}:${result.ok}`);
+      },
+      async invokeStep(step, index, ctx) {
+        seenSignals.push(ctx?.signal);
+        trace.push(`run:${index}:${step.provider}`);
+        if (index === 0) return { ok: false, reason: "claude-busy" };
+        return {
+          ok: true,
+          verdict: "PASS",
+          output: "Status: PASS",
+          stderr: "",
+          model: step.model,
+        };
+      },
+    });
+
+    assert.deepEqual(trace, [
+      "start:0:claude",
+      "run:0:claude",
+      "end:0:claude:false",
+      "start:1:codex",
+      "run:1:codex",
+      "end:1:codex:true",
+    ]);
+    assert.deepEqual(seenSignals, [controller.signal, controller.signal]);
+    assert.equal(res.completed, true);
+    assert.equal(res.blocked, false);
+    assert.equal(res.cancelled, false);
+    assert.equal(res.backend, "codex");
+    assert.equal(res.model, "gpt-5.4");
+    assert.equal(res.verdict, "PASS");
+    assert.deepEqual(res.attempts, [
+      { provider: "claude", model: "opus", ok: false, reason: "claude-busy" },
+      { provider: "codex", model: "gpt-5.4", ok: true, reason: null },
+    ]);
+  });
+
+  it("exits immediately with cancelled: true when signal aborts during step 0 and never starts step 1", async () => {
+    const controller = new AbortController();
+    const trace = [];
+
+    const res = await executeFallbackChainAsync({
+      steps: twoSteps,
+      executionContext: "standalone",
+      signal: controller.signal,
+      onStepStart(step, index) {
+        trace.push(`start:${index}`);
+      },
+      onStepEnd(step, index, result, durationMs) {
+        assert.equal(typeof durationMs === "number" && durationMs >= 0, true);
+        trace.push(`end:${index}:${Boolean(result?.cancelled)}`);
+      },
+      async invokeStep(step, index, { signal }) {
+        trace.push(`run:${index}`);
+        controller.abort();
+        assert.equal(signal.aborted, true);
+        return { ok: false, cancelled: true, reason: "aborted in step 0" };
+      },
+    });
+
+    assert.deepEqual(trace, ["start:0", "run:0", "end:0:true"]);
+    assert.equal(res.completed, false);
+    assert.equal(res.blocked, true);
+    assert.equal(res.cancelled, true);
+    assert.equal(res.reason, "cancelled from Ignis Workers UI");
+    assert.equal(res.attempts.length, 1);
+    assert.deepEqual(res.attempts, [
+      { provider: "claude", model: "opus", ok: false, reason: "aborted in step 0" },
+    ]);
+
+    const throwController = new AbortController();
+    const throwTrace = [];
+    const thrownRes = await executeFallbackChainAsync({
+      steps: twoSteps,
+      signal: throwController.signal,
+      onStepEnd(step, index, result) {
+        throwTrace.push(`end:${index}:${Boolean(result?.cancelled)}`);
+      },
+      async invokeStep() {
+        throwController.abort();
+        throw new Error("socket closed on abort");
+      },
+    });
+    assert.deepEqual(throwTrace, ["end:0:true"]);
+    assert.equal(thrownRes.cancelled, true);
+    assert.equal(thrownRes.blocked, true);
+    assert.equal(thrownRes.reason, "cancelled from Ignis Workers UI");
+  });
+
+  it("returns cancelled immediately when signal is already aborted before step 0", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let called = false;
+
+    const res = await executeFallbackChainAsync({
+      steps: twoSteps,
+      signal: controller.signal,
+      invokeStep() {
+        called = true;
+        return { ok: true };
+      },
+    });
+
+    assert.equal(called, false);
+    assert.equal(res.completed, false);
+    assert.equal(res.blocked, true);
+    assert.equal(res.cancelled, true);
+    assert.equal(res.reason, "cancelled from Ignis Workers UI");
+    assert.deepEqual(res.attempts, []);
+  });
+
+  it("preserves swarm handoff, fatal abort, exhaustion, and validation semantics", async () => {
+    const swarmSteps = [
+      { provider: "claude", model: "opus", effort: "medium" },
+      { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ];
+    const handoff = await executeFallbackChainAsync({
+      steps: swarmSteps,
+      executionContext: "swarm",
+      async invokeStep() {
+        return { ok: false, reason: "claude-down" };
+      },
+    });
+    assert.equal(handoff.completed, false);
+    assert.equal(handoff.blocked, false);
+    assert.equal(handoff.cancelled, false);
+    assert.equal(handoff.swarmHandoff, true);
+    assert.deepEqual(handoff.swarmSteps, swarmSteps.slice(1));
+
+    const fatal = await executeFallbackChainAsync({
+      steps: twoSteps,
+      async invokeStep() {
+        return { ok: false, abort: true, reason: "too large", extra: { code: "DIFF_TOO_LARGE" } };
+      },
+    });
+    assert.equal(fatal.completed, false);
+    assert.equal(fatal.blocked, true);
+    assert.equal(fatal.cancelled, false);
+    assert.equal(fatal.reason, "too large");
+    assert.equal(fatal.code, "DIFF_TOO_LARGE");
+
+    const exhausted = await executeFallbackChainAsync({
+      steps: twoSteps,
+      async invokeStep(step) {
+        return { ok: false, reason: `${step.provider}-err` };
+      },
+    });
+    assert.equal(exhausted.completed, false);
+    assert.equal(exhausted.blocked, true);
+    assert.equal(exhausted.cancelled, false);
+    assert.match(exhausted.reason, /codex-err/);
+
+    await assert.rejects(
+      () => executeFallbackChainAsync({ steps: twoSteps, executionContext: "invalid" }),
+      /executionContext/
+    );
+    await assert.rejects(
+      () => executeFallbackChainAsync({ steps: twoSteps, startIndex: -1 }),
       /startIndex/
     );
   });

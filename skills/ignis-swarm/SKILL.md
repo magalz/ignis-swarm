@@ -16,13 +16,14 @@ Read these bundled references as needed:
 ## Phase 1: Wave Dispatch
 Run `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`. When `brief.location` is `"shared"`, `brief.exists` is true and `brief.tracked` is false, warn the user that workers and blind reviews will not see the brief until it is committed, and offer to commit it. Do not block on the answer.
 When `brief.location` is `"local"`, workers do not see the brief because their worktrees have no `.ignis-swarm/`; put the brief facts the task needs into each worker brief.
-1. If `.ignis-swarm/active/manifest.json` exists:
+1. **Open the unified Mission Control panel:** Invoke `worker_board` (`ignis-swarm_broker`) unconditionally at the start of every `/swarm` session so the unified Ignis Workers `aux_pane` (`ui://ignis-swarm/workers.html`) opens automatically alongside native `open_board` — even when DeepSeek workers are disabled or `DEEPSEEK_API_KEY` is unset.
+2. If `.ignis-swarm/active/manifest.json` exists:
    - Mark the active plan in progress: `node "<plugin-root>/scripts/ignis-workspace.mjs" set-status in_progress --cwd "<main-checkout>"`
    - Read each pre-baked brief with a plain file read of `<main-checkout>/.ignis-swarm/active/briefs/<task-id>.md`, fill the template in [brief-template.md](./references/brief-template.md) with its fields, and **post the full brief on the `/swarm` board** when spawning the worker. **Critical:** `workspace: "share"` and `"branch"` worktrees do **not** inherit git-ignored `.ignis-swarm/` files, so **never tell workers to read `.ignis-swarm/active/` from disk**.
-2. Verify Wave 0 (frozen interface contracts / deletions from `subtract-before-you-add`) is complete before fanning out dependent waves.
-3. For each wave, spawn one named worker per nuclear task, briefed with the filled template (or a brief written on the spot from the template when no pre-baked file exists).
-4. Use `workspace: "share"` whenever 2+ workers might build/test concurrently or touch shared build artifacts; otherwise keep exclusive file ownership strict.
-5. Assign model tiers per [model-routing.md](./references/model-routing.md).
+3. Verify Wave 0 (frozen interface contracts / deletions from `subtract-before-you-add`) is complete before fanning out dependent waves.
+4. For each wave, spawn one named worker per nuclear task, briefed with the filled template (or a brief written on the spot from the template when no pre-baked file exists).
+5. Use `workspace: "share"` whenever 2+ workers might build/test concurrently or touch shared build artifacts; otherwise keep exclusive file ownership strict.
+6. Assign model tiers per [model-routing.md](./references/model-routing.md).
 
 ## Phase 2: Per-Task Verification & Escalation
 1. Pair every 2–4 coding workers with a `@verifier` following `ignis-review` Level 1.
@@ -56,8 +57,8 @@ Spawn the final audit per `ignis-review` Level 2, routing **both** reviewers thr
 4. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
 5. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).
 
-## Opt-In DeepSeek Direct API ACP Workers
-When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json` and `DEEPSEEK_API_KEY` is configured, you may optionally dispatch wave tasks to DeepSeek Direct API workers via unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through the broker's localhost loopback gateway):
-- **MCP tools (`ignis-swarm_broker`):** `worker_board` (opens the Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
+## Unified Mission Control & Opt-In DeepSeek Direct API ACP Workers
+`worker_board` (`ignis-swarm_broker`) opens the unified Ignis Workers MCP App side panel (`ui://ignis-swarm/workers.html`) for every `/swarm` session (Native `/swarm` read-only observer + opt-in DeepSeek ACP workers + Level 2 external/chain reviewers `claude`/`codex`/`agy` with live streaming & cooperative cancel). When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json` and `DEEPSEEK_API_KEY` is configured, you may also dispatch wave tasks to DeepSeek Direct API workers via unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through the broker's localhost loopback gateway):
+- **MCP tools (`ignis-swarm_broker`):** `worker_board` (opens the unified Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
 - **Standalone CLI:** `node "<plugin-root>/scripts/ignis-workers.mjs"` (`gateway`, `status`, `spawn`, `send`, `cancel`, `diff`, `stop`).
-- **Isolation & cost estimates:** Prefer `isolation: "worktree"` and `sandbox: true` (`permissionMode: "full"` with `isolation: "shared"` is rejected). All USD figures reported in `worker_status` or the side panel are estimates (`Est. USD`), not billing invoices.
+- **Isolation & DeepSeek-only API cost rule:** Prefer `isolation: "worktree"` and `sandbox: true` (`permissionMode: "full"` with `isolation: "shared"` is rejected). API cost (`Est. USD`, estimates from published token rates rather than billing invoices) applies exclusively to DeepSeek Direct API agents; native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost.

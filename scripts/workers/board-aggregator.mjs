@@ -1,0 +1,412 @@
+import { brokerDataDir, brokerHome, loadDotenv } from "../broker/config.mjs";
+import {
+  MAX_SNAPSHOT_BYTES,
+  WorkerError,
+  boundSnapshotPayload,
+  parseBoardItemId,
+  validateBoardItemId,
+  validateSourceFilter,
+  validateSwarmId,
+} from "./constants.mjs";
+import { readNativeSwarmSnapshot } from "./native-swarm.mjs";
+import { readReviewRunsSnapshot } from "./review-runs.mjs";
+
+const DEEPSEEK_ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
+const UNIFIED_ACTIVE_STATES = new Set(["starting", "working", "running", "waiting"]);
+const UNIFIED_WORKING_STATES = new Set(["working", "running"]);
+
+function nonNegativeInt(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+}
+
+function nonNegativeUsd(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function roundUsd(value) {
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+function idleGateway() {
+  return {
+    running: false,
+    requests: 0,
+    reasoningCacheHits: 0,
+    reasoningCacheMisses: 0,
+  };
+}
+
+function normalizeGateway(raw) {
+  if (!raw || typeof raw !== "object") {
+    return idleGateway();
+  }
+  return {
+    running: Boolean(raw.running),
+    requests: nonNegativeInt(raw.requests),
+    reasoningCacheHits: nonNegativeInt(raw.reasoningCacheHits),
+    reasoningCacheMisses: nonNegativeInt(raw.reasoningCacheMisses),
+  };
+}
+
+function deepSeekCapabilities(worker) {
+  const state = worker?.state;
+  const isStopped = state === "stopped";
+  return {
+    send: state === "waiting",
+    cancel: state === "working" || state === "starting",
+    stop: !isStopped,
+    applyDiff: worker?.isolation === "worktree" && !isStopped,
+    openFiles: Boolean(worker?.cwd || worker?.repoRoot),
+  };
+}
+
+function normalizeDeepSeekWorker(worker) {
+  const rawUsage = worker?.usage && typeof worker.usage === "object" ? worker.usage : {};
+  const usage = {
+    inputTokens: nonNegativeInt(rawUsage.inputTokens),
+    cachedReadTokens: nonNegativeInt(rawUsage.cachedReadTokens),
+    outputTokens: nonNegativeInt(rawUsage.outputTokens),
+    totalTokens: nonNegativeInt(rawUsage.totalTokens),
+    estimatedCostUsd: roundUsd(nonNegativeUsd(rawUsage.estimatedCostUsd)),
+  };
+  const baseCaps = deepSeekCapabilities(worker);
+  const capabilities =
+    worker?.capabilities && typeof worker.capabilities === "object"
+      ? {
+          send: Boolean(worker.capabilities.send),
+          cancel: Boolean(worker.capabilities.cancel),
+          stop: Boolean(worker.capabilities.stop),
+          applyDiff: Boolean(worker.capabilities.applyDiff),
+          openFiles: Boolean(worker.capabilities.openFiles),
+        }
+      : baseCaps;
+
+  return {
+    ...worker,
+    displayName:
+      typeof worker?.displayName === "string" && worker.displayName
+        ? worker.displayName
+        : worker?.id ?? "",
+    source: "deepseek",
+    role: typeof worker?.role === "string" && worker.role ? worker.role : "worker",
+    provider: typeof worker?.provider === "string" && worker.provider ? worker.provider : "deepseek",
+    threadTitle: worker?.threadTitle ?? null,
+    taskSummary: worker?.taskSummary ?? null,
+    usage,
+    capabilities,
+  };
+}
+
+function normalizeNonDeepSeekWorker(worker, source) {
+  const rawUsage = worker?.usage && typeof worker.usage === "object" ? worker.usage : {};
+  const usage = {
+    inputTokens: nonNegativeInt(rawUsage.inputTokens),
+    outputTokens: nonNegativeInt(rawUsage.outputTokens),
+    cachedReadTokens: nonNegativeInt(rawUsage.cachedReadTokens),
+    totalTokens: nonNegativeInt(rawUsage.totalTokens),
+    estimatedCostUsd: null,
+  };
+  const rawCaps = worker?.capabilities && typeof worker.capabilities === "object" ? worker.capabilities : {};
+  const capabilities =
+    source === "reviewer"
+      ? {
+          send: false,
+          cancel: worker?.state === "running" && rawCaps.cancel !== false,
+          stop: false,
+          applyDiff: false,
+          openFiles: false,
+        }
+      : {
+          send: false,
+          cancel: false,
+          stop: false,
+          applyDiff: false,
+          openFiles: Boolean(rawCaps.openFiles),
+        };
+
+  return {
+    ...worker,
+    source,
+    usage,
+    capabilities,
+  };
+}
+
+function computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers) {
+  let active = 0;
+  let working = 0;
+  let waiting = 0;
+  let inputTokens = 0;
+  let cachedReadTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let estimatedCostUsd = 0;
+
+  for (const w of deepseekWorkers) {
+    if (DEEPSEEK_ACTIVE_STATES.has(w.state)) active += 1;
+    if (w.state === "working") working += 1;
+    if (w.state === "waiting") waiting += 1;
+    inputTokens += nonNegativeInt(w.usage?.inputTokens);
+    cachedReadTokens += nonNegativeInt(w.usage?.cachedReadTokens);
+    outputTokens += nonNegativeInt(w.usage?.outputTokens);
+    totalTokens += nonNegativeInt(w.usage?.totalTokens);
+    estimatedCostUsd += nonNegativeUsd(w.usage?.estimatedCostUsd);
+  }
+
+  let allActive = 0;
+  let allWorking = 0;
+  let allWaiting = 0;
+  for (const group of [deepseekWorkers, nativeWorkers, reviewerWorkers]) {
+    for (const w of group) {
+      if (UNIFIED_ACTIVE_STATES.has(w.state)) allActive += 1;
+      if (UNIFIED_WORKING_STATES.has(w.state)) allWorking += 1;
+      if (w.state === "waiting") allWaiting += 1;
+    }
+  }
+
+  return {
+    active,
+    working,
+    waiting,
+    inputTokens,
+    cachedReadTokens,
+    outputTokens,
+    totalTokens,
+    estimatedCostUsd: roundUsd(estimatedCostUsd),
+    allActive,
+    allWorking,
+    allWaiting,
+    bySource: {
+      deepseek: deepseekWorkers.length,
+      native: nativeWorkers.length,
+      reviewer: reviewerWorkers.length,
+    },
+  };
+}
+
+function resolveSelectedId(requestedSelectedId, workers) {
+  if (requestedSelectedId && workers.some((w) => w.id === requestedSelectedId)) {
+    return requestedSelectedId;
+  }
+  const firstActive = workers.find((w) => UNIFIED_ACTIVE_STATES.has(w.state));
+  if (firstActive) {
+    return firstActive.id;
+  }
+  return workers[0]?.id ?? null;
+}
+
+export class BoardAggregator {
+  #workerPool;
+  #home;
+  #dataDir;
+  #brainDir;
+  #env;
+  #readNativeSwarm;
+  #readReviewRuns;
+  #platform;
+  #now;
+  #isPidAlive;
+  #maxSnapshotBytes;
+
+  constructor({
+    workerPool = null,
+    home,
+    dataDir,
+    brainDir,
+    env = null,
+    readNativeSwarm = readNativeSwarmSnapshot,
+    readReviewRuns = readReviewRunsSnapshot,
+    platform = process.platform,
+    now = Date.now,
+    isPidAlive,
+    maxSnapshotBytes = MAX_SNAPSHOT_BYTES,
+  } = {}) {
+    this.#workerPool = workerPool;
+    this.#home = typeof home === "string" && home.trim() ? home : brokerHome();
+    this.#dataDir = typeof dataDir === "string" && dataDir.trim() ? dataDir : brokerDataDir(this.#home);
+    this.#brainDir = brainDir;
+    this.#env = env;
+    this.#readNativeSwarm = readNativeSwarm;
+    this.#readReviewRuns = readReviewRuns;
+    this.#platform = platform;
+    this.#now = now;
+    this.#isPidAlive = isPidAlive;
+    this.#maxSnapshotBytes = maxSnapshotBytes;
+  }
+
+  get home() {
+    return this.#home;
+  }
+
+  get dataDir() {
+    return this.#dataDir;
+  }
+
+  #collectSecrets(env) {
+    const secrets = new Set();
+    try {
+      const dotenv = loadDotenv(this.#home);
+      for (const value of dotenv.values()) {
+        if (typeof value === "string" && value.length >= 4) {
+          secrets.add(value);
+        }
+      }
+    } catch {}
+    if (env && typeof env.DEEPSEEK_API_KEY === "string") {
+      const trimmed = env.DEEPSEEK_API_KEY.trim();
+      if (trimmed.length >= 4) {
+        secrets.add(trimmed);
+      }
+    }
+    return [...secrets];
+  }
+
+  async #readDeepSeekSlice(selectedId) {
+    if (!this.#workerPool || typeof this.#workerPool.snapshot !== "function") {
+      return { gateway: idleGateway(), workers: [], selected: null };
+    }
+    try {
+      const snap = await this.#workerPool.snapshot({ selectedId });
+      return snap && typeof snap === "object"
+        ? snap
+        : { gateway: idleGateway(), workers: [], selected: null };
+    } catch (err) {
+      if (err instanceof WorkerError && err.kind === "config") {
+        return { gateway: idleGateway(), workers: [], selected: null };
+      }
+      throw err;
+    }
+  }
+
+  async snapshot({ selectedId = null, swarmId = null, sourceFilter = "all", cwd = null } = {}) {
+    const validatedFilter = validateSourceFilter(sourceFilter);
+    const validatedSwarmId =
+      swarmId !== undefined && swarmId !== null && String(swarmId).trim() !== ""
+        ? validateSwarmId(swarmId)
+        : null;
+    const requestedSelectedId =
+      selectedId !== undefined && selectedId !== null && String(selectedId).trim() !== ""
+        ? validateBoardItemId(selectedId)
+        : null;
+    const requestedParsed = requestedSelectedId ? parseBoardItemId(requestedSelectedId) : null;
+    const normalizedCwd = typeof cwd === "string" && cwd.trim() ? cwd.trim() : null;
+    const env = this.#env ?? process.env;
+    const nowMs = typeof this.#now === "function" ? this.#now() : Date.now();
+    const secrets = this.#collectSecrets(env);
+
+    const dsPass1Id =
+      requestedParsed?.source === "deepseek"
+        ? requestedParsed.rawId
+        : requestedSelectedId === null
+          ? null
+          : "";
+
+    const dsSnap = await this.#readDeepSeekSlice(dsPass1Id);
+    const nativeSnap = this.#readNativeSwarm({
+      brainDir: this.#brainDir,
+      env,
+      cwd: normalizedCwd ?? undefined,
+      swarmId: validatedSwarmId ?? undefined,
+      selectedId: requestedParsed?.source === "native" ? requestedSelectedId : undefined,
+      secrets,
+      platform: this.#platform,
+      now: () => nowMs,
+    });
+    const reviewOpts = {
+      dataDir: this.#dataDir,
+      selectedId: requestedParsed?.source === "reviewer" ? requestedSelectedId : null,
+      nowMs,
+      secrets,
+      ...(typeof this.#isPidAlive === "function" ? { isPidAlive: this.#isPidAlive } : {}),
+    };
+    const reviewSnap = this.#readReviewRuns(reviewOpts);
+
+    const deepseekWorkers = (Array.isArray(dsSnap?.workers) ? dsSnap.workers : []).map(
+      normalizeDeepSeekWorker,
+    );
+    const nativeWorkers = (Array.isArray(nativeSnap?.workers) ? nativeSnap.workers : []).map((w) =>
+      normalizeNonDeepSeekWorker(w, "native"),
+    );
+    const reviewerWorkers = (Array.isArray(reviewSnap?.workers) ? reviewSnap.workers : []).map((w) =>
+      normalizeNonDeepSeekWorker(w, "reviewer"),
+    );
+
+    const workers = [...deepseekWorkers, ...nativeWorkers, ...reviewerWorkers];
+    const resolvedSelectedId = resolveSelectedId(requestedSelectedId, workers);
+
+    let selected = null;
+    if (resolvedSelectedId !== null) {
+      const selectedWorker = workers.find((w) => w.id === resolvedSelectedId) ?? null;
+      if (selectedWorker) {
+        if (selectedWorker.source === "deepseek") {
+          let rawSel = dsSnap?.selected?.id === resolvedSelectedId ? dsSnap.selected : null;
+          if (!rawSel) {
+            const pass2 = await this.#readDeepSeekSlice(resolvedSelectedId);
+            rawSel = pass2?.selected?.id === resolvedSelectedId ? pass2.selected : null;
+          }
+          selected = {
+            id: selectedWorker.id,
+            worker: selectedWorker,
+            events: Array.isArray(rawSel?.events) ? rawSel.events : [],
+            diff: rawSel?.diff ?? null,
+          };
+        } else if (selectedWorker.source === "native") {
+          let rawSel =
+            nativeSnap?.selected?.worker?.id === resolvedSelectedId ? nativeSnap.selected : null;
+          if (!rawSel) {
+            const pass2 = this.#readNativeSwarm({
+              brainDir: this.#brainDir,
+              env,
+              cwd: normalizedCwd ?? undefined,
+              swarmId: nativeSnap?.swarm?.id ?? validatedSwarmId ?? undefined,
+              selectedId: resolvedSelectedId,
+              secrets,
+              platform: this.#platform,
+              now: () => nowMs,
+            });
+            rawSel = pass2?.selected?.worker?.id === resolvedSelectedId ? pass2.selected : null;
+          }
+          selected = {
+            id: selectedWorker.id,
+            worker: selectedWorker,
+            events: Array.isArray(rawSel?.events) ? rawSel.events : [],
+            diff: rawSel?.diff ?? null,
+          };
+        } else if (selectedWorker.source === "reviewer") {
+          let rawSel =
+            reviewSnap?.selected?.worker?.id === resolvedSelectedId ? reviewSnap.selected : null;
+          if (!rawSel) {
+            const pass2 = this.#readReviewRuns({
+              ...reviewOpts,
+              selectedId: resolvedSelectedId,
+            });
+            rawSel = pass2?.selected?.worker?.id === resolvedSelectedId ? pass2.selected : null;
+          }
+          selected = {
+            id: selectedWorker.id,
+            worker: selectedWorker,
+            events: Array.isArray(rawSel?.events) ? rawSel.events : [],
+            diff: null,
+            review: rawSel?.review ?? null,
+          };
+        }
+      }
+    }
+
+    const payload = {
+      version: 1,
+      generatedAt: new Date(nowMs).toISOString(),
+      gateway: normalizeGateway(dsSnap?.gateway),
+      totals: computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers),
+      swarm: nativeSnap?.swarm ?? null,
+      selectedId: resolvedSelectedId,
+      sourceFilter: validatedFilter,
+      workers,
+      selected,
+    };
+
+    return boundSnapshotPayload(payload, this.#maxSnapshotBytes);
+  }
+}

@@ -1,0 +1,962 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { isPlainObject, pause } from "../lib/common.mjs";
+import {
+  MAX_REVIEW_EVENTS,
+  MAX_REVIEW_EVENT_BYTES,
+  MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
+  MAX_REVIEW_RUNS,
+  REVIEW_RUN_ID_RE,
+  REVIEW_RUN_TTL_MS,
+  VALID_REVIEW_RUN_ROLES,
+  VALID_REVIEW_RUN_STATES,
+  WorkerError,
+  redactSecretValues,
+  truncateUtf8,
+  validateReviewRunId,
+} from "./constants.mjs";
+
+const REVIEW_RUNS_DIRNAME = "review-runs";
+const STREAM_FLUSH_THROTTLE_MS = 400;
+const DEFAULT_CANCEL_POLL_MS = 200;
+const RETRYABLE_IO_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const RETRY_BACKOFF_MS = Object.freeze([10, 20, 40, 60, 80]);
+const CANCEL_REASON_DEFAULT = "cancelled from Ignis Workers UI";
+const STALE_PID_REASON = "review process exited unexpectedly (stale PID)";
+const EVENT_TRUNCATION_MARKER = "...[truncated]";
+const EVENT_TRUNCATION_MARKER_BYTES = Buffer.byteLength(EVENT_TRUNCATION_MARKER, "utf8");
+const REDACTABLE_EVENT_DATA_KEYS = ["text", "reason", "verdict", "message", "detail", "output", "error"];
+
+const ROLE_DISPLAY_NAMES = Object.freeze({
+  plan: "plan-reviewer",
+  blind: "blind-edge-hunter",
+  acceptance: "acceptance-auditor",
+});
+
+function requireDataDir(dataDir) {
+  if (typeof dataDir !== "string" || !dataDir.trim()) {
+    throw new WorkerError("validation", "dataDir must be a non-empty string");
+  }
+  return dataDir;
+}
+
+function runsDirectory(dataDir) {
+  return path.join(dataDir, REVIEW_RUNS_DIRNAME);
+}
+
+function runFilePath(dataDir, runId) {
+  return path.join(runsDirectory(dataDir), `${runId}.json`);
+}
+
+function cancelFilePath(dataDir, runId) {
+  return path.join(runsDirectory(dataDir), `${runId}.cancel`);
+}
+
+function withIoRetry(operation) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return operation();
+    } catch (err) {
+      if (attempt >= RETRY_BACKOFF_MS.length || !RETRYABLE_IO_CODES.has(err?.code)) {
+        throw err;
+      }
+      pause(RETRY_BACKOFF_MS[attempt]);
+    }
+  }
+}
+
+function readTextWithRetry(filePath) {
+  return withIoRetry(() => fs.readFileSync(filePath, "utf8"));
+}
+
+function writeFileAtomic(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    withIoRetry(() => fs.renameSync(tempPath, filePath));
+  } catch (err) {
+    removeQuietly(tempPath);
+    throw err;
+  }
+}
+
+function writeJsonAtomic(filePath, value) {
+  writeFileAtomic(filePath, `${JSON.stringify(value)}\n`);
+}
+
+function removeQuietly(filePath) {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {}
+}
+
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function isSafeSignalPid(pid) {
+  return Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid;
+}
+
+function nonNegativeInt(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+}
+
+function nonNegativeDuration(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : null;
+}
+
+function truncateChars(text, maxChars) {
+  if (typeof text !== "string") return "";
+  return text.length <= maxChars ? text : text.slice(0, maxChars);
+}
+
+function boundEventText(text) {
+  if (typeof text !== "string") return "";
+  if (Buffer.byteLength(text, "utf8") <= MAX_REVIEW_EVENT_BYTES) return text;
+  const keepBytes = Math.max(0, MAX_REVIEW_EVENT_BYTES - EVENT_TRUNCATION_MARKER_BYTES);
+  return `${truncateUtf8(text, keepBytes)}${EVENT_TRUNCATION_MARKER}`;
+}
+
+function redactEventForRead(event, secretList) {
+  if (!isPlainObject(event)) return event;
+  const copy = { ...event };
+  if (typeof copy.text === "string") {
+    copy.text = redactSecretValues(copy.text, secretList);
+  }
+  if (typeof copy.data === "string") {
+    copy.data = redactSecretValues(copy.data, secretList);
+  } else if (isPlainObject(copy.data)) {
+    const dataCopy = { ...copy.data };
+    for (const key of REDACTABLE_EVENT_DATA_KEYS) {
+      if (typeof dataCopy[key] === "string") {
+        dataCopy[key] = redactSecretValues(dataCopy[key], secretList);
+      }
+    }
+    copy.data = dataCopy;
+  }
+  return copy;
+}
+
+function redactRecordForRead(record, secretList) {
+  if (!secretList || secretList.length === 0) return record;
+  record.outputPreview = redactSecretValues(record.outputPreview, secretList);
+  if (typeof record.reason === "string") {
+    record.reason = redactSecretValues(record.reason, secretList);
+  }
+  if (typeof record.verdict === "string") {
+    record.verdict = redactSecretValues(record.verdict, secretList);
+  }
+  if (Array.isArray(record.attempts)) {
+    record.attempts = record.attempts.map((attempt) => {
+      if (!isPlainObject(attempt)) return attempt;
+      if (typeof attempt.reason !== "string") return attempt;
+      return { ...attempt, reason: redactSecretValues(attempt.reason, secretList) };
+    });
+  }
+  if (Array.isArray(record.events)) {
+    record.events = record.events.map((event) => redactEventForRead(event, secretList));
+  }
+  return record;
+}
+
+function reconcileRunningAttempts(attempts, status, reason, nowIso) {
+  if (!Array.isArray(attempts)) return;
+  for (const attempt of attempts) {
+    if (!attempt || attempt.status !== "running") continue;
+    attempt.status = status;
+    attempt.reason = attempt.reason || reason;
+    attempt.finishedAt = attempt.finishedAt ?? nowIso;
+  }
+}
+
+function normalizeSecrets(secrets) {
+  if (!secrets) return [];
+  if (typeof secrets === "string") return [secrets];
+  return [...secrets].filter((item) => typeof item === "string" && item.length > 0);
+}
+
+function redactOptional(value, secrets) {
+  if (value === undefined || value === null) return null;
+  return redactSecretValues(String(value), secrets);
+}
+
+function normalizeStep(step) {
+  if (!isPlainObject(step)) {
+    return { provider: null, model: null, effort: null };
+  }
+  return {
+    provider: typeof step.provider === "string" ? step.provider : null,
+    model: typeof step.model === "string" ? step.model : null,
+    effort: typeof step.effort === "string" ? step.effort : null,
+  };
+}
+
+function normalizeChain(chain) {
+  if (!Array.isArray(chain)) return [];
+  return chain.map((step) => normalizeStep(step));
+}
+
+function normalizeReviewUsage(raw) {
+  if (!raw || typeof raw !== "object") {
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: null,
+    };
+  }
+  const inputTokens = nonNegativeInt(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens);
+  const outputTokens = nonNegativeInt(raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens);
+  const cachedReadTokens = nonNegativeInt(
+    raw.cachedReadTokens ?? raw.cached_read_tokens ?? raw.prompt_cache_hit_tokens,
+  );
+  const totalTokens = nonNegativeInt(raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens);
+  return {
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    totalTokens,
+    estimatedCostUsd: null,
+  };
+}
+
+function generateRunId(role) {
+  const ts = Date.now().toString(36);
+  const rand = crypto.randomBytes(4).toString("hex");
+  return validateReviewRunId(`${role}-${ts}-${rand}`);
+}
+
+function readRecordOrNull(filePath) {
+  let raw;
+  try {
+    raw = readTextWithRetry(filePath);
+  } catch {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  if (typeof parsed.runId !== "string" || !REVIEW_RUN_ID_RE.test(parsed.runId)) return null;
+  if (typeof parsed.role !== "string" || !VALID_REVIEW_RUN_ROLES.has(parsed.role)) return null;
+  if (typeof parsed.state !== "string" || !VALID_REVIEW_RUN_STATES.has(parsed.state)) return null;
+  return parsed;
+}
+
+function normalizeStoredRecord(parsed) {
+  const chain = normalizeChain(parsed.chain);
+  const events = Array.isArray(parsed.events) ? parsed.events.slice(-MAX_REVIEW_EVENTS) : [];
+  const attempts = Array.isArray(parsed.attempts) ? parsed.attempts : [];
+  const currentStepIndex =
+    Number.isInteger(parsed.currentStepIndex) && parsed.currentStepIndex >= 0
+      ? parsed.currentStepIndex
+      : 0;
+  return {
+    ...parsed,
+    chain,
+    currentStepIndex,
+    provider: typeof parsed.provider === "string" ? parsed.provider : null,
+    model: typeof parsed.model === "string" ? parsed.model : null,
+    runnerPid: Number.isInteger(parsed.runnerPid) && parsed.runnerPid > 0 ? parsed.runnerPid : null,
+    childPid: Number.isInteger(parsed.childPid) && parsed.childPid > 0 ? parsed.childPid : null,
+    verdict: typeof parsed.verdict === "string" ? parsed.verdict : null,
+    reason: typeof parsed.reason === "string" ? parsed.reason : null,
+    durationMs: nonNegativeDuration(parsed.durationMs),
+    outputPreview: truncateChars(
+      typeof parsed.outputPreview === "string" ? parsed.outputPreview : "",
+      MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
+    ),
+    usage: normalizeReviewUsage(parsed.usage),
+    attempts,
+    events,
+    eventSeq: nonNegativeInt(parsed.eventSeq ?? events.length),
+  };
+}
+
+function recordTimestampMs(record, fallbackMs = 0) {
+  for (const field of [record.finishedAt, record.updatedAt, record.startedAt]) {
+    if (typeof field === "string") {
+      const parsed = Date.parse(field);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallbackMs;
+}
+
+function findActiveAttempt(attempts, stepIndex = null) {
+  for (let i = attempts.length - 1; i >= 0; i -= 1) {
+    const item = attempts[i];
+    if (!item || item.status !== "running") continue;
+    if (stepIndex === null || item.stepIndex === stepIndex) return item;
+  }
+  return null;
+}
+
+function toWorkerSummary(record) {
+  const lastAttempt =
+    Array.isArray(record.attempts) && record.attempts.length > 0
+      ? record.attempts[record.attempts.length - 1]
+      : null;
+  const currentStep =
+    Array.isArray(record.chain) && Number.isInteger(record.currentStepIndex)
+      ? record.chain[record.currentStepIndex]
+      : null;
+  const provider =
+    record.provider ??
+    lastAttempt?.provider ??
+    currentStep?.provider ??
+    record.chain?.[0]?.provider ??
+    null;
+  const model =
+    record.model ?? lastAttempt?.model ?? currentStep?.model ?? record.chain?.[0]?.model ?? null;
+  const state = record.state;
+
+  return {
+    id: `reviewer:${record.runId}`,
+    displayName: ROLE_DISPLAY_NAMES[record.role],
+    source: "reviewer",
+    role: record.role,
+    provider,
+    model,
+    state,
+    repoRoot: typeof record.repoRoot === "string" ? record.repoRoot : null,
+    headSha: typeof record.headSha === "string" ? record.headSha : null,
+    startedAt: typeof record.startedAt === "string" ? record.startedAt : null,
+    updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : null,
+    finishedAt: typeof record.finishedAt === "string" ? record.finishedAt : null,
+    verdict: record.verdict ?? null,
+    reason: record.reason ?? null,
+    durationMs: record.durationMs ?? null,
+    usage: normalizeReviewUsage(record.usage),
+    capabilities: {
+      send: false,
+      cancel: state === "running",
+      stop: false,
+      applyDiff: false,
+      openFiles: false,
+    },
+  };
+}
+
+export function createReviewRunRecorder({
+  dataDir,
+  role,
+  repoRoot = null,
+  headSha = null,
+  chain = [],
+  runnerPid = process.pid,
+  secrets = [],
+} = {}) {
+  requireDataDir(dataDir);
+  if (typeof role !== "string" || !VALID_REVIEW_RUN_ROLES.has(role)) {
+    throw new WorkerError("validation", `Invalid review run role: ${String(role)}`);
+  }
+
+  const runId = generateRunId(role);
+  const runFile = runFilePath(dataDir, runId);
+  const cancelFile = cancelFilePath(dataDir, runId);
+  const secretList = normalizeSecrets(secrets);
+  const normalizedChain = normalizeChain(chain);
+  const startedAtMs = Date.now();
+  const startedAtIso = new Date(startedAtMs).toISOString();
+
+  const record = {
+    version: 1,
+    runId,
+    role,
+    repoRoot: typeof repoRoot === "string" ? repoRoot : null,
+    headSha: typeof headSha === "string" ? headSha : null,
+    chain: normalizedChain,
+    currentStepIndex: 0,
+    provider: normalizedChain[0]?.provider ?? null,
+    model: normalizedChain[0]?.model ?? null,
+    runnerPid: Number.isInteger(runnerPid) && runnerPid > 0 ? runnerPid : null,
+    childPid: null,
+    state: "running",
+    verdict: null,
+    reason: null,
+    durationMs: null,
+    outputPreview: "",
+    usage: normalizeReviewUsage(null),
+    attempts: [],
+    events: [],
+    eventSeq: 0,
+    startedAt: startedAtIso,
+    updatedAt: startedAtIso,
+    finishedAt: null,
+  };
+
+  let flushTimer = null;
+
+  function clearFlushTimer() {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  }
+
+  function hasCancelOnDisk() {
+    if (fs.existsSync(cancelFile)) return true;
+    const disk = readRecordOrNull(runFile);
+    return Boolean(disk && disk.state === "cancelled");
+  }
+
+  function syncCancelledMemory() {
+    clearFlushTimer();
+    record.state = "cancelled";
+    record.childPid = null;
+  }
+
+  function isCancelRequested() {
+    if (record.state === "cancelled") {
+      clearFlushTimer();
+      return true;
+    }
+    if (hasCancelOnDisk()) {
+      syncCancelledMemory();
+      return true;
+    }
+    return false;
+  }
+
+  function flushImmediate() {
+    clearFlushTimer();
+    if (record.state !== "cancelled" && hasCancelOnDisk()) {
+      syncCancelledMemory();
+      return;
+    }
+    writeJsonAtomic(runFile, record);
+  }
+
+  function scheduleThrottledFlush() {
+    if (flushTimer !== null) return;
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      if (isCancelRequested() || record.state !== "running") return;
+      try {
+        writeJsonAtomic(runFile, record);
+      } catch {}
+    }, STREAM_FLUSH_THROTTLE_MS);
+    flushTimer.unref();
+  }
+
+  function pushEvent(type, data) {
+    record.eventSeq += 1;
+    const ts = new Date().toISOString();
+    record.events.push({
+      seq: record.eventSeq,
+      ts,
+      type,
+      data,
+    });
+    if (record.events.length > MAX_REVIEW_EVENTS) {
+      record.events.splice(0, record.events.length - MAX_REVIEW_EVENTS);
+    }
+    record.updatedAt = ts;
+  }
+
+  writeJsonAtomic(runFile, record);
+
+  function stepStart(stepIndex, step) {
+    if (isCancelRequested() || record.state !== "running") return;
+    const idx = Number.isInteger(stepIndex) && stepIndex >= 0 ? stepIndex : record.currentStepIndex;
+    const fallback = record.chain[idx] || {};
+    const stepInfo = normalizeStep(isPlainObject(step) ? step : fallback);
+    const provider = stepInfo.provider ?? fallback.provider ?? null;
+    const model = stepInfo.model ?? fallback.model ?? null;
+    const effort = stepInfo.effort ?? fallback.effort ?? null;
+    const ts = new Date().toISOString();
+
+    record.currentStepIndex = idx;
+    record.provider = provider;
+    record.model = model;
+    record.attempts.push({
+      stepIndex: idx,
+      provider,
+      model,
+      effort,
+      status: "running",
+      reason: null,
+      durationMs: null,
+      startedAt: ts,
+      finishedAt: null,
+    });
+    pushEvent("step_start", { stepIndex: idx, provider, model, effort });
+    flushImmediate();
+  }
+
+  function setChildPid(pid) {
+    if (isCancelRequested() || record.state !== "running") return;
+    record.childPid = Number.isInteger(pid) && pid > 0 ? pid : null;
+    record.updatedAt = new Date().toISOString();
+    flushImmediate();
+  }
+
+  function pushStream(stream, text) {
+    if (typeof text !== "string" || text.length === 0) return;
+    if (isCancelRequested() || record.state !== "running") return;
+    const streamName = stream === "stderr" ? "stderr" : "stdout";
+    const redacted = boundEventText(redactSecretValues(text, secretList));
+    pushEvent(streamName, redacted);
+    scheduleThrottledFlush();
+  }
+
+  function stepFailed(stepIndex, step, reason, durationMs) {
+    if (isCancelRequested() || record.state !== "running") return;
+    const idx = Number.isInteger(stepIndex) && stepIndex >= 0 ? stepIndex : record.currentStepIndex;
+    const fallback = record.chain[idx] || {};
+    const stepInfo = normalizeStep(isPlainObject(step) ? step : fallback);
+    const provider = stepInfo.provider ?? fallback.provider ?? record.provider;
+    const model = stepInfo.model ?? fallback.model ?? record.model;
+    const effort = stepInfo.effort ?? fallback.effort ?? null;
+    const redactedReason = redactOptional(reason, secretList);
+    const dur = nonNegativeDuration(durationMs);
+    const ts = new Date().toISOString();
+
+    const active = findActiveAttempt(record.attempts, idx);
+    if (active) {
+      active.status = "failed";
+      active.reason = redactedReason;
+      active.durationMs = dur;
+      active.finishedAt = ts;
+    } else {
+      record.attempts.push({
+        stepIndex: idx,
+        provider,
+        model,
+        effort,
+        status: "failed",
+        reason: redactedReason,
+        durationMs: dur,
+        startedAt: ts,
+        finishedAt: ts,
+      });
+    }
+
+    record.childPid = null;
+    pushEvent("step_failed", {
+      stepIndex: idx,
+      provider,
+      model,
+      reason: redactedReason,
+      durationMs: dur,
+    });
+    flushImmediate();
+  }
+
+  function handoff(reason) {
+    if (isCancelRequested() || record.state !== "running") return;
+    const redactedReason = redactOptional(reason, secretList);
+    const ts = new Date().toISOString();
+    const active = findActiveAttempt(record.attempts);
+    if (active) {
+      active.status = "handoff";
+      active.reason = redactedReason;
+      active.finishedAt = ts;
+    }
+    record.reason = redactedReason;
+    record.childPid = null;
+    pushEvent("handoff", {
+      stepIndex: record.currentStepIndex,
+      provider: record.provider,
+      model: record.model,
+      reason: redactedReason,
+    });
+    flushImmediate();
+  }
+
+  function finish({ state, verdict, reason, outputPreview, usage, durationMs } = {}) {
+    clearFlushTimer();
+    if (isCancelRequested() || record.state !== "running") return;
+
+    let finalState;
+    if (state !== undefined && state !== null) {
+      if (typeof state !== "string" || !VALID_REVIEW_RUN_STATES.has(state) || state === "running") {
+        throw new WorkerError("validation", `Invalid terminal review run state: ${String(state)}`);
+      }
+      finalState = state;
+    } else {
+      finalState = verdict === "PASS" ? "passed" : verdict === "ISSUES" ? "issues" : "blocked";
+    }
+
+    const ts = new Date().toISOString();
+    const redactedVerdict = redactOptional(verdict, secretList);
+    const redactedReason =
+      reason !== undefined && reason !== null ? redactOptional(reason, secretList) : record.reason;
+    const redactedPreview =
+      outputPreview !== undefined && outputPreview !== null
+        ? truncateChars(redactSecretValues(String(outputPreview), secretList), MAX_REVIEW_OUTPUT_PREVIEW_CHARS)
+        : record.outputPreview;
+    const finalDuration =
+      durationMs !== undefined && durationMs !== null
+        ? nonNegativeDuration(durationMs)
+        : Math.max(0, Date.now() - startedAtMs);
+    const finalUsage =
+      usage !== undefined && usage !== null
+        ? normalizeReviewUsage(usage)
+        : normalizeReviewUsage(record.usage);
+
+    const active = findActiveAttempt(record.attempts);
+    if (active) {
+      active.status = finalState;
+      if (finalState === "blocked" || finalState === "cancelled") {
+        active.reason = redactedReason;
+      }
+      active.durationMs = active.durationMs ?? finalDuration;
+      active.finishedAt = ts;
+    }
+
+    record.state = finalState;
+    record.verdict = redactedVerdict;
+    record.reason = redactedReason;
+    record.outputPreview = redactedPreview;
+    record.usage = finalUsage;
+    record.durationMs = finalDuration;
+    record.childPid = null;
+    record.finishedAt = ts;
+    record.updatedAt = ts;
+
+    pushEvent("finish", {
+      state: finalState,
+      verdict: redactedVerdict,
+      reason: redactedReason,
+      durationMs: finalDuration,
+    });
+
+    if (hasCancelOnDisk()) {
+      syncCancelledMemory();
+      return;
+    }
+    writeJsonAtomic(runFile, record);
+  }
+
+  function cancel(reason) {
+    clearFlushTimer();
+    if (record.state !== "running") return;
+    const ts = new Date().toISOString();
+    const redactedReason =
+      typeof reason === "string" && reason.trim()
+        ? redactSecretValues(reason, secretList)
+        : CANCEL_REASON_DEFAULT;
+
+    const active = findActiveAttempt(record.attempts);
+    if (active) {
+      active.status = "cancelled";
+      active.reason = redactedReason;
+      active.finishedAt = ts;
+    }
+
+    record.state = "cancelled";
+    record.reason = redactedReason;
+    record.childPid = null;
+    record.finishedAt = record.finishedAt ?? ts;
+    record.updatedAt = ts;
+    pushEvent("cancel", { reason: redactedReason });
+
+    writeJsonAtomic(cancelFile, { runId, cancelledAt: ts, reason: redactedReason });
+    writeJsonAtomic(runFile, record);
+  }
+
+  function watchCancel(abortController, intervalMs = DEFAULT_CANCEL_POLL_MS) {
+    const parsedInterval = Number(intervalMs);
+    const pollMs =
+      Number.isFinite(parsedInterval) && parsedInterval > 0
+        ? Math.trunc(parsedInterval)
+        : DEFAULT_CANCEL_POLL_MS;
+    let stopped = false;
+    let timer = null;
+
+    const triggerAbort = () => {
+      if (abortController && !abortController.signal?.aborted) {
+        abortController.abort(new Error(CANCEL_REASON_DEFAULT));
+      }
+    };
+
+    const onSignal = () => {
+      stop();
+      triggerAbort();
+    };
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+      process.off("SIGTERM", onSignal);
+      process.off("SIGINT", onSignal);
+      if (abortController?.signal) {
+        abortController.signal.removeEventListener("abort", stop);
+      }
+    };
+
+    if (isCancelRequested()) {
+      triggerAbort();
+      return stop;
+    }
+
+    if (abortController?.signal?.aborted) {
+      return stop;
+    }
+
+    process.on("SIGTERM", onSignal);
+    process.on("SIGINT", onSignal);
+
+    if (abortController?.signal) {
+      abortController.signal.addEventListener("abort", stop, { once: true });
+    }
+
+    timer = setInterval(() => {
+      if (stopped) return;
+      if (isCancelRequested()) {
+        stop();
+        triggerAbort();
+      }
+    }, pollMs);
+    timer.unref();
+
+    return stop;
+  }
+
+  return {
+    runId,
+    stepStart,
+    setChildPid,
+    pushStream,
+    stepFailed,
+    handoff,
+    finish,
+    cancel,
+    isCancelRequested,
+    watchCancel,
+  };
+}
+
+export function readReviewRunsSnapshot({
+  dataDir,
+  selectedId = null,
+  nowMs = Date.now(),
+  isPidAlive = defaultIsPidAlive,
+  secrets = [],
+} = {}) {
+  if (typeof dataDir !== "string" || !dataDir.trim()) {
+    return { workers: [], selected: null };
+  }
+
+  const secretList = normalizeSecrets(secrets);
+  const dir = runsDirectory(dataDir);
+  let entries;
+  try {
+    entries = withIoRetry(() => fs.readdirSync(dir));
+  } catch {
+    return { workers: [], selected: null };
+  }
+
+  const runningRecords = [];
+  const finishedRecords = [];
+  const nowIso = new Date(nowMs).toISOString();
+
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    const runId = entry.slice(0, -5);
+    if (!REVIEW_RUN_ID_RE.test(runId)) continue;
+
+    const filePath = path.join(dir, entry);
+    const raw = readRecordOrNull(filePath);
+    if (!raw || raw.runId !== runId) continue;
+
+    const record = redactRecordForRead(normalizeStoredRecord(raw), secretList);
+    const cPath = cancelFilePath(dataDir, runId);
+
+    if (record.state === "running") {
+      if (fs.existsSync(cPath)) {
+        record.state = "cancelled";
+        record.reason = record.reason || CANCEL_REASON_DEFAULT;
+        record.childPid = null;
+        record.finishedAt = record.finishedAt ?? nowIso;
+        record.updatedAt = nowIso;
+        reconcileRunningAttempts(record.attempts, "cancelled", record.reason, nowIso);
+        try {
+          writeJsonAtomic(filePath, record);
+        } catch {}
+      } else {
+        const runnerAlive = record.runnerPid !== null && Boolean(isPidAlive(record.runnerPid));
+        const childAlive = record.childPid !== null && Boolean(isPidAlive(record.childPid));
+        if (!runnerAlive && !childAlive) {
+          record.state = "blocked";
+          record.reason = record.reason || STALE_PID_REASON;
+          record.childPid = null;
+          record.finishedAt = record.finishedAt ?? nowIso;
+          record.updatedAt = nowIso;
+          reconcileRunningAttempts(record.attempts, "failed", record.reason, nowIso);
+          if (!fs.existsSync(cPath)) {
+            try {
+              writeJsonAtomic(filePath, record);
+            } catch {}
+          }
+        }
+      }
+    }
+
+    if (record.state === "running") {
+      runningRecords.push(record);
+    } else {
+      finishedRecords.push(record);
+    }
+  }
+
+  const freshFinished = [];
+  for (const record of finishedRecords) {
+    const tsMs = recordTimestampMs(record, nowMs);
+    if (nowMs - tsMs > REVIEW_RUN_TTL_MS) {
+      removeQuietly(runFilePath(dataDir, record.runId));
+      removeQuietly(cancelFilePath(dataDir, record.runId));
+    } else {
+      freshFinished.push(record);
+    }
+  }
+
+  const sortNewestFirst = (a, b) => {
+    const diff = recordTimestampMs(b, 0) - recordTimestampMs(a, 0);
+    if (diff !== 0) return diff;
+    return b.runId.localeCompare(a.runId);
+  };
+
+  runningRecords.sort(sortNewestFirst);
+  freshFinished.sort(sortNewestFirst);
+
+  const finishedAllowance = Math.max(0, MAX_REVIEW_RUNS - runningRecords.length);
+  const keptFinished = freshFinished.slice(0, finishedAllowance);
+  const prunedFinished = freshFinished.slice(finishedAllowance);
+
+  for (const record of prunedFinished) {
+    removeQuietly(runFilePath(dataDir, record.runId));
+    removeQuietly(cancelFilePath(dataDir, record.runId));
+  }
+
+  const keptRecords = [...runningRecords, ...keptFinished];
+  const workers = [];
+  let selected = null;
+
+  for (const record of keptRecords) {
+    const worker = toWorkerSummary(record);
+    workers.push(worker);
+    if (typeof selectedId === "string" && selectedId === worker.id) {
+      selected = {
+        worker,
+        events: record.events.slice(-MAX_REVIEW_EVENTS),
+        diff: null,
+        review: {
+          runId: record.runId,
+          role: record.role,
+          chain: record.chain,
+          currentStepIndex: record.currentStepIndex,
+          attempts: record.attempts,
+          verdict: record.verdict ?? null,
+          reason: record.reason ?? null,
+          durationMs: record.durationMs ?? null,
+          outputPreview: record.outputPreview ?? "",
+        },
+      };
+    }
+  }
+
+  return { workers, selected };
+}
+
+export function cancelReviewRun({
+  dataDir,
+  runId,
+  isPidAlive = defaultIsPidAlive,
+  signalPid,
+  platform,
+} = {}) {
+  requireDataDir(dataDir);
+  const validRunId = validateReviewRunId(runId);
+  const filePath = runFilePath(dataDir, validRunId);
+  const raw = readRecordOrNull(filePath);
+  if (!raw) {
+    throw new WorkerError("validation", `Review run not found: ${validRunId}`);
+  }
+  const record = normalizeStoredRecord(raw);
+  if (record.state !== "running") {
+    throw new WorkerError(
+      "conflict",
+      `Review run "${validRunId}" is not running (state: ${record.state})`,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const active = findActiveAttempt(record.attempts);
+  if (active) {
+    active.status = "cancelled";
+    active.reason = CANCEL_REASON_DEFAULT;
+    active.finishedAt = nowIso;
+  }
+
+  const targetPid = record.runnerPid;
+  record.state = "cancelled";
+  record.reason = CANCEL_REASON_DEFAULT;
+  record.childPid = null;
+  record.finishedAt = record.finishedAt ?? nowIso;
+  record.updatedAt = nowIso;
+  record.eventSeq += 1;
+  record.events.push({
+    seq: record.eventSeq,
+    ts: nowIso,
+    type: "cancel",
+    data: { reason: CANCEL_REASON_DEFAULT },
+  });
+  if (record.events.length > MAX_REVIEW_EVENTS) {
+    record.events.splice(0, record.events.length - MAX_REVIEW_EVENTS);
+  }
+
+  writeJsonAtomic(cancelFilePath(dataDir, validRunId), {
+    runId: validRunId,
+    cancelledAt: nowIso,
+    reason: CANCEL_REASON_DEFAULT,
+  });
+  writeJsonAtomic(filePath, record);
+
+  const allowPosixSignal =
+    platform !== undefined
+      ? platform !== "win32"
+      : typeof signalPid === "function" || process.platform !== "win32";
+
+  let signalled = false;
+  if (allowPosixSignal && isSafeSignalPid(targetPid) && Boolean(isPidAlive(targetPid))) {
+    const sendSignal =
+      typeof signalPid === "function"
+        ? signalPid
+        : (pid, sig) => process.kill(pid, sig);
+    try {
+      sendSignal(targetPid, "SIGTERM");
+      signalled = true;
+    } catch {}
+  }
+
+  return {
+    runId: validRunId,
+    id: `reviewer:${validRunId}`,
+    state: "cancelled",
+    reason: CANCEL_REASON_DEFAULT,
+    signalled,
+    runnerPid: targetPid,
+  };
+}

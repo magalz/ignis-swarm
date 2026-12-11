@@ -1,0 +1,926 @@
+import { describe, it, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  MAX_REVIEW_EVENTS,
+  MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
+  MAX_REVIEW_RUNS,
+  REVIEW_RUN_ID_RE,
+  REVIEW_RUN_TTL_MS,
+  WorkerError,
+} from "../scripts/workers/constants.mjs";
+import * as workerConstants from "../scripts/workers/constants.mjs";
+import {
+  cancelReviewRun,
+  createReviewRunRecorder,
+  readReviewRunsSnapshot,
+} from "../scripts/workers/review-runs.mjs";
+
+const tempDirs = [];
+
+function makeTempDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-review-runs-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function waitMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+});
+
+describe("workers/review-runs lifecycle, persistence, redaction, and snapshot", () => {
+  it("persists step transitions, bounded redacted events, truncated preview, and null cost", () => {
+    const dataDir = makeTempDir();
+    const secretA = "sk-live-secret-token-987654321";
+    const secretB = "ghp_anotherSuperSecretValue1234";
+    const chain = [
+      { provider: "claude", model: "opus", effort: "medium" },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ];
+
+    const recorder = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo/ignis",
+      headSha: "abc1234def5678",
+      chain,
+      runnerPid: 44444,
+      secrets: [secretA, secretB],
+    });
+
+    assert.match(recorder.runId, REVIEW_RUN_ID_RE);
+
+    const runFile = path.join(dataDir, "review-runs", `${recorder.runId}.json`);
+    assert.equal(fs.existsSync(runFile), true);
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(runFile).mode & 0o777;
+      assert.equal(mode, 0o600);
+    }
+
+    recorder.stepStart(0, chain[0]);
+    recorder.setChildPid(55555);
+
+    const runningDisk = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.equal(runningDisk.state, "running");
+    assert.equal(runningDisk.childPid, 55555);
+    assert.equal(runningDisk.provider, "claude");
+    assert.equal(runningDisk.model, "opus");
+
+    for (let i = 0; i < MAX_REVIEW_EVENTS + 25; i += 1) {
+      recorder.pushStream(i % 2 === 0 ? "stdout" : "stderr", `chunk-${i} key=${secretA}`);
+    }
+
+    recorder.stepFailed(0, chain[0], `auth failed with ${secretB}`, 1234);
+    recorder.stepStart(1, chain[1]);
+
+    const hugeOutput = `Findings with ${secretA} and ${secretB}\n` + "x".repeat(MAX_REVIEW_OUTPUT_PREVIEW_CHARS + 500);
+    recorder.finish({
+      state: "passed",
+      verdict: "PASS",
+      reason: `completed clean (no ${secretA})`,
+      outputPreview: hugeOutput,
+      usage: {
+        inputTokens: 1200,
+        outputTokens: 350,
+        cachedReadTokens: 400,
+        totalTokens: 1550,
+        estimatedCostUsd: 1.23,
+      },
+      durationMs: 3456,
+    });
+
+    const rawText = fs.readFileSync(runFile, "utf8");
+    assert.equal(rawText.includes(secretA), false);
+    assert.equal(rawText.includes(secretB), false);
+
+    const stored = JSON.parse(rawText);
+    assert.equal(stored.state, "passed");
+    assert.equal(stored.verdict, "PASS");
+    assert.equal(stored.attempts.length, 2);
+    assert.equal(stored.attempts[0].provider, "claude");
+    assert.equal(stored.attempts[0].status, "failed");
+    assert.equal(stored.attempts[0].durationMs, 1234);
+    assert.equal(stored.attempts[0].reason.includes("***"), true);
+    assert.equal(stored.attempts[1].provider, "agy");
+    assert.equal(stored.attempts[1].model, "gemini-4-neon-high");
+    assert.equal(stored.events.length <= MAX_REVIEW_EVENTS, true);
+    assert.equal(stored.outputPreview.length <= MAX_REVIEW_OUTPUT_PREVIEW_CHARS, true);
+    assert.equal(stored.outputPreview.includes("***"), true);
+    assert.deepEqual(stored.usage, {
+      inputTokens: 1200,
+      outputTokens: 350,
+      cachedReadTokens: 400,
+      totalTokens: 1550,
+      estimatedCostUsd: null,
+    });
+
+    const snapshot = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${recorder.runId}`,
+      isPidAlive: () => false,
+    });
+
+    assert.equal(snapshot.workers.length, 1);
+    const worker = snapshot.workers[0];
+    assert.equal(worker.id, `reviewer:${recorder.runId}`);
+    assert.equal(worker.displayName, "blind-edge-hunter");
+    assert.equal(worker.source, "reviewer");
+    assert.equal(worker.role, "blind");
+    assert.equal(worker.provider, "agy");
+    assert.equal(worker.model, "gemini-4-neon-high");
+    assert.equal(worker.state, "passed");
+    assert.deepEqual(worker.usage, {
+      inputTokens: 1200,
+      outputTokens: 350,
+      cachedReadTokens: 400,
+      totalTokens: 1550,
+      estimatedCostUsd: null,
+    });
+    assert.deepEqual(worker.capabilities, {
+      send: false,
+      cancel: false,
+      stop: false,
+      applyDiff: false,
+      openFiles: false,
+    });
+
+    assert.ok(snapshot.selected);
+    assert.deepEqual(snapshot.selected.worker, worker);
+    assert.equal(snapshot.selected.diff, null);
+    assert.equal(Array.isArray(snapshot.selected.events), true);
+    assert.equal(snapshot.selected.events.length <= MAX_REVIEW_EVENTS, true);
+    assert.equal(snapshot.selected.review.runId, recorder.runId);
+    assert.equal(snapshot.selected.review.role, "blind");
+    assert.deepEqual(snapshot.selected.review.chain, chain);
+    assert.equal(snapshot.selected.review.currentStepIndex, 1);
+    assert.equal(snapshot.selected.review.attempts.length, 2);
+    assert.equal(snapshot.selected.review.verdict, "PASS");
+    assert.equal(snapshot.selected.review.durationMs, 3456);
+    assert.equal(snapshot.selected.review.outputPreview.length <= MAX_REVIEW_OUTPUT_PREVIEW_CHARS, true);
+  });
+
+  it("maps display names for plan and acceptance roles and flushes handoff immediately", () => {
+    const dataDir = makeTempDir();
+    const secret = "super-secret-handoff-token";
+
+    const planRec = createReviewRunRecorder({
+      dataDir,
+      role: "plan",
+      repoRoot: "/repo/ignis",
+      headSha: "1111111",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 70001,
+      secrets: [secret],
+    });
+    planRec.stepStart(0, { provider: "claude", model: "opus", effort: "high" });
+    planRec.handoff(`handoff reason ${secret}`);
+
+    const accRec = createReviewRunRecorder({
+      dataDir,
+      role: "acceptance",
+      repoRoot: "/repo/ignis",
+      headSha: "2222222",
+      chain: [{ provider: "codex", model: "o3", effort: null }],
+      runnerPid: 70002,
+    });
+    accRec.finish({ state: "issues", verdict: "ISSUES", reason: "found defect", durationMs: 900 });
+
+    const snap = readReviewRunsSnapshot({
+      dataDir,
+      isPidAlive: (pid) => pid === 70001,
+    });
+
+    const planWorker = snap.workers.find((w) => w.id === `reviewer:${planRec.runId}`);
+    const accWorker = snap.workers.find((w) => w.id === `reviewer:${accRec.runId}`);
+    assert.equal(planWorker.displayName, "plan-reviewer");
+    assert.equal(planWorker.state, "running");
+    assert.equal(planWorker.capabilities.cancel, true);
+    assert.equal(accWorker.displayName, "acceptance-auditor");
+    assert.equal(accWorker.state, "issues");
+    assert.equal(accWorker.capabilities.cancel, false);
+
+    const planDisk = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "review-runs", `${planRec.runId}.json`), "utf8"),
+    );
+    assert.equal(planDisk.reason.includes(secret), false);
+    assert.equal(planDisk.reason.includes("***"), true);
+    assert.equal(planDisk.events.some((e) => e.type === "handoff"), true);
+  });
+
+  it("throttles pushStream writes to 400ms and flushes after the window", async () => {
+    const dataDir = makeTempDir();
+    const recorder = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo/ignis",
+      headSha: "aaa111",
+      chain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+      runnerPid: 61001,
+    });
+    const runFile = path.join(dataDir, "review-runs", `${recorder.runId}.json`);
+    const beforeCount = JSON.parse(fs.readFileSync(runFile, "utf8")).events.length;
+
+    recorder.pushStream("stdout", "line-1");
+    recorder.pushStream("stdout", "line-2");
+    recorder.pushStream("stderr", "warn-3");
+
+    const immediateCount = JSON.parse(fs.readFileSync(runFile, "utf8")).events.length;
+    assert.equal(immediateCount, beforeCount);
+
+    await waitMs(480);
+
+    const flushed = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.equal(flushed.events.length, beforeCount + 3);
+    recorder.finish({ state: "passed", verdict: "PASS", durationMs: 500 });
+  });
+});
+
+describe("workers/review-runs cooperative cancel and monotonic terminal guard", () => {
+  it("writes .cancel, transitions state, aborts watchCancel, and blocks subsequent finish overwrite", async () => {
+    const dataDir = makeTempDir();
+    const recorder = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo/ignis",
+      headSha: "deadbeef",
+      chain: [{ provider: "claude", model: "opus", effort: "medium" }],
+      runnerPid: 88888,
+    });
+
+    const controller = new AbortController();
+    const stopWatch = recorder.watchCancel(controller, 25);
+
+    try {
+      const signalled = [];
+      cancelReviewRun({
+        dataDir,
+        runId: recorder.runId,
+        isPidAlive: (pid) => pid === 88888,
+        signalPid: (pid, sig) => signalled.push([pid, sig]),
+      });
+
+      assert.deepEqual(signalled, [[88888, "SIGTERM"]]);
+      const cancelFile = path.join(dataDir, "review-runs", `${recorder.runId}.cancel`);
+      assert.equal(fs.existsSync(cancelFile), true);
+      assert.equal(recorder.isCancelRequested(), true);
+
+      await waitMs(80);
+      assert.equal(controller.signal.aborted, true);
+
+      recorder.finish({
+        state: "blocked",
+        reason: "child killed by SIGTERM",
+        outputPreview: "partial",
+        durationMs: 120,
+      });
+      recorder.finish({
+        state: "passed",
+        verdict: "PASS",
+        durationMs: 125,
+      });
+
+      const snap = readReviewRunsSnapshot({
+        dataDir,
+        selectedId: `reviewer:${recorder.runId}`,
+        isPidAlive: () => false,
+      });
+      assert.equal(snap.workers.length, 1);
+      assert.equal(snap.workers[0].state, "cancelled");
+      assert.equal(snap.workers[0].capabilities.cancel, false);
+      assert.equal(snap.selected.review.reason, "cancelled from Ignis Workers UI");
+    } finally {
+      stopWatch();
+    }
+  });
+
+  it("enforces monotonic terminal guard when recorder.cancel() is invoked directly", () => {
+    const dataDir = makeTempDir();
+    const secret = "tok-cancel-secret-42";
+    const recorder = createReviewRunRecorder({
+      dataDir,
+      role: "plan",
+      repoRoot: "/repo/ignis",
+      headSha: "123456",
+      chain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+      runnerPid: 88889,
+      secrets: [secret],
+    });
+
+    recorder.cancel(`user aborted with ${secret}`);
+    recorder.finish({ state: "issues", verdict: "ISSUES", reason: "late write" });
+
+    const runFile = path.join(dataDir, "review-runs", `${recorder.runId}.json`);
+    const stored = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.equal(stored.state, "cancelled");
+    assert.equal(stored.reason.includes(secret), false);
+    assert.equal(stored.reason.includes("***"), true);
+  });
+
+  it("rejects cancelling missing, invalid, or already finished runs and never signals protected PIDs", () => {
+    const dataDir = makeTempDir();
+
+    assert.throws(
+      () => cancelReviewRun({ dataDir, runId: "../escape" }),
+      (err) => err instanceof WorkerError && err.kind === "validation",
+    );
+
+    assert.throws(
+      () => cancelReviewRun({ dataDir, runId: "blind-nonexistent-01" }),
+      (err) => err instanceof WorkerError && (err.kind === "validation" || err.kind === "conflict"),
+    );
+
+    const finished = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "abc",
+      chain: [],
+      runnerPid: 91000,
+    });
+    finished.finish({ state: "passed", verdict: "PASS", durationMs: 10 });
+
+    assert.throws(
+      () => cancelReviewRun({ dataDir, runId: finished.runId }),
+      (err) => err instanceof WorkerError && (err.kind === "validation" || err.kind === "conflict"),
+    );
+
+    const protectedPids = [0, -5, 1, process.pid, process.ppid];
+    for (const pid of protectedPids) {
+      const rec = createReviewRunRecorder({
+        dataDir,
+        role: "blind",
+        repoRoot: "/repo",
+        headSha: "abc",
+        chain: [],
+        runnerPid: pid,
+      });
+      const signalled = [];
+      cancelReviewRun({
+        dataDir,
+        runId: rec.runId,
+        isPidAlive: () => true,
+        signalPid: (targetPid, sig) => signalled.push([targetPid, sig]),
+      });
+      assert.deepEqual(signalled, [], `must never signal protected PID ${pid}`);
+    }
+
+    const winRec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "abc",
+      chain: [],
+      runnerPid: 92000,
+    });
+    const winSignalled = [];
+    cancelReviewRun({
+      dataDir,
+      runId: winRec.runId,
+      platform: "win32",
+      isPidAlive: () => true,
+      signalPid: (targetPid, sig) => winSignalled.push([targetPid, sig]),
+    });
+    assert.deepEqual(winSignalled, []);
+  });
+});
+
+describe("workers/review-runs reconciliation, pruning, corrupt files, and transient I/O retries", () => {
+  it("reconciles running runs with dead runnerPid and childPid to blocked", () => {
+    const dataDir = makeTempDir();
+    const deadRec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "111",
+      chain: [{ provider: "claude", model: "opus", effort: "medium" }],
+      runnerPid: 50001,
+    });
+    deadRec.setChildPid(50002);
+
+    const aliveChildRec = createReviewRunRecorder({
+      dataDir,
+      role: "acceptance",
+      repoRoot: "/repo",
+      headSha: "222",
+      chain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
+      runnerPid: 50003,
+    });
+    aliveChildRec.setChildPid(50004);
+
+    const snap = readReviewRunsSnapshot({
+      dataDir,
+      isPidAlive: (pid) => pid === 50004,
+    });
+
+    const deadWorker = snap.workers.find((w) => w.id === `reviewer:${deadRec.runId}`);
+    const aliveWorker = snap.workers.find((w) => w.id === `reviewer:${aliveChildRec.runId}`);
+
+    assert.equal(deadWorker.state, "blocked");
+    assert.equal(deadWorker.capabilities.cancel, false);
+    assert.equal(aliveWorker.state, "running");
+    assert.equal(aliveWorker.capabilities.cancel, true);
+
+    const persistedDead = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "review-runs", `${deadRec.runId}.json`), "utf8"),
+    );
+    assert.equal(persistedDead.state, "blocked");
+  });
+
+  it("prunes finished runs past TTL or MAX_REVIEW_RUNS while never pruning active running runs", () => {
+    const dataDir = makeTempDir();
+    const runsDir = path.join(dataDir, "review-runs");
+    fs.mkdirSync(runsDir, { recursive: true });
+    const nowMs = Date.parse("2026-06-01T12:00:00.000Z");
+
+    const activeRunId = "blind-active-001";
+    fs.writeFileSync(
+      path.join(runsDir, `${activeRunId}.json`),
+      JSON.stringify({
+        version: 1,
+        runId: activeRunId,
+        role: "blind",
+        repoRoot: "/repo",
+        headSha: "aaa",
+        chain: [{ provider: "claude", model: "opus", effort: "medium" }],
+        currentStepIndex: 0,
+        provider: "claude",
+        model: "opus",
+        runnerPid: 77777,
+        childPid: null,
+        state: "running",
+        verdict: null,
+        reason: null,
+        durationMs: null,
+        outputPreview: "",
+        usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0, estimatedCostUsd: null },
+        attempts: [],
+        events: [],
+        eventSeq: 0,
+        startedAt: new Date(nowMs - REVIEW_RUN_TTL_MS * 3).toISOString(),
+        updatedAt: new Date(nowMs - REVIEW_RUN_TTL_MS * 3).toISOString(),
+        finishedAt: null,
+      }),
+    );
+
+    const expiredRunId = "blind-expired-001";
+    fs.writeFileSync(
+      path.join(runsDir, `${expiredRunId}.json`),
+      JSON.stringify({
+        version: 1,
+        runId: expiredRunId,
+        role: "blind",
+        repoRoot: "/repo",
+        headSha: "bbb",
+        chain: [],
+        currentStepIndex: 0,
+        provider: "claude",
+        model: "opus",
+        runnerPid: 12345,
+        childPid: null,
+        state: "passed",
+        verdict: "PASS",
+        reason: null,
+        durationMs: 100,
+        outputPreview: "",
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, totalTokens: 2, estimatedCostUsd: null },
+        attempts: [],
+        events: [],
+        eventSeq: 0,
+        startedAt: new Date(nowMs - REVIEW_RUN_TTL_MS - 60_000).toISOString(),
+        updatedAt: new Date(nowMs - REVIEW_RUN_TTL_MS - 60_000).toISOString(),
+        finishedAt: new Date(nowMs - REVIEW_RUN_TTL_MS - 60_000).toISOString(),
+      }),
+    );
+
+    const recentFinishedIds = [];
+    for (let i = 0; i < MAX_REVIEW_RUNS + 5; i += 1) {
+      const id = `plan-fin-${String(i).padStart(2, "0")}`;
+      recentFinishedIds.push(id);
+      const ts = new Date(nowMs - (MAX_REVIEW_RUNS + 5 - i) * 1000).toISOString();
+      fs.writeFileSync(
+        path.join(runsDir, `${id}.json`),
+        JSON.stringify({
+          version: 1,
+          runId: id,
+          role: "plan",
+          repoRoot: "/repo",
+          headSha: "ccc",
+          chain: [],
+          currentStepIndex: 0,
+          provider: "agy",
+          model: "gemini-4-neon-high",
+          runnerPid: 12346,
+          childPid: null,
+          state: "passed",
+          verdict: "PASS",
+          reason: null,
+          durationMs: 50,
+          outputPreview: "",
+          usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, totalTokens: 15, estimatedCostUsd: 0.5 },
+          attempts: [],
+          events: [],
+          eventSeq: 0,
+          startedAt: ts,
+          updatedAt: ts,
+          finishedAt: ts,
+        }),
+      );
+    }
+
+    const snap = readReviewRunsSnapshot({
+      dataDir,
+      nowMs,
+      isPidAlive: (pid) => pid === 77777,
+    });
+
+    assert.equal(snap.workers.some((w) => w.id === `reviewer:${activeRunId}`), true);
+    assert.equal(snap.workers.some((w) => w.id === `reviewer:${expiredRunId}`), false);
+    assert.equal(fs.existsSync(path.join(runsDir, `${expiredRunId}.json`)), false);
+    assert.equal(snap.workers.length <= MAX_REVIEW_RUNS, true);
+    const newestId = recentFinishedIds[recentFinishedIds.length - 1];
+    assert.equal(snap.workers.some((w) => w.id === `reviewer:${newestId}`), true);
+    const oldestId = recentFinishedIds[0];
+    assert.equal(snap.workers.some((w) => w.id === `reviewer:${oldestId}`), false);
+    assert.equal(fs.existsSync(path.join(runsDir, `${oldestId}.json`)), false);
+    for (const worker of snap.workers) {
+      assert.equal(worker.usage.estimatedCostUsd, null);
+    }
+  });
+
+  it("skips corrupt JSON files safely without throwing", () => {
+    const dataDir = makeTempDir();
+    const runsDir = path.join(dataDir, "review-runs");
+    fs.mkdirSync(runsDir, { recursive: true });
+    fs.writeFileSync(path.join(runsDir, "blind-corrupt-1.json"), "{not valid json", "utf8");
+    fs.writeFileSync(path.join(runsDir, "blind-corrupt-2.json"), JSON.stringify(["array"]), "utf8");
+    fs.writeFileSync(path.join(runsDir, "blind-corrupt-3.json"), JSON.stringify({ runId: "blind-corrupt-3", role: "invalid", state: "running" }), "utf8");
+
+    const validRec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "fff",
+      chain: [],
+      runnerPid: 70707,
+    });
+    validRec.finish({ state: "passed", verdict: "PASS", durationMs: 25 });
+
+    const snap = readReviewRunsSnapshot({ dataDir, isPidAlive: () => false });
+    assert.equal(snap.workers.length, 1);
+    assert.equal(snap.workers[0].id, `reviewer:${validRec.runId}`);
+  });
+
+  it("retries transient EPERM/EBUSY on atomic rename write and snapshot read", () => {
+    const dataDir = makeTempDir();
+    const origRename = fs.renameSync;
+    const origReadFile = fs.readFileSync;
+    let renameFails = 2;
+    let readFails = 2;
+
+    fs.renameSync = (from, to) => {
+      if (to.includes("review-runs") && renameFails > 0) {
+        renameFails -= 1;
+        const err = new Error("busy");
+        err.code = renameFails % 2 === 0 ? "EPERM" : "EBUSY";
+        throw err;
+      }
+      return origRename(from, to);
+    };
+
+    try {
+      const rec = createReviewRunRecorder({
+        dataDir,
+        role: "blind",
+        repoRoot: "/repo",
+        headSha: "abc",
+        chain: [],
+        runnerPid: 55111,
+      });
+      rec.finish({ state: "passed", verdict: "PASS", durationMs: 10 });
+      assert.equal(renameFails, 0);
+
+      fs.readFileSync = (filePath, opts) => {
+        if (typeof filePath === "string" && filePath.includes(`${rec.runId}.json`) && readFails > 0) {
+          readFails -= 1;
+          const err = new Error("locked");
+          err.code = readFails % 2 === 0 ? "EBUSY" : "EPERM";
+          throw err;
+        }
+        return origReadFile(filePath, opts);
+      };
+
+      const snap = readReviewRunsSnapshot({ dataDir, isPidAlive: () => false });
+      assert.equal(readFails, 0);
+      assert.equal(snap.workers.length, 1);
+      assert.equal(snap.workers[0].id, `reviewer:${rec.runId}`);
+    } finally {
+      fs.renameSync = origRename;
+      fs.readFileSync = origReadFile;
+    }
+  });
+
+  it("validates recorder inputs strictly", () => {
+    const dataDir = makeTempDir();
+    assert.throws(
+      () => createReviewRunRecorder({ dataDir: "", role: "blind" }),
+      (err) => err instanceof WorkerError && err.kind === "validation",
+    );
+    assert.throws(
+      () => createReviewRunRecorder({ dataDir, role: "unknown" }),
+      (err) => err instanceof WorkerError && err.kind === "validation",
+    );
+  });
+
+  it("handles missing directory, unmatched selectedId, cancel self-heal, dead PID cancel, and watchCancel stop", async () => {
+    const emptyDir = makeTempDir();
+    assert.deepEqual(readReviewRunsSnapshot({ dataDir: emptyDir }), { workers: [], selected: null });
+    assert.deepEqual(readReviewRunsSnapshot({ dataDir: "" }), { workers: [], selected: null });
+
+    const rec = createReviewRunRecorder({
+      dataDir: emptyDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "123",
+      chain: [{ provider: "claude", model: "opus", effort: "medium" }],
+      runnerPid: 95001,
+    });
+    const controller = new AbortController();
+    const stop = rec.watchCancel(controller, 20);
+    stop();
+
+    rec.pushStream("stdout", "pending-chunk");
+    const signalled = [];
+    const cancelResult = cancelReviewRun({
+      dataDir: emptyDir,
+      runId: rec.runId,
+      isPidAlive: () => false,
+      signalPid: (pid, sig) => signalled.push([pid, sig]),
+    });
+    assert.equal(cancelResult.signalled, false);
+    assert.deepEqual(signalled, []);
+    assert.equal(controller.signal.aborted, false);
+
+    await waitMs(460);
+    const snap = readReviewRunsSnapshot({
+      dataDir: emptyDir,
+      selectedId: "reviewer:does-not-exist",
+      isPidAlive: () => false,
+    });
+    assert.equal(snap.selected, null);
+    assert.equal(snap.workers[0].state, "cancelled");
+
+    const alreadyAbortedCtrl = new AbortController();
+    const stopImmediate = rec.watchCancel(alreadyAbortedCtrl, 20);
+    assert.equal(alreadyAbortedCtrl.signal.aborted, true);
+    stopImmediate();
+
+    const healRec = createReviewRunRecorder({
+      dataDir: emptyDir,
+      role: "plan",
+      repoRoot: "/repo",
+      headSha: "456",
+      chain: [],
+      runnerPid: 95002,
+    });
+    fs.writeFileSync(
+      path.join(emptyDir, "review-runs", `${healRec.runId}.cancel`),
+      JSON.stringify({ runId: healRec.runId }),
+      "utf8",
+    );
+    const healedSnap = readReviewRunsSnapshot({
+      dataDir: emptyDir,
+      isPidAlive: () => true,
+    });
+    const healedWorker = healedSnap.workers.find((w) => w.id === `reviewer:${healRec.runId}`);
+    assert.equal(healedWorker.state, "cancelled");
+  });
+});
+
+describe("workers/review-runs Phase 4 audit regressions", () => {
+  it("redacts secrets on read in readReviewRunsSnapshot across outputPreview, reason, events, and attempts", () => {
+    const dataDir = makeTempDir();
+    const runsDir = path.join(dataDir, "review-runs");
+    fs.mkdirSync(runsDir, { recursive: true });
+    const secret = "sk-read-path-secret-99887766";
+    const runId = "blind-readredact-1";
+    const ts = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(runsDir, `${runId}.json`),
+      JSON.stringify({
+        version: 1,
+        runId,
+        role: "blind",
+        repoRoot: "/repo",
+        headSha: "abc123",
+        chain: [{ provider: "claude", model: "opus", effort: "high" }],
+        currentStepIndex: 0,
+        provider: "claude",
+        model: "opus",
+        runnerPid: 51234,
+        childPid: null,
+        state: "issues",
+        verdict: "ISSUES",
+        reason: `failed with ${secret}`,
+        durationMs: 100,
+        outputPreview: `preview leaked ${secret}`,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, totalTokens: 2, estimatedCostUsd: null },
+        attempts: [
+          {
+            stepIndex: 0,
+            provider: "claude",
+            model: "opus",
+            effort: "high",
+            status: "failed",
+            reason: `attempt error ${secret}`,
+            durationMs: 100,
+            startedAt: ts,
+            finishedAt: ts,
+          },
+        ],
+        events: [
+          { seq: 1, ts, type: "stdout", data: `stdout leaked ${secret}` },
+          { seq: 2, ts, type: "note", text: `event text leaked ${secret}`, data: { text: `nested ${secret}`, reason: `reason ${secret}` } },
+        ],
+        eventSeq: 2,
+        startedAt: ts,
+        updatedAt: ts,
+        finishedAt: ts,
+      }),
+      "utf8",
+    );
+
+    const snap = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${runId}`,
+      isPidAlive: () => false,
+      secrets: [secret],
+    });
+
+    const serialized = JSON.stringify(snap);
+    assert.equal(serialized.includes(secret), false, "readReviewRunsSnapshot must redact secret from all fields");
+    assert.ok(snap.workers[0].reason.includes("***"));
+    assert.ok(snap.selected.review.outputPreview.includes("***"));
+    assert.ok(snap.selected.review.reason.includes("***"));
+    assert.ok(snap.selected.review.attempts[0].reason.includes("***"));
+    assert.ok(snap.selected.events[0].data.includes("***"));
+    assert.ok(snap.selected.events[1].text.includes("***"));
+    assert.ok(snap.selected.events[1].data.text.includes("***"));
+    assert.ok(snap.selected.events[1].data.reason.includes("***"));
+  });
+
+  it("caps giant pushStream chunks to MAX_REVIEW_EVENT_BYTES with truncation marker and redacts before truncating", async () => {
+    const dataDir = makeTempDir();
+    const secret = "sk-giant-chunk-secret-554433";
+    const recorder = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "aaa111",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 62001,
+      secrets: [secret],
+    });
+
+    assert.equal(workerConstants.MAX_REVIEW_EVENT_BYTES, 4096);
+    const giantChunk = `prefix ${secret} ` + "A".repeat(12000) + ` tail ${secret}`;
+    recorder.pushStream("stdout", giantChunk);
+    recorder.finish({ state: "passed", verdict: "PASS", durationMs: 50 });
+
+    const runFile = path.join(dataDir, "review-runs", `${recorder.runId}.json`);
+    const raw = fs.readFileSync(runFile, "utf8");
+    assert.equal(raw.includes(secret), false);
+    const stored = JSON.parse(raw);
+    const stdoutEv = stored.events.find((e) => e.type === "stdout");
+    assert.ok(stdoutEv);
+    assert.ok(
+      Buffer.byteLength(stdoutEv.data, "utf8") <= workerConstants.MAX_REVIEW_EVENT_BYTES,
+      `expected event bytes <= ${workerConstants.MAX_REVIEW_EVENT_BYTES}, got ${Buffer.byteLength(stdoutEv.data, "utf8")}`,
+    );
+    assert.match(stdoutEv.data, /truncated/i);
+    assert.ok(stdoutEv.data.includes("***"));
+  });
+
+  it("reconciles running attempts to failed on stale-PID and cancelled on .cancel marker in readReviewRunsSnapshot", () => {
+    const dataDir = makeTempDir();
+    const staleRec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "111",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 99101,
+    });
+    staleRec.stepStart(0, { provider: "claude", model: "opus", effort: "high" });
+
+    const cancelRec = createReviewRunRecorder({
+      dataDir,
+      role: "plan",
+      repoRoot: "/repo",
+      headSha: "222",
+      chain: [{ provider: "codex", model: "o3", effort: null }],
+      runnerPid: 99102,
+    });
+    cancelRec.stepStart(0, { provider: "codex", model: "o3", effort: null });
+    fs.writeFileSync(
+      path.join(dataDir, "review-runs", `${cancelRec.runId}.cancel`),
+      JSON.stringify({ runId: cancelRec.runId }),
+      "utf8",
+    );
+
+    const staleSnap = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${staleRec.runId}`,
+      isPidAlive: (pid) => pid === 99102,
+    });
+    assert.equal(staleSnap.selected.worker.state, "blocked");
+    assert.equal(staleSnap.selected.review.attempts[0].status, "failed");
+    assert.ok(staleSnap.selected.review.attempts[0].finishedAt);
+
+    const cancelSnap = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${cancelRec.runId}`,
+      isPidAlive: (pid) => pid === 99102,
+    });
+    assert.equal(cancelSnap.selected.worker.state, "cancelled");
+    assert.equal(cancelSnap.selected.review.attempts[0].status, "cancelled");
+    assert.ok(cancelSnap.selected.review.attempts[0].finishedAt);
+  });
+
+  it("ignores recorder.cancel() after recorder.finish() without overwriting completed run or writing .cancel", () => {
+    const dataDir = makeTempDir();
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "333",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 99103,
+    });
+    rec.stepStart(0, { provider: "claude", model: "opus", effort: "high" });
+    rec.finish({ state: "passed", verdict: "PASS", outputPreview: "all clean", durationMs: 42 });
+
+    rec.cancel("late cancel after finish");
+
+    const runFile = path.join(dataDir, "review-runs", `${rec.runId}.json`);
+    const cancelFile = path.join(dataDir, "review-runs", `${rec.runId}.cancel`);
+    assert.equal(fs.existsSync(cancelFile), false, "cancel() after finish() must not write .cancel");
+    const stored = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.equal(stored.state, "passed");
+    assert.equal(stored.verdict, "PASS");
+    assert.equal(stored.attempts[0].status, "passed");
+  });
+
+  it("aborts watchCancel on SIGTERM/SIGINT and removes process listeners cleanly without leaks", () => {
+    const dataDir = makeTempDir();
+    const rec = createReviewRunRecorder({
+      dataDir,
+      role: "plan",
+      repoRoot: "/repo",
+      headSha: "444",
+      chain: [],
+      runnerPid: 99104,
+    });
+
+    const beforeTerm = process.listenerCount("SIGTERM");
+    const beforeInt = process.listenerCount("SIGINT");
+
+    const ctrl1 = new AbortController();
+    const stop1 = rec.watchCancel(ctrl1, 50);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm + 1);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt + 1);
+
+    stop1();
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+
+    const ctrl2 = new AbortController();
+    const stop2 = rec.watchCancel(ctrl2, 50);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm + 1);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt + 1);
+
+    process.emit("SIGTERM", "SIGTERM");
+    assert.equal(ctrl2.signal.aborted, true);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+    stop2();
+
+    const ctrl3 = new AbortController();
+    const stop3 = rec.watchCancel(ctrl3, 50);
+    process.emit("SIGINT", "SIGINT");
+    assert.equal(ctrl3.signal.aborted, true);
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+    stop3();
+  });
+});
