@@ -599,6 +599,51 @@ const QUOTING_CASES = [
     expected: "tool --token [REDACTED] -u root",
   },
   {
+    name: "an Authorization header inside an escaped Authorization value",
+    text: `{"message":"invalid Authorization: \\"Authorization: Bearer ${V}\\""}`,
+    expected: '{"message":"invalid Authorization: \\"[REDACTED] Bearer [REDACTED]\\""}',
+  },
+  {
+    name: "a secret key inside an escaped Authorization value",
+    text: `bash -c "curl -H Authorization:\\"Api-Key: ${V}\\" x"`,
+    expected: 'bash -c "curl -H Authorization:\\"[REDACTED] [REDACTED]" x"',
+  },
+  {
+    name: "a secret key inside a backtick-escaped Authorization value",
+    text: `$h.Authorization = ${TICK}"ApiKey: ${V}${TICK}"`,
+    expected: `$h.Authorization = ${TICK}"[REDACTED] [REDACTED]"`,
+  },
+  {
+    name: "text joined to a quoted flag value after a spaced separator",
+    text: `tool --password ="a"${V} -u root`,
+    expected: "tool --password =[REDACTED] -u root",
+  },
+  {
+    name: "a quoted flag value that starts with a separator",
+    text: `tool --password "; ${V}" -u root`,
+    expected: "tool --password [REDACTED] -u root",
+  },
+  {
+    name: "an empty JSON value before another key",
+    text: '{"password":"","user":"ana"}',
+    expected: '{"password":[REDACTED],"user":"ana"}',
+  },
+  {
+    name: "a doubled value after a key with single quotes around it",
+    text: `{"password":""${V}""} z`,
+    expected: '{"password":[REDACTED]} z',
+  },
+  {
+    name: "a doubled value closed early by a lone quote",
+    text: `password"":"""=""${V}`,
+    expected: 'password"":[REDACTED]',
+  },
+  {
+    name: "a doubled key whose value opens with a lone quote",
+    text: `password"":"&""${V}`,
+    expected: 'password"":[REDACTED]',
+  },
+  {
     name: "a secret key inside the quoted value of a secret flag",
     text: `tool --password "a token=b ${V}" -u root`,
     expected: "tool --password [REDACTED] -u root",
