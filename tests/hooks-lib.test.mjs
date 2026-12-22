@@ -294,9 +294,9 @@ for (const [gateLabel, source] of Object.entries(BROKEN_GATES)) {
     });
   }
 
-  test(`pre-tool-use allows a subagent and reports on stderr when the subagent gate has ${gateLabel}`, () => {
+  test(`pre-tool-use denies a Phase 4 reviewer and reports on stderr when the subagent gate has ${gateLabel}`, () => {
     const result = runCopiedPreToolUse(source, { name: "invoke_subagent", args: { TypeName: "blind-edge-hunter" } });
-    assert.equal(result.out.decision, "allow");
+    assert.equal(result.out.decision, "deny");
     assert.match(result.stderr.trim(), /^ignis-swarm pre-tool-use: .+/);
   });
 }

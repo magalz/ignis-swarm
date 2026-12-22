@@ -71,7 +71,7 @@ function setup(t, { git = false } = {}) {
     reviewRouting = CHAIN_CLAUDE_THEN_AGY,
     hookEnv = env,
   } = {}) => {
-    if (reviewRouting !== undefined) {
+    if (reviewRouting !== null) {
       writeOnboardingState(dirs.brokerData, { reviewRouting });
     }
     const payload = { cwd, toolCall: { name: toolName, args } };
@@ -166,7 +166,7 @@ for (const [label, reviewRouting] of [
     test(`invoke_subagent unconditionally denies disallowed model ${JSON.stringify(args)} under ${label}`, (t) => {
       const denied = setup(t).gate({ args, reviewRouting });
       assert.equal(denied.decision, "deny");
-      assert.match(denied.reason, /Hydrogen|"pro"/i);
+      assert.ok(denied.reason.includes(`model "${args.Model ?? args.model}" is refused`), denied.reason);
     });
   }
 }
@@ -431,3 +431,122 @@ test("swarm_handoff checks multi-workspace roots, ignores GIT_DIR in env, and de
   assert.equal(noWsDenied.decision, "deny");
   assert.match(noWsDenied.reason, /no workspace supplied/);
 });
+
+const REVIEWER_CALLS = [
+  ["swarm add of a blind reviewer", "swarm", { action: "add", name: "blind-edge-hunter", model: "gemini-4-neon-high" }],
+  ["swarm model switch of a blind reviewer", "swarm", { action: "model", name: "blind-reviewer-1", model: "gemini-4-neon-high" }],
+  ["swarm add of an acceptance reviewer", "swarm", { action: "add", name: "acceptance-auditor", model: "gemini-4-neon-high" }],
+  ["swarm model switch of an acceptance reviewer", "swarm", { action: "model", name: "acceptance-reviewer", model: "gemini-4-neon-high" }],
+  ["invoke_subagent of a blind reviewer", "invoke_subagent", { TypeName: "blind-edge-hunter" }],
+  ["invoke_subagent of an acceptance reviewer", "invoke_subagent", { TypeName: "acceptance-auditor" }],
+];
+
+const UNREADABLE_ONBOARDING = [
+  ["invalid JSON", "s3cret-marker {not json"],
+  ["an empty file", ""],
+  ["a rejected value", JSON.stringify({ tracker: { kind: "s3cret-marker" } })],
+];
+
+function writeRawOnboarding(dirs, text) {
+  fs.mkdirSync(dirs.brokerData, { recursive: true });
+  fs.writeFileSync(path.join(dirs.brokerData, "onboarding.json"), text);
+}
+
+for (const [label, toolName, args] of REVIEWER_CALLS) {
+  for (const [fileLabel, text] of UNREADABLE_ONBOARDING) {
+    test(`${label} is denied when onboarding.json holds ${fileLabel}`, (t) => {
+      const { invoke, dirs } = setup(t);
+      writeRawOnboarding(dirs, text);
+      const { out } = invoke({ toolName, args, reviewRouting: null });
+      assert.equal(out.decision, "deny");
+      assert.match(out.reason, /onboarding\.json is unreadable/);
+      assert.match(out.reason, /\/ignis-onboarding/);
+      assert.doesNotMatch(out.reason, /s3cret-marker|not json/);
+    });
+  }
+}
+
+for (const [toolName, args] of [
+  ["swarm", { action: "add", name: "worker-auth", model: "pro" }],
+  ["invoke_subagent", { TypeName: "research" }],
+]) {
+  test(`an unreadable onboarding.json does not affect the non-reviewer ${toolName} call ${JSON.stringify(args)}`, (t) => {
+    const { invoke, dirs } = setup(t);
+    writeRawOnboarding(dirs, "{not json");
+    assert.equal(invoke({ toolName, args, reviewRouting: null }).raw, NO_OPINION_STDOUT);
+  });
+}
+
+test("without onboarding.json the default chain still applies", (t) => {
+  const { invoke, dirs } = setup(t);
+  const added = invoke({
+    toolName: "swarm",
+    args: { action: "add", name: "blind-edge-hunter", model: "gemini-4-neon-high" },
+    reviewRouting: null,
+  });
+  assert.equal(added.raw, NO_OPINION_STDOUT);
+  const invoked = invoke({ args: { TypeName: "blind-edge-hunter" }, reviewRouting: null }).out;
+  assert.equal(invoked.decision, "deny");
+  assert.ok(invoked.reason.includes("chain=[agy/gemini-4-neon-high]"), invoked.reason);
+  assert.equal(fs.existsSync(path.join(dirs.brokerData, "onboarding.json")), false);
+});
+
+for (const name of ["blind-edge-hunter", "ignis-swarm:acceptance-auditor"]) {
+  for (const fork of ["coordinator", " worker-auth ", true]) {
+    test(`swarm add denies ${name} with fork=${JSON.stringify(fork)}`, (t) => {
+      const { out } = setup(t).swarmGate({
+        args: { action: "add", name, model: "claude-opus-5-5-medium", fork },
+        reviewRouting: CHAIN_AGY_CLAUDE_AGY,
+      });
+      assert.equal(out.decision, "deny");
+      assert.match(out.reason, /must start without the coordinator's conversation/);
+    });
+  }
+  for (const fork of ["", "  ", null, false]) {
+    test(`swarm add of ${name} is unchanged by the empty fork=${JSON.stringify(fork)}`, (t) => {
+      const res = setup(t).swarmGate({
+        args: { action: "add", name, model: "claude-opus-5-5-medium", fork },
+        reviewRouting: CHAIN_AGY_CLAUDE_AGY,
+      });
+      assert.equal(res.raw, NO_OPINION_STDOUT);
+    });
+  }
+}
+
+for (const name of ["all", "ALL", "  All "]) {
+  for (const model of ["pro", "gemini-hydrogen", "gemini-3-flash"]) {
+    test(`swarm model denies name=${JSON.stringify(name)} with the refused model ${model}`, (t) => {
+      const { out } = setup(t).swarmGate({ args: { action: "model", name, model } });
+      assert.equal(out.decision, "deny");
+      assert.match(out.reason, /one by one/);
+    });
+  }
+  test(`swarm model has no opinion on name=${JSON.stringify(name)} with an allowed model`, (t) => {
+    const res = setup(t).swarmGate({ args: { action: "model", name, model: "gemini-4-neon-high" } });
+    assert.equal(res.raw, NO_OPINION_STDOUT);
+  });
+}
+
+for (const args of [
+  { action: "add", name: "worker-auth", model: "pro", fork: "coordinator" },
+  { action: "add", name: "all", model: "pro" },
+  { action: "model", name: "worker-all", model: "pro" },
+]) {
+  test(`swarm still has no opinion on the ordinary worker call ${JSON.stringify(args)}`, (t) => {
+    assert.equal(setup(t).swarmGate({ args }).raw, NO_OPINION_STDOUT);
+  });
+}
+
+for (const [toolName, args] of [
+  ["swarm", { action: "add", name: "blind-edge-hunter", model: "gemini-3-flash" }],
+  ["swarm", { action: "add", name: "blind-edge-hunter" }],
+  ["swarm", { action: "model", name: "all", model: "gemini-3-flash" }],
+  ["invoke_subagent", { TypeName: "acceptance-auditor", Model: "gemini-3-flash" }],
+]) {
+  test(`the ${toolName} model denial for ${JSON.stringify(args)} names the accepted families and not Hydrogen`, (t) => {
+    const { out } = setup(t).invoke({ toolName, args });
+    assert.equal(out.decision, "deny");
+    assert.match(out.reason, /Phase 4 review accepts Gemini Neon or Carbon, or another family/);
+    assert.doesNotMatch(out.reason, /Hydrogen/i);
+  });
+}
