@@ -233,7 +233,7 @@ function extractGitDiff(base, cwd) {
 function reviewStatus(result) {
   if (result.swarmHandoff === true) return "swarm_handoff";
   if (result.blocked === true) return "blocked";
-  return result.diffBytes === 0 ? "empty" : "reviewed";
+  return "reviewed";
 }
 
 function persistState(snapshot, result, resume) {
@@ -669,21 +669,17 @@ function resolveBlindExecution(rawOpts) {
       earlyResult: withState(
         extracted.snapshot,
         {
-          completed: true,
-          blocked: false,
+          completed: false,
+          blocked: true,
           useNative: false,
           fallbackToNative: false,
           swarmHandoff: false,
           swarmSteps: [],
           nextResumeIndex: null,
-          backend: null,
-          model: null,
+          attempts: [],
+          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
           base: opts.base,
           diffBytes: 0,
-          verdict: "PASS",
-          output: "No changes found in diff.\n",
-          stderr: "",
-          attempts: [],
         },
         shouldPersist
       ),

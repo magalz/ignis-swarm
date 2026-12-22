@@ -494,7 +494,6 @@ function buildReviewPayload({ base, planPath, planText, diff, diffBytes }) {
 function reviewStatus(result) {
   if (result.swarmHandoff === true) return "swarm_handoff";
   if (result.blocked === true) return "blocked";
-  if (result.completed === true && result.planPath === null && result.diffBytes === 0) return "empty";
   return "reviewed";
 }
 
@@ -989,8 +988,8 @@ function resolveAcceptanceExecution(rawOpts) {
       earlyResult: withState(
         extracted.snapshot,
         {
-          completed: true,
-          blocked: false,
+          completed: false,
+          blocked: true,
           useNative: false,
           fallbackToNative: false,
           swarmHandoff: false,
@@ -1001,12 +1000,8 @@ function resolveAcceptanceExecution(rawOpts) {
           base: opts.base,
           planPath: null,
           diffBytes: 0,
-          backend: null,
-          model: null,
-          verdict: "PASS",
-          output: "No changes found in diff.\n",
-          stderr: "",
           attempts: [],
+          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
         },
         shouldPersist
       ),

@@ -4,8 +4,8 @@ title: "Resuming a Hybrid Review Chain"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-183]
-scope: [scripts/broker/review-state.mjs, scripts/run-blind-review.mjs, scripts/run-acceptance-review.mjs]
+issues: [AGYSWM-183, AGYSWM-201]
+scope: [hooks/subagent-gate.mjs, scripts/broker/review-state.mjs, scripts/run-blind-review.mjs, scripts/run-acceptance-review.mjs]
 ---
 
 # ADR-029: Resuming a Hybrid Review Chain
@@ -28,6 +28,8 @@ A `swarm_handoff` record also holds `startIndex`, `nextResumeIndex` and `chainHa
 
 The gate's own 10-minute limit does not change. A refused handoff is not recorded, and the runner result says why in `stateError`. The record is read when the run starts, so a slow reviewer cannot make it expire.
 
+The gate compares the chain hash too. A handoff recorded under another chain counts as missing, so the gate asks for a new run.
+
 The three fields are optional as a group. A record without them works as before for the gate, but a resume from it is refused. If one is given, all three are validated. Both runners write them.
 
 ## Consequences
@@ -35,6 +37,6 @@ The three fields are optional as a group. A record without them works as before 
 - The chain hash covers the configured steps, not one-off `--model` or `--effort` overrides.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/broker/review-state.mjs` (`isSwarmResumeAllowed`, `canPersistSwarmHandoff`, `reviewChainHash`, `SWARM_HANDOFF_REFUSED`), `scripts/run-blind-review.mjs`, `scripts/run-acceptance-review.mjs`
-- **Tests:** `tests/review-state.test.mjs`, `tests/blind-review-runner.test.mjs`, `tests/acceptance-review-runner.test.mjs`
-- **Tracker:** AGYSWM-183
+- **Code / Contracts:** `scripts/broker/review-state.mjs` (`isSwarmResumeAllowed`, `canPersistSwarmHandoff`, `reviewChainHash`, `reviewGateDecision`, `SWARM_HANDOFF_REFUSED`), `hooks/subagent-gate.mjs` (`evaluateSwarm`), `scripts/run-blind-review.mjs`, `scripts/run-acceptance-review.mjs`
+- **Tests:** `tests/review-state.test.mjs`, `tests/subagent-gate.test.mjs`, `tests/blind-review-runner.test.mjs`, `tests/acceptance-review-runner.test.mjs`
+- **Tracker:** AGYSWM-183, AGYSWM-201

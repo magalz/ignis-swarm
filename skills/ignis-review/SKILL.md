@@ -22,7 +22,7 @@ Run **once** after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non
 - **Reviewer models:** Phase 4 and Phase 0 reviews accept Gemini Neon or Carbon, or another family (Claude, Codex/GPT). Every other Gemini model is refused (Hydrogen and Helium included), and so are the bare aliases `pro` and `flash`. Never pass `Model: "pro"`, `model: pro` or another refused model to `invoke_subagent`, `swarm`, or the runners. `PreToolUse` (`hooks/subagent-gate.mjs`) blocks un-routed `invoke_subagent` calls for `blind-edge-hunter` and `acceptance-auditor` and rejects refused models.
 - **Never fork a reviewer from the coordinator:** `PreToolUse` denies `swarm{action: "add"}` with `fork` for a reviewer, and `swarm{action: "model", name: "all"}` with a refused model.
 - **Unreadable `onboarding.json`:** the gate denies reviewers and both runners return `blocked: true`. Report the `reason` and ask the user to repair the file with `/ignis-onboarding`. Do not review another way.
-- **Verdict:** the runners approve only when the reviewer's last line is a clean `Status: PASS`. For a `/swarm` reviewer, read the `**Status:**` line of its report. No verdict is not an approval. A runner `PASS` with `backend: null` and `diffBytes: 0` means that no reviewer ran: check `--base` before you report it.
+- **Verdict:** the runners approve only when the reviewer's last line is a clean `Status: PASS`. For a `/swarm` reviewer, read the `**Status:**` line of its report. No verdict is not an approval.
 - **Runners:**
   - Reviewer A (`@blind-edge-hunter`):
     ```bash
