@@ -73,5 +73,5 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 ## Verification & Links
 - **Code / Contracts:** `scripts/review-tools-server.mjs`, `scripts/lib/review-tools.mjs` (`parseChecks`, `writeReviewToolsFiles`, `readReviewToolsReport`), `scripts/lib/headless-cli.mjs` (`buildClaudeAcceptanceArgs`, `withReviewTools`), `scripts/run-acceptance-review.mjs` (`loadChecksFile`, `claudeAcceptancePrompt`, `parseAcceptanceStepResult`)
 - **Tests:** `tests/review-tools-server.test.mjs`, `tests/review-tools.test.mjs`, `tests/headless-cli.test.mjs`, `tests/acceptance-review-runner.test.mjs`, `tests/review-runs-integration.test.mjs`
-- **Real `claude`:** the flags were measured as above. The runner with the review tools server was tested with stand-in CLIs, not with the real `claude`.
+- **Real `claude` 2.1.356, Windows, 2026-12-22:** three reviews ran their checks and ended in a verdict, one of them on this change. With the server file removed, the step failed with the reason above. Asked directly, `Read`, `Grep`, `Glob` and `git_show` refused a file outside the repository. The automated tests use stand-in CLIs.
 - **Tracker:** AGYSWM-216, AGYSWM-223, AGYSWM-224
