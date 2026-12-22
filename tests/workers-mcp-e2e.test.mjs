@@ -185,7 +185,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       params: {
         update: {
           sessionUpdate: "usage_update",
-          usage: { inputTokens: 120, cachedReadTokens: 20, outputTokens: 40, totalTokens: 160 },
+          usage: { inputTokens: 120, cachedReadTokens: 20, outputTokens: 40, totalTokens: 180 },
         },
       },
     });

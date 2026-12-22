@@ -296,7 +296,7 @@ rl.on("line", async (line) => {
             inputTokens: 120,
             outputTokens: 30,
             cachedReadTokens: 40,
-            totalTokens: 150,
+            totalTokens: 190,
           },
         },
       },
@@ -310,7 +310,7 @@ rl.on("line", async (line) => {
           inputTokens: 120,
           outputTokens: 30,
           cachedReadTokens: 40,
-          totalTokens: 150,
+          totalTokens: 190,
         },
       },
     });
@@ -746,7 +746,7 @@ describe("AcpWorkerClient", () => {
         inputTokens: 120,
         outputTokens: 30,
         cachedReadTokens: 40,
-        totalTokens: 150,
+        totalTokens: 190,
       });
 
       const types = events.map((e) => e.type);
