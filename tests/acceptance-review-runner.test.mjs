@@ -18,7 +18,8 @@ import {
   snapshotWorkingTree,
 } from "../scripts/run-acceptance-review.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
-import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { initGitRepo, isolatedEnv, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-acceptance-review.mjs");
@@ -1287,6 +1288,52 @@ describe("acceptance-review runner: review tools of the claude step", () => {
       );
     });
   }
+
+  it("a cancelled review ends a running check that ignores SIGTERM, before it can write", async (t) => {
+    await withFixture(
+      async ({ iso, repo, shimDir }) => {
+        const pidFile = path.join(iso.dirs.root, "check.pid");
+        const lateFile = path.join(iso.dirs.root, "late.txt");
+        const source = `const fs = require("node:fs");
+          process.on("SIGTERM", () => {});
+          fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + " ");
+          setTimeout(() => fs.writeFileSync(${JSON.stringify(lateFile)}, "late"), 4000);`;
+        const checks = path.join(iso.dirs.root, "checks.json");
+        fs.writeFileSync(checks, checksText({ name: "stubborn", command: [process.execPath, "-e", source], timeoutMs: 30_000 }));
+        const claude = writeShim(
+          shimDir,
+          "claude-real-server.mjs",
+          `import { spawn } from "node:child_process";
+import fs from "node:fs";
+const { mcpServers } = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--mcp-config") + 1], "utf8"));
+const { command, args } = mcpServers[${JSON.stringify(REVIEW_TOOLS_SERVER_NAME)}];
+const server = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+const params = { name: "run_check", arguments: { name: "stubborn" } };
+server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }) + "\\n");
+setInterval(() => {}, 1000);
+`
+        );
+        const readPid = () => (fs.existsSync(pidFile) ? Number.parseInt(fs.readFileSync(pidFile, "utf8"), 10) : NaN);
+        const cancel = new AbortController();
+        const review = inProcess(iso, { IGNIS_CLAUDE_CMD: claude }, () =>
+          runAcceptanceReviewAsync({ base: "base-ref", cwd: repo, checks, signal: cancel.signal })
+        );
+        await waitUntil("the check to start", () => readPid() > 0, 15_000);
+        const startedAt = Date.now();
+        const pid = readPid();
+        t.after(() => {
+          if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
+        });
+        cancel.abort(new Error("cancelled by the test"));
+        const out = await review;
+        assert.equal(out.completed, false);
+        await waitUntil("the check to end", () => !isPidAlive(pid), 1000);
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, startedAt + 4500 - Date.now())));
+        assert.equal(fs.existsSync(lateFile), false);
+      },
+      { routing: chainRouting([CLAUDE_STEP]) }
+    );
+  });
 
   it("a claude step that exits non-zero keeps its own reason when the server was not ready", async () => {
     await withFixture(

@@ -77,6 +77,15 @@ test("the files of one review name only the review tools server and carry the ro
   assert.equal(path.dirname(reportPath), dir);
 });
 
+test("the server entry gives a tool call 60 s more than all checks together", (t) => {
+  const timeoutOf = (checks) => {
+    const { mcpConfigPath } = writeReviewToolsFiles(mk(t), { root: "/repo", checks });
+    return JSON.parse(fs.readFileSync(mcpConfigPath, "utf8")).mcpServers[REVIEW_TOOLS_SERVER_NAME].timeout;
+  };
+  assert.equal(timeoutOf([]), 60_000);
+  assert.equal(timeoutOf(parseChecks(text([UNIT, { ...UNIT, name: "lint", timeoutMs: 5000 }]))), 185_000);
+});
+
 test("the report says whether the server was ready and lists the checks in order", (t) => {
   const reportPath = path.join(mk(t), "report.jsonl");
   assert.deepEqual(readReviewToolsReport(reportPath), { ready: false, checks: [] });

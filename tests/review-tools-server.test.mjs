@@ -143,6 +143,7 @@ test("the report says ready only after the first tools/list, once", async (t) =>
   for (const tool of result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
+    assert.deepEqual(tool._meta, { "anthropic/maxResultSizeChars": LIMIT });
   }
   await waitUntil("the ready event", () => server.report().ready);
   await server.request("tools/list");
@@ -362,6 +363,7 @@ test("run_check is in the catalogue only when there are checks", async (t) => {
   assert.deepEqual(tool.inputSchema.properties.name.enum, ["unit", "lint"]);
   assert.equal(tool.inputSchema.additionalProperties, false);
   assert.equal(tool.annotations.readOnlyHint, false);
+  assert.deepEqual(tool._meta, { "anthropic/maxResultSizeChars": LIMIT });
   const none = start(t, ctx);
   assert.equal((await none.call("run_check", { name: "unit" })).isError, true);
   assert.deepEqual(none.report().checks, []);
@@ -463,10 +465,11 @@ for (const [how, stop] of [
   ["SIGTERM arrives", (child) => child.kill("SIGTERM")],
   ["SIGINT arrives", (child) => child.kill("SIGINT")],
 ]) {
-  test(`when ${how} during a check, the check and the server end`, { skip: WIN && how !== "stdin closes" }, async (t) => {
+  test(`when ${how} during a check, the check and the server end and the report names the check`, { skip: WIN && how !== "stdin closes" }, async (t) => {
     const ctx = setup(t);
     const server = start(t, ctx, [script("unit", TREE)]);
-    const answer = assert.rejects(server.call("run_check", { name: "unit" }), /server closed/);
+    const calls = [server.call("run_check", { name: "unit" }), server.call("run_check", { name: "unit" })];
+    const answer = Promise.all(calls.map((call) => assert.rejects(call, /server closed/)));
     answer.catch(() => {});
     await waitUntil("the check to start", () => readPids(ctx.repo).length === 2, 5000);
     const pids = readPids(ctx.repo);
@@ -474,6 +477,12 @@ for (const [how, stop] of [
     assert.equal(await server.exited, 0);
     await answer;
     await waitUntil("both processes to end", () => !pids.some(isPidAlive), 5000);
+    const { checks } = server.report();
+    assert.deepEqual(
+      checks.map((check) => ({ ...check, durationMs: 0 })),
+      [{ name: "unit", exitCode: null, timedOut: false, durationMs: 0 }]
+    );
+    assert.ok(Number.isInteger(checks[0].durationMs) && checks[0].durationMs > 0);
   });
 }
 
