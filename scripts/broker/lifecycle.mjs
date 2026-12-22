@@ -132,10 +132,20 @@ function readLockRaw(lockPath) {
   }
 }
 
+function isLockHolderAlive(pid) {
+  if (!pid || typeof pid !== "number") return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
 function isLockStale(lockPath, raw) {
   try {
     const parsed = JSON.parse(raw);
-    return !isPidAlive(parsed.pid) || Date.now() - (parsed.ts || 0) > LOCK_STALE_MS;
+    return !isLockHolderAlive(parsed.pid) || Date.now() - (parsed.ts || 0) > LOCK_STALE_MS;
   } catch {
     try {
       return Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;

@@ -21,7 +21,6 @@ export const DEEPSEEK_MODELS = Object.freeze({
 
 export const DEFAULT_WORKER_MODEL = "deepseek-flash";
 export const PEAK_PRICE_FACTOR = 2;
-export const DEEPSEEK_PRICES_AS_OF = "2026-12-22";
 
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -331,22 +330,33 @@ export function collectBrokerSecrets(home = brokerHome(), env = process.env, ext
   return [...secrets];
 }
 
-export function redactSecretValues(text, secrets) {
-  if (typeof text !== "string" || !text) return text ?? "";
-  if (!secrets) return text;
+function redactionCandidates(secrets) {
+  if (!secrets) return [];
   const list = typeof secrets === "string" ? [secrets] : [...secrets];
-  const candidates = list
+  return list
     .filter((s) => typeof s === "string" && s.length >= 4)
     .sort((a, b) => b.length - a.length);
+}
+
+export function redactSecretValues(text, secrets) {
+  if (typeof text !== "string" || !text) return text ?? "";
   let result = text;
-  for (const secret of candidates) {
+  for (const secret of redactionCandidates(secrets)) {
     result = result.replaceAll(secret, "***");
   }
   return result;
 }
 
-export function splitRedactedText(text) {
-  return { shown: text, held: "" };
+export function splitRedactedText(text, secrets) {
+  const redacted = redactSecretValues(text, secrets);
+  let heldLength = 0;
+  for (const secret of redactionCandidates(secrets)) {
+    for (let length = Math.min(secret.length - 1, redacted.length); length > heldLength; length -= 1) {
+      if (redacted.endsWith(secret.slice(0, length))) heldLength = length;
+    }
+  }
+  const cut = redacted.length - heldLength;
+  return { shown: redacted.slice(0, cut), held: redacted.slice(cut) };
 }
 
 function jsonByteLength(obj) {

@@ -293,6 +293,7 @@ function buildModelsPayload() {
 
 export class DeepSeekGateway {
   #apiKey;
+  #usedApiKeys = new Set();
   #upstreamBaseUrl;
   #requestedPort;
   #onUsage;
@@ -312,13 +313,10 @@ export class DeepSeekGateway {
     reasoningTtlMs = DEFAULT_REASONING_TTL_MS,
     fetchImpl = fetch,
   } = {}) {
-    if (typeof apiKey !== "string" || !apiKey.trim()) {
-      throw new Error("DeepSeekGateway requires a non-empty apiKey");
-    }
+    this.setApiKey(apiKey);
     if (!Number.isInteger(port) || port < 0 || port > 65535) {
       throw new Error(`Invalid gateway port: ${String(port)}`);
     }
-    this.#apiKey = apiKey.trim();
     this.#upstreamBaseUrl = normalizeUpstreamBaseUrl(upstreamBaseUrl);
     this.#requestedPort = port;
     this.#onUsage = typeof onUsage === "function" ? onUsage : null;
@@ -332,7 +330,13 @@ export class DeepSeekGateway {
     this.token = null;
   }
 
-  setApiKey() {}
+  setApiKey(apiKey) {
+    if (typeof apiKey !== "string" || !apiKey.trim()) {
+      throw new Error("DeepSeekGateway requires a non-empty apiKey");
+    }
+    this.#apiKey = apiKey.trim();
+    this.#usedApiKeys.add(this.#apiKey);
+  }
 
   async start() {
     if (this.#running && this.#server) {
@@ -393,7 +397,7 @@ export class DeepSeekGateway {
   }
 
   #secrets() {
-    return [this.#apiKey, this.token].filter(Boolean);
+    return [...this.#usedApiKeys, this.token].filter(Boolean);
   }
 
   #redact(text) {
@@ -515,10 +519,7 @@ export class DeepSeekGateway {
     res.once("close", onClose);
 
     try {
-      const headers = {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${this.#apiKey}`,
-      };
+      const headers = { "Content-Type": "application/json" };
       if (typeof req.headers.accept === "string" && req.headers.accept) {
         headers.Accept = req.headers.accept;
       }
@@ -526,7 +527,7 @@ export class DeepSeekGateway {
       const callUpstream = (request) =>
         this.#fetchImpl(this.#chatCompletionsUrl(), {
           method: "POST",
-          headers,
+          headers: { ...headers, Authorization: `Bearer ${this.#apiKey}` },
           body: JSON.stringify(request),
           signal: controller.signal,
         });

@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import {
   DEEPSEEK_MODELS,
-  DEEPSEEK_PRICES_AS_OF,
   DEFAULT_WORKER_MODEL,
   PEAK_PRICE_FACTOR,
   WORKER_ID_RE,
@@ -80,10 +79,9 @@ describe("workers/constants frozen exports", () => {
     });
   });
 
-  it("exports the default model and the price metadata", () => {
+  it("exports the default model and the peak price factor", () => {
     assert.equal(DEFAULT_WORKER_MODEL, "deepseek-flash");
     assert.equal(PEAK_PRICE_FACTOR, 2);
-    assert.equal(DEEPSEEK_PRICES_AS_OF, "2026-12-22");
   });
 
   it("exports valid enum sets, limits, regex, and UI constants", () => {
