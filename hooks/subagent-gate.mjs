@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { brokerDataDir, brokerHome } from "../scripts/broker/config.mjs";
-import { defaultOnboardingState, loadOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { reviewGateDecision } from "../scripts/broker/review-state.mjs";
 import { isPlainObject } from "../scripts/lib/common.mjs";
 import { gitEnv } from "../scripts/lib/git-changes.mjs";
@@ -16,6 +16,9 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const BLIND_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:blind-edge-hunter|blind-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
 const ACCEPTANCE_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
 const UNREADABLE_TYPE = "could not read the subagent type; refusing un-routed Phase 4 review";
+const UNREADABLE_ONBOARDING =
+  "Blocked by ignis-swarm: onboarding.json is unreadable, so the Phase 4 review chain is unknown. Run /ignis-onboarding.";
+const ACCEPTED_MODELS = "Phase 4 review accepts Gemini Neon or Carbon, or another family.";
 
 export function matchSubagentRole(typeName) {
   if (typeof typeName !== "string") return null;
@@ -42,13 +45,19 @@ function deny(reason) {
 }
 
 function loadReviewRouting(dataDir) {
-  let onboarding = defaultOnboardingState();
   try {
-    onboarding = loadOnboardingState(dataDir);
+    return loadOnboardingState(dataDir).reviewRouting;
   } catch {
-    onboarding = defaultOnboardingState();
+    return null;
   }
-  return onboarding?.reviewRouting ?? {};
+}
+
+function denyRefusedModel(model) {
+  return deny(`Blocked by ignis-swarm: model "${model.trim()}" is refused. ${ACCEPTED_MODELS}`);
+}
+
+function isForked(fork) {
+  return typeof fork === "string" ? fork.trim() !== "" : Boolean(fork);
 }
 
 function runnerPathForRole(role) {
@@ -91,15 +100,12 @@ export function evaluateSubagent(payload) {
   if (readable && role) {
     const models = [args.Model, args.model].filter((value) => typeof value === "string" && value.trim() !== "");
     const disallowed = models.find(isDisallowedReviewModel);
-    if (disallowed) {
-      return deny(
-        `Blocked by ignis-swarm: model "${disallowed.trim()}" is prohibited for Phase 4 review ("pro" maps to a Hydrogen-tiered model).`,
-      );
-    }
+    if (disallowed) return denyRefusedModel(disallowed);
   }
 
   const dataDir = brokerDataDir(brokerHome());
   const routing = loadReviewRouting(dataDir);
+  if (!routing) return deny(UNREADABLE_ONBOARDING);
   const resolved = resolveEffectiveChain(routing, { phase: "phase4" });
 
   if (!readable) {
@@ -131,23 +137,32 @@ export function evaluateSwarm(payload) {
   const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
   if (action !== "add" && action !== "model") return null;
 
+  const requestedModel = typeof args.model === "string" ? args.model.trim() : "";
+  if (action === "model" && typeof args.name === "string" && args.name.trim().toLowerCase() === "all") {
+    if (!isDisallowedReviewModel(requestedModel)) return null;
+    return deny(
+      `Blocked by ignis-swarm: switching all workers to "${requestedModel}" would also switch live Phase 4 reviewers. ${ACCEPTED_MODELS} Switch the other workers one by one.`,
+    );
+  }
+
   const role = matchSwarmWorkerRole(args.name);
   if (!role) return null;
 
-  const requestedModel = typeof args.model === "string" ? args.model.trim() : "";
+  if (action === "add" && isForked(args.fork)) {
+    return deny(
+      `Blocked by ignis-swarm: Phase 4 reviewer \`${roleLabel(role)}\` must start without the coordinator's conversation. Add it again without \`fork\`.`,
+    );
+  }
   if (!requestedModel) {
     return deny(
-      `Blocked by ignis-swarm: Phase 4 reviewer swarm worker "${args.name.trim()}" requires an explicit non-Hydrogen model slug.`,
+      `Blocked by ignis-swarm: Phase 4 reviewer swarm worker "${args.name.trim()}" requires an explicit model slug. ${ACCEPTED_MODELS}`,
     );
   }
-  if (isDisallowedReviewModel(requestedModel)) {
-    return deny(
-      `Blocked by ignis-swarm: model "${requestedModel}" is prohibited for Phase 4 review ("pro" maps to a Hydrogen-tiered model).`,
-    );
-  }
+  if (isDisallowedReviewModel(requestedModel)) return denyRefusedModel(requestedModel);
 
   const dataDir = brokerDataDir(brokerHome());
   const routing = loadReviewRouting(dataDir);
+  if (!routing) return deny(UNREADABLE_ONBOARDING);
   const resolved = resolveEffectiveChain(routing, { phase: "phase4" });
 
   if (resolved.mode === "unconfigured") {

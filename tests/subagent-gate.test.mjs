@@ -166,7 +166,7 @@ for (const [label, reviewRouting] of [
     test(`invoke_subagent unconditionally denies disallowed model ${JSON.stringify(args)} under ${label}`, (t) => {
       const denied = setup(t).gate({ args, reviewRouting });
       assert.equal(denied.decision, "deny");
-      assert.match(denied.reason, /Hydrogen|"pro"/i);
+      assert.ok(denied.reason.includes(`model "${args.Model ?? args.model}" is refused`), denied.reason);
     });
   }
 }
