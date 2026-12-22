@@ -11,7 +11,7 @@ Run this wizard on first use (when `SessionStart` reports onboarding is pending)
 
 Every command below is `node "<broker-cli>" <command>`, where `<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`. `run-blind-review.mjs`, `run-acceptance-review.mjs`, and `run-plan-review.mjs` sit in the same folder; `<broker-cli-dir>` below means that folder.
 
-- Normal source: the `[ignis-swarm][First-Run Onboarding Required]` notice that `SessionStart` injected. It names the exact path (`node "<path>" onboarding --probe`); use that path.
+- Normal source: the `[ignis-swarm][First-Run Onboarding Required]` notice that `SessionStart` injected. It names the exact path (`node "<path>" onboarding --probe`); use that path. When it shows `<plugin-root>` instead, use the fallback below.
 - Fallback (reconfiguration, or no notice in context): this skill's folder is `<plugin-root>/skills/ignis-onboarding/`, so the CLI is `<this SKILL.md's folder>/../../scripts/ignis-broker.mjs`. Resolve it to an absolute path.
 
 Quote the path (it may contain spaces). Run the commands from the user's repository, or pass `--cwd <repo-dir>` where shown, because the probe looks for a repository-local config from the working directory.
@@ -30,7 +30,7 @@ Parse the JSON output before asking any questions. Do **not** print raw secrets 
 
 - `discoveredMcps[]`: `name`, `transport`, `alreadyManaged`, `disabled`, `suggestedPerWorkspace` (true when the server sets a `cwd` or its name looks workspace-bound, such as context, serena, lsp, git, fs, repo, sqlite).
 - `agy`: `{ cliAvailable, available, error, claudeModels, geminiNeonModels, geminiCarbonModels, otherModels, allModels, reviewNotice }` parsed from `agy models`. Among Gemini models only Neon and Carbon are listed.
-- `agy.error`: why the model list could not be read. `agy.reviewNotice`: the account lists no Gemini reviewer, so the review needs a Claude or Codex step. When either is a string, show it before the review questions (Q3, Q5). With `reviewNotice`, do not offer an `agy` step as the recommended choice.
+- `agy.error`: why the model list could not be read; `null` when it was read, and when `agy` was not found (`cliAvailable: false`). `agy.reviewNotice`: the list was read and has no Gemini reviewer, so the review needs a Claude or Codex step; otherwise `null`. When either is a string, show it before the review questions (Q3, Q5). With `reviewNotice`, do not offer an `agy` step as the recommended choice.
 - `localBrokerConfig`: `null` when the repository has no `.agents/ignis-broker.json`; otherwise `{ path, trusted, servers }` (servers redacted: `env` and header values are `***REDACTED***`, URLs have no credentials or query), or `{ path, trusted: false, servers: [], error }` when the file is unreadable.
 
 ### Damaged `onboarding.json`

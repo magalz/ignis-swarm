@@ -18,7 +18,7 @@ The bundled `ignis-broker` (`ignis-swarm_broker`) supervises local `stdio` and r
 **Always pass `cwd`** when calling workspace-scoped servers (`perWorkspace: true`) via MCP so the broker resolves `.agents/ignis-broker.json` and anchors the right repository root.
 
 ### Path B — Cross-Platform CLI via `run_command` (Shell-Only Subagents & Fallback)
-`<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`. Take it from the `[ignis-swarm][First-Run Onboarding Required]` notice that `SessionStart` injects (only while onboarding is pending). Otherwise derive it from this skill's folder (`<plugin-root>/skills/ignis-broker/`): `<this SKILL.md's folder>/../../scripts/ignis-broker.mjs`. Quote the path.
+`<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`. Take it from the `[ignis-swarm][First-Run Onboarding Required]` notice that `SessionStart` injects (only while onboarding is pending). Otherwise, or when the notice shows `<plugin-root>`, derive it from this skill's folder (`<plugin-root>/skills/ignis-broker/`): `<this SKILL.md's folder>/../../scripts/ignis-broker.mjs`. Quote the path.
 ```bash
 node "<broker-cli>" status --json
 node "<broker-cli>" list <server>
