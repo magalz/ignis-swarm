@@ -48,6 +48,7 @@ export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
 export { MODEL_SLUG_RE, VALID_REVIEW_EFFORTS };
 export const VALID_PLAN_REVIEW_EFFORTS = VALID_REVIEW_EFFORTS;
 const MAX_CHAIN_PROBLEM_LENGTH = 160;
+const RESET_HINT = 'correct the file, or run "ignis-broker onboarding --reset" to discard every saved choice';
 const STATE_KEYS = new Set([
   "version",
   "completed",
@@ -117,7 +118,7 @@ function normalizeTrackerEntry(entry) {
   }
   const kind = entry.kind ?? "none";
   if (!VALID_TRACKER_KINDS.has(kind)) {
-    throw new Error(`invalid tracker.kind: ${kind}`);
+    throw new Error(`invalid tracker.kind: ${boundedEcho(kind)}`);
   }
   return {
     kind,
@@ -171,7 +172,7 @@ function sanitizeFallbackChainTolerant(rawChain, where, warnings) {
   return rawChain.map(cloneChainStep);
 }
 
-function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullStrategies) {
+function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullStrategies, storedProblem) {
   if (forbidNonNullStrategies?.has(strategy)) {
     if (rawChain !== undefined && rawChain !== null) {
       throw new Error(`${where} must be null when strategy is "${strategy}"`);
@@ -179,6 +180,7 @@ function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullSt
     return null;
   }
   if (strategy === "chain") {
+    if (storedProblem) throw new Error(`not saved: ${storedProblem}`);
     const err = validateFallbackChain(rawChain, where);
     if (err) throw new Error(err);
     return rawChain.map(cloneChainStep);
@@ -189,7 +191,7 @@ function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullSt
   return rawChain.map(cloneChainStep);
 }
 
-function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = null } = {}) {
+function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = null, storedProblems = {} } = {}) {
   const tolerant = Boolean(tolerantPlanReviewStrategy);
   const base = defaultOnboardingState();
 
@@ -248,7 +250,8 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
       raw.reviewRouting?.fallbackChain,
       "reviewRouting.fallbackChain",
       reviewStrategy,
-      null
+      null,
+      storedProblems.reviewRouting
     );
   } else if (hasStoredChain(raw.reviewRouting?.fallbackChain, reviewStrategy)) {
     reviewFallbackChain = sanitizeFallbackChainTolerant(
@@ -310,7 +313,8 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
       raw.planReview?.fallbackChain,
       "planReview.fallbackChain",
       planReviewStrategy,
-      PLAN_NO_CHAIN_STRATEGIES
+      PLAN_NO_CHAIN_STRATEGIES,
+      storedProblems.planReview
     );
   } else if (PLAN_NO_CHAIN_STRATEGIES.has(planReviewStrategy)) {
     planFallbackChain = null;
@@ -463,23 +467,38 @@ function detectLegacyReviewRoutingStrategy(parsed) {
   return hasStoredChain(rr.fallbackChain, rr.strategy) ? null : rr.strategy;
 }
 
-export function loadOnboardingWithDiagnostics(dataDir) {
-  const filePath = onboardingPath(dataDir);
+function readStoredOnboarding(dataDir) {
   let rawText;
   try {
-    rawText = fs.readFileSync(filePath, "utf8");
+    rawText = fs.readFileSync(onboardingPath(dataDir), "utf8");
   } catch (err) {
-    if (err?.code === "ENOENT") {
-      return {
-        state: defaultOnboardingState(),
-        warnings: [],
-        legacyPlanReviewStrategy: null,
-        legacyReviewRoutingStrategy: null,
-      };
-    }
+    if (err?.code === "ENOENT") return null;
     throw err;
   }
-  const parsed = parseJsonObject(rawText, "onboarding.json");
+  try {
+    return parseJsonObject(rawText, "onboarding.json");
+  } catch (err) {
+    throw new Error(`${err.message}; ${RESET_HINT}`);
+  }
+}
+
+function storedChainProblem(stored, patch, section) {
+  if (isPlainObject(patch[section]) && Object.hasOwn(patch[section], "fallbackChain")) return null;
+  const warnings = [];
+  const state = normalizeState({ [section]: stored[section] }, { tolerantPlanReviewStrategy: true, warnings });
+  return state[section].strategy === "chain" && warnings.length > 0 ? warnings[0].message : null;
+}
+
+export function loadOnboardingWithDiagnostics(dataDir) {
+  const parsed = readStoredOnboarding(dataDir);
+  if (parsed === null) {
+    return {
+      state: defaultOnboardingState(),
+      warnings: [],
+      legacyPlanReviewStrategy: null,
+      legacyReviewRoutingStrategy: null,
+    };
+  }
   const warnings = [];
   const state = normalizeState(parsed, { tolerantPlanReviewStrategy: true, warnings });
   return {
@@ -513,7 +532,8 @@ export function storedLegacyReviewRoutingStrategy(dataDir) {
 }
 
 export function saveOnboardingState(dataDir, patch = {}) {
-  const current = loadOnboardingState(dataDir);
+  const stored = readStoredOnboarding(dataDir) ?? {};
+  const current = normalizeState(stored, { tolerantPlanReviewStrategy: true });
   const patchHasTrackers = Array.isArray(patch.trackers);
   const patchHasTracker = Boolean(patch.tracker && typeof patch.tracker === "object");
 
@@ -587,7 +607,12 @@ export function saveOnboardingState(dataDir, patch = {}) {
     merged.completedAt = null;
   }
 
-  const next = normalizeState(merged);
+  const next = normalizeState(merged, {
+    storedProblems: {
+      reviewRouting: storedChainProblem(stored, patch, "reviewRouting"),
+      planReview: storedChainProblem(stored, patch, "planReview"),
+    },
+  });
   writePrivateFileAtomic(onboardingPath(dataDir), JSON.stringify(next, null, 2));
   return next;
 }
