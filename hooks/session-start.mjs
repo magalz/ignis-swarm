@@ -27,7 +27,7 @@ import {
   shouldRefreshCache,
   writeUpdateState,
 } from "../scripts/lib/update-check.mjs";
-import { DEFAULT_MAX_WORKERS, resolveDeepSeekApiKey } from "../scripts/workers/constants.mjs";
+import { DEFAULT_MAX_WORKERS, DEFAULT_WORKER_MODEL, resolveDeepSeekApiKey } from "../scripts/workers/constants.mjs";
 import { isHeadlessReviewSession, isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -390,7 +390,7 @@ export function buildWorkersNotice(workers, env = process.env, homeDir = brokerH
   const defaultModel =
     typeof workers.defaultModel === "string" && workers.defaultModel.trim()
       ? workers.defaultModel.trim()
-      : "deepseek-chat";
+      : DEFAULT_WORKER_MODEL;
   const maxWorkers =
     Number.isInteger(workers.maxWorkers) && workers.maxWorkers >= 1
       ? workers.maxWorkers

@@ -146,7 +146,7 @@ export function translateChatRequest(body, reasoningCache) {
 
   delete out.reasoning_effort;
 
-  const isReasoner = modelSpec?.reasoning === true || out.model === "deepseek-reasoner";
+  const isReasoner = modelSpec !== undefined;
   if (isReasoner) {
     for (const key of REASONER_UNSUPPORTED_PARAMS) {
       delete out[key];
@@ -278,19 +278,15 @@ function consumeSseLines(buffer, onData) {
 }
 
 function buildModelsPayload() {
-  const orderedIds = ["deepseek-chat", "deepseek-reasoner"];
   return {
     object: "list",
-    data: orderedIds.map((id) => {
-      const spec = DEEPSEEK_MODELS[id];
-      return {
-        id: spec.id,
-        object: "model",
-        owned_by: "deepseek",
-        context_window: spec.contextWindow,
-        max_output_tokens: spec.maxOutputTokens,
-      };
-    }),
+    data: Object.values(DEEPSEEK_MODELS).map((spec) => ({
+      id: spec.id,
+      object: "model",
+      owned_by: "deepseek",
+      context_window: spec.contextWindow,
+      max_output_tokens: spec.maxOutputTokens,
+    })),
   };
 }
 

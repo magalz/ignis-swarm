@@ -66,12 +66,12 @@ async function startMockDeepSeekSseServer(expectedApiKey) {
     });
     const chunk1 = {
       id: "chatcmpl-mock-1",
-      model: body.model || "deepseek-chat",
+      model: body.model || "deepseek-flash",
       choices: [{ index: 0, delta: { content: "mock-sse-reply" }, finish_reason: null }],
     };
     const chunk2 = {
       id: "chatcmpl-mock-1",
-      model: body.model || "deepseek-chat",
+      model: body.model || "deepseek-flash",
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
       usage: {
         prompt_tokens: 120,
@@ -163,7 +163,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
         Authorization: "Bearer " + gwKey,
       },
       body: JSON.stringify({
-        model: "deepseek-chat",
+        model: "deepseek-flash",
         stream: true,
         messages: [{ role: "user", content: text }],
       }),
@@ -350,12 +350,21 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   });
   assert.equal(nonGitRes.status, 400);
 
+  assert.deepEqual(toolMap.get("worker_spawn").inputSchema.properties.model.enum, ["deepseek-flash", "deepseek-v4-pro"]);
+  for (const model of ["deepseek-chat", "deepseek-reasoner"]) {
+    const retiredResp = await mcpRpc(info, 52, "tools/call", {
+      name: "worker_spawn",
+      arguments: { id: "retired-model", task: "test", model, cwd: repoDir },
+    });
+    assert.equal(retiredResp.result.isError, true);
+    assert.match(retiredResp.result.content[0].text, new RegExp(`${model}.*deepseek-flash, deepseek-v4-pro`));
+  }
+
   const spawnResp = await mcpRpc(info, 6, "tools/call", {
     name: "worker_spawn",
     arguments: {
       id: "w1",
       task: "create worker-output.txt",
-      model: "deepseek-chat",
       cwd: repoDir,
       isolation: "worktree",
       permissionMode: "accept-edits",
@@ -365,6 +374,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.equal(spawnResp.result.isError, false, JSON.stringify(spawnResp.result));
   const spawned = JSON.parse(spawnResp.result.content[0].text);
   assert.equal(spawned.id, "w1");
+  assert.equal(spawned.model, "deepseek-flash");
   assert.equal(spawned.state, "waiting");
   assert.equal(spawned.turns, 1);
   assert.ok(mockUpstream.received.length >= 1, "mock DeepSeek upstream should receive SSE request");

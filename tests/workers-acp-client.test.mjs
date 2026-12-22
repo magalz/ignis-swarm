@@ -329,7 +329,7 @@ describe("AcpWorkerClient", () => {
         new AcpWorkerClient({
           workerId: "w1",
           cwd: tmpRoot,
-          model: "deepseek-chat",
+          model: "deepseek-flash",
           gatewayUrl: "http://127.0.0.1:4000/v1",
           gatewayToken: "tok-1234",
           permissionMode: "yolo",
@@ -355,7 +355,7 @@ describe("AcpWorkerClient", () => {
     const client = new AcpWorkerClient({
       workerId: "w-env",
       cwd,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-secret-token-999",
       permissionMode: "accept-edits",
@@ -384,7 +384,7 @@ describe("AcpWorkerClient", () => {
         "session/prompt",
       ]);
       assert.equal(recorded.requests[0].params.clientInfo.version, BROKER_VERSION);
-      assert.equal(recorded.requests[2].params.modelId, "deepseek-chat");
+      assert.equal(recorded.requests[2].params.modelId, "deepseek-flash");
       assert.equal(recorded.requests[3].params.modeId, "accept-edits");
     } finally {
       await client.close();
@@ -400,7 +400,7 @@ describe("AcpWorkerClient", () => {
     const c1 = new AcpWorkerClient({
       workerId: "w-nomode",
       cwd: cwdNoMode,
-      model: "deepseek-reasoner",
+      model: "deepseek-v4-pro",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-1",
       permissionMode: "accept-edits",
@@ -424,7 +424,7 @@ describe("AcpWorkerClient", () => {
     const c2 = new AcpWorkerClient({
       workerId: "w-rejectmode",
       cwd: cwdRejectMode,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-2",
       permissionMode: "accept-edits",
@@ -445,7 +445,7 @@ describe("AcpWorkerClient", () => {
     const c3 = new AcpWorkerClient({
       workerId: "w-sandbox",
       cwd: cwdSandbox,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-3",
       permissionMode: "sandbox",
@@ -468,7 +468,7 @@ describe("AcpWorkerClient", () => {
     const c4 = new AcpWorkerClient({
       workerId: "w-full",
       cwd: cwdFull,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-4",
       permissionMode: "full",
@@ -532,7 +532,7 @@ describe("AcpWorkerClient", () => {
     const cAcceptSandboxed = new AcpWorkerClient({
       workerId: "w-perm-1",
       cwd: cwdAccept,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-p1",
       permissionMode: "accept-edits",
@@ -555,7 +555,7 @@ describe("AcpWorkerClient", () => {
     const cAcceptUnsandboxed = new AcpWorkerClient({
       workerId: "w-perm-2",
       cwd: cwdAccept,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-p2",
       permissionMode: "accept-edits",
@@ -592,7 +592,7 @@ describe("AcpWorkerClient", () => {
     const cSandbox = new AcpWorkerClient({
       workerId: "w-perm-3",
       cwd: cwdSandbox,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-p3",
       permissionMode: "sandbox",
@@ -612,7 +612,7 @@ describe("AcpWorkerClient", () => {
     const cFull = new AcpWorkerClient({
       workerId: "w-perm-4",
       cwd: cwdSandbox,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-p4",
       permissionMode: "full",
@@ -672,7 +672,7 @@ describe("AcpWorkerClient", () => {
     const client = new AcpWorkerClient({
       workerId: "w-perm-symlink",
       cwd: cwdAlias,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-sym",
       permissionMode: "accept-edits",
@@ -698,7 +698,7 @@ describe("AcpWorkerClient", () => {
     const client = new AcpWorkerClient({
       workerId: "w-stream",
       cwd,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-stream",
       agyCmd: mockScriptPath,
@@ -743,7 +743,7 @@ describe("AcpWorkerClient", () => {
     const client = new AcpWorkerClient({
       workerId: "w-cancel",
       cwd,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-cancel",
       agyCmd: mockScriptPath,
@@ -774,7 +774,7 @@ describe("AcpWorkerClient", () => {
     const client = new AcpWorkerClient({
       workerId: "w-crash",
       cwd,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: secretToken,
       agyCmd: mockScriptPath,
@@ -805,7 +805,7 @@ describe("AcpWorkerClient", () => {
     const client = new AcpWorkerClient({
       workerId: "w-timeout",
       cwd,
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-timeout",
       agyCmd: mockScriptPath,

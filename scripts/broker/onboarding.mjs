@@ -18,6 +18,7 @@ import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./confi
 import { readTrustedLocalConfig } from "./trust.mjs";
 import {
   DEFAULT_MAX_WORKERS,
+  DEFAULT_WORKER_MODEL,
   MAX_WORKERS_LIMIT,
   VALID_WORKER_MODELS,
   resolveDeepSeekApiKey,
@@ -106,8 +107,8 @@ export function defaultOnboardingState() {
     workers: {
       enabled: false,
       provider: "deepseek",
-      defaultModel: "deepseek-chat",
-      reasoningModel: "deepseek-reasoner",
+      defaultModel: DEFAULT_WORKER_MODEL,
+      reasoningModel: DEFAULT_WORKER_MODEL,
       maxWorkers: DEFAULT_MAX_WORKERS,
       sandbox: true,
     },
@@ -133,6 +134,10 @@ function isValidHeadlessModel(value) {
     value === null ||
     (typeof value === "string" && MODEL_SLUG_RE.test(value) && !isDisallowedReviewModel(value))
   );
+}
+
+function normalizeWorkerModel(stored) {
+  return VALID_WORKER_MODELS.has(stored) ? stored : DEFAULT_WORKER_MODEL;
 }
 
 function cloneChainStep(step) {
@@ -430,16 +435,8 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
         VALID_WORKER_PROVIDERS.has(raw.workers.provider)
           ? raw.workers.provider
           : base.workers.provider,
-      defaultModel:
-        typeof raw.workers?.defaultModel === "string" &&
-        VALID_WORKER_MODELS.has(raw.workers.defaultModel)
-          ? raw.workers.defaultModel
-          : base.workers.defaultModel,
-      reasoningModel:
-        typeof raw.workers?.reasoningModel === "string" &&
-        VALID_WORKER_MODELS.has(raw.workers.reasoningModel)
-          ? raw.workers.reasoningModel
-          : base.workers.reasoningModel,
+      defaultModel: normalizeWorkerModel(raw.workers?.defaultModel),
+      reasoningModel: normalizeWorkerModel(raw.workers?.reasoningModel),
       maxWorkers:
         Number.isInteger(raw.workers?.maxWorkers) &&
         raw.workers.maxWorkers >= 1 &&

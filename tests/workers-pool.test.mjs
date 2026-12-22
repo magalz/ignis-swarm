@@ -233,7 +233,7 @@ describe("WorkerPool", () => {
       const spawned = await pool.spawn({
         id: "worker-1",
         task: "First turn",
-        model: "deepseek-reasoner",
+        model: "deepseek-v4-pro",
         cwd: tmp,
         isolation: "worktree",
         permissionMode: "accept-edits",
@@ -323,7 +323,7 @@ describe("WorkerPool", () => {
       assert.equal(applyRes.ok, true);
       assert.equal(applyRes.mode, "apply");
 
-      await pool.spawn({
+      const defaulted = await pool.spawn({
         id: "worker-2",
         task: "Second worker shares gateway",
         cwd: tmp,
@@ -331,6 +331,8 @@ describe("WorkerPool", () => {
         permissionMode: "accept-edits",
         wait: false,
       });
+      assert.equal(defaulted.model, "deepseek-flash");
+      assert.equal(acpTracker.clients.get("worker-2").opts.model, "deepseek-flash");
       assert.equal(gwTracker.created, 1);
       assert.equal(gwTracker.started, 1);
 

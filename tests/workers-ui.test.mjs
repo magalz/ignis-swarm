@@ -443,7 +443,7 @@ function makeSampleSnapshot(overrides = {}) {
     workers: [
       {
         id: "w-alpha",
-        model: "deepseek-reasoner",
+        model: "deepseek-v4-pro",
         state: "working",
         isolation: "worktree",
         permissionMode: "accept-edits",
@@ -465,7 +465,7 @@ function makeSampleSnapshot(overrides = {}) {
       },
       {
         id: "w-beta",
-        model: "deepseek-chat",
+        model: "deepseek-flash",
         state: "waiting",
         isolation: "worktree",
         permissionMode: "sandbox",
@@ -615,7 +615,7 @@ test("renders snapshot telemetry, roster, feed, and diff safely without innerHTM
   assert.match(bodyText, /Est\./i, "Must explicitly label USD cost as an estimate");
   assert.match(bodyText, /w-alpha/);
   assert.match(bodyText, /w-beta/);
-  assert.match(bodyText, /deepseek-reasoner/);
+  assert.match(bodyText, /deepseek-v4-pro/);
   assert.match(bodyText, /src\/parser\.js/);
   assert.ok(bodyText.includes(xssPayload), "XSS payload must appear verbatim as literal textContent");
 
@@ -803,7 +803,7 @@ test("gates Notify Coordinator on hostCapabilities.message and sends fixed metad
 
   const payloadText = JSON.stringify(uiMessages[0].msg.params);
   assert.match(payloadText, /w-alpha/);
-  assert.match(payloadText, /deepseek-reasoner/);
+  assert.match(payloadText, /deepseek-v4-pro/);
   assert.match(payloadText, /working/);
   assert.match(payloadText, /src\/parser\.js/);
   assert.match(payloadText, /tests\/parser\.test\.js/);
@@ -850,7 +850,7 @@ function makeUnifiedSnapshot(overrides = {}) {
         source: "deepseek",
         role: "worker",
         provider: "deepseek",
-        model: "deepseek-reasoner",
+        model: "deepseek-v4-pro",
         state: "working",
         isolation: "worktree",
         permissionMode: "accept-edits",

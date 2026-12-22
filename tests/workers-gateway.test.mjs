@@ -59,48 +59,57 @@ describe("normalizeUpstreamBaseUrl", () => {
 });
 
 describe("translateChatRequest", () => {
-  it("converts and clamps max_completion_tokens for deepseek-chat and deletes reasoning_effort", () => {
-    const original = {
-      model: "deepseek-chat",
-      max_completion_tokens: 65535,
-      reasoning_effort: "high",
+  for (const model of ["deepseek-flash", "deepseek-v4-pro"]) {
+    it(`converts and clamps max_completion_tokens for ${model} and deletes reasoning_effort`, () => {
+      for (const [requested, expected] of [
+        [0, 1],
+        [65_535, 65_535],
+        [384_000, 384_000],
+        [384_001, 384_000],
+      ]) {
+        const original = {
+          model,
+          max_completion_tokens: requested,
+          reasoning_effort: "high",
+          messages: [{ role: "user", content: "hi" }],
+        };
+        const translated = translateChatRequest(original);
+        assert.equal(translated.max_tokens, expected);
+        assert.equal("max_completion_tokens" in translated, false);
+        assert.equal("reasoning_effort" in translated, false);
+        assert.equal(original.max_completion_tokens, requested);
+      }
+    });
+
+    it(`strips the unsupported sampling params for ${model}`, () => {
+      const translated = translateChatRequest({
+        model,
+        temperature: 0.5,
+        top_p: 0.9,
+        presence_penalty: 0.1,
+        frequency_penalty: 0.2,
+        logprobs: true,
+        top_logprobs: 5,
+        messages: [{ role: "user", content: "solve" }],
+      });
+      assert.deepEqual(translated, { model, messages: [{ role: "user", content: "solve" }] });
+    });
+  }
+
+  it("keeps the sampling params of a model outside DEEPSEEK_MODELS", () => {
+    const translated = translateChatRequest({
+      model: "unknown-model",
       temperature: 0.7,
       messages: [{ role: "user", content: "hi" }],
-    };
-    const translated = translateChatRequest(original);
-    assert.equal(translated.max_tokens, 8192);
-    assert.equal("max_completion_tokens" in translated, false);
-    assert.equal("reasoning_effort" in translated, false);
-    assert.equal(translated.temperature, 0.7);
-    assert.equal(original.max_completion_tokens, 65535);
-  });
-
-  it("clamps max_completion_tokens lower bound to 1 and strips reasoner unsupported params", () => {
-    const translated = translateChatRequest({
-      model: "deepseek-reasoner",
-      max_completion_tokens: 0,
-      reasoning_effort: "medium",
-      temperature: 0.5,
-      top_p: 0.9,
-      presence_penalty: 0.1,
-      frequency_penalty: 0.2,
-      logprobs: true,
-      top_logprobs: 5,
-      messages: [{ role: "user", content: "solve" }],
     });
-    assert.equal(translated.max_tokens, 1);
-    assert.equal("max_completion_tokens" in translated, false);
-    assert.equal("reasoning_effort" in translated, false);
-    for (const key of ["temperature", "top_p", "presence_penalty", "frequency_penalty", "logprobs", "top_logprobs"]) {
-      assert.equal(key in translated, false);
-    }
+    assert.equal(translated.temperature, 0.7);
   });
 
   it("re-injects reasoning_content using fallback across tool_calls[].id and does not fabricate empty string on miss", () => {
     const cache = new Map([["call_2", "step by step reasoning"]]);
     const hitReq = translateChatRequest(
       {
-        model: "deepseek-reasoner",
+        model: "deepseek-v4-pro",
         messages: [
           {
             role: "assistant",
@@ -115,7 +124,7 @@ describe("translateChatRequest", () => {
 
     const missReq = translateChatRequest(
       {
-        model: "deepseek-reasoner",
+        model: "deepseek-v4-pro",
         messages: [
           {
             role: "assistant",
@@ -131,7 +140,7 @@ describe("translateChatRequest", () => {
 
     const existingReq = translateChatRequest(
       {
-        model: "deepseek-reasoner",
+        model: "deepseek-v4-pro",
         max_tokens: 999999,
         messages: [
           {
@@ -144,7 +153,7 @@ describe("translateChatRequest", () => {
       },
       cache,
     );
-    assert.equal(existingReq.max_tokens, 65536);
+    assert.equal(existingReq.max_tokens, 384_000);
     assert.equal(existingReq.messages[0].reasoning_content, "already-present");
   });
 });
@@ -188,7 +197,7 @@ describe("DeepSeekGateway", () => {
     assert.equal(gw.stats().running, false);
   });
 
-  it("serves GET /v1/models with deepseek-chat first and deepseek-reasoner second", async () => {
+  it("serves GET /v1/models with deepseek-flash first and deepseek-v4-pro second", async () => {
     const upstream = await startMockUpstream((_req, res) => res.end());
     const gw = new DeepSeekGateway({ apiKey: "sk-test-1234", upstreamBaseUrl: upstream.url });
     try {
@@ -200,19 +209,19 @@ describe("DeepSeekGateway", () => {
       const body = await res.json();
       assert.equal(body.object, "list");
       assert.equal(body.data.length, 2);
-      assert.equal(body.data[0].id, "deepseek-chat");
-      assert.equal(body.data[0].context_window, 131072);
-      assert.equal(body.data[0].max_output_tokens, 8192);
-      assert.equal(body.data[1].id, "deepseek-reasoner");
-      assert.equal(body.data[1].context_window, 131072);
-      assert.equal(body.data[1].max_output_tokens, 65536);
+      assert.equal(body.data[0].id, "deepseek-flash");
+      assert.equal(body.data[0].context_window, 1_000_000);
+      assert.equal(body.data[0].max_output_tokens, 384_000);
+      assert.equal(body.data[1].id, "deepseek-v4-pro");
+      assert.equal(body.data[1].context_window, 1_000_000);
+      assert.equal(body.data[1].max_output_tokens, 384_000);
     } finally {
       await gw.close();
       await upstream.close();
     }
   });
 
-  it("clamps max_completion_tokens for deepseek-chat and forwards clean JSON request", async () => {
+  it("clamps max_completion_tokens for deepseek-flash and forwards clean JSON request", async () => {
     let seenBody = null;
     let seenAuth = null;
     const upstream = await startMockUpstream(async (req, res) => {
@@ -222,7 +231,7 @@ describe("DeepSeekGateway", () => {
       res.end(
         JSON.stringify({
           id: "chatcmpl-1",
-          model: "deepseek-chat",
+          model: "deepseek-flash",
           choices: [{ index: 0, message: { role: "assistant", content: "ok" } }],
           usage: { prompt_tokens: 10, completion_tokens: 5 },
         }),
@@ -243,18 +252,18 @@ describe("DeepSeekGateway", () => {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          model: "deepseek-chat",
-          max_completion_tokens: 65535,
+          model: "deepseek-flash",
+          max_completion_tokens: 500_000,
           reasoning_effort: "high",
           messages: [{ role: "user", content: "hello" }],
         }),
       });
       assert.equal(res.status, 200);
       assert.equal(seenAuth, "Bearer sk-upstream-secret-9999");
-      assert.equal(seenBody.max_tokens, 8192);
+      assert.equal(seenBody.max_tokens, 384_000);
       assert.equal("max_completion_tokens" in seenBody, false);
       assert.equal("reasoning_effort" in seenBody, false);
-      assert.deepEqual(usages, [{ model: "deepseek-chat", usage: { prompt_tokens: 10, completion_tokens: 5 } }]);
+      assert.deepEqual(usages, [{ model: "deepseek-flash", usage: { prompt_tokens: 10, completion_tokens: 5 } }]);
     } finally {
       await gw.close();
       await upstream.close();
@@ -273,12 +282,12 @@ describe("DeepSeekGateway", () => {
         const events = [
           {
             id: "chatcmpl-t1",
-            model: "deepseek-reasoner",
+            model: "deepseek-v4-pro",
             choices: [{ index: 0, delta: { reasoning_content: "First thought. " } }],
           },
           {
             id: "chatcmpl-t1",
-            model: "deepseek-reasoner",
+            model: "deepseek-v4-pro",
             choices: [
               {
                 index: 0,
@@ -291,7 +300,7 @@ describe("DeepSeekGateway", () => {
           },
           {
             id: "chatcmpl-t1",
-            model: "deepseek-reasoner",
+            model: "deepseek-v4-pro",
             choices: [
               {
                 index: 0,
@@ -315,7 +324,7 @@ describe("DeepSeekGateway", () => {
       res.write(
         `data: ${JSON.stringify({
           id: "chatcmpl-t2",
-          model: "deepseek-reasoner",
+          model: "deepseek-v4-pro",
           choices: [{ index: 0, delta: { content: "Done!" } }],
         })}\n\n`,
       );
@@ -340,7 +349,7 @@ describe("DeepSeekGateway", () => {
         method: "POST",
         headers,
         body: JSON.stringify({
-          model: "deepseek-reasoner",
+          model: "deepseek-v4-pro",
           stream: true,
           messages: [{ role: "user", content: "use two tools" }],
         }),
@@ -354,7 +363,7 @@ describe("DeepSeekGateway", () => {
         method: "POST",
         headers,
         body: JSON.stringify({
-          model: "deepseek-reasoner",
+          model: "deepseek-v4-pro",
           stream: true,
           temperature: 0.7,
           reasoning_effort: "high",
@@ -381,7 +390,7 @@ describe("DeepSeekGateway", () => {
       const st = gw.stats();
       assert.equal(st.reasoningCacheHits, 1);
       assert.equal(st.reasoningCacheMisses, 0);
-      assert.deepEqual(usages, [{ model: "deepseek-reasoner", usage: { prompt_tokens: 100, completion_tokens: 40 } }]);
+      assert.deepEqual(usages, [{ model: "deepseek-v4-pro", usage: { prompt_tokens: 100, completion_tokens: 40 } }]);
     } finally {
       await gw.close();
       await upstream.close();
@@ -393,7 +402,7 @@ describe("DeepSeekGateway", () => {
     const upstream = await startMockUpstream(async (req, res) => {
       seenBody = await readJsonBody(req);
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ id: "c", model: "deepseek-reasoner", choices: [] }));
+      res.end(JSON.stringify({ id: "c", model: "deepseek-v4-pro", choices: [] }));
     });
     const gw = new DeepSeekGateway({ apiKey: "sk-miss-secret", upstreamBaseUrl: upstream.url });
     try {
@@ -405,7 +414,7 @@ describe("DeepSeekGateway", () => {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          model: "deepseek-reasoner",
+          model: "deepseek-v4-pro",
           messages: [
             {
               role: "assistant",
@@ -436,7 +445,7 @@ describe("DeepSeekGateway", () => {
         res.end(
           JSON.stringify({
             id: "c",
-            model: "deepseek-reasoner",
+            model: "deepseek-v4-pro",
             choices: [
               {
                 index: 0,
@@ -452,7 +461,7 @@ describe("DeepSeekGateway", () => {
         return;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ id: "c", model: "deepseek-reasoner", choices: [] }));
+      res.end(JSON.stringify({ id: "c", model: "deepseek-v4-pro", choices: [] }));
     });
 
     const gw = new DeepSeekGateway({
@@ -468,19 +477,19 @@ describe("DeepSeekGateway", () => {
       await fetch(`${url}/v1/chat/completions`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ model: "deepseek-reasoner", messages: [{ role: "user", content: "seed-1" }] }),
+        body: JSON.stringify({ model: "deepseek-v4-pro", messages: [{ role: "user", content: "seed-1" }] }),
       });
       await fetch(`${url}/v1/chat/completions`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ model: "deepseek-reasoner", messages: [{ role: "user", content: "seed-2" }] }),
+        body: JSON.stringify({ model: "deepseek-v4-pro", messages: [{ role: "user", content: "seed-2" }] }),
       });
 
       await fetch(`${url}/v1/chat/completions`, {
         method: "POST",
         headers,
         body: JSON.stringify({
-          model: "deepseek-reasoner",
+          model: "deepseek-v4-pro",
           messages: [{ role: "assistant", content: null, tool_calls: [{ id: "tc-seed-1" }] }],
         }),
       });
@@ -491,7 +500,7 @@ describe("DeepSeekGateway", () => {
         method: "POST",
         headers,
         body: JSON.stringify({
-          model: "deepseek-reasoner",
+          model: "deepseek-v4-pro",
           messages: [{ role: "assistant", content: null, tool_calls: [{ id: "tc-seed-2" }] }],
         }),
       });
@@ -517,7 +526,7 @@ describe("DeepSeekGateway", () => {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] }),
+        body: JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: "hi" }] }),
       });
       assert.equal(res.status, 401);
       const text = await res.text();
@@ -543,7 +552,7 @@ describe("DeepSeekGateway", () => {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] }),
+        body: JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: "hi" }] }),
       });
       assert.equal(res.status, 502);
       const text = await res.text();
@@ -609,7 +618,7 @@ describe("DeepSeekGateway", () => {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ model: "deepseek-chat", stream: true, messages: [{ role: "user", content: "go" }] }),
+        body: JSON.stringify({ model: "deepseek-flash", stream: true, messages: [{ role: "user", content: "go" }] }),
         signal: clientAbort.signal,
       });
       assert.equal(res.status, 200);
@@ -637,7 +646,7 @@ describe("DeepSeekGateway", () => {
     const upstream = await startMockUpstream((req, res) => {
       seenPath = req.url;
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ id: "c", model: "deepseek-chat", choices: [] }));
+      res.end(JSON.stringify({ id: "c", model: "deepseek-flash", choices: [] }));
     });
     const gw = new DeepSeekGateway({
       apiKey: "sk-route-secret",
@@ -663,7 +672,7 @@ describe("DeepSeekGateway", () => {
       const ok = await fetch(`${url}/v1/chat/completions`, {
         method: "POST",
         headers: { ...auth, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] }),
+        body: JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: "hi" }] }),
       });
       assert.equal(ok.status, 200);
       assert.equal(seenPath, "/v1/chat/completions");

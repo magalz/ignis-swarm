@@ -1,25 +1,27 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
 
 export const DEEPSEEK_MODELS = Object.freeze({
-  "deepseek-chat": Object.freeze({
-    id: "deepseek-chat",
-    contextWindow: 131072,
-    maxOutputTokens: 8192,
-    reasoning: false,
-    estInputUsdPer1M: 0.27,
-    estCacheHitUsdPer1M: 0.07,
-    estOutputUsdPer1M: 1.10,
+  "deepseek-flash": Object.freeze({
+    id: "deepseek-flash",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 384_000,
+    estInputUsdPer1M: 0.15,
+    estCacheHitUsdPer1M: 0.003,
+    estOutputUsdPer1M: 0.60,
   }),
-  "deepseek-reasoner": Object.freeze({
-    id: "deepseek-reasoner",
-    contextWindow: 131072,
-    maxOutputTokens: 65536,
-    reasoning: true,
-    estInputUsdPer1M: 0.55,
-    estCacheHitUsdPer1M: 0.14,
-    estOutputUsdPer1M: 2.19,
+  "deepseek-v4-pro": Object.freeze({
+    id: "deepseek-v4-pro",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 384_000,
+    estInputUsdPer1M: 0.66,
+    estCacheHitUsdPer1M: 0.022,
+    estOutputUsdPer1M: 1.98,
   }),
 });
+
+export const DEFAULT_WORKER_MODEL = "deepseek-flash";
+export const PEAK_PRICE_FACTOR = 2;
+export const DEEPSEEK_PRICES_AS_OF = "2026-12-22";
 
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -112,7 +114,10 @@ export function validateWorkerId(id) {
 
 export function validateWorkerModel(model) {
   if (typeof model !== "string" || !VALID_WORKER_MODELS.has(model)) {
-    throw new WorkerError("validation", `Invalid worker model: ${String(model)}`);
+    throw new WorkerError(
+      "validation",
+      `Invalid worker model: ${String(model)} (accepted models: ${[...VALID_WORKER_MODELS].join(", ")})`,
+    );
   }
   return model;
 }
@@ -237,7 +242,13 @@ export function truncateUtf8(text, maxBytes) {
   return truncateUtf8Buffer(buf, limit);
 }
 
-export function estimateCostUsd(model, usage) {
+export function isPeakHour(at) {
+  const day = at.getUTCDay();
+  const hour = at.getUTCHours();
+  return day >= 1 && day <= 5 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10));
+}
+
+export function estimateCostUsd(model, usage, at = new Date()) {
   const spec = DEEPSEEK_MODELS[model];
   if (!spec || !usage || typeof usage !== "object") return 0;
 
@@ -250,9 +261,10 @@ export function estimateCostUsd(model, usage) {
   const outputTokens = nonNegativeNumber(usage.outputTokens ?? usage.completion_tokens);
 
   const cost =
-    (uncachedInput * spec.estInputUsdPer1M +
+    ((uncachedInput * spec.estInputUsdPer1M +
       cachedInput * spec.estCacheHitUsdPer1M +
-      outputTokens * spec.estOutputUsdPer1M) /
+      outputTokens * spec.estOutputUsdPer1M) *
+      (isPeakHour(at) ? PEAK_PRICE_FACTOR : 1)) /
     1_000_000;
 
   return Math.round(cost * 1_000_000) / 1_000_000;
