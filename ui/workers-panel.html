@@ -1113,7 +1113,8 @@
 
   function showSnapshotError(err) {
     snapshotErrorShown = true;
-    paintStatus("Snapshot error: " + errorText(err), true);
+    const failedAction = statusMessage.isError ? " | " + statusMessage.text : "";
+    paintStatus("Snapshot error: " + errorText(err) + failedAction, true);
   }
 
   function clearSnapshotError() {
@@ -2129,7 +2130,7 @@
       showStatus("Action '" + action + "' sent to " + worker.id, false);
       return true;
     } catch (err) {
-      showStatus("Action failed: " + actionErrorText(err), true);
+      showStatus("Action '" + action + "' failed for " + worker.id + ": " + actionErrorText(err), true);
       return false;
     }
   }
