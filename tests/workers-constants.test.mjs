@@ -339,7 +339,7 @@ describe("estimateCostUsd", () => {
     ["deepseek-v4-pro", 2.662, 5.324],
   ]) {
     it(`prices 1M uncached, 1M cached and 1M output tokens of ${model} off-peak and at peak`, () => {
-      const normalized = { inputTokens: 2_000_000, cachedReadTokens: 1_000_000, outputTokens: 1_000_000 };
+      const normalized = { inputTokens: 1_000_000, cachedReadTokens: 1_000_000, outputTokens: 1_000_000 };
       const snakeCase = {
         prompt_tokens: 2_000_000,
         prompt_cache_hit_tokens: 1_000_000,
@@ -351,6 +351,11 @@ describe("estimateCostUsd", () => {
       }
     });
   }
+
+  it("prices a turn as agy reports it, with the cached tokens apart from the input tokens", () => {
+    const turn = { inputTokens: 32_336, cachedReadTokens: 292_224, outputTokens: 3_456, totalTokens: 328_016 };
+    assert.equal(estimateCostUsd("deepseek-flash", turn, OFF_PEAK), 0.007801);
+  });
 
   it("handles missing, zero, or unknown model cleanly", () => {
     assert.equal(estimateCostUsd("deepseek-flash", {}, OFF_PEAK), 0);

@@ -3,11 +3,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function saveWorkerSettings(dataDir, workers) {
+  saveOnboardingState(dataDir, { workers });
+}
+
+function makeEnabledDir(workers = {}) {
+  const dir = makeTempDir();
+  saveWorkerSettings(dir, { enabled: true, ...workers });
+  return dir;
 }
 
 function makeFakeGatewayFactory(tracker = {}) {
@@ -182,7 +193,7 @@ function makeFakeAcpFactory(tracker = {}) {
 
 describe("WorkerPool", () => {
   it("fails immediately without creating a worktree or starting gateway when DEEPSEEK_API_KEY is missing", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir();
     try {
       const gwTracker = {};
       const wtTracker = {};
@@ -213,7 +224,7 @@ describe("WorkerPool", () => {
   });
 
   it("lazy-starts one shared gateway, tracks lifecycle states, ring buffer (250), usage/cost, multi-turn send, cancel, diff, and stop", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir();
     try {
       const gwTracker = {};
       const wtTracker = {};
@@ -367,12 +378,11 @@ describe("WorkerPool", () => {
   });
 
   it("enforces maxWorkers, input validation, and active ID uniqueness", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir({ maxWorkers: 2 });
     try {
       const pool = new WorkerPool({
         home: tmp,
         dataDir: tmp,
-        maxWorkers: 2,
         env: { DEEPSEEK_API_KEY: "sk-test" },
         gatewayFactory: makeFakeGatewayFactory(),
         worktreeOps: makeFakeWorktreeOps(),
@@ -415,7 +425,7 @@ describe("WorkerPool", () => {
   });
 
   it("bounds snapshot() deterministically to <= 512 KiB while preserving the frozen schema", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir();
     try {
       const gwTracker = {};
       const wtTracker = {};
@@ -485,7 +495,7 @@ describe("WorkerPool", () => {
   });
 
   it("shutdown() closes all ACP clients and gateway while preserving unremoved worktrees on disk", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir();
     try {
       const gwTracker = {};
       const wtTracker = {};
@@ -516,14 +526,13 @@ describe("WorkerPool", () => {
   });
 
   it("handles concurrent spawns with a single shared gateway and enforces maxWorkers", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir({ maxWorkers: 2 });
     try {
       const gwTracker = {};
       const acpTracker = {};
       const pool = new WorkerPool({
         home: tmp,
         dataDir: tmp,
-        maxWorkers: 2,
         env: { DEEPSEEK_API_KEY: "sk-test" },
         gatewayFactory: (opts) => {
           const base = makeFakeGatewayFactory(gwTracker)(opts);
@@ -559,7 +568,7 @@ describe("WorkerPool", () => {
   });
 
   it("avoids double-counting usage between live usage events and prompt completion, and handles .env key lookup", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir();
     try {
       fs.writeFileSync(path.join(tmp, ".env"), "DEEPSEEK_API_KEY=sk-from-dotenv\n", "utf8");
       const acpTracker = {};
@@ -614,7 +623,7 @@ describe("WorkerPool", () => {
   });
 
   it("rejects invalid send/diff operations and marks worker error on unexpected ACP exit or startup failure", async () => {
-    const tmp = makeTempDir();
+    const tmp = makeEnabledDir();
     try {
       const acpTracker = {};
       const baseAcpFactory = makeFakeAcpFactory(acpTracker);
@@ -704,4 +713,271 @@ describe("WorkerPool", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+});
+
+const OFF_PEAK = new Date("2026-12-21T12:00:00Z");
+const PEAK = new Date("2026-12-21T02:00:00Z");
+const MILLION_TOKENS_USAGE = {
+  inputTokens: 1_000_000,
+  cachedReadTokens: 1_000_000,
+  outputTokens: 1_000_000,
+  totalTokens: 3_000_000,
+};
+const OFF_PEAK_COST = 0.753;
+const PEAK_COST = 1.506;
+
+const nextTick = () => new Promise((resolve) => setImmediate(resolve));
+
+function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now } = {}) {
+  const gateway = {};
+  const worktrees = {};
+  const acp = {};
+  const heldStarts = new Map();
+  const gatewayFactory = makeFakeGatewayFactory(gateway);
+  const acpFactory = makeFakeAcpFactory(acp);
+  const pool = new WorkerPool({
+    home: dir,
+    dataDir: dir,
+    env,
+    now,
+    gatewayFactory,
+    worktreeOps: makeFakeWorktreeOps(worktrees),
+    acpFactory: (opts) => {
+      const client = acpFactory(opts);
+      if (opts.workerId.startsWith("held-")) {
+        client.start = () => new Promise((resolve) => heldStarts.set(opts.workerId, resolve));
+      }
+      return client;
+    },
+  });
+  const spawn = (id, extra = {}) => pool.spawn({ id, task: "Work", cwd: dir, isolation: "shared", ...extra });
+  return {
+    pool,
+    gateway,
+    worktrees,
+    acp,
+    spawn,
+    async spawnHeld(id) {
+      heldStarts.delete(id);
+      const pending = spawn(id);
+      pending.catch(() => {});
+      await nextTick();
+      assert.ok(heldStarts.has(id), `${id} should be starting`);
+      return { release: () => heldStarts.get(id)(), pending };
+    },
+    async cost(id) {
+      return (await pool.status({ id, includeEvents: false })).usage.estimatedCostUsd;
+    },
+  };
+}
+
+function withDir(makeDir, run) {
+  return async () => {
+    const tmp = makeDir();
+    try {
+      await run(tmp);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+}
+
+const isLimitError = (limit) => (err) =>
+  err instanceof WorkerError && err.kind === "conflict" && err.message.includes(`(${limit})`);
+
+describe("WorkerPool saved settings", () => {
+  const offPattern = /turned off.*\/ignis-onboarding/;
+  const unreadablePattern = /cannot be read.*\/ignis-onboarding/;
+  for (const [label, prepare, pattern] of [
+    ["there is no onboarding.json", () => {}, offPattern],
+    ["the feature is saved as off", (dir) => saveWorkerSettings(dir, { enabled: false }), offPattern],
+    ["onboarding.json is damaged", (dir) => fs.writeFileSync(path.join(dir, "onboarding.json"), "{ broken"), unreadablePattern],
+    ["onboarding.json cannot be opened as a file", (dir) => fs.mkdirSync(path.join(dir, "onboarding.json")), unreadablePattern],
+  ]) {
+    it(`refuses a spawn before the API key check and starts nothing when ${label}`, withDir(makeTempDir, async (tmp) => {
+      prepare(tmp);
+      for (const env of [{ DEEPSEEK_API_KEY: "sk-test" }, {}]) {
+        const h = makePoolHarness(tmp, { env });
+        await assert.rejects(
+          () => h.spawn("w1", { isolation: "worktree" }),
+          (err) => err instanceof WorkerError && err.kind === "config" && pattern.test(err.message),
+        );
+        await assert.rejects(
+          () => h.spawn("BAD ID!"),
+          (err) => err instanceof WorkerError && err.kind === "validation",
+        );
+        assert.equal(h.gateway.created, 0);
+        assert.equal(h.worktrees.created.length, 0);
+        assert.equal(h.acp.spawnCount, 0);
+        assert.equal(h.pool.hasActiveWorkers(), false);
+        assert.deepEqual((await h.pool.snapshot()).workers, []);
+      }
+    }));
+  }
+
+  it("uses the saved model when the request names none, and the model of the request otherwise", withDir(
+    () => makeEnabledDir({ defaultModel: "deepseek-v4-pro" }),
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      assert.equal((await h.spawn("w1")).model, "deepseek-v4-pro");
+      assert.equal(h.acp.clients.get("w1").opts.model, "deepseek-v4-pro");
+      assert.equal((await h.spawn("w2", { model: "deepseek-flash" })).model, "deepseek-flash");
+      assert.equal(h.acp.clients.get("w2").opts.model, "deepseek-flash");
+      await h.pool.shutdown();
+    },
+  ));
+
+  for (const saved of [false, true]) {
+    it(`uses the saved sandbox=${saved} when the request names none, and the value of the request otherwise`, withDir(
+      () => makeEnabledDir({ sandbox: saved }),
+      async (tmp) => {
+        const h = makePoolHarness(tmp);
+        await h.spawn("w1");
+        await h.spawn("w2", { sandbox: !saved });
+        assert.equal(h.acp.clients.get("w1").opts.sandbox, saved);
+        assert.equal(h.acp.clients.get("w2").opts.sandbox, !saved);
+        await h.pool.shutdown();
+      },
+    ));
+  }
+
+  it("applies the saved maxWorkers and picks up a change without a restart", withDir(
+    () => makeEnabledDir({ maxWorkers: 2 }),
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      await h.spawn("w2");
+      await assert.rejects(() => h.spawn("w3"), isLimitError(2));
+      saveWorkerSettings(tmp, { maxWorkers: 3 });
+      assert.equal((await h.spawn("w3")).state, "working");
+      await assert.rejects(() => h.spawn("w4"), isLimitError(3));
+      await h.pool.shutdown();
+    },
+  ));
+
+  for (const limit of [2, 4]) {
+    it(`counts a starting worker once against a limit of ${limit}`, withDir(
+      () => makeEnabledDir({ maxWorkers: limit }),
+      async (tmp) => {
+        const h = makePoolHarness(tmp);
+        const held = [];
+        for (let i = 1; i < limit; i += 1) held.push(await h.spawnHeld(`held-${i}`));
+        assert.equal((await h.spawn("last")).state, "working");
+        await assert.rejects(() => h.spawn("extra"), isLimitError(limit));
+        for (const { release, pending } of held) {
+          release();
+          assert.equal((await pending).state, "working");
+        }
+        await assert.rejects(() => h.spawn("extra"), isLimitError(limit));
+        await h.pool.shutdown();
+      },
+    ));
+  }
+
+  it("counts a stopped worker whose ID is being reused as one", withDir(
+    () => makeEnabledDir({ maxWorkers: 2 }),
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const first = await h.spawnHeld("held-1");
+      first.release();
+      await first.pending;
+      await h.pool.stop({ id: "held-1" });
+      assert.equal(h.pool.hasActiveWorkers(), false);
+
+      const reused = await h.spawnHeld("held-1");
+      await h.spawn("w2");
+      await assert.rejects(() => h.spawn("w3"), isLimitError(2));
+      reused.release();
+      await reused.pending;
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("keeps status, send, cancel, diff, snapshot and stop working after the feature is turned off", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1", { isolation: "worktree" });
+      saveWorkerSettings(tmp, { enabled: false });
+
+      await assert.rejects(() => h.spawn("w2"), (err) => err instanceof WorkerError && err.kind === "config");
+      await h.pool.cancel({ id: "w1" });
+      await nextTick();
+      assert.equal((await h.pool.status({ id: "w1" })).state, "waiting");
+      assert.equal((await h.pool.send({ id: "w1", message: "More" })).state, "working");
+      assert.equal((await h.pool.diff({ id: "w1" })).ok, true);
+      assert.equal((await h.pool.snapshot()).workers.length, 1);
+      assert.equal((await h.pool.stop({ id: "w1", removeWorktree: true })).state, "stopped");
+      assert.equal(h.acp.clients.get("w1").closed, true);
+      assert.equal(h.pool.hasActiveWorkers(), false);
+      await h.pool.shutdown();
+    },
+  ));
+});
+
+describe("WorkerPool cost", () => {
+  it("prices each turn at the rate of the moment it ends and keeps the sum when the clock moves on", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      let clock = OFF_PEAK;
+      const h = makePoolHarness(tmp, { now: () => clock });
+      await h.spawn("w1");
+      const client = h.acp.clients.get("w1");
+      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+      await nextTick();
+      assert.equal(await h.cost("w1"), OFF_PEAK_COST);
+
+      clock = PEAK;
+      assert.equal(await h.cost("w1"), OFF_PEAK_COST);
+      await h.pool.send({ id: "w1", message: "two" });
+      client.emit("usage", MILLION_TOKENS_USAGE);
+      assert.equal(await h.cost("w1"), 2.259);
+      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "two" });
+      await nextTick();
+      assert.equal(await h.cost("w1"), 2.259);
+
+      clock = OFF_PEAK;
+      assert.equal(await h.cost("w1"), 2.259);
+      assert.equal((await h.pool.status()).totals.estimatedCostUsd, 2.259);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("counts the cost of a failed turn once, at the rate of the moment it failed", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      let clock = OFF_PEAK;
+      const h = makePoolHarness(tmp, { now: () => clock });
+      for (const [id, at, expected] of [["off-peak", OFF_PEAK, OFF_PEAK_COST], ["peak", PEAK, PEAK_COST]]) {
+        clock = at;
+        await h.spawn(id);
+        const client = h.acp.clients.get(id);
+        client.emit("usage", MILLION_TOKENS_USAGE);
+        client.rejectPrompt(new Error("turn failed"));
+        await nextTick();
+        assert.equal((await h.pool.status({ id })).state, "error");
+        assert.equal(await h.cost(id), expected);
+      }
+      clock = OFF_PEAK;
+      assert.equal(await h.cost("peak"), PEAK_COST);
+      assert.equal((await h.pool.status()).totals.estimatedCostUsd, 2.259);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("does not count a usage event that arrives after its turn ended", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp, { now: () => OFF_PEAK });
+      await h.spawn("w1");
+      const client = h.acp.clients.get("w1");
+      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+      await nextTick();
+      client.emit("usage", MILLION_TOKENS_USAGE);
+      const { usage } = await h.pool.status({ id: "w1" });
+      assert.equal(usage.totalTokens, MILLION_TOKENS_USAGE.totalTokens);
+      assert.equal(usage.estimatedCostUsd, OFF_PEAK_COST);
+      await h.pool.shutdown();
+    },
+  ));
 });

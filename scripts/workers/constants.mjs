@@ -252,12 +252,10 @@ export function estimateCostUsd(model, usage, at = new Date()) {
   const spec = DEEPSEEK_MODELS[model];
   if (!spec || !usage || typeof usage !== "object") return 0;
 
-  const totalInput = nonNegativeNumber(usage.inputTokens ?? usage.prompt_tokens);
   const cachedInput = nonNegativeNumber(usage.cachedReadTokens ?? usage.prompt_cache_hit_tokens);
-  const uncachedInput =
-    usage.prompt_cache_miss_tokens !== undefined
-      ? nonNegativeNumber(usage.prompt_cache_miss_tokens)
-      : Math.max(0, totalInput - cachedInput);
+  const uncachedInput = nonNegativeNumber(
+    usage.inputTokens ?? usage.prompt_cache_miss_tokens ?? usage.prompt_tokens - cachedInput,
+  );
   const outputTokens = nonNegativeNumber(usage.outputTokens ?? usage.completion_tokens);
 
   const cost =
