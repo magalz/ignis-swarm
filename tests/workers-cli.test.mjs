@@ -516,13 +516,17 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       assert.deepEqual(daemon.requests.at(-1).body, {
         id: "w2",
         task: "Default opts",
-        model: "deepseek-flash",
         cwd: targetCwd,
         isolation: "worktree",
         permissionMode: "accept-edits",
-        sandbox: true,
         wait: false,
       });
+
+      const spawnSandboxRes = await runCliSubprocess(["spawn", "--id=w3", "--task", "Sandbox on", "--no-sandbox=false"], {
+        env: daemon.env,
+      });
+      assert.equal(spawnSandboxRes.code, 0, spawnSandboxRes.stderr);
+      assert.equal(daemon.requests.at(-1).body.sandbox, true);
 
       const sendHumanRes = await runCliSubprocess(["send", "--id=w2", "--message", "Ping"], {
         env: daemon.env,
