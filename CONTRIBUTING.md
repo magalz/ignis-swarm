@@ -39,6 +39,8 @@ agy plugin validate --strict .
 node .github/scripts/check-comments.mjs hooks scripts
 ```
 
+Run one full test suite at a time on a machine, and do not split it into full runs in parallel: the suite starts many processes. Leave `--test-concurrency` at Node's default outside CI.
+
 If you added or changed an architectural decision:
 - Create `docs/adr/ADR-NNN-kebab-slug.md` (1 file per decision).
 - Add its row to [`docs/adr/INDEX.md`](docs/adr/INDEX.md).
