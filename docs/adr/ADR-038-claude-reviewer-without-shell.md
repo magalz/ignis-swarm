@@ -68,7 +68,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - Claude Code before 2.1.248 does not have `--restricted`. A non-zero exit of `claude` fails the step, and the chain goes on. An older version was not run here.
 - `--smoke-test --backend claude` uses the blind arguments. It does not prove that `--restricted` works.
 - The refusal of a tracked checks file compares names. A UNC path, a hard link, a chain of links, or a file removed from the index can pass it. The caller chooses the path.
-- If the only git on `PATH` lies inside the repository under review, every git tool is refused.
+- If the only git on `PATH` lies inside the repository under review, every git tool is refused. If `PATH` has no absolute folder, a check program named without a folder does not start. The system's default folders are not searched instead.
 - `git_show` without a path needs Git 2.31 or later.
 - A check whose script calls its own program through `cmd` must write `.\name`.
 - `HTTP_PROXY` and `HTTPS_PROXY` reach the checks, with any password they contain.

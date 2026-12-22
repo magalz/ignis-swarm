@@ -36,7 +36,7 @@ Run **once** after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non
 - **Checks for a Claude acceptance step:** the `claude` reviewer has no shell. When the chain may run a `claude` step and the plan has test commands:
   1. Write a checks file with the project's own test, lint and build commands: `{"checks":[{"name":"test","command":["npm","test"],"timeoutMs":600000}]}`. `command` is the program, then each argument, not a shell command line. `timeoutMs` is optional (default 120000).
   2. Keep it outside the repository, or in `.ignis-swarm/active/` after `prepare`. Git must not track it.
-  3. Add `--checks <file>` to every Reviewer B command, including resumed and repeated runs. Use the file of that repository when there are several.
+  3. Add `--checks <file>` to every Reviewer B command, including resumed and repeated runs. A relative path is read from `--cwd`. Use the file of that repository when there are several.
   4. Each check runs the code under review with the user's rights. List only commands that leave the working tree unchanged, or the review is aborted.
   5. Make the host's command time limit longer than the step limit: 180 s plus all check limits for a `claude` step, for every chain step that may run.
   6. Read `checks` in the result (`name`, `exitCode`, `timedOut`, `durationMs`). A check without an exit code (`exitCode: null`) did not finish, so it proves nothing. A failed check does not change the verdict by itself.
