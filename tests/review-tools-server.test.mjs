@@ -30,13 +30,13 @@ function setup(t, { files = { "a.txt": "one\n" }, env: overrides } = {}) {
 }
 
 /** Start the server the way the Claude CLI does: from the MCP config, with the repository as working folder. */
-function start(t, { repo, env, servers }, checks = []) {
+function start(t, { repo, env, servers, cwd = repo }, checks = []) {
   const { mcpConfigPath, reportPath } = writeReviewToolsFiles(mk(t), {
     root: repo,
     checks: checks.map((check) => ({ timeoutMs: 20_000, ...check })),
   });
   const { command, args } = Object.values(JSON.parse(fs.readFileSync(mcpConfigPath, "utf8")).mcpServers)[0];
-  const child = spawn(command, args, { cwd: repo, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  const child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const pending = new Map();
   const lines = [];
   let stderr = "";
@@ -77,6 +77,19 @@ function start(t, { repo, env, servers }, checks = []) {
   return { child, exited, lines, raw, request, call, reportPath, report: () => readReviewToolsReport(reportPath) };
 }
 
+const WHOAMI = WIN && path.join(process.env.SystemRoot, "System32", "whoami.exe");
+
+/** A program in `dir` that does something else than the real one of that name. */
+function plant(dir, name) {
+  if (WIN) fs.copyFileSync(WHOAMI, path.join(dir, `${name}.exe`));
+  else fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
+}
+
+function putFirstInPath(env, ...dirs) {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH");
+  env[key] = [...dirs, env[key]].join(path.delimiter);
+}
+
 const script = (name, source, extra = {}) => ({ name, command: [NODE, "--input-type=module", "-e", source], ...extra });
 
 test("the server speaks newline-delimited JSON-RPC and answers no notification", async (t) => {
@@ -89,6 +102,36 @@ test("the server speaks newline-delimited JSON-RPC and answers no notification",
   assert.deepEqual((await server.request("ping")).result, {});
   assert.equal((await server.request("resources/list")).error.code, -32601);
   assert.equal(server.lines.length, 3);
+});
+
+test("a request with an id is answered whatever its method is", async (t) => {
+  const server = start(t, setup(t));
+  server.raw(JSON.stringify({ jsonrpc: "2.0", id: "n", method: "notifications/foo" }));
+  await server.request("ping");
+  assert.equal(JSON.parse(server.lines[0]).error?.code, -32601);
+});
+
+test("a request ends only at a newline or at the end of the input", async (t) => {
+  const server = start(t, setup(t, { files: { "é.txt": "accent\n" } }));
+  const show = (id, file) =>
+    JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "git_show", arguments: { rev: "HEAD", path: file } } });
+  const reply = (id) => server.lines.map((line) => JSON.parse(line)).find((msg) => msg.id === id)?.result.content[0].text;
+
+  const split = Buffer.from(`${show("split", "é.txt")}\n`);
+  const middle = split.indexOf(0xc3) + 1;
+  server.child.stdin.write(split.subarray(0, middle));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  server.child.stdin.write(split.subarray(middle));
+  await waitUntil("the answer to the split request", () => reply("split"), 5000);
+  assert.equal(reply("split"), "accent\n");
+
+  server.raw(show("separators", "a\u2028b\u2029c"));
+  await waitUntil("the answer to the request with separators", () => reply("separators"), 5000);
+  assert.match(reply("separators"), /does not exist/);
+
+  server.child.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: "last", method: "ping" }));
+  assert.equal(await server.exited, 0);
+  assert.equal(JSON.parse(server.lines.at(-1)).id, "last");
 });
 
 test("the report says ready only after the first tools/list, once", async (t) => {
@@ -149,6 +192,44 @@ test("git_show gives message and patch, the old content of a file, and the names
   assert.match(missing.text, /does not exist/);
 });
 
+test("git_show gives a merge commit as its diff against the first parent", async (t) => {
+  const ctx = setup(t);
+  runGit(ctx.repo, ["checkout", "-b", "side"], ctx);
+  commit(ctx.repo, ctx.env, { "side.txt": "from side\n" }, "side work");
+  runGit(ctx.repo, ["checkout", "main"], ctx);
+  commit(ctx.repo, ctx.env, { "a.txt": "two\n" }, "main work");
+  runGit(ctx.repo, ["merge", "--no-ff", "-m", "merge side", "side"], ctx);
+  const server = start(t, ctx);
+  const { text } = await server.call("git_show", { rev: "HEAD" });
+  assert.match(text, /merge side[\s\S]*\+from side/);
+  assert.doesNotMatch(text, /\+two/);
+  const { result } = await server.request("tools/list");
+  assert.match(result.tools.find(({ name }) => name === "git_show").description, /first parent/);
+});
+
+test("git_show gives a submodule change that the repository asks to ignore or to expand", async (t) => {
+  const ctx = setup(t, { files: { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' } });
+  const [before, after] = ["a".repeat(40), "b".repeat(40)];
+  for (const hash of [before, after]) {
+    runGit(ctx.repo, ["update-index", "--add", "--cacheinfo", `160000,${hash},sub`], ctx);
+    runGit(ctx.repo, ["commit", "-m", "move sub"], ctx);
+  }
+  runGit(ctx.repo, ["config", "diff.submodule", "diff"], ctx);
+  const { call } = start(t, ctx);
+  const { text } = await call("git_show", { rev: "HEAD" });
+  assert.ok(text.includes(`-Subproject commit ${before}\n+Subproject commit ${after}\n`), text);
+});
+
+test("a replaced commit is shown as it was made", async (t) => {
+  const ctx = setup(t);
+  const first = runGit(ctx.repo, ["rev-parse", "HEAD"], ctx);
+  const second = commit(ctx.repo, ctx.env, { "a.txt": "two\n" }, "change a");
+  runGit(ctx.repo, ["replace", second, first], ctx);
+  const { call } = start(t, ctx);
+  assert.match((await call("git_show", { rev: second })).text, /change a[\s\S]*\+two/);
+  assert.match((await call("git_log", {})).text, /change a/);
+});
+
 test("unsafe or invalid input is refused and leaves no file", async (t) => {
   const ctx = setup(t);
   const before = fs.readdirSync(ctx.repo);
@@ -159,7 +240,7 @@ test("unsafe or invalid input is refused and leaves no file", async (t) => {
       ["git_show", { rev }],
     ]),
     ...["HEAD..", "..HEAD", "HEAD..--output=x.txt", "HEAD..nope"].map((rev) => ["git_log", { rev }]),
-    ...["../x", "a/../../x", "a\\..\\x", "/x", "\\x", "C:\\x", "C:x", ":(top)x", "-x", "", "a\0b", "a\nb"].flatMap((p) => [
+    ...["../x", "a/../../x", "a\\..\\x", "/x", "\\x", "C:\\x", "C:x", ":(top)x", "-x", "./C:/x", "./:(top)x", "./:x", "./-x", ".//./-x", "", "a\0b", "a\nb"].flatMap((p) => [
       ["git_log", { path: p }],
       ["git_show", { rev: "HEAD", path: p }],
     ]),
@@ -195,6 +276,7 @@ test("git starts no program that the configuration names", async (t) => {
   const textconv = markerProgram(dir, "textconv");
   const gpg = markerProgram(dir, "gpg");
   const pager = markerProgram(dir, "pager");
+  const monitor = markerProgram(dir, "monitor");
   commit(repo, env, { "a.txt": "two\n" }, "change a");
   const signed = runGit(repo, ["cat-file", "commit", "HEAD"], { env }).replace(
     /^(committer .*)$/m,
@@ -209,11 +291,13 @@ test("git starts no program that the configuration names", async (t) => {
     ["gpg.program", gpg.file],
     ["format.pretty", "format:%G? %s"],
     ["core.pager", pager.file],
+    ["core.fsmonitor", monitor.file],
   ]) runGit(repo, ["config", key, value], { env });
 
   spawnSync("git", ["show", "--ext-diff"], { cwd: repo, env });
   spawnSync("git", ["show"], { cwd: repo, env });
-  for (const { marker } of [external, textconv, gpg]) {
+  spawnSync("git", ["status"], { cwd: repo, env });
+  for (const { marker } of [external, textconv, gpg, monitor]) {
     assert.ok(fs.existsSync(marker), `the trap ${marker} works`);
     fs.rmSync(marker);
   }
@@ -301,6 +385,13 @@ test("a check that fails is a normal answer with its code, output and event", as
   assert.ok(Number.isInteger(event.durationMs));
 });
 
+test("a check shows both streams in the order they arrived", async (t) => {
+  const source = `import fs from "node:fs"; import { setTimeout as delay } from "node:timers/promises";
+    fs.writeSync(1, "a\\n"); await delay(100); fs.writeSync(2, "b\\n"); await delay(100); fs.writeSync(1, "c\\n");`;
+  const server = start(t, setup(t), [script("unit", source)]);
+  assert.match((await server.call("run_check", { name: "unit" })).text, /ms\na\nb\nc\n$/);
+});
+
 test("a name outside the list runs nothing", async (t) => {
   const server = start(t, setup(t), [script("unit", "")]);
   for (const args of [{ name: "other" }, { name: "constructor" }, {}, { name: "unit", args: ["x"] }]) {
@@ -324,12 +415,12 @@ test("a program given by a path is looked up from the root", async (t) => {
   const name = WIN ? "own.cmd" : "own.sh";
   fs.mkdirSync(path.join(ctx.repo, "bin"));
   fs.writeFileSync(path.join(ctx.repo, "bin", name), WIN ? "@echo own program\r\n" : "#!/bin/sh\necho own program\n", { mode: 0o755 });
-  const server = start(t, ctx, [{ name: "unit", command: [`./bin/${name}`] }]);
+  const server = start(t, { ...ctx, cwd: mk(t) }, [{ name: "unit", command: [`./bin/${name}`] }]);
   assert.match((await server.call("run_check", { name: "unit" })).text, /exit code 0[\s\S]*own program/);
 });
 
 const TREE = `import { spawn } from "node:child_process"; import fs from "node:fs";
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit" });
   fs.writeFileSync("pids", process.pid + " " + child.pid + " ");
   setInterval(() => {}, 1000);`;
 
@@ -342,8 +433,9 @@ const readPids = (repo) => {
   }
 };
 
-test("a check that never ends is stopped with its child at the time limit", async (t) => {
+test("a check that never ends is stopped with its child at the time limit, by the taskkill of the system", async (t) => {
   const ctx = setup(t);
+  if (WIN) plant(ctx.repo, "taskkill");
   const server = start(t, ctx, [script("unit", TREE, { timeoutMs: 1000 })]);
   const { isError, text } = await server.call("run_check", { name: "unit" });
   assert.equal(isError, false);
@@ -356,9 +448,20 @@ test("a check that never ends is stopped with its child at the time limit", asyn
   assert.equal(event.exitCode, null);
 });
 
+test("a process that a check leaves in the background ends with the check", { skip: WIN }, async (t) => {
+  const ctx = setup(t);
+  const command = ["sh", "-c", 'sleep 30 >/dev/null 2>&1 & printf "%s " "$!" > pids; echo done'];
+  const server = start(t, ctx, [{ name: "unit", command }]);
+  assert.match((await server.call("run_check", { name: "unit" })).text, /^unit: exit code 0, \d+ ms\ndone\n$/);
+  const [pid] = readPids(ctx.repo);
+  assert.ok(pid);
+  await waitUntil("the background process to end", () => !isPidAlive(pid), 5000);
+});
+
 for (const [how, stop] of [
   ["stdin closes", (child) => child.stdin.end()],
   ["SIGTERM arrives", (child) => child.kill("SIGTERM")],
+  ["SIGINT arrives", (child) => child.kill("SIGINT")],
 ]) {
   test(`when ${how} during a check, the check and the server end`, { skip: WIN && how !== "stdin closes" }, async (t) => {
     const ctx = setup(t);
@@ -436,14 +539,24 @@ for (const first of ["", "."]) {
       fs.writeFileSync(path.join(bin, name + suffix), WIN ? `@${body}\r\n` : `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     put("tool", WIN ? "call inner" : "exec inner");
     put("inner", "echo the real one");
-    for (const name of ["git", "tool", "inner"]) {
-      if (WIN) fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "whoami.exe"), path.join(ctx.repo, `${name}.exe`));
-      else fs.writeFileSync(path.join(ctx.repo, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
-    }
-    const key = Object.keys(ctx.env).find((name) => name.toUpperCase() === "PATH");
-    ctx.env[key] = [first, bin, ctx.env[key]].filter(Boolean).join(path.delimiter);
+    for (const name of ["git", "tool", "inner"]) plant(ctx.repo, name);
+    putFirstInPath(ctx.env, ...(first ? [first] : []), bin);
     const server = start(t, ctx, [{ name: "unit", command: ["tool"] }]);
     assert.match((await server.call("git_log", {})).text, /initial commit/);
     assert.match((await server.call("run_check", { name: "unit" })).text, /exit code 0, \d+ ms\nthe real one\r?\n$/);
   });
 }
+
+test("git is not taken from a PATH folder inside the repository, and the checks keep that folder", async (t) => {
+  const ctx = setup(t);
+  const inside = path.join(ctx.repo, "node_modules", ".bin");
+  fs.mkdirSync(inside, { recursive: true });
+  plant(inside, "git");
+  const link = path.join(mk(t), "link");
+  fs.symlinkSync(inside, link, "junction");
+  putFirstInPath(ctx.env, link, inside);
+  const server = start(t, ctx, [script("unit", "console.log(process.env.PATH ?? process.env.Path)")]);
+  assert.match((await server.call("git_log", {})).text, /initial commit/);
+  const { text } = await server.call("run_check", { name: "unit" });
+  assert.ok(text.includes(`\n${link}${path.delimiter}${inside}${path.delimiter}`), text);
+});
