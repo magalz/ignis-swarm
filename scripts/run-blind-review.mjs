@@ -236,10 +236,9 @@ function reviewStatus(result) {
   return "reviewed";
 }
 
-function persistState(snapshot, result, resume) {
+function persistState(snapshot, result, resume, status) {
   if (snapshot.error) return snapshot.error;
   try {
-    const status = reviewStatus(result);
     const allowedSwarmModels =
       status === "swarm_handoff" && Array.isArray(result.swarmSteps)
         ? result.swarmSteps.map((step) => step.model)
@@ -266,9 +265,9 @@ function stateHintPath(cwd) {
     : path.dirname(reviewStatePath(dataDir, cwd, "blind"));
 }
 
-function withState(snapshot, result, persist = true, resume = null) {
+function withState(snapshot, result, persist = true, resume = null, status = reviewStatus(result)) {
   if (!persist) return result;
-  const stateError = persistState(snapshot, result, resume);
+  const stateError = persistState(snapshot, result, resume, status);
   return stateError === null ? result : { ...result, stateError };
 }
 
@@ -681,7 +680,9 @@ function resolveBlindExecution(rawOpts) {
           base: opts.base,
           diffBytes: 0,
         },
-        shouldPersist
+        shouldPersist,
+        null,
+        "empty"
       ),
     };
   }

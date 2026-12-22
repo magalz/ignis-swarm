@@ -497,10 +497,9 @@ function reviewStatus(result) {
   return "reviewed";
 }
 
-function persistState(snapshot, result, resume) {
+function persistState(snapshot, result, resume, status) {
   if (snapshot.error) return snapshot.error;
   try {
-    const status = reviewStatus(result);
     const payload = {
       role: "acceptance",
       status,
@@ -518,9 +517,9 @@ function persistState(snapshot, result, resume) {
   }
 }
 
-function withState(snapshot, result, persist = true, resume = null) {
+function withState(snapshot, result, persist = true, resume = null, status = reviewStatus(result)) {
   if (!persist) return result;
-  const stateError = persistState(snapshot, result, resume);
+  const stateError = persistState(snapshot, result, resume, status);
   return stateError === null ? result : { ...result, stateError };
 }
 
@@ -1003,7 +1002,9 @@ function resolveAcceptanceExecution(rawOpts) {
           attempts: [],
           reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
         },
-        shouldPersist
+        shouldPersist,
+        null,
+        "empty"
       ),
     };
   }
