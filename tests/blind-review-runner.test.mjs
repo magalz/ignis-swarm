@@ -13,7 +13,7 @@ const SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
 const RUNNER_PATH = path.join(SCRIPTS_DIR, "run-blind-review.mjs");
 
 const NO_VERDICT_EMPTY = "headless reviewer returned no verdict (empty output)";
-const NO_VERDICT_PREFIX = "headless reviewer returned no verdict (no Status line): ";
+const NO_VERDICT_PREFIX = "headless reviewer returned no verdict (no clean final Status line): ";
 const MISSING_BINARY = "ignis-nonexistent-binary-xyz-9999";
 const ESC = String.fromCharCode(27);
 const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
@@ -377,6 +377,30 @@ describe("blind-review runner: multi-step fallback chain (standalone)", () => {
         assertState("reviewed");
       },
       { routing: chainRouting(STANDARD_CHAIN) }
+    );
+  });
+
+  it("an annotated ISSUES from the first step ends the chain without starting the second step", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const recordFile = path.join(shimDir, "agy-started.json");
+        const out = parseOut(
+          run(jsonArgs(repo), {
+            IGNIS_CLAUDE_CMD: createOutputShim(shimDir, "Status: ISSUES (1 HIGH)\n"),
+            IGNIS_AGY_CMD: createAgyEchoShim(shimDir, "agy-pass", { recordFile }),
+          })
+        );
+        assert.deepEqual(
+          { completed: out.completed, backend: out.backend, verdict: out.verdict },
+          { completed: true, backend: "claude", verdict: "ISSUES" }
+        );
+        assert.deepEqual(out.attempts, [
+          { provider: "claude", model: "opus", ok: true, reason: null },
+        ]);
+        assert.equal(fs.existsSync(recordFile), false);
+        assertState("reviewed");
+      },
+      { routing: chainRouting(STANDARD_CHAIN.slice(0, 2)) }
     );
   });
 

@@ -310,12 +310,12 @@ describe("headless-cli: parseVerdict and noVerdictReason", () => {
     assert.equal(noVerdictReason("  \n\t "), "headless reviewer returned no verdict (empty output)");
     assert.equal(
       noVerdictReason("Line one\n\tLine two\n"),
-      "headless reviewer returned no verdict (no Status line): Line one Line two"
+      "headless reviewer returned no verdict (no clean final Status line): Line one Line two"
     );
     const longOutput = "x".repeat(250);
     assert.equal(
       noVerdictReason(longOutput),
-      `headless reviewer returned no verdict (no Status line): ${"x".repeat(200)}`
+      `headless reviewer returned no verdict (no clean final Status line): ${"x".repeat(200)}`
     );
   });
 });
