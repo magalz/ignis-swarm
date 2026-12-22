@@ -272,6 +272,24 @@ function withState(snapshot, result, persist = true, resume = null) {
   return stateError === null ? result : { ...result, stateError };
 }
 
+function blockedBeforeDiff(cwd, reason) {
+  const repo = openRepo(cwd, gitEnv());
+  const snapshot = repo.error
+    ? { error: repo.error.message }
+    : { root: repo.root, headSha: repo.headSha };
+  return withState(snapshot, {
+    completed: false,
+    blocked: true,
+    useNative: false,
+    fallbackToNative: false,
+    swarmHandoff: false,
+    swarmSteps: [],
+    nextResumeIndex: null,
+    attempts: [],
+    reason,
+  });
+}
+
 function resolveOverrideSteps(opts, configuredSteps) {
   if (opts.backend === "claude") {
     const matching = configuredSteps.find((step) => step.provider === "claude");
@@ -588,22 +606,11 @@ function resolveBlindExecution(rawOpts) {
   try {
     onboarding = loadOnboardingState(brokerDataDir(brokerHome()));
   } catch (err) {
-    const repo = openRepo(opts.cwd, gitEnv());
-    const snapshot = repo.error
-      ? { error: repo.error.message }
-      : { root: repo.root, headSha: repo.headSha };
     return {
-      earlyResult: withState(snapshot, {
-        completed: false,
-        blocked: true,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        attempts: [],
-        reason: `onboarding.json is unreadable: ${err.message}; run /ignis-onboarding`,
-      }),
+      earlyResult: blockedBeforeDiff(
+        opts.cwd,
+        `onboarding.json is unreadable: ${err.message}; run /ignis-onboarding`
+      ),
     };
   }
 
@@ -615,27 +622,7 @@ function resolveBlindExecution(rawOpts) {
   let steps;
   if (opts.backend === "auto") {
     if (resolved.mode === "unconfigured") {
-      const repo = openRepo(opts.cwd, gitEnv());
-      const snapshot = repo.error
-        ? { error: repo.error.message }
-        : { root: repo.root, headSha: repo.headSha };
-      return {
-        earlyResult: withState(
-          snapshot,
-          {
-            completed: false,
-            blocked: true,
-            useNative: false,
-            fallbackToNative: false,
-            swarmHandoff: false,
-            swarmSteps: [],
-            nextResumeIndex: null,
-            attempts: [],
-            reason: UNCONFIGURED_REASON,
-          },
-          shouldPersist
-        ),
-      };
+      return { earlyResult: blockedBeforeDiff(opts.cwd, UNCONFIGURED_REASON) };
     }
     steps = configuredSteps.map((step) => ({ ...step }));
     if (opts.model !== null) {

@@ -9,7 +9,7 @@ export const REVIEW_STATE_TTL_MS = 10 * 60 * 1000;
 export const SWARM_RESUME_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 export const VALID_REVIEW_ROLES = new Set(["blind", "acceptance"]);
 export const SWARM_HANDOFF_REFUSED =
-  "swarm handoff not recorded: the gate will not accept this reviewer; start the runner again with --backend auto and without --start-index";
+  "swarm handoff not recorded: the gate will not accept this reviewer; start the runner again with --backend auto and without --start-index or --model";
 
 const STATUSES = new Set(["swarm_handoff", "reviewed", "empty", "blocked"]);
 const PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000;

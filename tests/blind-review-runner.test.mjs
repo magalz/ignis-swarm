@@ -651,13 +651,17 @@ describe("blind-review runner: hybrid swarm handoff", () => {
         assert.equal(gateAllows("claude-opus-5-5-medium"), true);
         assert.equal(gateAllows("gemini-4-neon-high"), false);
 
-        for (const attempt of ["resume", "repeated resume"]) {
-          const out = handoff(["--start-index", "2"]);
+        for (const [attempt, override] of [
+          ["resume", []],
+          ["repeated resume", ["--effort", "high"]],
+        ]) {
+          const out = handoff(["--start-index", "2", ...override]);
           assert.equal(out.swarmHandoff, true, attempt);
           assert.equal(out.stateError, undefined, attempt);
           const record = assertState("swarm_handoff");
           assert.deepEqual(record.allowedSwarmModels, ["gemini-4-neon-high"], attempt);
           assert.equal(record.startIndex, 2, attempt);
+          assert.equal(record.chainHash, firstRecord.chainHash, attempt);
           assert.equal(record.nextResumeIndex, null, attempt);
           assert.equal(gateAllows("gemini-4-neon-high"), true, attempt);
           assert.equal(gateAllows("claude-opus-5-5-medium"), false, attempt);
@@ -678,7 +682,7 @@ describe("blind-review runner: hybrid swarm handoff", () => {
           const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
           const out = resume();
           assert.equal(out.swarmHandoff, true, label);
-          assert.match(out.stateError ?? "", /gate will not accept.*without --start-index/, label);
+          assert.match(out.stateError ?? "", /gate will not accept.*without --start-index or --model$/, label);
           assert.equal(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null, before, label);
           assert.equal(gateAllows("gemini-4-neon-high"), false, label);
         };
