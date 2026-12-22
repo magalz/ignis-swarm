@@ -39,7 +39,7 @@ Run **once** after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non
   3. Add `--checks <file>` to every Reviewer B command, including resumed and repeated runs. Use the file of that repository when there are several.
   4. Each check runs the code under review with the user's rights. List only commands that leave the working tree unchanged, or the review is aborted.
   5. Make the host's command time limit longer than the step limit: 180 s plus all check limits for a `claude` step, for every chain step that may run.
-  6. Read `checks` in the result (`name`, `exitCode`, `timedOut`, `durationMs`). A failed check does not change the verdict by itself.
+  6. Read `checks` in the result (`name`, `exitCode`, `timedOut`, `durationMs`). A check without an exit code (`exitCode: null`) did not finish, so it proves nothing. A failed check does not change the verdict by itself.
 
   Without `--checks`, the Claude reviewer cannot run tests and says so.
 - **Hybrid `/swarm` execution (`--execution-context swarm`):**

@@ -33,7 +33,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - `claude` runs with `--restricted`, `--tools Read,Grep,Glob`, `--strict-mcp-config` and an MCP config that names one server, `ignis-review`, written for that call.
 - The server offers `git_log` and `git_show`. It offers `run_check` only when there are checks.
 - `git_show` shows a merge as its diff against the first parent. Submodule changes are always shown. `refs/replace` is ignored.
-- Paths are relative to the repository root and taken literally. An answer is at most 50,000 characters. A check returns the end of its output, with known broker secrets masked.
+- Paths are relative to the repository root and taken literally. An answer is at most 50,000 characters, and each tool sets `_meta["anthropic/maxResultSizeChars"]` to that number, so Claude Code keeps it in the conversation even above 25,000 tokens. A check returns the end of its output, with known broker secrets masked.
 
 **Not ready**
 - A Claude step counts only if the server reported that it listed its tools. Without that report the step fails and the chain goes on.
@@ -47,6 +47,12 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 **Time limit**
 - A check has 120 s unless it sets `timeoutMs` (at most 1,800,000). Git commands have 30 s.
 - Without `--timeout-ms`, a Claude step has 180 s plus the limits of all checks. Codex and `agy` steps keep 180 s.
+- The server's entry in the MCP config has a `timeout` of 60 s plus the limits of all checks, because calls wait for each other. It overrides `MCP_TOOL_TIMEOUT` and the idle limit of the user's environment.
+- The Claude acceptance call, and only that one, runs with `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0`. With `CLAUDE_AUTO_BACKGROUND_TASKS=1` in the user's environment, the result of a 135 s check was lost and the step ended without a verdict.
+
+**End of the review**
+- At its own time limit a check gets SIGTERM first on POSIX, and SIGKILL 1.5 s later. When the server ends, it stops the process groups of its checks with SIGKILL at once: the runner kills the server itself 1.5 s after SIGTERM, so a longer wait would leave the check running.
+- A check that was running when the server ended is in `checks` with `exitCode: null` and `timedOut: false`: it did not finish.
 
 **Git and program lookup**
 - The server searches only absolute `PATH` folders. On Windows it also sets `NoDefaultCurrentDirectoryInExePath`, so a program in the working folder is not started.
@@ -67,11 +73,11 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - A check whose script calls its own program through `cmd` must write `.\name`.
 - `HTTP_PROXY` and `HTTPS_PROXY` reach the checks, with any password they contain.
 - On POSIX the process group is stopped after every check; a process that moved to another group survives. On Windows, a background child of a check that ended normally survives.
-- If the server is killed by force, a running check is not stopped by it.
+- If something outside the review kills the server by force, a running check is not stopped by it and is not in the report.
 - Related open cards: AGYSWM-226 (a planted `git.exe` in other scripts), AGYSWM-227 (`.gitmodules` hides a submodule change from the diff the reviewers receive), AGYSWM-228 (the bridge and U+2028).
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/review-tools-server.mjs`, `scripts/lib/review-tools.mjs` (`parseChecks`, `writeReviewToolsFiles`, `readReviewToolsReport`), `scripts/lib/headless-cli.mjs` (`buildClaudeAcceptanceArgs`, `withReviewTools`), `scripts/run-acceptance-review.mjs` (`loadChecksFile`, `claudeAcceptancePrompt`, `parseAcceptanceStepResult`)
 - **Tests:** `tests/review-tools-server.test.mjs`, `tests/review-tools.test.mjs`, `tests/headless-cli.test.mjs`, `tests/acceptance-review-runner.test.mjs`, `tests/review-runs-integration.test.mjs`
-- **Real `claude` 2.1.356, Windows, 2026-12-22:** three reviews ran their checks and ended in a verdict, one of them on this change. With the server file removed, the step failed with the reason above. Asked directly, `Read`, `Grep`, `Glob` and `git_show` refused a file outside the repository. The automated tests use stand-in CLIs.
+- **Real `claude` 2.1.356, Windows, 2026-12-22:** three reviews ran their checks and ended in a verdict, one of them on this change. With the server file removed, the step failed with "the review tools server did not start, so the reviewer worked without its tools". Asked directly, `Read`, `Grep`, `Glob` and `git_show` refused a file outside the repository. The automated tests use stand-in CLIs.
 - **Tracker:** AGYSWM-216, AGYSWM-223, AGYSWM-224
