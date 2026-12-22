@@ -522,7 +522,6 @@ export class McpStdioAdapter extends McpAdapterBase {
 
 function parseSseJsonRpc(body, expectedId) {
   let dataLines = [];
-  let sawAnyJson = false;
 
   const flushEvent = () => {
     if (dataLines.length === 0) return null;
@@ -531,8 +530,7 @@ function parseSseJsonRpc(body, expectedId) {
     if (!payload || payload === "[DONE]") return null;
     try {
       const val = JSON.parse(payload);
-      if (val && typeof val === "object") {
-        sawAnyJson = true;
+      if (val && typeof val === "object" && !("method" in val)) {
         if (val.id === expectedId) return val;
         if (val.error && (val.id === null || val.id === undefined)) return val;
       }
@@ -553,13 +551,7 @@ function parseSseJsonRpc(body, expectedId) {
     }
   }
 
-  const trailing = flushEvent();
-  if (trailing) return trailing;
-
-  throw new BrokerError(
-    "protocol",
-    sawAnyJson ? "SSE stream missing matching JSON-RPC response" : "empty SSE response stream"
-  );
+  return flushEvent();
 }
 
 export class McpHttpAdapter extends McpAdapterBase {
@@ -685,7 +677,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     if (msg.error) {
       throw this._err("tool_execution", msg.error.message || "MCP HTTP JSON-RPC error");
     }
-    return msg.result ?? null;
+    return msg.result;
   }
 
   async isAlive() {
