@@ -85,9 +85,10 @@ function plant(dir, name) {
   else fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
 }
 
+const pathKey = (env) => Object.keys(env).find((name) => name.toUpperCase() === "PATH");
+
 function putFirstInPath(env, ...dirs) {
-  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH");
-  env[key] = [...dirs, env[key]].join(path.delimiter);
+  env[pathKey(env)] = [...dirs, env[pathKey(env)]].join(path.delimiter);
 }
 
 const script = (name, source, extra = {}) => ({ name, command: [NODE, "--input-type=module", "-e", source], ...extra });
@@ -568,4 +569,28 @@ test("git is not taken from a PATH folder inside the repository, and the checks 
   assert.match((await server.call("git_log", {})).text, /initial commit/);
   const { text } = await server.call("run_check", { name: "unit" });
   assert.ok(text.includes(`\n${link}${path.delimiter}${inside}${path.delimiter}`), text);
+});
+
+test("git is refused when PATH has no folder outside the repository", async (t) => {
+  const ctx = setup(t);
+  const inside = path.join(ctx.repo, "bin");
+  fs.mkdirSync(inside);
+  plant(inside, "git");
+  ctx.env[pathKey(ctx.env)] = inside;
+  const { call } = start(t, ctx);
+  for (const [name, args] of [["git_log", {}], ["git_show", { rev: "HEAD" }]]) {
+    const { isError, text } = await call(name, args);
+    assert.equal(isError, true, text);
+    assert.match(text, /^[^\n]*PATH has no folder outside the repository[^\n]*\.$/);
+  }
+});
+
+test("a check program without a folder does not start when PATH has no absolute folder", async (t) => {
+  const ctx = setup(t);
+  ctx.env[pathKey(ctx.env)] = ["bin", "."].join(path.delimiter);
+  const server = start(t, ctx, [{ name: "unit", command: ["git", "--version"] }]);
+  const { isError, text } = await server.call("run_check", { name: "unit" });
+  assert.equal(isError, true, text);
+  assert.match(text, /^unit: could not start, [^\n]*PATH has no absolute folder[^\n]*\.$/);
+  assert.deepEqual(server.report().checks.map(({ exitCode, timedOut }) => ({ exitCode, timedOut })), [{ exitCode: null, timedOut: false }]);
 });
