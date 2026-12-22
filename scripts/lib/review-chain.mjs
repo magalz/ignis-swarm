@@ -26,7 +26,7 @@ function isGeminiName(tokens) {
 }
 
 function isBareAlias(model) {
-  const [alias, effort, ...rest] = modelTokens(model.split(/[:/]/).at(-1));
+  const [alias, effort, ...rest] = modelTokens(model.split(/[:/]/).filter(Boolean).at(-1));
   return (
     BARE_ALIAS_TOKENS.has(alias) &&
     (effort === undefined || VALID_REVIEW_EFFORTS.has(effort)) &&
