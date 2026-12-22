@@ -1,13 +1,11 @@
 import path from "node:path";
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
+import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
 import {
-  DEFAULT_MAX_WORKERS,
-  DEFAULT_WORKER_MODEL,
   MAX_DIFF_PREVIEW_BYTES,
   MAX_EVENTS_PER_WORKER,
   MAX_SNAPSHOT_BYTES,
-  MAX_WORKERS_LIMIT,
   VALID_DIFF_MODES,
   WorkerError,
   boundSnapshotPayload,
@@ -33,6 +31,7 @@ const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
 const MISSING_KEY_ERROR =
   "DEEPSEEK_API_KEY not configured in environment or ~/.ignis-broker/.env";
+const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /ignis-onboarding";
 
 function nonNegativeInt(value) {
   const num = Number(value);
@@ -105,8 +104,8 @@ function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
 export class WorkerPool {
   #home;
   #dataDir;
-  #maxWorkers;
   #env;
+  #now;
   #gatewayFactory;
   #acpFactory;
   #worktreeOps;
@@ -120,20 +119,16 @@ export class WorkerPool {
   constructor({
     home,
     dataDir,
-    maxWorkers = DEFAULT_MAX_WORKERS,
     gatewayFactory,
     acpFactory,
     worktreeOps,
     env,
+    now = () => new Date(),
   } = {}) {
     this.#home = typeof home === "string" && home.trim() ? home : brokerHome();
     this.#dataDir = typeof dataDir === "string" && dataDir.trim() ? dataDir : brokerDataDir(this.#home);
-    const parsedMax = Math.trunc(Number(maxWorkers));
-    this.#maxWorkers =
-      Number.isFinite(parsedMax) && parsedMax >= 1
-        ? Math.min(MAX_WORKERS_LIMIT, parsedMax)
-        : DEFAULT_MAX_WORKERS;
     this.#env = env;
+    this.#now = now;
     this.#gatewayFactory =
       typeof gatewayFactory === "function"
         ? gatewayFactory
@@ -163,17 +158,33 @@ export class WorkerPool {
   }
 
   #activeCount() {
-    let count = this.#pendingSpawns.size;
+    const activeIds = new Set(this.#pendingSpawns);
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) {
-        count += 1;
+        activeIds.add(worker.id);
       }
     }
-    return count;
+    return activeIds.size;
   }
 
   hasActiveWorkers() {
     return this.#activeCount() > 0;
+  }
+
+  #requireEnabledSettings() {
+    let settings;
+    try {
+      settings = loadOnboardingState(this.#dataDir).workers;
+    } catch (err) {
+      throw new WorkerError(
+        "config",
+        `The worker settings cannot be read: ${err.message}. Once the file is repaired, check the choices with /ignis-onboarding`,
+      );
+    }
+    if (settings.enabled !== true) {
+      throw new WorkerError("config", WORKERS_OFF_ERROR);
+    }
+    return settings;
   }
 
   async #ensureGateway(apiKey) {
@@ -220,8 +231,17 @@ export class WorkerPool {
     const combined = addUsage(worker.committedUsage, worker.currentTurnUsage);
     return {
       ...combined,
-      estimatedCostUsd: estimateCostUsd(worker.model, combined),
+      estimatedCostUsd: roundUsd(
+        worker.committedCostUsd +
+          estimateCostUsd(worker.model, worker.currentTurnUsage, this.#now()),
+      ),
     };
+  }
+
+  #commitTurnUsage(worker, turnUsage) {
+    worker.committedUsage = addUsage(worker.committedUsage, turnUsage);
+    worker.committedCostUsd += estimateCostUsd(worker.model, turnUsage, this.#now());
+    worker.currentTurnUsage = null;
   }
 
   #workerSummary(worker) {
@@ -331,11 +351,7 @@ export class WorkerPool {
     const turnPromise = Promise.resolve()
       .then(() => worker.client.prompt(text))
       .then((result) => {
-        const turnUsage = normalizeUsage(result?.usage) ?? worker.currentTurnUsage;
-        if (turnUsage) {
-          worker.committedUsage = addUsage(worker.committedUsage, turnUsage);
-        }
-        worker.currentTurnUsage = null;
+        this.#commitTurnUsage(worker, normalizeUsage(result?.usage) ?? worker.currentTurnUsage);
 
         if (typeof result?.text === "string" && result.text.length > 0) {
           worker.lastResponsePreview = truncateChars(
@@ -359,10 +375,7 @@ export class WorkerPool {
         };
       })
       .catch((err) => {
-        if (worker.currentTurnUsage) {
-          worker.committedUsage = addUsage(worker.committedUsage, worker.currentTurnUsage);
-          worker.currentTurnUsage = null;
-        }
+        this.#commitTurnUsage(worker, worker.currentTurnUsage);
         if (worker.state !== "stopped") {
           const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
           worker.state = "error";
@@ -384,19 +397,23 @@ export class WorkerPool {
   async spawn({
     id,
     task,
-    model = DEFAULT_WORKER_MODEL,
+    model: requestedModel,
     cwd,
     isolation = "worktree",
     permissionMode = "accept-edits",
-    sandbox = true,
+    sandbox: requestedSandbox,
     wait = false,
   } = {}) {
     validateWorkerId(id);
-    validateWorkerModel(model);
+    if (requestedModel !== undefined) validateWorkerModel(requestedModel);
     validatePermissionAndIsolation(permissionMode, isolation);
     if (typeof task !== "string" || !task.trim()) {
       throw new WorkerError("validation", "Worker task must be a non-empty string");
     }
+
+    const settings = this.#requireEnabledSettings();
+    const model = requestedModel ?? settings.defaultModel;
+    const sandbox = requestedSandbox === undefined ? settings.sandbox : Boolean(requestedSandbox);
 
     const apiKey = resolveDeepSeekApiKey(this.#home, this.#env ?? process.env);
     if (!apiKey) {
@@ -428,8 +445,8 @@ export class WorkerPool {
       }
     }
 
-    if (this.#activeCount() >= this.#maxWorkers) {
-      throw new WorkerError("conflict", `Maximum concurrent workers (${this.#maxWorkers}) reached`);
+    if (this.#activeCount() >= settings.maxWorkers) {
+      throw new WorkerError("conflict", `Maximum concurrent workers (${settings.maxWorkers}) reached`);
     }
 
     this.#pendingSpawns.add(id);
@@ -461,7 +478,7 @@ export class WorkerPool {
         state: "starting",
         isolation,
         permissionMode,
-        sandbox: Boolean(sandbox),
+        sandbox,
         cwd: workerCwd,
         repoRoot,
         worktreePath,
@@ -472,6 +489,7 @@ export class WorkerPool {
         turns: 0,
         filesChanged: 0,
         committedUsage: zeroUsage(),
+        committedCostUsd: 0,
         currentTurnUsage: null,
         lastError: null,
         lastResponsePreview: "",
@@ -488,10 +506,10 @@ export class WorkerPool {
         gatewayUrl: gwInfo.url,
         gatewayToken: gwInfo.token,
         permissionMode,
-        sandbox: Boolean(sandbox),
+        sandbox,
         onEvent: (ev) => {
           if (!ev || typeof ev !== "object") return;
-          if (ev.type === "usage") {
+          if (ev.type === "usage" && worker.activeTurn) {
             const parsed = normalizeUsage(ev.data);
             if (parsed) {
               worker.currentTurnUsage = parsed;
