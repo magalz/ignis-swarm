@@ -11,7 +11,7 @@ Run this skill when `SessionStart` shows `[ignis-swarm][Project Setup]`, or when
 
 Every command below is `node "<cli>" <command> ... --cwd "<root>"`, where `<cli>` is the absolute path to `scripts/ignis-project.mjs` and `<root>` is the repository root. `<broker-cli>` means `scripts/ignis-broker.mjs` in the same folder.
 
-- Normal source: the `[ignis-swarm][Project Setup]` notice that `SessionStart` injected prints `node "<cli>" status --json --cwd "<root>"`. Use that path and root. When it shows `<plugin-root>` instead of a path, use the fallback below; when it has no `--cwd`, run the command from the repository folder.
+- Normal source: the `[ignis-swarm][Project Setup]` notice that `SessionStart` injected prints `node "<cli>" status --json --cwd "<root>"`. Use that path and root. When it shows `<plugin-root>` instead of a path, use the fallback below. When it has no `--cwd`, the folder name is not safe in a command: leave `--cwd` out of every command in this skill and run them with the repository folder as the working directory.
 - Fallback (reconfiguration, or no notice in context): this skill's folder is `<plugin-root>/skills/ignis-project-setup/`, so the CLI is `<this SKILL.md's folder>/../../scripts/ignis-project.mjs`. Resolve it to an absolute path.
 
 Quote every path (it may contain spaces).

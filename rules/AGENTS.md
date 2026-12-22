@@ -3,6 +3,7 @@
 ## 1. Discovery & Context Discipline
 - Before broad file dumps, read `docs/adr/INDEX.md` and `docs/bdr/INDEX.md` (if present) and use targeted symbol/code search (built-in search or connected MCPs via `ignis-swarm_broker`) to map callers, callees, and blast radius.
 - If `SessionStart` reported an `ignis-broker` local config error or fallback, note it clearly before relying on local MCP overrides.
+- **Unsafe paths in commands (ADR-031):** never put a path into a command when it holds a double quote (straight or curly), `$`, a backtick, `%` or a control character, or ends in a backslash, also where a skill shows `--cwd "<...>"`. Leave `--cwd` out and set that folder as the working directory of the command tool, not with `cd` in the command.
 
 ## 2. Core Principles (Cite only when a principle changed a concrete decision)
 1. **subtract-before-you-add**: Remove dead weight and redundant layers before adding new code.

@@ -28,6 +28,7 @@ Session notices, gate denials and the trust message print commands for a model o
 `pluginScript` is in `scripts/lib/common.mjs`, not in `hooks/lib.mjs`, because `hooks/lib.mjs` must not import from `scripts/` (ADR-006, section 3).
 
 ## Consequences
+- For commands that a model builds from a skill, the rule is in `rules/AGENTS.md`. It is an instruction; code does not enforce it.
 - The reader has to choose the folder, or resolve `<plugin-root>`.
 - The path of the untrusted config file still appears in the prose of the trust message.
 - With several workspace roots, the denial does not say which folder a command without `--cwd` belongs to.
