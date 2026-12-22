@@ -16,6 +16,16 @@ const SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
 const PLAN_RUNNER = path.join(SCRIPTS_DIR, "run-plan-review.mjs");
 const BLIND_RUNNER = path.join(SCRIPTS_DIR, "run-blind-review.mjs");
 const ACCEPTANCE_RUNNER = path.join(SCRIPTS_DIR, "run-acceptance-review.mjs");
+const REVIEW_TOOLS_READY = `import { readFileSync } from "node:fs";
+import {
+  REVIEW_TOOLS_SERVER_NAME,
+  appendReviewToolsEvent,
+  readReviewToolsConfig,
+} from ${JSON.stringify(new URL("../scripts/lib/review-tools.mjs", import.meta.url).href)};
+const mcpConfigPath = process.argv[process.argv.indexOf("--mcp-config") + 1];
+const reviewTools = JSON.parse(readFileSync(mcpConfigPath, "utf8")).mcpServers[REVIEW_TOOLS_SERVER_NAME];
+if (reviewTools) appendReviewToolsEvent(readReviewToolsConfig(reviewTools.args[1]).reportPath, { event: "ready" });
+`;
 
 function writeShim(dir, name, source) {
   const shimPath = path.join(dir, `${name}.mjs`);
@@ -46,7 +56,7 @@ process.stdout.write(JSON.stringify({ event: "result", result: ${JSON.stringify(
   return writeShim(
     dir,
     name,
-    `import fs from "node:fs";
+    `${REVIEW_TOOLS_READY}import fs from "node:fs";
 for await (const _chunk of process.stdin) {}
 process.stdout.write("streaming-stdout-chunk\\n");
 process.stderr.write("streaming-stderr-chunk\\n");
@@ -101,7 +111,7 @@ function createFastVerdictShim(dir, name, { verdict = "PASS", detail = "All chec
   return writeShim(
     dir,
     name,
-    `for await (const _chunk of process.stdin) {}
+    `${REVIEW_TOOLS_READY}for await (const _chunk of process.stdin) {}
 process.stdout.write(${JSON.stringify(`${detail}\nStatus: ${verdict}\n`)});
 `
   );
@@ -563,7 +573,7 @@ describe("review runners: sync/async JS API parity, diff-only blind contract, an
       const echoShim = writeShim(
         shimDir,
         "echo-parity",
-        `const chunks = [];
+        `${REVIEW_TOOLS_READY}const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const stdin = Buffer.concat(chunks).toString("utf8");
 process.stdout.write(JSON.stringify({ stdin }) + "\\nStatus: PASS\\n");
