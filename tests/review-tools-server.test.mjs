@@ -420,7 +420,7 @@ test("a program given by a path is looked up from the root", async (t) => {
 });
 
 const TREE = `import { spawn } from "node:child_process"; import fs from "node:fs";
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit" });
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", windowsHide: true, detached: process.platform === "win32" });
   fs.writeFileSync("pids", process.pid + " " + child.pid + " ");
   setInterval(() => {}, 1000);`;
 
