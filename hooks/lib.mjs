@@ -28,11 +28,11 @@ export function isSubagentPayload(payload) {
 }
 
 export function isHeadlessReviewSession(payload) {
-  return false;
+  return typeof payload?.lastUserInput === "string" && payload.lastUserInput.startsWith(HEADLESS_REVIEW_MARKER);
 }
 
 export function isInteractiveUserSession(payload) {
-  if (isSubagentPayload(payload)) return false;
+  if (isSubagentPayload(payload) || isHeadlessReviewSession(payload)) return false;
   if (typeof payload?.lastUserInput === "string" && payload.lastUserInput.trim().length > 0) {
     return true;
   }

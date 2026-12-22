@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { readStdin, resolveWorkspace } from "./lib.mjs";
+import { isHeadlessReviewSession, readStdin, resolveWorkspace } from "./lib.mjs";
 import { collectChanges, gitEnv, gitToplevel } from "../scripts/lib/git-changes.mjs";
 
 const TOO_LARGE_REASON =
@@ -102,6 +102,10 @@ function scanDiff(diffText) {
 
 function main() {
   const payload = readStdin();
+  if (isHeadlessReviewSession(payload)) {
+    process.stdout.write(JSON.stringify({}));
+    return;
+  }
 
   const loopBreak =
     payload.continuationActive === true ||

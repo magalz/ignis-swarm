@@ -28,7 +28,7 @@ import {
   writeUpdateState,
 } from "../scripts/lib/update-check.mjs";
 import { DEFAULT_MAX_WORKERS, resolveDeepSeekApiKey } from "../scripts/workers/constants.mjs";
-import { isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
+import { isHeadlessReviewSession, isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
@@ -480,6 +480,10 @@ function emit(result) {
 
 async function main() {
   const payload = readStdin();
+  if (isHeadlessReviewSession(payload)) {
+    emit({});
+    return;
+  }
   const cwd = resolveWorkspace(payload);
 
   if (!isProjectWorkspace(cwd)) {
