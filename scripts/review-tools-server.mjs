@@ -72,7 +72,7 @@ function gitSearchPath() {
     const relative = path.relative(realRoot, real);
     return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
   };
-  return (process.env.PATH ?? "").split(path.delimiter).filter(isOutside).join(path.delimiter) || undefined;
+  return (process.env.PATH ?? "").split(path.delimiter).filter(isOutside).join(path.delimiter);
 }
 
 function hasProcessGroup(pid) {
@@ -90,7 +90,9 @@ async function stopTree(child) {
 }
 
 function spawnInRoot(command, args, env) {
-  const program = /[\\/]/.test(command) ? path.resolve(root, command) : command;
+  const hasFolder = /[\\/]/.test(command);
+  if (!hasFolder && !process.env.PATH) throw new Error("PATH has no absolute folder to look the program up in");
+  const program = hasFolder ? path.resolve(root, command) : command;
   const resolved = resolvePlatformCommand(program, args, env);
   if (WINDOWS && !path.isAbsolute(resolved.command)) throw new Error("the program is not in PATH");
   return spawn(resolved.command, resolved.args, {
@@ -166,11 +168,13 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
 }
 
 async function git(...args) {
+  const searchPath = gitSearchPath();
+  if (!searchPath) throw new Refusal("Git cannot be used: PATH has no folder outside the repository under review.");
   const chunks = { stdout: [], stderr: [] };
   const { exitCode, timedOut, error } = await run("git", [...GIT_OPTIONS, ...args], {
     env: {
       ...Object.fromEntries(Object.entries(gitEnv()).filter(([key]) => key.toUpperCase() !== "PATH")),
-      PATH: gitSearchPath(),
+      PATH: searchPath,
       LC_ALL: "C",
       LANGUAGE: "C",
       GIT_OPTIONAL_LOCKS: "0",
