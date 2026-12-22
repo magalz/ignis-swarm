@@ -1426,8 +1426,12 @@ describe("AcpWorkerClient usage updates", () => {
     const cwd = makeWorkspace({
       turns: [{ updates: [REAL_USAGE_UPDATE, SIZE_ONLY_UPDATE], fail: true }],
     });
+    const home = path.join(tmpRoot, "home");
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(home, "onboarding.json"), JSON.stringify({ workers: { enabled: true } }), "utf8");
     const pool = new WorkerPool({
-      home: path.join(tmpRoot, "home"),
+      home,
+      dataDir: home,
       env: { DEEPSEEK_API_KEY: "test-key" },
       gatewayFactory: () => ({
         start: async () => ({ url: "http://127.0.0.1:41234/v1", token: "gw-tok-pool" }),
