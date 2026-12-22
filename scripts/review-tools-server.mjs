@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { killProcessTree, resolvePlatformCommand } from "./broker/adapters.mjs";
@@ -23,7 +23,15 @@ const HASH_RE = /^[0-9a-f]{40,64}$/;
 const WINDOWS_FOLDER_ENV = new Set(["PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMDRIVE"]);
 const GIT_OPTIONS = ["--no-pager", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "log.showRoot=true"];
 const HISTORY_FLAGS = ["--no-show-signature", "--no-color", "--encoding=UTF-8"];
-const PATCH_FLAGS = ["--no-ext-diff", "--no-textconv", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"];
+const PATCH_FLAGS = [
+  "--no-ext-diff",
+  "--no-textconv",
+  "--submodule=short",
+  "--ignore-submodules=none",
+  "--diff-merges=first-parent",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+];
 
 const { root, checks, reportPath } = readReviewToolsConfig(process.argv[2]);
 const running = new Set();
@@ -45,6 +53,34 @@ function searchOnlyAbsoluteFolders() {
   if (folders.length > 0) process.env.PATH = folders.join(path.delimiter);
   else delete process.env.PATH;
   if (WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = "1";
+}
+
+function realPathOrNull(dir) {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return null;
+  }
+}
+
+function gitSearchPath() {
+  const realRoot = fs.realpathSync.native(root);
+  const isOutside = (dir) => {
+    const real = realPathOrNull(dir);
+    if (real === null) return false;
+    const relative = path.relative(realRoot, real);
+    return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+  };
+  return (process.env.PATH ?? "").split(path.delimiter).filter(isOutside).join(path.delimiter) || undefined;
+}
+
+function hasProcessGroup(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function stopTree(child) {
@@ -118,10 +154,10 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
   if (outcome.timedOut || outcome.error) await stopTree(child);
   await Promise.race([closing, delay(CLOSE_GRACE_MS, undefined, { ref: false })]);
   if (!closed) {
-    if (!WINDOWS) await killProcessTree(child.pid);
     child.stdout.destroy();
     child.stderr.destroy();
   }
+  if (!WINDOWS && child.pid && hasProcessGroup(child.pid)) await killProcessTree(child.pid);
   if (stopping) await never;
   running.delete(child);
   if (!outcome.timedOut && !outcome.error) outcome.exitCode = exitCode;
@@ -132,12 +168,14 @@ async function git(...args) {
   const chunks = { stdout: [], stderr: [] };
   const { exitCode, timedOut, error } = await run("git", [...GIT_OPTIONS, ...args], {
     env: {
-      ...gitEnv(),
+      ...Object.fromEntries(Object.entries(gitEnv()).filter(([key]) => key.toUpperCase() !== "PATH")),
+      PATH: gitSearchPath(),
       LC_ALL: "C",
       LANGUAGE: "C",
       GIT_OPTIONAL_LOCKS: "0",
       GIT_LITERAL_PATHSPECS: "1",
       GIT_NO_LAZY_FETCH: "1",
+      GIT_NO_REPLACE_OBJECTS: "1",
       GIT_ALLOW_PROTOCOL: "none",
     },
     timeoutMs: GIT_TIMEOUT_MS,
@@ -170,13 +208,14 @@ async function resolveCommit(rev) {
 }
 
 function relativePath(given) {
+  const normalized = path.posix.normalize(WINDOWS ? given.replaceAll("\\", "/") : given).replace(/\/$/, "");
   const refused =
     given === "" ||
     CONTROL_CHARS_RE.test(given) ||
-    /^(?:[-:\\/]|[A-Za-z]:)/.test(given) ||
-    given.split(/[\\/]/).includes("..");
+    given.split(/[\\/]/).includes("..") ||
+    [given, normalized].some((form) => /^(?:[-:\\/]|[A-Za-z]:)/.test(form));
   if (refused) throw new Refusal(`The path ${echo(given)} is not allowed: give a path inside the repository, relative to its root.`);
-  return path.posix.normalize(WINDOWS ? given.replaceAll("\\", "/") : given).replace(/\/$/, "");
+  return normalized;
 }
 
 function cutText(text, firstLine = 1) {
@@ -327,7 +366,7 @@ const TOOLS = [
   {
     name: "git_show",
     description:
-      "Without path: the message and the patch of a commit. With path: the content of that file at that revision, or the names in that folder.",
+      "Without path: the message and the patch of a commit; a merge is shown as its diff against the first parent. With path: the content of that file at that revision, or the names in that folder.",
     inputSchema: {
       type: "object",
       properties: {
@@ -423,6 +462,12 @@ function parseLine(line) {
   }
 }
 
+function receive(line) {
+  const msg = parseLine(line);
+  if (!isPlainObject(msg) || typeof msg.method !== "string" || msg.id === undefined || msg.id === null) return;
+  void answer(msg);
+}
+
 async function stop() {
   if (stopping) return;
   stopping = true;
@@ -434,12 +479,15 @@ searchOnlyAbsoluteFolders();
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
 process.stdout.on("error", stop);
-readline
-  .createInterface({ input: process.stdin })
-  .on("line", (line) => {
-    const msg = parseLine(line);
-    if (!isPlainObject(msg) || typeof msg.method !== "string") return;
-    if (msg.id === undefined || msg.id === null || msg.method.startsWith("notifications/")) return;
-    void answer(msg);
-  })
-  .on("close", stop);
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (text) => {
+  const lines = (input + text).split("\n");
+  input = lines.pop();
+  lines.forEach(receive);
+});
+process.stdin.on("end", () => {
+  receive(input);
+  void stop();
+});
+process.stdin.on("error", stop);
