@@ -644,3 +644,271 @@ test("McpStdioAdapter.shutdown skips killProcessTree when child has already exit
     assert.equal(isPidAlive(decoy.pid), true, `killProcessTree ran despite ${JSON.stringify(state)}`);
   }
 });
+
+const BODY_MARKER = "BODYMARK";
+
+const BROKEN_BODIES = {
+  "a connection closed in the middle of the body": (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write(`{"jsonrpc":"2.0","${BODY_MARKER}":`, () => res.socket.end());
+  },
+  "invalid JSON": (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(`${BODY_MARKER} is not JSON`);
+  },
+  "an empty body": (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end();
+  },
+  null: (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("null");
+  },
+  "a string": (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(BODY_MARKER));
+  },
+  "an array": (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify([BODY_MARKER]));
+  },
+  "an object without result or error": (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ status: BODY_MARKER }));
+  },
+  "an event stream that ends without the answer": (res) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { note: BODY_MARKER } })}\n\n`);
+  },
+};
+
+function stallInBody(res) {
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.write('{"jsonrpc":"2.0",');
+}
+
+async function startHttpMcp(t, label, answer = () => false) {
+  const counts = {};
+  const { port } = await listen(t, (req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const msg = JSON.parse(body);
+      counts[msg.method] = (counts[msg.method] || 0) + 1;
+      if (msg.id === undefined) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (answer(res, msg)) return;
+      const results = {
+        initialize: { protocolVersion: "2025-06-18", capabilities: { tools: {} } },
+        "tools/list": { tools: [{ name: `${label}-tool`, description: label, inputSchema: { type: "object" } }] },
+        "tools/call": { content: [{ type: "text", text: label }], isError: false },
+      };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: results[msg.method] }));
+    });
+  });
+  return { counts, url: `http://127.0.0.1:${port}/mcp` };
+}
+
+function answerOnly(method, respond) {
+  return (res, msg) => {
+    if (msg.method !== method) return false;
+    respond(res);
+    return true;
+  };
+}
+
+function httpSupervisor(t, { local, global }) {
+  const home = mk(t, "ignis-body-home-");
+  const repo = mk(t, "ignis-body-repo-");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(repo, ".agents"), { recursive: true });
+  const entry = (config) => ({ transport: "http", startupTimeoutMs: 10_000, requestTimeoutMs: 10_000, ...config });
+  fs.writeFileSync(path.join(home, "servers.json"), JSON.stringify({ version: 1, servers: { demo: entry(global) } }));
+  if (local) {
+    const localPath = path.join(repo, ".agents", "ignis-broker.json");
+    fs.writeFileSync(localPath, JSON.stringify({ version: 1, servers: { demo: entry(local) } }));
+    trustLocalConfig(home, localPath);
+  }
+  return { sup: new Supervisor(home, home, 0), home, repo };
+}
+
+test("an http tool call that stalls in the body times out once and never reaches the next server", async (t) => {
+  const local = await startHttpMcp(t, "local", answerOnly("tools/call", stallInBody));
+  const global = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, {
+    local: { url: local.url, requestTimeoutMs: 300 },
+    global: { url: global.url },
+  });
+  try {
+    await assert.rejects(
+      () => within(sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }), "the stalled call"),
+      (err) => {
+        assert.equal(err.kind, "timeout");
+        assert.equal(err.message, "timeout after 300ms");
+        return true;
+      }
+    );
+    for (let i = 0; i < 100 && !local.counts["notifications/cancelled"]; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(local.counts["tools/call"], 1);
+    assert.equal(local.counts["notifications/cancelled"], 1);
+    assert.deepEqual(global.counts, {});
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("an http initialize that stalls in the body fails as a timeout without a cancel notification", async (t) => {
+  const local = await startHttpMcp(t, "local", answerOnly("initialize", stallInBody));
+  const global = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, {
+    local: { url: local.url, startupTimeoutMs: 300 },
+    global: { url: global.url },
+  });
+  try {
+    const res = await within(sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }), "the failover call");
+    assert.equal(res.content[0].text, "global");
+    assert.match(res.meta.localError, /timeout after 300ms/);
+    assert.deepEqual(local.counts, { initialize: 1 });
+  } finally {
+    await stop(sup);
+  }
+});
+
+for (const [label, respond] of Object.entries(BROKEN_BODIES)) {
+  test(`an http tool call answered with ${label} fails once and never reaches the next server`, async (t) => {
+    const local = await startHttpMcp(t, "local", answerOnly("tools/call", respond));
+    const global = await startHttpMcp(t, "global");
+    const { sup, repo } = httpSupervisor(t, {
+      local: { url: `${local.url}?key=URLMARK`, headers: { Authorization: "Bearer HEADERMARK" } },
+      global: { url: global.url },
+    });
+    try {
+      await assert.rejects(
+        () => within(sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }), "the broken call"),
+        (err) => {
+          assert.equal(err.kind, "protocol");
+          assert.ok(err.message.includes(local.url));
+          assert.match(err.message, /incomplete|not a valid/);
+          assert.match(err.message, /may have run the tool/);
+          assert.match(err.message, /not repeated/);
+          assert.doesNotMatch(err.message, /BODYMARK|URLMARK|HEADERMARK|key=/);
+          return true;
+        }
+      );
+      assert.equal(local.counts["tools/call"], 1);
+      assert.deepEqual(global.counts, {});
+    } finally {
+      await stop(sup);
+    }
+  });
+
+  test(`an http tool call answered with ${label} never runs the command-line fallback`, async (t) => {
+    const only = await startHttpMcp(t, "global", answerOnly("tools/call", respond));
+    const { sup, home, repo } = httpSupervisor(t, { global: { url: only.url, cliFallback: "memtrace" } });
+    setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(home));
+    try {
+      await assert.rejects(
+        () => within(sup.call({ server: "demo", tool: "find_symbol", arguments: { query: "X" }, cwd: repo }), "the broken call"),
+        (err) => err.kind === "protocol"
+      );
+      assert.equal(only.counts["tools/call"], 1);
+      const st = await within(sup.status({ cwd: repo }), "supervisor status");
+      assert.deepEqual(st.recentFallbacks, []);
+    } finally {
+      await stop(sup);
+    }
+  });
+
+  test(`an http tool list answered with ${label} comes from the next server`, async (t) => {
+    const local = await startHttpMcp(t, "local", answerOnly("tools/list", respond));
+    const global = await startHttpMcp(t, "global");
+    const { sup, repo } = httpSupervisor(t, { local: { url: local.url }, global: { url: global.url } });
+    try {
+      const res = await within(sup.list({ server: "demo", cwd: repo }), "the tool list");
+      assert.deepEqual(res.tools.map((tool) => tool.name), ["global-tool"]);
+      assert.equal(res.meta.fallbackFrom, "local");
+      assert.doesNotMatch(res.meta.localError, /BODYMARK/);
+    } finally {
+      await stop(sup);
+    }
+  });
+}
+
+test("an http tool list that stalls in the body is asked again on the same connection, then on the next server", async (t) => {
+  const local = await startHttpMcp(t, "local", answerOnly("tools/list", stallInBody));
+  const global = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, {
+    local: { url: local.url, requestTimeoutMs: 300 },
+    global: { url: global.url },
+  });
+  try {
+    const res = await within(sup.list({ server: "demo", cwd: repo }), "the tool list");
+    assert.deepEqual(res.tools.map((tool) => tool.name), ["global-tool"]);
+    assert.equal(res.meta.localError, "timeout after 300ms");
+    assert.equal(local.counts.initialize, 1);
+    assert.equal(local.counts["tools/list"], 2);
+  } finally {
+    await stop(sup);
+  }
+});
+
+for (const [label, connects] of [
+  ["a connection closed in the middle of the body", 2],
+  ["invalid JSON", 1],
+]) {
+  test(`the call after ${label} works on ${connects === 2 ? "a new" : "the same"} connection`, async (t) => {
+    let broken = false;
+    const server = await startHttpMcp(t, "global", (res, msg) => {
+      if (msg.method !== "tools/call" || broken) return false;
+      broken = true;
+      BROKEN_BODIES[label](res);
+      return true;
+    });
+    const { sup, repo } = httpSupervisor(t, { global: { url: server.url } });
+    const call = () => within(sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }), "the call");
+    try {
+      await assert.rejects(call, (err) => err.kind === "protocol");
+      const res = await call();
+      assert.equal(res.content[0].text, "global");
+      assert.equal(server.counts.initialize, connects);
+      assert.equal(server.counts["tools/call"], 2);
+    } finally {
+      await stop(sup);
+    }
+  });
+}
+
+test("a server request that reuses the id of a call does not hide its answer", async (t) => {
+  const results = {
+    initialize: { protocolVersion: "2025-06-18", capabilities: { tools: {} } },
+    "tools/list": { tools: [{ name: "behind-ping", description: "", inputSchema: { type: "object" } }] },
+    "tools/call": { content: [{ type: "text", text: "behind ping" }], isError: false },
+  };
+  const server = await startHttpMcp(t, "global", (res, msg) => {
+    const events = [
+      { jsonrpc: "2.0", id: msg.id, method: "ping" },
+      { jsonrpc: "2.0", id: msg.id, result: results[msg.method] },
+    ];
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+    return true;
+  });
+  const { sup, repo } = httpSupervisor(t, { global: { url: server.url } });
+  try {
+    const listed = await within(sup.list({ server: "demo", cwd: repo }), "the tool list");
+    assert.deepEqual(listed.tools.map((tool) => tool.name), ["behind-ping"]);
+    const res = await within(sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }), "the call");
+    assert.equal(res.content[0].text, "behind ping");
+    assert.equal(server.counts.initialize, 1);
+    assert.equal(server.counts["tools/list"], 1);
+    assert.equal(server.counts["tools/call"], 1);
+  } finally {
+    await stop(sup);
+  }
+});
