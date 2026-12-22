@@ -19,16 +19,18 @@ function commit(repo, env, files, message) {
   return runGit(repo, ["rev-parse", "HEAD"], { env });
 }
 
-/** An isolated repository with one commit, and the environment for git and the server. */
+/** An isolated repository with one commit, and the environment for git and the server. After-hooks run in order: servers stop before their folders go. */
 function setup(t, { files = { "a.txt": "one\n" }, env: overrides } = {}) {
+  const servers = [];
+  t.after(() => Promise.all(servers.map((stop) => stop())));
   const iso = isolatedEnv(overrides);
   t.after(iso.cleanup);
   const repo = initGitRepo(path.join(mk(t), "repo"), { env: iso.env, files });
-  return { ...iso, repo };
+  return { ...iso, repo, servers };
 }
 
 /** Start the server the way the Claude CLI does: from the MCP config, with the repository as working folder. */
-function start(t, { repo, env }, checks = []) {
+function start(t, { repo, env, servers }, checks = []) {
   const { mcpConfigPath, reportPath } = writeReviewToolsFiles(mk(t), {
     root: repo,
     checks: checks.map((check) => ({ timeoutMs: 20_000, ...check })),
@@ -54,9 +56,9 @@ function start(t, { repo, env }, checks = []) {
       resolve(code);
     })
   );
-  t.after(async () => {
+  servers.push(() => {
     child.stdin.end();
-    await exited;
+    return exited;
   });
   const raw = (text) => child.stdin.write(`${text}\n`);
   const request = (method, params) =>
