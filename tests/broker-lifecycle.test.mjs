@@ -1032,3 +1032,76 @@ test("the MCP bridge and both CLIs report a newer daemon once and leave it runni
   }
   assertLeftRunning(dataDir, pid, registration);
 });
+
+const WINDOWS_ONLY = { skip: POSIX && "only Windows answers EPERM for a file that is being deleted" };
+
+function denyLock(t, lockPath, times) {
+  const openSync = fs.openSync;
+  let left = times;
+  t.mock.method(fs, "openSync", (file, ...rest) => {
+    if (file !== lockPath || left === 0) return openSync(file, ...rest);
+    left -= 1;
+    throw Object.assign(new Error("EPERM: operation not permitted, open"), { code: "EPERM" });
+  });
+}
+
+test("acquireLock waits while Windows still deletes the previous lock file", WINDOWS_ONLY, async (t) => {
+  const { root, lockPath } = mkLock(t);
+  denyLock(t, lockPath, 3);
+  const release = await acquireLock(lockPath, 10_000);
+  release();
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("acquireLock reports a folder that denies the lock instead of waiting for the whole timeout", WINDOWS_ONLY, async (t) => {
+  const { lockPath } = mkLock(t);
+  denyLock(t, lockPath, Infinity);
+  await assert.rejects(acquireLock(lockPath, 15_000), { code: "EPERM" });
+});
+
+const REGISTERING_ENTRY = (version) => `
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+const dataDir = process.argv[4];
+const file = path.join(dataDir, "daemon.json");
+if (fs.existsSync(file)) fs.copyFileSync(file, path.join(path.dirname(process.argv[1]), "found.json"));
+const server = http.createServer((req, res) => {
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ ok: true, version: ${JSON.stringify(version)} }));
+});
+server.listen(0, "127.0.0.1", () => {
+  const info = { pid: process.pid, port: server.address().port, token: "fake-token", version: ${JSON.stringify(version)} };
+  fs.writeFileSync(file, JSON.stringify(info));
+});
+setInterval(() => {}, 1000);
+`;
+
+function writeEntry(root, version) {
+  const entry = path.join(root, "entry.mjs");
+  fs.writeFileSync(entry, REGISTERING_ENTRY(version));
+  return entry;
+}
+
+test("ensureDaemon reports a newer version at once when the daemon it started is newer", async (t) => {
+  const { iso, dataDir } = isolatedNewer(t);
+  const entry = writeEntry(iso.dirs.root, "99.0.0");
+  await assert.rejects(ensureDaemon(iso.dirs.brokerHome, dataDir, entry), (err) => {
+    assertNewerMessage(err.message);
+    return true;
+  });
+});
+
+test("ensureDaemon keeps a registration another daemon wrote while it stopped the outdated one", async (t) => {
+  const { iso, dataDir, marker } = startSlowDaemon(t);
+  t.after(() => killQuietly(readDaemonInfo(dataDir)?.pid));
+  await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
+  const entry = writeEntry(iso.dirs.root, BROKER_VERSION);
+  const starting = ensureDaemon(iso.dirs.brokerHome, dataDir, entry);
+  await waitFor(() => fs.existsSync(`${marker}.stopping`), 10_000, "the shutdown request");
+  const other = JSON.stringify({ pid: DEAD_PID, port: 1, token: "other-token", version: BROKER_VERSION });
+  fs.writeFileSync(path.join(dataDir, "daemon.json"), other);
+  const info = await starting;
+  assert.equal(fs.readFileSync(path.join(iso.dirs.root, "found.json"), "utf8"), other);
+  assert.equal(info.version, BROKER_VERSION);
+});
