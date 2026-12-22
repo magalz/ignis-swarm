@@ -413,7 +413,7 @@ export class WorkerPool {
 
     const settings = this.#requireEnabledSettings();
     const model = requestedModel ?? settings.defaultModel;
-    const sandbox = requestedSandbox === undefined ? settings.sandbox : Boolean(requestedSandbox);
+    const sandbox = requestedSandbox ?? settings.sandbox;
 
     const apiKey = resolveDeepSeekApiKey(this.#home, this.#env ?? process.env);
     if (!apiKey) {
