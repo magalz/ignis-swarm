@@ -25,7 +25,7 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - The holder of the marker reads the lock again, removes it only when the content is the same (and, for a stale lock, still stale), and then removes its markers.
 - A marker older than 10 s counts as abandoned. The next process takes the marker with the next number.
 - `stop` takes the same lock. It removes `daemon.json` only when it names the process that was stopped, or one that is dead or not this broker.
-- A daemon of a newer major version is left running: before the lock, under it and while the client waits for a started daemon. The error names both versions and says what to do.
+- A daemon of a newer major version that answers `/health` is left running: before the lock, under it and while the client waits for a started daemon. The error names both versions and says what to do. One that does not answer is replaced, like any other daemon.
 - On Windows, EPERM on creating the lock is tried again, 50 times in a row.
 - A lock holder that may not be signalled (EPERM) counts as alive until the lock reaches its age limit. The pid in `daemon.json` has no age limit and can belong to a system process after a restart of the computer, so there EPERM still counts as dead; otherwise the broker would refuse to start.
 
