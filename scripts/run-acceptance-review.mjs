@@ -57,6 +57,7 @@ const DIFF_TIMEOUT_MS = 30_000;
 const VALUE_FLAG_MAP = {
   "--base": "base",
   "--plan": "plan",
+  "--checks": "checks",
   "--cwd": "cwd",
   "--backend": "backend",
   "--model": "model",
