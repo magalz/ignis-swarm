@@ -14,32 +14,36 @@ const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const SECRET_KEYWORD = String.raw`(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|private[-_]?key)`;
 const ESCAPED_QUOTE = "[\\\\`]*[\"']";
 const VALUE_AHEAD = String.raw`(?!\[REDACTED\])(?=[^\s;&|])`;
-const ASSIGNMENT = String.raw`${SECRET_KEYWORD}[\w-]*(?:${ESCAPED_QUOTE})?\s*[:=]\s*`;
+const ASSIGNMENT = SECRET_KEYWORD + "[\\w-]*(?:[\\\\`]*(?<keyQuotes>\"+|'+))?\\s*[:=]\\s*";
 const FLAG = String.raw`(?<![\w.-])--[\w.-]*${SECRET_KEYWORD}[\w.-]*\s+(?:[:=]\s*)?(?!--)`;
 
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s/'"]+@/gi;
-const AUTHORIZATION = new RegExp(
-  String.raw`(\bauthorization(?:${ESCAPED_QUOTE})?\s*[:=]\s*(?:${ESCAPED_QUOTE})?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']*[^\s"'\\` + "`]",
-  "gi"
-);
+const authorizationPattern = (quote) =>
+  new RegExp(
+    String.raw`(\bauthorization(?:${quote})?\s*[:=]\s*(?:${quote})?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']*[^\s"'\\` + "`]",
+    "gi"
+  );
+const AUTHORIZATION = authorizationPattern(ESCAPED_QUOTE);
+const DOUBLED_AUTHORIZATION = authorizationPattern(`"+|'+`);
 const SECRET_KEY = new RegExp(`(?:${FLAG}|${ASSIGNMENT})${VALUE_AHEAD}`, "gi");
 const KNOWN_TOKEN =
   /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|A[SK]IA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g;
 
-const QUOTE_OPENER = new RegExp(ESCAPED_QUOTE, "y");
+const QUOTE_OPENER = /([\\`]*)("+|'+)/y;
 const BARE_VALUE = /[^\s"';&|]+/y;
 
 function matchAt(pattern, text, index) {
   pattern.lastIndex = index;
-  return pattern.exec(text)?.[0] ?? "";
+  return pattern.exec(text);
 }
 
-function secretValueEnd(text, start) {
-  const opener = matchAt(QUOTE_OPENER, text, start);
-  if (!opener) return start + matchAt(BARE_VALUE, text, start).length;
-  const level = opener.length - 1;
-  const quotes = opener.endsWith('"') ? /(?<![\\`])([\\`]*)"/g : /(?<![\\`])([\\`]*)'/g;
-  quotes.lastIndex = start + opener.length;
+function bareLengthAt(text, index) {
+  return matchAt(BARE_VALUE, text, index)?.[0].length ?? 0;
+}
+
+function escapedValueEnd(text, from, quote, level) {
+  const quotes = quote === '"' ? /(?<![\\`])([\\`]*)"/g : /(?<![\\`])([\\`]*)'/g;
+  quotes.lastIndex = from;
   for (let match = quotes.exec(text); match; match = quotes.exec(text)) {
     const escapes = match[1].length;
     if (escapes < level) break;
@@ -48,21 +52,48 @@ function secretValueEnd(text, start) {
   return text.length;
 }
 
+function doubledValueEnd(text, from, quote, width) {
+  const runs = quote === '"' ? /(?<![\\`])([\\`]*)("+)/g : /(?<![\\`])([\\`]*)('+)/g;
+  runs.lastIndex = from;
+  for (let match = runs.exec(text); match; match = runs.exec(text)) {
+    const unescaped = match[2].length - (match[1].length % 2);
+    const rest = unescaped % (2 * width);
+    if (rest >= width) return runs.lastIndex - (rest - width);
+    if (rest > 0) break;
+  }
+  return text.length;
+}
+
+function secretValueEnd(text, start, keyQuotes = "") {
+  const opener = matchAt(QUOTE_OPENER, text, start);
+  if (!opener) return start + bareLengthAt(text, start);
+  const [, escapes, run] = opener;
+  const quote = run[0];
+  if (escapes) return escapedValueEnd(text, start + escapes.length + 1, quote, escapes.length);
+  if (keyQuotes && keyQuotes.length % 2 === 0 && run.startsWith(keyQuotes)) {
+    return doubledValueEnd(text, start + keyQuotes.length, quote, keyQuotes.length);
+  }
+  if (run.length % 2 === 1) return doubledValueEnd(text, start + 1, quote, 1);
+  const from = start + run.length;
+  return /^[^\s;&|,)\]}"']/.test(text.slice(from, from + 1)) ? doubledValueEnd(text, from, quote, run.length) : from;
+}
+
 function redactKeyedValues(text) {
   let out = "";
   let covered = 0;
-  SECRET_KEY.lastIndex = 0;
-  while (SECRET_KEY.exec(text)) {
-    const start = SECRET_KEY.lastIndex;
+  for (const match of text.matchAll(SECRET_KEY)) {
+    const start = match.index + match[0].length;
+    let end = secretValueEnd(text, start, match.groups.keyQuotes);
     if (start > covered) out += text.slice(covered, start) + REDACTED;
-    covered = Math.max(covered, secretValueEnd(text, start));
+    else end += bareLengthAt(text, end);
+    covered = Math.max(covered, end);
   }
   return out + text.slice(covered);
 }
 
 function redactSecrets(text) {
   const masked = text.replace(URL_PASSWORD, `$1${REDACTED}@`).replace(AUTHORIZATION, `$1${REDACTED}`);
-  return redactKeyedValues(masked).replace(KNOWN_TOKEN, REDACTED);
+  return redactKeyedValues(masked).replace(DOUBLED_AUTHORIZATION, `$1${REDACTED}`).replace(KNOWN_TOKEN, REDACTED);
 }
 
 function redactErrorValue(value, seen, depth) {
