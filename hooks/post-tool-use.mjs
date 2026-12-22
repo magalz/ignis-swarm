@@ -12,21 +12,57 @@ const MAX_ERROR_DEPTH = 10;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 const SECRET_KEYWORD = String.raw`(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|private[-_]?key)`;
-const VALUE = String.raw`(?!\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s"';&|]+)`;
+const ESCAPED_QUOTE = "[\\\\`]*[\"']";
+const VALUE_AHEAD = String.raw`(?!\[REDACTED\])(?=[^\s;&|])`;
+const ASSIGNMENT = String.raw`${SECRET_KEYWORD}[\w-]*(?:${ESCAPED_QUOTE})?\s*[:=]\s*`;
+const FLAG = String.raw`(?<![\w.-])--[\w.-]*${SECRET_KEYWORD}[\w.-]*\s+(?:[:=]\s*)?(?!--)`;
 
-const REDACTION_RULES = [
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s/'"]+@/gi, `$1${REDACTED}@`],
-  [/(\bauthorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']+/gi, `$1${REDACTED}`],
-  [new RegExp(String.raw`(${SECRET_KEYWORD}[\w-]*["']?\s*[:=]\s*)${VALUE}`, "gi"), `$1${REDACTED}`],
-  [new RegExp(String.raw`((?<![\w.-])--[\w.-]*${SECRET_KEYWORD}[\w.-]*\s+)(?!--)${VALUE}`, "gi"), `$1${REDACTED}`],
-  [
-    /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|A[SK]IA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g,
-    REDACTED,
-  ],
-];
+const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s/'"]+@/gi;
+const AUTHORIZATION = new RegExp(
+  String.raw`(\bauthorization(?:${ESCAPED_QUOTE})?\s*[:=]\s*(?:${ESCAPED_QUOTE})?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']*[^\s"'\\` + "`]",
+  "gi"
+);
+const SECRET_KEY = new RegExp(`(?:${FLAG}|${ASSIGNMENT})${VALUE_AHEAD}`, "gi");
+const KNOWN_TOKEN =
+  /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|A[SK]IA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g;
+
+const QUOTE_OPENER = new RegExp(ESCAPED_QUOTE, "y");
+const BARE_VALUE = /[^\s"';&|]+/y;
+
+function matchAt(pattern, text, index) {
+  pattern.lastIndex = index;
+  return pattern.exec(text)?.[0] ?? "";
+}
+
+function secretValueEnd(text, start) {
+  const opener = matchAt(QUOTE_OPENER, text, start);
+  if (!opener) return start + matchAt(BARE_VALUE, text, start).length;
+  const level = opener.length - 1;
+  const quotes = opener.endsWith('"') ? /(?<![\\`])([\\`]*)"/g : /(?<![\\`])([\\`]*)'/g;
+  quotes.lastIndex = start + opener.length;
+  for (let match = quotes.exec(text); match; match = quotes.exec(text)) {
+    const escapes = match[1].length;
+    if (escapes < level) break;
+    if (escapes % (2 * (level + 1)) === level) return quotes.lastIndex;
+  }
+  return text.length;
+}
+
+function redactKeyedValues(text) {
+  let out = "";
+  let covered = 0;
+  SECRET_KEY.lastIndex = 0;
+  while (SECRET_KEY.exec(text)) {
+    const start = SECRET_KEY.lastIndex;
+    if (start > covered) out += text.slice(covered, start) + REDACTED;
+    covered = Math.max(covered, secretValueEnd(text, start));
+  }
+  return out + text.slice(covered);
+}
 
 function redactSecrets(text) {
-  return REDACTION_RULES.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
+  const masked = text.replace(URL_PASSWORD, `$1${REDACTED}@`).replace(AUTHORIZATION, `$1${REDACTED}`);
+  return redactKeyedValues(masked).replace(KNOWN_TOKEN, REDACTED);
 }
 
 function redactErrorValue(value, seen, depth) {

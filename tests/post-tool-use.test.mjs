@@ -510,18 +510,23 @@ const QUOTING_CASES = [
   },
   {
     name: "a second secret after a literal backslash that ends a quoted flag value",
-    text: `tool --password 'dir\' --token '${V}'`,
+    text: `tool --password 'dir${BS}' --token '${V}'`,
     expected: "tool --password [REDACTED]",
   },
   {
     name: "a second secret flag after a literal backslash that ends an assignment",
-    text: `token='dir\' --password '${V}'`,
+    text: `token='dir${BS}' --password '${V}'`,
     expected: "token=[REDACTED]",
   },
   {
     name: "a quoted assignment that is itself the value of a secret flag",
     text: `tool --token password="${V} ${W}" -u root`,
     expected: "tool --token [REDACTED] -u root",
+  },
+  {
+    name: "a quoted secret key that is itself the value of a secret flag",
+    text: `tool --token "password":${V} -u root`,
+    expected: "tool --token [REDACTED]:[REDACTED] -u root",
   },
   {
     name: "a secret flag with a spaced separator",
@@ -556,6 +561,8 @@ for (const [label, prefix, unit] of [
   ...["password", "password:", 'password:"', 'password:\\"', "--password ", "authorization", "authorization:"].flatMap((prefix) =>
     [BS, '"', "'", TICK, `${BS}"`, `${TICK}"`, `${BS}${BS}"`].map((unit) => [`${prefix} then ${unit}`, prefix, unit])
   ),
+  ["repeated keywords then spaces", "--" + "token".repeat(800), " "],
+  ["a separator then spaces", "--token =", " "],
   ["repeated assignments", "", "pwd="],
   ["repeated quoted assignments", "", 'pwd="\\"'],
   ["repeated escaped assignments", "", 'pwd=\\"\\\\\\"'],
