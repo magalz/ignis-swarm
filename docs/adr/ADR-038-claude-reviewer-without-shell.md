@@ -47,12 +47,12 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 **Time limit**
 - A check has 120 s unless it sets `timeoutMs` (at most 1,800,000). Git commands have 30 s.
 - Without `--timeout-ms`, a Claude step has 180 s plus the limits of all checks. Codex and `agy` steps keep 180 s.
-- The server's entry in the MCP config has a `timeout` of 60 s plus the limits of all checks, because calls wait for each other. It overrides `MCP_TOOL_TIMEOUT` and the idle limit of the user's environment.
+- The server's entry in the MCP config has a `timeout` of 150 s plus the limits of all checks, because calls wait for each other. The 150 s let the longest git tool, four git commands of 30 s, end by its own limit first. It overrides `MCP_TOOL_TIMEOUT` and the idle limit of the user's environment.
 - The Claude acceptance call, and only that one, runs with `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0`. With `CLAUDE_AUTO_BACKGROUND_TASKS=1` in the user's environment, the result of a 135 s check was lost and the step ended without a verdict.
 
 **End of the review**
-- At its own time limit a check gets SIGTERM first on POSIX, and SIGKILL 1.5 s later. When the server ends, it stops the process groups of its checks with SIGKILL at once: the runner kills the server itself 1.5 s after SIGTERM, so a longer wait would leave the check running.
-- A check that was running when the server ended is in `checks` with `exitCode: null` and `timedOut: false`: it did not finish.
+- At its own time limit a check gets SIGTERM first on POSIX, and SIGKILL 1.5 s later. When the server ends on POSIX, it stops the process groups of its checks with SIGKILL at once: the runner kills the server itself 1.5 s after SIGTERM, so a longer wait would leave the check running. On Windows `taskkill` ends the process tree in both cases.
+- The server reports each check when it starts and again when it ends. A check without the second event is in `checks` with `exitCode: null`, `timedOut: false` and `durationMs: null`: it did not finish. The server writes nothing while it stops, because the runner reads the report and removes its folder as soon as `claude` ends.
 
 **Git and program lookup**
 - The server searches only absolute `PATH` folders. On Windows it also sets `NoDefaultCurrentDirectoryInExePath`, so a program in the working folder is not started.
@@ -73,7 +73,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - A check whose script calls its own program through `cmd` must write `.\name`.
 - `HTTP_PROXY` and `HTTPS_PROXY` reach the checks, with any password they contain.
 - On POSIX the process group is stopped after every check; a process that moved to another group survives. On Windows, a background child of a check that ended normally survives.
-- If something outside the review kills the server by force, a running check is not stopped by it and is not in the report.
+- If something outside the review kills the server by force, a running check is not stopped by it. The report still names it as a check that did not finish.
 - Related open cards: AGYSWM-226 (a planted `git.exe` in other scripts), AGYSWM-227 (`.gitmodules` hides a submodule change from the diff the reviewers receive), AGYSWM-228 (the bridge and U+2028).
 
 ## Verification & Links
