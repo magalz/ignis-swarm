@@ -650,8 +650,7 @@ const BODY_MARKER = "BODYMARK";
 const BROKEN_BODIES = {
   "a connection closed in the middle of the body": (res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.write(`{"jsonrpc":"2.0","${BODY_MARKER}":`);
-    res.socket.end();
+    res.write(`{"jsonrpc":"2.0","${BODY_MARKER}":`, () => res.socket.end());
   },
   "invalid JSON": (res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -688,8 +687,6 @@ function stallInBody(res) {
   res.write('{"jsonrpc":"2.0",');
 }
 
-// Start an HTTP MCP server that counts requests by method. `answer(res, msg)` returns true
-// when it handled a request itself; every other request gets a valid answer carrying `label`.
 async function startHttpMcp(t, label, answer = () => false) {
   const counts = {};
   const { port } = await listen(t, (req, res) => {
@@ -724,7 +721,6 @@ function answerOnly(method, respond) {
   };
 }
 
-// Configure `demo` globally, and locally too when `local` is given.
 function httpSupervisor(t, { local, global }) {
   const home = mk(t, "ignis-body-home-");
   const repo = mk(t, "ignis-body-repo-");
@@ -801,7 +797,7 @@ for (const [label, respond] of Object.entries(BROKEN_BODIES)) {
           assert.match(err.message, /incomplete|not a valid/);
           assert.match(err.message, /may have run the tool/);
           assert.match(err.message, /not repeated/);
-          assert.doesNotMatch(err.message, /BODYMARK|URLMARK|HEADERMARK/);
+          assert.doesNotMatch(err.message, /BODYMARK|URLMARK|HEADERMARK|key=/);
           return true;
         }
       );
@@ -887,3 +883,32 @@ for (const [label, connects] of [
     }
   });
 }
+
+test("a server request that reuses the id of a call does not hide its answer", async (t) => {
+  const results = {
+    initialize: { protocolVersion: "2025-06-18", capabilities: { tools: {} } },
+    "tools/list": { tools: [{ name: "behind-ping", description: "", inputSchema: { type: "object" } }] },
+    "tools/call": { content: [{ type: "text", text: "behind ping" }], isError: false },
+  };
+  const server = await startHttpMcp(t, "global", (res, msg) => {
+    const events = [
+      { jsonrpc: "2.0", id: msg.id, method: "ping" },
+      { jsonrpc: "2.0", id: msg.id, result: results[msg.method] },
+    ];
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+    return true;
+  });
+  const { sup, repo } = httpSupervisor(t, { global: { url: server.url } });
+  try {
+    const listed = await within(sup.list({ server: "demo", cwd: repo }), "the tool list");
+    assert.deepEqual(listed.tools.map((tool) => tool.name), ["behind-ping"]);
+    const res = await within(sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }), "the call");
+    assert.equal(res.content[0].text, "behind ping");
+    assert.equal(server.counts.initialize, 1);
+    assert.equal(server.counts["tools/list"], 1);
+    assert.equal(server.counts["tools/call"], 1);
+  } finally {
+    await stop(sup);
+  }
+});
