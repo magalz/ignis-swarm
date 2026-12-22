@@ -30,7 +30,7 @@ A file that exists and cannot be read or parsed makes the gate deny reviewers an
 
 An empty diff also makes both runners return `blocked: true`, with no verdict and a `reason` that names `--base`. The acceptance runner still starts the reviewer when there is a plan, because the plan can be checked against the code.
 
-The state record stays `empty`, not `blocked`. It replaces an earlier handoff and authorizes no model, so the gate still denies the reviewer when no repository has a handoff. It does not close the gate for the other repositories of the same workspace: one without changes must not stop the review of one with changes.
+The state record stays `empty`, not `blocked`. It replaces an earlier handoff and authorizes no model, so the gate still denies the reviewer when no repository has a handoff. It does not close the gate for the other repositories of the same workspace: one without changes must not stop the review of one with changes. A model in the leading `agy` steps of the chain never needs a handoff (ADR-021).
 
 ### 2. Failed gate
 `hooks/pre-tool-use.mjs` prints `{"decision":"deny"}` and exits 0 when the gate module fails to load or throws. It keeps its own reviewer-name pattern, because the gate module may be what failed.
