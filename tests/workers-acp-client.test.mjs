@@ -1422,6 +1422,19 @@ describe("AcpWorkerClient usage updates", () => {
     assert.deepEqual(results.map((entry) => entry.usage), [null, NORMALIZED_TURN_USAGE]);
   });
 
+  it("does not read the raw token counts of DeepSeek, which include cached tokens in the input", async () => {
+    const { cwd } = makeRepoWithOutside();
+    const usage = { prompt_tokens: 300, prompt_cache_hit_tokens: 200, completion_tokens: 50 };
+    const { events } = await runTurns({
+      cwd,
+      turns: [{ updates: [{ sessionUpdate: "usage_update", usage }], text: "a" }],
+    });
+    assert.deepEqual(
+      events.filter((ev) => ev.type === "usage").map((ev) => ev.data),
+      [{ inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0 }],
+    );
+  });
+
   it("keeps the usage of a prompt that fails afterwards", async () => {
     const cwd = makeWorkspace({
       turns: [{ updates: [REAL_USAGE_UPDATE, SIZE_ONLY_UPDATE], fail: true }],

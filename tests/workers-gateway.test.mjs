@@ -572,6 +572,42 @@ describe("DeepSeekGateway", () => {
     }
   });
 
+  it("uses a changed apiKey from the next upstream request on and keeps both keys redacted", async () => {
+    const oldKey = ["sk", "old", "a1b2c3d4"].join("-");
+    const newKey = ["sk", "new", "e5f6a7b8"].join("-");
+    const seen = [];
+    const gw = new DeepSeekGateway({
+      apiKey: oldKey,
+      fetchImpl: async (_url, init) => {
+        seen.push(init.headers.Authorization);
+        if (seen.length === 1) gw.setApiKey(` ${newKey} `);
+        return new Response(`refused ${oldKey} ${newKey}`, { status: 400 });
+      },
+    });
+    try {
+      const { url, token } = await gw.start();
+      const ask = async () => {
+        const res = await fetch(`${url}/v1/chat/completions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            model: "deepseek-flash",
+            tools: [{ type: "function", function: { name: "a" } }],
+            messages: [{ role: "assistant", content: "no reasoning known" }],
+          }),
+        });
+        return res.text();
+      };
+      assert.equal(await ask(), "refused *** ***");
+      assert.deepEqual(seen, [`Bearer ${oldKey}`, `Bearer ${newKey}`]);
+      assert.throws(() => gw.setApiKey("  "), /non-empty apiKey/);
+      assert.equal(await ask(), "refused *** ***");
+      assert.equal(seen[2], `Bearer ${newKey}`);
+    } finally {
+      await gw.close();
+    }
+  });
+
   it("returns 413 when request body exceeds 16 MiB", async () => {
     const upstream = await startMockUpstream((_req, res) => res.end());
     const gw = new DeepSeekGateway({ apiKey: "sk-limit-secret", upstreamBaseUrl: upstream.url });

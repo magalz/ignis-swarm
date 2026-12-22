@@ -23,10 +23,10 @@ DeepSeek scheduled the end of the names `deepseek-chat` and `deepseek-reasoner` 
 - **Models:** `deepseek-flash` (default) and `deepseek-v4-pro`, each with 1,000,000 tokens of context and 384,000 of output. A spawn with another name is refused. A stored name that is old or unknown becomes the default without a warning.
 - **Prices:** estimates from the published table of 2026-12-22. They double in peak hours: 01-04 and 06-10 UTC, Monday to Friday.
 - **Parameters:** the caller's parameters pass through. `max_completion_tokens` becomes `max_tokens`, limited to the model's output. `reasoning_effort` accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `ultra` and `max`; any other value is removed.
-- **Restored reasoning:** it goes back on every assistant message that has a known key and no `reasoning_content`. The key is a tool call id first, otherwise the hash of the trimmed text.
+- **Restored reasoning:** for a model in `DEEPSEEK_MODELS`, it goes back on every assistant message that has a known key and no `reasoning_content`. The key is a tool call id first, otherwise the hash of the trimmed text.
 - **Cache:** 8192 entries. Each read renews the lifetime. An answer without reasoning is stored as `""`. A miss never invents one.
 - **Streams:** an answer is complete only at `[DONE]`, and it is stored before `[DONE]` goes to the client.
-- **Retry:** once, after a 400 from DeepSeek, when the request has tools, an unknown reasoning and thinking not already off. The second request turns thinking off.
+- **Retry:** once, after a 400 from DeepSeek, when the request has a model in `DEEPSEEK_MODELS`, tools, an unknown reasoning and thinking not already off. The second request turns thinking off.
 - **Bad requests:** an invalid request target gets 400. An unexpected error gets 500 with a redacted message. The gateway keeps running.
 
 ## Consequences

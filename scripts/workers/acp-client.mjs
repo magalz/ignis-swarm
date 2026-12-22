@@ -50,10 +50,9 @@ function extractText(content) {
 
 function normalizeUsage(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const inputTokens = Number(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens ?? 0) || 0;
-  const outputTokens = Number(raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens ?? 0) || 0;
-  const cachedReadTokens =
-    Number(raw.cachedReadTokens ?? raw.cached_read_tokens ?? raw.prompt_cache_hit_tokens ?? 0) || 0;
+  const inputTokens = Number(raw.inputTokens ?? raw.input_tokens ?? 0) || 0;
+  const outputTokens = Number(raw.outputTokens ?? raw.output_tokens ?? 0) || 0;
+  const cachedReadTokens = Number(raw.cachedReadTokens ?? raw.cached_read_tokens ?? 0) || 0;
   const totalTokens = Number(raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens) || 0;
   return {
     inputTokens,

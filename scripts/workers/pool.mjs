@@ -12,6 +12,7 @@ import {
   estimateCostUsd,
   redactSecretValues,
   resolveDeepSeekApiKey,
+  splitRedactedText,
   truncateUtf8,
   validatePermissionAndIsolation,
   validateWorkerId,
@@ -29,6 +30,7 @@ const ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
+const MASKED_HELD_CHARS = 8;
 const MISSING_KEY_ERROR =
   "DEEPSEEK_API_KEY not configured in environment or ~/.ignis-broker/.env";
 const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /ignis-onboarding";
@@ -53,13 +55,9 @@ function zeroUsage() {
 
 function normalizeUsage(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const inputTokens = nonNegativeInt(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens);
-  const cachedReadTokens = nonNegativeInt(
-    raw.cachedReadTokens ?? raw.cached_read_tokens ?? raw.prompt_cache_hit_tokens,
-  );
-  const outputTokens = nonNegativeInt(
-    raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens,
-  );
+  const inputTokens = nonNegativeInt(raw.inputTokens ?? raw.input_tokens);
+  const cachedReadTokens = nonNegativeInt(raw.cachedReadTokens ?? raw.cached_read_tokens);
+  const outputTokens = nonNegativeInt(raw.outputTokens ?? raw.output_tokens);
   const totalTokens = nonNegativeInt(
     raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens,
   );
@@ -80,6 +78,10 @@ function truncateChars(text, maxChars) {
   if (typeof text !== "string") return "";
   if (text.length <= maxChars) return text;
   return text.slice(0, maxChars);
+}
+
+function endHeldText(held) {
+  return held.length >= MASKED_HELD_CHARS ? "***" : held;
 }
 
 function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
@@ -113,6 +115,7 @@ export class WorkerPool {
   #gatewayStartPromise = null;
   #gatewayInfo = null;
   #apiKey = null;
+  #usedApiKeys = new Set();
   #workers = new Map();
   #pendingSpawns = new Set();
 
@@ -147,14 +150,18 @@ export class WorkerPool {
   }
 
   #secrets() {
-    const list = [];
-    if (this.#apiKey) list.push(this.#apiKey);
+    const list = [...this.#usedApiKeys];
     if (this.#gatewayInfo?.token) list.push(this.#gatewayInfo.token);
     return list;
   }
 
   #redact(text) {
     return redactSecretValues(String(text ?? ""), this.#secrets());
+  }
+
+  #redactEnded(text) {
+    const { shown, held } = splitRedactedText(String(text ?? ""), this.#secrets());
+    return shown + endHeldText(held);
   }
 
   #activeCount() {
@@ -188,7 +195,11 @@ export class WorkerPool {
   }
 
   async #ensureGateway(apiKey) {
+    const changed = apiKey !== this.#apiKey;
+    this.#apiKey = apiKey;
+    this.#usedApiKeys.add(apiKey);
     if (this.#gateway && this.#gatewayInfo) {
+      if (changed) this.#gateway.setApiKey(apiKey);
       return this.#gatewayInfo;
     }
     if (this.#gatewayStartPromise) {
@@ -198,6 +209,7 @@ export class WorkerPool {
       try {
         const gw = this.#gatewayFactory({ apiKey });
         const info = await gw.start();
+        if (this.#apiKey !== apiKey) gw.setApiKey(this.#apiKey);
         this.#gateway = gw;
         this.#gatewayInfo = info;
         return info;
@@ -225,6 +237,25 @@ export class WorkerPool {
       worker.events.splice(0, worker.events.length - MAX_EVENTS_PER_WORKER);
     }
     worker.updatedAt = event.ts;
+  }
+
+  #pushText(worker, type, data) {
+    const { shown, held } = splitRedactedText(worker.heldText[type] + data.text, this.#secrets());
+    worker.heldText[type] = held;
+    if (shown) this.#pushEvent(worker, type, { ...data, text: shown });
+  }
+
+  #releaseHeldText(worker) {
+    for (const [type, held] of Object.entries(worker.heldText)) {
+      worker.heldText[type] = "";
+      if (held) this.#pushEvent(worker, type, { text: endHeldText(held) });
+    }
+  }
+
+  #failWorker(worker, message) {
+    worker.state = "error";
+    worker.lastError = message;
+    this.#pushEvent(worker, "error", { message });
   }
 
   #workerUsage(worker) {
@@ -350,14 +381,13 @@ export class WorkerPool {
 
     const turnPromise = Promise.resolve()
       .then(() => worker.client.prompt(text))
+      .finally(() => this.#releaseHeldText(worker))
       .then((result) => {
         this.#commitTurnUsage(worker, normalizeUsage(result?.usage) ?? worker.currentTurnUsage);
 
-        if (typeof result?.text === "string" && result.text.length > 0) {
-          worker.lastResponsePreview = truncateChars(
-            this.#redact(result.text),
-            MAX_RESPONSE_PREVIEW_CHARS,
-          );
+        const response = this.#redactEnded(result?.text);
+        if (response) {
+          worker.lastResponsePreview = truncateChars(response, MAX_RESPONSE_PREVIEW_CHARS);
         }
 
         if (worker.isolation === "worktree" && worker.worktreePath && !worker.worktreeRemoved) {
@@ -370,17 +400,14 @@ export class WorkerPool {
         worker.updatedAt = new Date().toISOString();
         return {
           ...this.#workerSummary(worker),
-          response: this.#redact(result?.text ?? ""),
+          response,
           stopReason: result?.stopReason ?? "end_turn",
         };
       })
       .catch((err) => {
         this.#commitTurnUsage(worker, worker.currentTurnUsage);
         if (worker.state !== "stopped") {
-          const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
-          worker.state = "error";
-          worker.lastError = safeMsg;
-          this.#pushEvent(worker, "error", { message: safeMsg });
+          this.#failWorker(worker, this.#redact(err instanceof Error ? err.message : String(err)));
         }
         throw err;
       })
@@ -419,7 +446,6 @@ export class WorkerPool {
     if (!apiKey) {
       throw new WorkerError("config", MISSING_KEY_ERROR);
     }
-    this.#apiKey = apiKey;
 
     if (this.#pendingSpawns.has(id)) {
       throw new WorkerError("conflict", `Worker "${id}" is already starting`);
@@ -446,7 +472,10 @@ export class WorkerPool {
     }
 
     if (this.#activeCount() >= settings.maxWorkers) {
-      throw new WorkerError("conflict", `Maximum concurrent workers (${settings.maxWorkers}) reached`);
+      throw new WorkerError(
+        "conflict",
+        `Maximum concurrent workers (${settings.maxWorkers}) reached; a waiting worker counts until it is stopped with worker_stop`,
+      );
     }
 
     this.#pendingSpawns.add(id);
@@ -495,6 +524,7 @@ export class WorkerPool {
         lastResponsePreview: "",
         eventSeq: 0,
         events: [],
+        heldText: { thought: "", message: "" },
         client: null,
         activeTurn: null,
       };
@@ -515,18 +545,21 @@ export class WorkerPool {
               worker.currentTurnUsage = parsed;
             }
           }
+          if (Object.hasOwn(worker.heldText, ev.type) && typeof ev.data?.text === "string") {
+            this.#pushText(worker, ev.type, ev.data);
+            return;
+          }
           this.#pushEvent(worker, ev.type, ev.data);
         },
         onExit: (info) => {
+          this.#releaseHeldText(worker);
           if (worker.state === "stopped") return;
           const err = info?.error;
           if (err || (info?.code !== 0 && info?.code !== null && info?.code !== undefined)) {
             const msg = this.#redact(
               err?.message || `ACP worker exited (code=${info?.code}, signal=${info?.signal})`,
             );
-            worker.state = "error";
-            worker.lastError = msg;
-            this.#pushEvent(worker, "error", { message: msg });
+            this.#failWorker(worker, msg);
           } else {
             worker.state = "stopped";
             worker.updatedAt = new Date().toISOString();
@@ -541,9 +574,7 @@ export class WorkerPool {
         await client.start();
       } catch (err) {
         const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
-        worker.state = "error";
-        worker.lastError = safeMsg;
-        this.#pushEvent(worker, "error", { message: safeMsg });
+        this.#failWorker(worker, safeMsg);
         try {
           await client.close();
         } catch {}
@@ -657,6 +688,7 @@ export class WorkerPool {
         await client.close();
       } catch {}
     }
+    this.#releaseHeldText(worker);
 
     if (shouldRemove && worker.worktreePath && !worker.worktreeRemoved) {
       this.#worktreeOps.removeWorktree({
