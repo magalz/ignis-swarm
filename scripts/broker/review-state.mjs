@@ -202,13 +202,14 @@ export function canPersistSwarmHandoff({ backend, resumeAllowed, configuredSteps
   );
 }
 
-function satisfies(record, currentSha, nowMs) {
+function satisfies(record, currentSha, nowMs, expectedChainHash) {
   if (!record || !STATUSES.has(record.status) || record.status === "blocked" || record.headSha !== currentSha) {
     return false;
   }
   if (!isFresh(record, nowMs)) return false;
-  if (record.status === "swarm_handoff" && !isValidAllowedSwarmModels(record.allowedSwarmModels)) return false;
-  return true;
+  if (record.status !== "swarm_handoff") return true;
+  if (!isValidAllowedSwarmModels(record.allowedSwarmModels)) return false;
+  return expectedChainHash === null || record.chainHash === undefined || record.chainHash === expectedChainHash;
 }
 
 function intersectAllowedModels(modelLists) {
@@ -228,7 +229,11 @@ function intersectAllowedModels(modelLists) {
   return intersection;
 }
 
-export function reviewGateDecision(dataDir, dirs, { nowMs = Date.now(), env, role = "blind", requestedModel = null } = {}) {
+export function reviewGateDecision(
+  dataDir,
+  dirs,
+  { nowMs = Date.now(), env, role = "blind", requestedModel = null, expectedChainHash = null } = {}
+) {
   assertValidRole(role);
   const supplied = (Array.isArray(dirs) ? dirs : []).filter((dir) => typeof dir === "string" && dir !== "");
   if (supplied.length === 0) {
@@ -263,7 +268,7 @@ export function reviewGateDecision(dataDir, dirs, { nowMs = Date.now(), env, rol
       continue;
     }
     const record = readReviewState(dataDir, root, role);
-    if (!satisfies(record, current, nowMs)) {
+    if (!satisfies(record, current, nowMs, expectedChainHash)) {
       if (record && record.status === "blocked" && record.headSha === current && isFresh(record, nowMs)) {
         errors.push({
           dir: root,

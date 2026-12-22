@@ -233,13 +233,12 @@ function extractGitDiff(base, cwd) {
 function reviewStatus(result) {
   if (result.swarmHandoff === true) return "swarm_handoff";
   if (result.blocked === true) return "blocked";
-  return result.diffBytes === 0 ? "empty" : "reviewed";
+  return "reviewed";
 }
 
-function persistState(snapshot, result, resume) {
+function persistState(snapshot, result, resume, status) {
   if (snapshot.error) return snapshot.error;
   try {
-    const status = reviewStatus(result);
     const allowedSwarmModels =
       status === "swarm_handoff" && Array.isArray(result.swarmSteps)
         ? result.swarmSteps.map((step) => step.model)
@@ -266,9 +265,9 @@ function stateHintPath(cwd) {
     : path.dirname(reviewStatePath(dataDir, cwd, "blind"));
 }
 
-function withState(snapshot, result, persist = true, resume = null) {
+function withState(snapshot, result, persist = true, resume = null, status = reviewStatus(result)) {
   if (!persist) return result;
-  const stateError = persistState(snapshot, result, resume);
+  const stateError = persistState(snapshot, result, resume, status);
   return stateError === null ? result : { ...result, stateError };
 }
 
@@ -669,23 +668,21 @@ function resolveBlindExecution(rawOpts) {
       earlyResult: withState(
         extracted.snapshot,
         {
-          completed: true,
-          blocked: false,
+          completed: false,
+          blocked: true,
           useNative: false,
           fallbackToNative: false,
           swarmHandoff: false,
           swarmSteps: [],
           nextResumeIndex: null,
-          backend: null,
-          model: null,
+          attempts: [],
+          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
           base: opts.base,
           diffBytes: 0,
-          verdict: "PASS",
-          output: "No changes found in diff.\n",
-          stderr: "",
-          attempts: [],
         },
-        shouldPersist
+        shouldPersist,
+        null,
+        "empty"
       ),
     };
   }

@@ -4,17 +4,18 @@ title: "The Phase 4 Gate and Review Settings Fail Closed"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-181, AGYSWM-183, AGYSWM-198]
+issues: [AGYSWM-181, AGYSWM-183, AGYSWM-198, AGYSWM-201]
 scope: [hooks/pre-tool-use.mjs, hooks/subagent-gate.mjs, scripts/broker/onboarding.mjs, scripts/run-blind-review.mjs, scripts/run-acceptance-review.mjs]
 ---
 
 # ADR-027: The Phase 4 Gate and Review Settings Fail Closed
 
-**Refines ADR-023.** Also refines ADR-006, whose failure table left an unreadable `onboarding.json` and a failed gate open, and ADR-019 (decision 4: `disable` always works).
+**Refines ADR-023.** Also refines ADR-006, whose failure table left an unreadable `onboarding.json` and a failed gate open, ADR-019 (decision 4: `disable` always works), and ADR-005 (decision 5: the result of an empty diff).
 
 ## Context
 - The gate and the runners used the default chain when `onboarding.json` could not be read, which runs a provider the user may not have chosen.
 - When the gate threw, the dispatcher answered `allow`, its "no opinion" answer.
+- An empty diff, for example from a wrong `--base`, gave `PASS` although no reviewer ran.
 - A damaged stored chain lost its bad steps, or was replaced by the default chain.
 
 ## Options Considered
@@ -24,8 +25,12 @@ scope: [hooks/pre-tool-use.mjs, hooks/subagent-gate.mjs, scripts/broker/onboardi
 
 ## Decision
 
-### 1. Unreadable `onboarding.json`
+### 1. Unreadable `onboarding.json` and empty diffs
 A file that exists and cannot be read or parsed makes the gate deny reviewers and makes both Phase 4 runners return `blocked: true`. A missing file still means the defaults. Phase 0 is different: `run-plan-review.mjs` skips the review and puts the error in `reason`.
+
+An empty diff also makes both runners return `blocked: true`, with no verdict and a `reason` that names `--base`. The acceptance runner still starts the reviewer when there is a plan, because the plan can be checked against the code.
+
+The state record stays `empty`, not `blocked`. It replaces an earlier handoff and authorizes no model, so the gate still denies the reviewer when no repository has a handoff. It does not close the gate for the other repositories of the same workspace: one without changes must not stop the review of one with changes. A model in the leading `agy` steps of the chain never needs a handoff (ADR-021).
 
 ### 2. Failed gate
 `hooks/pre-tool-use.mjs` prints `{"decision":"deny"}` and exits 0 when the gate module fails to load or throws. It keeps its own reviewer-name pattern, because the gate module may be what failed.
@@ -55,4 +60,4 @@ A file that is not valid JSON or not an object makes `onboarding --get` and `--s
 ## Verification & Links
 - **Code / Contracts:** `hooks/pre-tool-use.mjs` (`GATE_FAILED`, `swarmMayTouchReviewer`, `subagentMayBeReviewer`), `hooks/subagent-gate.mjs` (`evaluateSubagent`, `evaluateSwarm`), `scripts/broker/onboarding.mjs` (`loadOnboardingWithDiagnostics`, `saveOnboardingState`), `scripts/run-blind-review.mjs`, `scripts/run-acceptance-review.mjs`
 - **Tests:** `tests/subagent-gate.test.mjs`, `tests/pre-tool-use-dispatch.test.mjs`, `tests/onboarding-cli.test.mjs`, `tests/blind-review-runner.test.mjs`, `tests/acceptance-review-runner.test.mjs`
-- **Tracker:** AGYSWM-181, AGYSWM-183, AGYSWM-198
+- **Tracker:** AGYSWM-181, AGYSWM-183, AGYSWM-198, AGYSWM-201

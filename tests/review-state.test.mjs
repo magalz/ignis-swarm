@@ -462,6 +462,27 @@ test("legacy fallback file on disk is denied and treated as missing", (t) => {
   assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(repo)]);
 });
 
+test("a swarm_handoff of another chain is missing when the gate gives the expected chain hash", (t) => {
+  const s = setup(t);
+  const a = s.repo("a");
+  const b = s.repo("b");
+  const current = reviewChainHash(HYBRID_STEPS);
+  const resume = { startIndex: 0, nextResumeIndex: 2 };
+  s.record(a, "swarm_handoff", { ...resume, chainHash: current });
+  s.record(b, "swarm_handoff", { ...resume, chainHash: reviewChainHash(HYBRID_STEPS.slice(1)) });
+
+  assert.equal(s.gate([a], { expectedChainHash: current }).allow, true);
+  const decision = s.gate([a, b], { expectedChainHash: current });
+  assert.equal(decision.allow, false);
+  assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(b)]);
+  assert.deepEqual(decision.errors, []);
+  assert.deepEqual(decision.allowedModels, []);
+  assert.equal(s.gate([a, b]).allow, true, "no expected hash");
+
+  s.record(b, "swarm_handoff");
+  assert.equal(s.gate([a, b], { expectedChainHash: current }).allow, true, "a record without chainHash");
+});
+
 test("a record is fresh for the TTL, not after it and never when dated in the future", (t) => {
   const s = setup(t);
   const repo = s.repo("a");

@@ -1069,32 +1069,36 @@ describe("blind-review runner: --smoke-test", () => {
 });
 
 describe("blind-review runner: review state and empty diff", () => {
-  it("empty diff short-circuits with PASS and records empty state", async () => {
-    await withFixture(async ({ repo, run, assertState, gateAllows }) => {
-      const out = parseOut(
-        run(jsonArgs(repo, { base: "HEAD" }), { IGNIS_CLAUDE_CMD: MISSING_BINARY })
-      );
-      assert.deepEqual(out, {
-        completed: true,
-        blocked: false,
-        useNative: false,
-        fallbackToNative: false,
-        swarmHandoff: false,
-        swarmSteps: [],
-        nextResumeIndex: null,
-        backend: null,
-        model: null,
-        base: "HEAD",
-        diffBytes: 0,
-        verdict: "PASS",
-        output: "No changes found in diff.\n",
-        stderr: "",
-        attempts: [],
+  for (const extra of [["--json"], []]) {
+    it(`an empty diff is blocked before any reviewer starts with flags ${JSON.stringify(extra)}`, async () => {
+      await withFixture(async ({ repo, shimDir, run, assertState, gateAllows }) => {
+        const marker = path.join(shimDir, "reviewer-started.txt");
+        const shim = writeShim(
+          shimDir,
+          "started.mjs",
+          `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(marker)}, "ran", "utf8");\n`
+        );
+        const out = parseOut(run(["--base", "HEAD", "--cwd", repo, ...extra], { IGNIS_CLAUDE_CMD: shim }));
+        const reason = "no changes between HEAD and the working tree, so no reviewer ran; check --base";
+        assert.deepEqual(out, {
+          completed: false,
+          blocked: true,
+          useNative: false,
+          fallbackToNative: false,
+          swarmHandoff: false,
+          swarmSteps: [],
+          nextResumeIndex: null,
+          attempts: [],
+          reason,
+          base: "HEAD",
+          diffBytes: 0,
+        });
+        assert.equal(fs.existsSync(marker), false);
+        assert.equal(assertState("empty").reason, null);
+        assert.equal(gateAllows("gemini-4-neon-high"), false);
       });
-      assert.equal(assertState("empty").reason, null);
-      assert.equal(gateAllows("gemini-4-neon-high"), false);
     });
-  });
+  }
 
   it("a successful run replaces an earlier blocked state with reviewed", async () => {
     await withFixture(async ({ repo, shimDir, run, assertState }) => {

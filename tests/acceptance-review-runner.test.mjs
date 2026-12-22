@@ -463,36 +463,53 @@ describe("acceptance-review runner: plan loading & empty diff", () => {
     );
   });
 
-  it("short-circuits to PASS and records empty state when planPath is null and diffBytes === 0", async () => {
+  for (const extra of [["--json"], []]) {
+    it(`an empty diff without a plan is blocked before any reviewer starts with flags ${JSON.stringify(extra)}`, async () => {
+      await withFixture(
+        async ({ iso, repo, shimDir, run, assertState, gateAllows }) => {
+          const marker = path.join(iso.dirs.root, "reviewer-started.txt");
+          const out = parseOut(
+            run(["--base", "HEAD", "--cwd", repo, ...extra], {
+              IGNIS_CLAUDE_CMD: createMarkerShim(shimDir, "started", marker),
+            })
+          );
+          const reason = "no changes between HEAD and the working tree, so no reviewer ran; check --base";
+          assert.deepEqual(out, {
+            completed: false,
+            blocked: true,
+            useNative: false,
+            fallbackToNative: false,
+            swarmHandoff: false,
+            swarmSteps: [],
+            nextResumeIndex: null,
+            mutatedWorkingTree: false,
+            mutatedPaths: [],
+            base: "HEAD",
+            planPath: null,
+            diffBytes: 0,
+            attempts: [],
+            reason,
+          });
+          assert.equal(fs.existsSync(marker), false);
+          assert.equal(assertState("empty").reason, null);
+          assert.equal(gateAllows("gemini-4-neon-high"), false);
+        },
+        { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+      );
+    });
+  }
+
+  it("an unconfigured chain stays blocked when the diff is empty and there is no plan", async () => {
     await withFixture(
       async ({ repo, run, assertState }) => {
-        const out = parseOut(run(["--base", "base-ref", "--cwd", repo, "--json"]));
-        assert.deepEqual(out, {
-          completed: true,
-          blocked: false,
-          useNative: false,
-          fallbackToNative: false,
-          swarmHandoff: false,
-          swarmSteps: [],
-          nextResumeIndex: null,
-          mutatedWorkingTree: false,
-          mutatedPaths: [],
-          base: "base-ref",
-          planPath: null,
-          diffBytes: 0,
-          backend: null,
-          model: null,
-          verdict: "PASS",
-          output: "No changes found in diff.\n",
-          stderr: "",
-          attempts: [],
-        });
-        assertState("empty");
+        const out = parseOut(run(["--base", "HEAD", "--cwd", repo, "--json"]));
+        assert.equal(out.blocked, true);
+        assert.equal(out.diffBytes, 0);
+        assert.equal(out.planPath, null);
+        assert.match(out.reason, /unconfigured/);
+        assert.equal(assertState("blocked").reason, out.reason);
       },
-      {
-        routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]),
-        repoOpts: { after: "export const value = 1;\n" },
-      }
+      { routing: chainRouting(null) }
     );
   });
 
@@ -1013,6 +1030,45 @@ describe("acceptance-review runner: working-tree immutability abort", () => {
       }
     );
   });
+
+  for (const [label, mutation] of [
+    [
+      "edits a file that was already modified",
+      `fs.appendFileSync(path.join(process.cwd(), "app.js"), "// tampered\\n", "utf8");`,
+    ],
+    [
+      "only stages a file that was already modified",
+      `spawnSync("git", ["add", "app.js"], { cwd: process.cwd(), stdio: "ignore", windowsHide: true });`,
+    ],
+  ]) {
+    it(`aborts the chain when step 0 ${label}`, async () => {
+      await withFixture(
+        async ({ iso, repo, shimDir, run, assertState }) => {
+          fs.appendFileSync(path.join(repo, "app.js"), "// work in progress\n", "utf8");
+          const marker = path.join(iso.dirs.root, "step1-ran.txt");
+          const out = parseOut(
+            run(["--base", "base-ref", "--cwd", repo, "--json"], {
+              IGNIS_CLAUDE_CMD: createMutatingShim(shimDir, "claude-mutates", mutation),
+              IGNIS_AGY_CMD: createMarkerShim(shimDir, "agy-step1", marker),
+            })
+          );
+          assert.equal(out.completed, false);
+          assert.equal(out.blocked, true);
+          assert.equal(out.mutatedWorkingTree, true);
+          assert.deepEqual(out.mutatedPaths, ["app.js"]);
+          assert.equal(out.attempts.length, 1);
+          assert.equal(fs.existsSync(marker), false);
+          assertState("blocked");
+        },
+        {
+          routing: chainRouting([
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ]),
+        }
+      );
+    });
+  }
 
   it("aborts chain immediately when step 0 creates a git commit (HEAD changes, step 1 never runs)", async () => {
     await withFixture(

@@ -494,14 +494,12 @@ function buildReviewPayload({ base, planPath, planText, diff, diffBytes }) {
 function reviewStatus(result) {
   if (result.swarmHandoff === true) return "swarm_handoff";
   if (result.blocked === true) return "blocked";
-  if (result.completed === true && result.planPath === null && result.diffBytes === 0) return "empty";
   return "reviewed";
 }
 
-function persistState(snapshot, result, resume) {
+function persistState(snapshot, result, resume, status) {
   if (snapshot.error) return snapshot.error;
   try {
-    const status = reviewStatus(result);
     const payload = {
       role: "acceptance",
       status,
@@ -519,9 +517,9 @@ function persistState(snapshot, result, resume) {
   }
 }
 
-function withState(snapshot, result, persist = true, resume = null) {
+function withState(snapshot, result, persist = true, resume = null, status = reviewStatus(result)) {
   if (!persist) return result;
-  const stateError = persistState(snapshot, result, resume);
+  const stateError = persistState(snapshot, result, resume, status);
   return stateError === null ? result : { ...result, stateError };
 }
 
@@ -989,8 +987,8 @@ function resolveAcceptanceExecution(rawOpts) {
       earlyResult: withState(
         extracted.snapshot,
         {
-          completed: true,
-          blocked: false,
+          completed: false,
+          blocked: true,
           useNative: false,
           fallbackToNative: false,
           swarmHandoff: false,
@@ -1001,14 +999,12 @@ function resolveAcceptanceExecution(rawOpts) {
           base: opts.base,
           planPath: null,
           diffBytes: 0,
-          backend: null,
-          model: null,
-          verdict: "PASS",
-          output: "No changes found in diff.\n",
-          stderr: "",
           attempts: [],
+          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
         },
-        shouldPersist
+        shouldPersist,
+        null,
+        "empty"
       ),
     };
   }

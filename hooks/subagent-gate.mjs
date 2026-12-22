@@ -1,6 +1,6 @@
 import { brokerDataDir, brokerHome } from "../scripts/broker/config.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
-import { reviewGateDecision } from "../scripts/broker/review-state.mjs";
+import { reviewChainHash, reviewGateDecision } from "../scripts/broker/review-state.mjs";
 import { isPlainObject, isQuotablePath, pluginScript } from "../scripts/lib/common.mjs";
 import { gitEnv } from "../scripts/lib/git-changes.mjs";
 import {
@@ -190,7 +190,12 @@ export function evaluateSwarm(payload) {
   const env = gitEnv();
   let decision;
   try {
-    decision = reviewGateDecision(dataDir, dirs, { env, role, requestedModel });
+    decision = reviewGateDecision(dataDir, dirs, {
+      env,
+      role,
+      requestedModel,
+      expectedChainHash: reviewChainHash(steps),
+    });
   } catch (err) {
     decision = {
       allow: false,
