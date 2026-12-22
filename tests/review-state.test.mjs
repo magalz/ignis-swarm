@@ -163,7 +163,7 @@ test("role isolation keeps blind and acceptance review states separate", (t) => 
 test("reason defaults to null and a later record replaces the earlier one", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
-  assert.equal(s.record(repo, "empty").reason, null);
+  assert.equal(s.record(repo, "blocked").reason, null);
   s.record(repo, "reviewed", { reason: "second pass", nowMs: NOW + 1 });
   assert.deepEqual(readReviewState(s.dataDir, repo), {
     version: 1,
@@ -188,7 +188,7 @@ test("state directory and file are private on POSIX", { skip: process.platform =
 
 test("six processes recording different workspaces at once lose nothing and leave no temp files", async (t) => {
   const s = setup(t);
-  const statuses = ["swarm_handoff", "reviewed", "empty", "blocked", "reviewed", "empty"];
+  const statuses = ["swarm_handoff", "reviewed", "blocked", "blocked", "reviewed", "reviewed"];
   const repos = statuses.map((_, index) => s.repo(`w${index}`));
   const shas = repos.map((repo) => headSha(repo, { env: s.env }));
   const startAt = Date.now() + 1500;
@@ -388,7 +388,7 @@ test("allow needs every root satisfied, at least one swarm_handoff, and requeste
   const roots = [s.rootOf(a), s.rootOf(b)];
 
   s.record(a, "swarm_handoff", { allowedSwarmModels: [MODEL_CLAUDE, MODEL_GEMINI] });
-  s.record(b, "empty");
+  s.record(b, "reviewed");
   assert.deepEqual(s.gate([a, b], { requestedModel: MODEL_CLAUDE }), {
     allow: true,
     missing: [],
@@ -414,7 +414,7 @@ test("allow needs every root satisfied, at least one swarm_handoff, and requeste
   assert.equal(s.gate([a, b], { requestedModel: MODEL_GEMINI }).allow, false);
 
   s.record(a, "blocked");
-  s.record(b, "empty");
+  s.record(b, "reviewed");
   assert.equal(s.gate([a, b], { requestedModel: MODEL_GEMINI }).allow, false);
 
   fs.rmSync(reviewStatePath(s.dataDir, b));
@@ -460,6 +460,56 @@ test("legacy fallback file on disk is denied and treated as missing", (t) => {
   const decision = s.gate([repo]);
   assert.equal(decision.allow, false);
   assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(repo)]);
+});
+
+test("a stored empty record from an older version is missing and never throws", (t) => {
+  const s = setup(t);
+  const a = s.repo("a");
+  const b = s.repo("b");
+  s.record(a, "swarm_handoff");
+  const stored = { ...s.record(b, "reviewed"), status: "empty" };
+  fs.writeFileSync(reviewStatePath(s.dataDir, b), JSON.stringify(stored));
+
+  assert.deepEqual(readReviewState(s.dataDir, b), stored);
+  for (const dirs of [[b], [a, b]]) {
+    const decision = s.gate(dirs);
+    assert.equal(decision.allow, false);
+    assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(b)]);
+    assert.deepEqual(decision.errors, []);
+  }
+  assert.equal(
+    isSwarmResumeAllowed(s.dataDir, b, {
+      role: "blind",
+      headSha: stored.headSha,
+      configuredSteps: HYBRID_STEPS,
+      startIndex: 2,
+      nowMs: NOW,
+    }),
+    false
+  );
+  s.record(b, "swarm_handoff");
+  assert.equal(s.gate([a, b]).allow, true);
+});
+
+test("a swarm_handoff of another chain is missing when the gate gives the expected chain hash", (t) => {
+  const s = setup(t);
+  const a = s.repo("a");
+  const b = s.repo("b");
+  const current = reviewChainHash(HYBRID_STEPS);
+  const resume = { startIndex: 0, nextResumeIndex: 2 };
+  s.record(a, "swarm_handoff", { ...resume, chainHash: current });
+  s.record(b, "swarm_handoff", { ...resume, chainHash: reviewChainHash(HYBRID_STEPS.slice(1)) });
+
+  assert.equal(s.gate([a], { expectedChainHash: current }).allow, true);
+  const decision = s.gate([a, b], { expectedChainHash: current });
+  assert.equal(decision.allow, false);
+  assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(b)]);
+  assert.deepEqual(decision.errors, []);
+  assert.deepEqual(decision.allowedModels, []);
+  assert.equal(s.gate([a, b]).allow, true, "no expected hash");
+
+  s.record(b, "swarm_handoff");
+  assert.equal(s.gate([a, b], { expectedChainHash: current }).allow, true, "a record without chainHash");
 });
 
 test("a record is fresh for the TTL, not after it and never when dated in the future", (t) => {
@@ -543,6 +593,7 @@ test("an invalid role, status, headSha, or swarm_handoff allowedSwarmModels thro
   const sha = headSha(repo, { env: s.env });
   const attempts = [
     { status: "fallback", headSha: sha },
+    { status: "empty", headSha: sha },
     { status: "approved", headSha: sha },
     { status: "", headSha: sha },
     { status: undefined, headSha: sha },
@@ -592,7 +643,7 @@ test("a swarm_handoff record carries startIndex, nextResumeIndex and chainHash, 
   s.record(repo, "swarm_handoff", { ...resume, startIndex: 2, nextResumeIndex: null });
   assert.deepEqual(pick(readReviewState(s.dataDir, repo)), { ...resume, startIndex: 2, nextResumeIndex: null });
 
-  for (const status of ["reviewed", "empty", "blocked"]) {
+  for (const status of ["reviewed", "blocked"]) {
     const record = s.record(repo, status, resume);
     for (const key of Object.keys(resume)) assert.equal(Object.hasOwn(record, key), false, `${status} ${key}`);
   }

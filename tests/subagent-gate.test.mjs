@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { REVIEW_STATE_TTL_MS, recordReviewState } from "../scripts/broker/review-state.mjs";
+import { REVIEW_STATE_TTL_MS, recordReviewState, reviewChainHash } from "../scripts/broker/review-state.mjs";
 import { gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
 
@@ -485,6 +485,103 @@ test("swarm_handoff expires after TTL and invalidates when HEAD moves", (t) => {
     swarmGate({ args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" } }).out.decision,
     "deny",
   );
+});
+
+const LEGACY = { fallbackChain: null, headlessBackend: null, headlessModel: null, effort: "high" };
+const STEPS_WITHOUT_EFFORT = [{ provider: "claude" }, { provider: "agy", model: "gemini-4-neon-high" }];
+const CHAIN_CODEX_THEN_AGY = {
+  strategy: "chain",
+  fallbackChain: [
+    { provider: "codex", model: null, effort: null },
+    { provider: "agy", model: "gemini-4-neon-high", effort: null },
+  ],
+};
+
+function reviewerRunner({ dirs, env, repo }, runner) {
+  runGit(repo, ["tag", "base-ref"], { env });
+  fs.writeFileSync(path.join(repo, "feature.txt"), "feature\n");
+  runGit(repo, ["add", "feature.txt"], { env });
+  runGit(repo, ["commit", "-m", "feature"], { env });
+  return (reviewRouting, base = "base-ref") => {
+    writeOnboardingState(dirs.brokerData, { reviewRouting });
+    const res = runNode(runner, ["--base", base, "--cwd", repo, "--execution-context", "swarm", "--json"], {
+      env: { ...env, IGNIS_CLAUDE_CMD: "ignis-nonexistent-binary-xyz-9999" },
+      cwd: PLUGIN_ROOT,
+      timeoutMs: HOOK_TIMEOUT_MS,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+}
+
+for (const [name, runner] of [
+  ["blind-edge-hunter", BLIND_RUNNER],
+  ["acceptance-auditor", ACCEPTANCE_RUNNER],
+]) {
+  const args = { action: "add", name, model: "gemini-4-neon-high" };
+
+  for (const [label, reviewRouting] of [
+    ["chain", CHAIN_CLAUDE_THEN_AGY],
+    ["chain without efforts", { strategy: "chain", fallbackChain: STEPS_WITHOUT_EFFORT }],
+    ["headless_always without a chain", { ...LEGACY, strategy: "headless_always", headlessBackend: "claude" }],
+    ["headless_always with a chain", { ...LEGACY, strategy: "headless_always", fallbackChain: STEPS_WITHOUT_EFFORT }],
+    ["antigravity_first without a chain", { ...LEGACY, strategy: "antigravity_first", headlessBackend: "claude" }],
+    ["antigravity_first with a chain", { ...LEGACY, strategy: "antigravity_first", fallbackChain: STEPS_WITHOUT_EFFORT }],
+    ["antigravity_gemini_only without a chain", { ...LEGACY, strategy: "antigravity_gemini_only" }],
+    ["antigravity_gemini_only with a chain", { ...LEGACY, strategy: "antigravity_gemini_only", fallbackChain: STEPS_WITHOUT_EFFORT }],
+  ]) {
+    test(`the gate accepts the ${name} handoff that the runner records under ${label}`, (t) => {
+      const fixture = setup(t, { git: true });
+      const out = reviewerRunner(fixture, runner)(reviewRouting);
+      assert.equal(out.swarmHandoff, true);
+      assert.equal(out.stateError, undefined);
+      assert.equal(fixture.swarmGate({ args, reviewRouting }).raw, NO_OPINION_STDOUT);
+    });
+  }
+
+  test(`the gate denies the ${name} handoff after the review chain changes`, (t) => {
+    const fixture = setup(t, { git: true });
+    const { swarmGate, repo, rootOf } = fixture;
+    assert.equal(reviewerRunner(fixture, runner)(CHAIN_CLAUDE_THEN_AGY).swarmHandoff, true);
+    assert.equal(swarmGate({ args }).raw, NO_OPINION_STDOUT);
+
+    const { out } = swarmGate({ args, reviewRouting: CHAIN_CODEX_THEN_AGY });
+    assert.equal(out.decision, "deny");
+    assert.ok(out.reason.includes("Run the Phase 4 runner first for each workspace root:"), out.reason);
+    assert.ok(out.reason.includes(`node "${runner}"`), out.reason);
+    assert.ok(out.reason.includes(rootOf(repo)), out.reason);
+  });
+
+  test(`an empty diff revokes the earlier ${name} handoff`, (t) => {
+    const fixture = setup(t, { git: true });
+    const runReview = reviewerRunner(fixture, runner);
+    runReview(CHAIN_CLAUDE_THEN_AGY);
+    assert.equal(fixture.swarmGate({ args }).raw, NO_OPINION_STDOUT);
+
+    assert.equal(runReview(CHAIN_CLAUDE_THEN_AGY, "HEAD").blocked, true);
+    const { out } = fixture.swarmGate({ args });
+    assert.equal(out.decision, "deny");
+    assert.ok(out.reason.includes("review is blocked: no changes between HEAD and the working tree"), out.reason);
+  });
+}
+
+test("a handoff of an old chain in one of two workspace roots denies and lists only that root", (t) => {
+  const { swarmGate, mark, repo, other, rootOf } = setup(t, { git: true });
+  const handoff = (steps) => ({
+    allowedSwarmModels: ["gemini-4-neon-high"],
+    startIndex: 0,
+    nextResumeIndex: null,
+    chainHash: reviewChainHash(steps),
+  });
+  mark(repo, "swarm_handoff", handoff(CHAIN_CLAUDE_THEN_AGY.fallbackChain));
+  mark(other, "swarm_handoff", handoff(CHAIN_CODEX_THEN_AGY.fallbackChain));
+  const { out } = swarmGate({
+    args: { action: "add", name: "blind-edge-hunter", model: "gemini-4-neon-high" },
+    workspacePaths: [repo, other],
+  });
+  assert.equal(out.decision, "deny");
+  assert.ok(out.reason.includes(`--cwd "${rootOf(other)}"`), out.reason);
+  assert.equal(out.reason.includes(`--cwd "${rootOf(repo)}"`), false, out.reason);
 });
 
 test("swarm_handoff checks multi-workspace roots, ignores GIT_DIR in env, and denies on git error or missing workspace", (t) => {
