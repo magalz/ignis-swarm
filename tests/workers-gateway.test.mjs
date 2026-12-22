@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import {
   DeepSeekGateway,
   normalizeUpstreamBaseUrl,
@@ -60,7 +61,7 @@ describe("normalizeUpstreamBaseUrl", () => {
 
 describe("translateChatRequest", () => {
   for (const model of ["deepseek-flash", "deepseek-v4-pro"]) {
-    it(`converts and clamps max_completion_tokens for ${model} and deletes reasoning_effort`, () => {
+    it(`converts and clamps max_completion_tokens for ${model}`, () => {
       for (const [requested, expected] of [
         [0, 1],
         [65_535, 65_535],
@@ -70,19 +71,17 @@ describe("translateChatRequest", () => {
         const original = {
           model,
           max_completion_tokens: requested,
-          reasoning_effort: "high",
           messages: [{ role: "user", content: "hi" }],
         };
         const translated = translateChatRequest(original);
         assert.equal(translated.max_tokens, expected);
         assert.equal("max_completion_tokens" in translated, false);
-        assert.equal("reasoning_effort" in translated, false);
         assert.equal(original.max_completion_tokens, requested);
       }
     });
 
-    it(`strips the unsupported sampling params for ${model}`, () => {
-      const translated = translateChatRequest({
+    it(`passes the sampling params for ${model}`, () => {
+      const body = {
         model,
         temperature: 0.5,
         top_p: 0.9,
@@ -91,8 +90,17 @@ describe("translateChatRequest", () => {
         logprobs: true,
         top_logprobs: 5,
         messages: [{ role: "user", content: "solve" }],
-      });
-      assert.deepEqual(translated, { model, messages: [{ role: "user", content: "solve" }] });
+      };
+      assert.deepEqual(translateChatRequest(body), body);
+    });
+
+    it(`passes only the known values of reasoning_effort for ${model}`, () => {
+      for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"]) {
+        assert.equal(translateChatRequest({ model, reasoning_effort: effort }).reasoning_effort, effort);
+      }
+      for (const effort of ["bogus", "MAX", "", 3, null, ["max"]]) {
+        assert.equal("reasoning_effort" in translateChatRequest({ model, reasoning_effort: effort }), false);
+      }
     });
   }
 
@@ -262,7 +270,7 @@ describe("DeepSeekGateway", () => {
       assert.equal(seenAuth, "Bearer sk-upstream-secret-9999");
       assert.equal(seenBody.max_tokens, 384_000);
       assert.equal("max_completion_tokens" in seenBody, false);
-      assert.equal("reasoning_effort" in seenBody, false);
+      assert.equal(seenBody.reasoning_effort, "high");
       assert.deepEqual(usages, [{ model: "deepseek-flash", usage: { prompt_tokens: 10, completion_tokens: 5 } }]);
     } finally {
       await gw.close();
@@ -270,7 +278,7 @@ describe("DeepSeekGateway", () => {
     }
   });
 
-  it("caches Turn 1 SSE reasoning_content under all emitted tool_calls[].id and replays on Turn 2 while stripping params", async () => {
+  it("caches Turn 1 SSE reasoning_content under all emitted tool_calls[].id and replays on Turn 2 with the params of the caller", async () => {
     const receivedRequests = [];
     let turn = 0;
     const upstream = await startMockUpstream(async (req, res) => {
@@ -383,8 +391,8 @@ describe("DeepSeekGateway", () => {
 
       assert.equal(receivedRequests.length, 2);
       const turn2Req = receivedRequests[1];
-      assert.equal("temperature" in turn2Req, false);
-      assert.equal("reasoning_effort" in turn2Req, false);
+      assert.equal(turn2Req.temperature, 0.7);
+      assert.equal(turn2Req.reasoning_effort, "high");
       assert.equal(turn2Req.messages[1].reasoning_content, "First thought. Second thought.");
 
       const st = gw.stats();
@@ -734,5 +742,446 @@ describe("DeepSeekGateway", () => {
       blocker.closeAllConnections?.();
       await new Promise((resolve) => blocker.close(resolve));
     }
+  });
+});
+
+const TOOLS = [{ type: "function", function: { name: "read", parameters: { type: "object" } } }];
+const FIRST_TURN = [{ role: "user", content: "go" }];
+
+function answerJson(res, message) {
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(
+    JSON.stringify({
+      id: "c",
+      model: "deepseek-flash",
+      choices: [{ index: 0, message: { role: "assistant", ...message } }],
+    }),
+  );
+}
+
+function writeSseDeltas(res, deltas) {
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  for (const delta of deltas) {
+    res.write(`data: ${JSON.stringify({ id: "c", model: "deepseek-flash", choices: [{ index: 0, delta }] })}\n\n`);
+  }
+}
+
+function answerSse(res, deltas) {
+  writeSseDeltas(res, deltas);
+  res.end("data: [DONE]\n\n");
+}
+
+async function withGateway({ respond, options = {} }, run) {
+  const seen = [];
+  const upstream = await startMockUpstream(async (req, res) => {
+    const body = await readJsonBody(req);
+    seen.push(body);
+    respond(res, body);
+  });
+  const gw = new DeepSeekGateway({ apiKey: "sk-reasoning-secret", upstreamBaseUrl: upstream.url, ...options });
+  try {
+    const { url, port, token } = await gw.start();
+    const send = (body, signal = AbortSignal.timeout(5000)) =>
+      fetch(`${url}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ model: "deepseek-flash", ...body }),
+        signal,
+      });
+    const ask = async (body) => {
+      const res = await send(body);
+      assert.equal(res.status, 200);
+      await res.text();
+      return seen.at(-1);
+    };
+    await run({ gw, seen, port, token, send, ask });
+  } finally {
+    await gw.close();
+    await upstream.close();
+  }
+}
+
+describe("DeepSeekGateway reasoning of every assistant message", () => {
+  const answers = {
+    streamed: (res) =>
+      answerSse(res, [
+        { role: "assistant", content: null, reasoning_content: "Think " },
+        { reasoning_content: "hard." },
+        { content: "The answer " },
+        { content: "is 42.\n" },
+      ]),
+    JSON: (res) => answerJson(res, { reasoning_content: "Think hard.", content: "The answer is 42.\n" }),
+  };
+  const contents = {
+    "a string": "The answer is 42.",
+    "an array of parts": [
+      { type: "text", text: "The answer " },
+      { type: "text", text: "is 42." },
+    ],
+  };
+  for (const [answerKind, respond] of Object.entries(answers)) {
+    for (const [contentKind, content] of Object.entries(contents)) {
+      it(`restores the reasoning of a ${answerKind} answer without tool calls when its content is ${contentKind}`, async () => {
+        await withGateway({ respond }, async ({ gw, ask }) => {
+          await ask({ tools: TOOLS, messages: FIRST_TURN });
+          const seen = await ask({
+            tools: TOOLS,
+            reasoning_effort: "high",
+            messages: [...FIRST_TURN, { role: "assistant", content }, { role: "user", content: "more" }],
+          });
+          assert.deepEqual(seen.messages[1], { role: "assistant", content, reasoning_content: "Think hard." });
+          assert.equal("thinking" in seen, false);
+          assert.equal(seen.reasoning_effort, "high");
+          const stats = gw.stats();
+          assert.equal(stats.reasoningCacheHits, 1);
+          assert.equal(stats.reasoningCacheMisses, 0);
+          assert.equal(JSON.stringify(stats).includes("Think"), false);
+        });
+      });
+    }
+  }
+
+  it("restores the reasoning of a streamed answer whose characters are split between chunks", async () => {
+    const delta = { reasoning_content: "Reflexão ✓", content: "Ação concluída 🚀" };
+    const bytes = Buffer.from(`data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\ndata: [DONE]\n\n`);
+    let turn = 0;
+    const fetchImpl = (url, init) => {
+      turn += 1;
+      if (turn > 1) return fetch(url, init);
+      const body = new ReadableStream({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+          controller.close();
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+    };
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }), options: { fetchImpl } }, async ({ ask }) => {
+      await ask({ stream: true, tools: TOOLS, messages: FIRST_TURN });
+      const seen = await ask({ tools: TOOLS, messages: [{ role: "assistant", content: delta.content }] });
+      assert.equal(seen.messages[0].reasoning_content, delta.reasoning_content);
+    });
+  });
+
+  it("finds the reasoning by tool call id before the text", async () => {
+    let turn = 0;
+    const respond = (res) => {
+      turn += 1;
+      answerJson(res, {
+        reasoning_content: `reason ${turn}`,
+        content: "Reading.",
+        tool_calls: [{ id: `call_${turn}`, type: "function", function: { name: "read", arguments: "{}" } }],
+      });
+    };
+    await withGateway({ respond }, async ({ ask }) => {
+      await ask({ tools: TOOLS, messages: FIRST_TURN });
+      await ask({ tools: TOOLS, messages: FIRST_TURN });
+      const seen = await ask({
+        tools: TOOLS,
+        messages: [
+          { role: "assistant", content: "Reading.", tool_calls: [{ id: "call_1" }] },
+          { role: "assistant", content: "Reading.", tool_calls: [{ id: "call_2" }] },
+        ],
+      });
+      assert.deepEqual(
+        seen.messages.map((message) => message.reasoning_content),
+        ["reason 1", "reason 2"],
+      );
+    });
+  });
+
+  it("restores all 600 assistant messages of a long conversation", async () => {
+    const respond = (res, body) => {
+      const n = body.messages[0].content;
+      answerJson(res, { reasoning_content: `reason ${n}`, content: `answer ${n}` });
+    };
+    await withGateway({ respond }, async ({ gw, ask }) => {
+      const messages = [];
+      for (let n = 0; n < 600; n += 1) {
+        await ask({ messages: [{ role: "user", content: `${n}` }] });
+        messages.push({ role: "assistant", content: `answer ${n}` });
+      }
+      const seen = await ask({ tools: TOOLS, messages });
+      assert.deepEqual(
+        seen.messages.map((message) => message.reasoning_content),
+        messages.map((_, n) => `reason ${n}`),
+      );
+      assert.equal(gw.stats().reasoningCacheHits, 600);
+    });
+  });
+
+  it("renews the time to live of an entry when it is read", async () => {
+    const respond = (res, body) =>
+      answerJson(
+        res,
+        body.messages[0].role === "user"
+          ? { reasoning_content: "kept", tool_calls: [{ id: "call_ttl" }] }
+          : { content: "ok" },
+      );
+    await withGateway({ respond, options: { reasoningTtlMs: 1000 } }, async ({ ask }) => {
+      const readLater = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const seen = await ask({ messages: [{ role: "assistant", content: null, tool_calls: [{ id: "call_ttl" }] }] });
+        return seen.messages[0].reasoning_content;
+      };
+      await ask({ messages: FIRST_TURN });
+      assert.equal(await readLater(), "kept");
+      assert.equal(await readLater(), "kept");
+    });
+  });
+
+  const unknownTurn = [{ role: "assistant", content: "from before the restart" }];
+  const refuse = (res, text = "first refusal") => {
+    res.writeHead(400, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: { message: text } }));
+  };
+
+  it("sends an unknown message once and as it is when the upstream accepts it", async () => {
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ gw, seen, ask }) => {
+      const body = { model: "deepseek-flash", tools: TOOLS, reasoning_effort: "high", messages: unknownTurn };
+      assert.deepEqual(await ask(body), body);
+      assert.equal(seen.length, 1);
+      assert.equal(gw.stats().reasoningCacheMisses, 1);
+    });
+  });
+
+  for (const [kind, answer] of Object.entries({
+    streamed: (res) => answerSse(res, [{ content: "second answer" }]),
+    JSON: (res) => answerJson(res, { content: "second answer" }),
+  })) {
+    it(`retries without thinking after a 400 for an unknown message and gives the ${kind} second answer`, async () => {
+      const respond = (res, body) => (body.thinking?.type === "disabled" ? answer(res) : refuse(res));
+      await withGateway({ respond }, async ({ seen, send }) => {
+        const body = {
+          model: "deepseek-flash",
+          tools: TOOLS,
+          thinking: { type: "enabled" },
+          reasoning_effort: "high",
+          messages: unknownTurn,
+        };
+        const res = await send(body);
+        assert.equal(res.status, 200);
+        const text = await res.text();
+        assert.match(text, /second answer/);
+        assert.equal(text.includes("first refusal"), false);
+        assert.deepEqual(seen, [
+          body,
+          { model: "deepseek-flash", tools: TOOLS, thinking: { type: "disabled" }, messages: unknownTurn },
+        ]);
+      });
+    });
+  }
+
+  it("releases the body of the first 400 before the second request", async () => {
+    const events = [];
+    const fetchImpl = (url, init) => {
+      if (events.length > 0) {
+        events.push("second request");
+        return fetch(url, init);
+      }
+      events.push("first request");
+      const body = new ReadableStream({ cancel: () => void events.push("body released") });
+      return Promise.resolve(new Response(body, { status: 400 }));
+    };
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }), options: { fetchImpl } }, async ({ ask }) => {
+      await ask({ tools: TOOLS, messages: unknownTurn });
+      assert.deepEqual(events, ["first request", "body released", "second request"]);
+    });
+  });
+
+  it("tries again when the body of the first 400 breaks off", async () => {
+    let calls = 0;
+    const fetchImpl = (url, init) => {
+      calls += 1;
+      if (calls > 1) return fetch(url, init);
+      const body = new ReadableStream({ start: (controller) => controller.error(new Error("socket terminated")) });
+      return Promise.resolve(new Response(body, { status: 400 }));
+    };
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }), options: { fetchImpl } }, async ({ send }) => {
+      const res = await send({ tools: TOOLS, messages: unknownTurn });
+      assert.equal(res.status, 200);
+      assert.equal(calls, 2);
+    });
+  });
+
+  it("gives the second 400 to the client without a third request", async () => {
+    const respond = (res, body) => refuse(res, body.thinking ? "second refusal" : "first refusal");
+    await withGateway({ respond }, async ({ seen, send }) => {
+      const res = await send({ tools: TOOLS, messages: unknownTurn });
+      assert.equal(res.status, 400);
+      assert.equal((await res.json()).error.message, "second refusal");
+      assert.equal(seen.length, 2);
+    });
+  });
+
+  for (const [kind, body] of Object.entries({
+    "every message is known": {
+      tools: TOOLS,
+      messages: [{ role: "assistant", content: "known", reasoning_content: "" }],
+    },
+    "there are no tools": { messages: unknownTurn },
+    "tools is empty": { tools: [], messages: unknownTurn },
+    "the caller disabled thinking": { tools: TOOLS, thinking: { type: "disabled" }, messages: unknownTurn },
+    "the caller sent the effort none": { tools: TOOLS, reasoning_effort: "none", messages: unknownTurn },
+    "the model is not a DeepSeek model": { model: "unknown-model", tools: TOOLS, messages: unknownTurn },
+  })) {
+    it(`does not retry a 400 when ${kind}`, async () => {
+      await withGateway({ respond: (res) => refuse(res) }, async ({ seen, send }) => {
+        const res = await send(body);
+        assert.equal(res.status, 400);
+        assert.equal((await res.json()).error.message, "first refusal");
+        assert.deepEqual(seen, [{ model: "deepseek-flash", ...body }]);
+      });
+    });
+  }
+
+  it("does not retry other upstream errors", async () => {
+    const respond = (res) => {
+      res.writeHead(422, { "Content-Type": "application/json" });
+      res.end("{}");
+    };
+    await withGateway({ respond }, async ({ seen, send }) => {
+      assert.equal((await send({ tools: TOOLS, messages: unknownTurn })).status, 422);
+      assert.equal(seen.length, 1);
+    });
+  });
+
+  it("sends no second request when the client left before the 400 arrived", async () => {
+    const client = new AbortController();
+    let calls = 0;
+    let settled;
+    const firstCall = new Promise((resolve) => {
+      settled = resolve;
+    });
+    const fetchImpl = async (_url, { signal }) => {
+      calls += 1;
+      client.abort();
+      if (!signal.aborted) {
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      }
+      setTimeout(settled, 50);
+      return new Response("{}", { status: 400 });
+    };
+    await withGateway({ respond: (res) => refuse(res), options: { fetchImpl } }, async ({ send }) => {
+      await assert.rejects(send({ tools: TOOLS, messages: unknownTurn }, client.signal), { name: "AbortError" });
+      await firstCall;
+      assert.equal(calls, 1);
+    });
+  });
+
+  for (const [kind, finish] of [
+    ["loses its connection", (res) => setTimeout(() => res.destroy(), 50)],
+    ["ends without [DONE]", (res) => res.end()],
+  ]) {
+    it(`does not store the reasoning of a stream that ${kind}`, async () => {
+      const toolCall = { index: 0, id: "call_cut", type: "function", function: { name: "read", arguments: "{}" } };
+      let turn = 0;
+      const respond = (res) => {
+        turn += 1;
+        if (turn > 1) {
+          answerJson(res, { content: "ok" });
+          return;
+        }
+        writeSseDeltas(res, [{ reasoning_content: "Half a thou" }, { content: "Partial", tool_calls: [toolCall] }]);
+        finish(res);
+      };
+      await withGateway({ respond }, async ({ gw, ask }) => {
+        await ask({ stream: true, tools: TOOLS, messages: FIRST_TURN });
+        const seen = await ask({
+          tools: TOOLS,
+          messages: [{ role: "assistant", content: "Partial", tool_calls: [{ id: "call_cut" }] }],
+        });
+        assert.equal("reasoning_content" in seen.messages[0], false);
+        assert.equal("thinking" in seen, false);
+        assert.equal(gw.stats().reasoningCacheMisses, 1);
+      });
+    });
+  }
+
+  it("stores a complete stream when the client leaves right after [DONE]", async () => {
+    let turn = 0;
+    const respond = (res) => {
+      turn += 1;
+      if (turn > 1) {
+        answerJson(res, { content: "ok" });
+        return;
+      }
+      writeSseDeltas(res, [{ reasoning_content: "whole" }, { content: "Complete" }]);
+      res.write("data: [DONE]\n\n");
+    };
+    await withGateway({ respond }, async ({ ask, send }) => {
+      const res = await send({ stream: true, tools: TOOLS, messages: FIRST_TURN });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      while (!text.includes("[DONE]")) {
+        const { done, value } = await reader.read();
+        assert.equal(done, false);
+        text += decoder.decode(value, { stream: true });
+      }
+      await reader.cancel();
+      const seen = await ask({ tools: TOOLS, messages: [{ role: "assistant", content: "Complete" }] });
+      assert.equal(seen.messages[0].reasoning_content, "whole");
+    });
+  });
+
+  for (const [kind, respond] of Object.entries({
+    streamed: (res) => answerSse(res, [{ content: "No thoughts", reasoning_content: null }]),
+    JSON: (res) => answerJson(res, { content: "No thoughts" }),
+  })) {
+    it(`sends an empty reasoning back for a ${kind} answer that had none`, async () => {
+      await withGateway({ respond }, async ({ ask }) => {
+        await ask({ tools: TOOLS, messages: FIRST_TURN });
+        const seen = await ask({ tools: TOOLS, messages: [{ role: "assistant", content: "No thoughts" }] });
+        assert.equal(seen.messages[0].reasoning_content, "");
+        assert.equal("thinking" in seen, false);
+      });
+    });
+  }
+
+  it("answers 400 to the target // and keeps serving", async () => {
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ port, token, ask }) => {
+      const answer = await new Promise((resolve, reject) => {
+        const socket = net.connect(port, "127.0.0.1");
+        let received = "";
+        socket.setEncoding("utf8");
+        socket.setTimeout(3000, () => socket.destroy(new Error("The gateway did not answer")));
+        socket.on("data", (chunk) => {
+          received += chunk;
+        });
+        socket.on("end", () => resolve(received));
+        socket.on("error", reject);
+        socket.write(
+          `GET // HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`,
+        );
+      });
+      assert.match(answer, /^HTTP\/1\.1 400 /);
+      await ask({ messages: FIRST_TURN });
+    });
+  });
+
+  it("answers 500 to an unexpected error and keeps serving", async () => {
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ send, ask }) => {
+      const res = await send({ max_tokens: { valueOf: 1, toString: 1 }, messages: FIRST_TURN });
+      assert.equal(res.status, 500);
+      assert.equal((await res.json()).error.type, "internal_error");
+      await ask({ messages: FIRST_TURN });
+    });
+  });
+
+  it("redacts the secrets from the message of an unexpected error", async (t) => {
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ port, token }) => {
+      const canParse = URL.canParse;
+      t.mock.method(URL, "canParse", (target, base) => {
+        if (target === "/unexpected") throw new Error(`failed with sk-reasoning-secret and ${token}`);
+        return canParse.call(URL, target, base);
+      });
+      const res = await fetch(`http://127.0.0.1:${port}/unexpected`, { headers: { Authorization: `Bearer ${token}` } });
+      assert.equal(res.status, 500);
+      const { message } = (await res.json()).error;
+      assert.match(message, /^failed with /);
+      assert.equal(message.includes("sk-reasoning-secret"), false);
+      assert.equal(message.includes(token), false);
+    });
   });
 });
