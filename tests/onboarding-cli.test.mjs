@@ -1821,11 +1821,13 @@ function loadRaw(iso, sections) {
   return diag;
 }
 
-function assertSaveRefused(iso) {
+const RESET_HINT = '; correct the file, or run "ignis-broker onboarding --reset" to discard every saved choice';
+
+function assertSaveRefused(iso, warnings) {
   const before = fs.readFileSync(stateFile(iso), "utf8");
   const res = onb(iso, ["--save", JSON.stringify({ memtrace: { enabled: false } })]);
   assert.notEqual(res.status, 0);
-  assert.match(res.stderr, /fallbackChain/);
+  assert.ok(res.stderr.includes(`not saved: ${warnings[0].message}`), res.stderr);
   assert.equal(fs.readFileSync(stateFile(iso), "utf8"), before);
 }
 
@@ -1834,7 +1836,7 @@ for (const text of ["null", "[]", '["s3cret-marker"]', '"s3cret-marker"', "5"]) 
     withIso((iso) => {
       writeRawState(iso, text);
       for (const load of [loadOnboardingWithDiagnostics, loadOnboardingState]) {
-        assert.throws(() => load(iso.dirs.brokerData), { message: "onboarding.json must be a JSON object" });
+        assert.throws(() => load(iso.dirs.brokerData), { message: `onboarding.json must be a JSON object${RESET_HINT}` });
       }
     });
   });
@@ -1849,7 +1851,7 @@ test("an onboarding.json with invalid JSON is reported by position without quoti
     withIso((iso) => {
       writeRawState(iso, text);
       assert.throws(() => loadOnboardingWithDiagnostics(iso.dirs.brokerData), {
-        message: `invalid onboarding.json JSON: invalid JSON at ${where}`,
+        message: `invalid onboarding.json JSON: invalid JSON at ${where}${RESET_HINT}`,
       });
     });
   }
@@ -1872,7 +1874,7 @@ for (const value of [5, null, [], "x"]) {
           message: "reviewRouting is not an object; Phase 4 review is unconfigured until /ignis-onboarding is run",
         },
       ]);
-      assertSaveRefused(iso);
+      assertSaveRefused(iso, warnings);
     });
   });
 
@@ -1934,7 +1936,7 @@ for (const [section, phase, strategy, cases] of [
           label
         );
         assert.equal(diag.legacyReviewRoutingStrategy, null, label);
-        assertSaveRefused(iso);
+        assertSaveRefused(iso, diag.warnings);
       });
     }
   });
@@ -1951,7 +1953,7 @@ test("a refused model in the chain of a legacy strategy is unconfigured, warns o
       assert.deepEqual(resolveEffectiveChain(diag.state[section], { phase }), UNCONFIGURED, section);
       assert.deepEqual(diag.warnings.map((w) => w.code), ["disallowed_review_model"]);
       assert.equal(diag.legacyReviewRoutingStrategy, null);
-      assertSaveRefused(iso);
+      assertSaveRefused(iso, diag.warnings);
     });
   }
 });
@@ -2003,6 +2005,57 @@ test("a planReview strategy that runs no chain ignores a damaged fallbackChain w
       const { state, warnings } = loadRaw(iso, { planReview: { strategy, fallbackChain: [{ provider: "cluade" }] } });
       assert.equal(state.planReview.strategy, strategy);
       assert.deepEqual(warnings, []);
+    });
+  }
+});
+
+test("a refused save names the damaged stored section, or the bad value when the patch holds it", () => {
+  const damaged = { strategy: "chain", fallbackChain: [{ provider: "cluade" }, NEON_STEP] };
+  const storedReason = (section) => new RegExp(`^Error: not saved: invalid stored chain: "${section}\\.fallbackChain\\[0\\]\\.provider must be`);
+  for (const [stored, patch, expected] of [
+    [{ reviewRouting: damaged }, { reviewRouting: { effort: "high" } }, storedReason("reviewRouting")],
+    [{ planReview: damaged }, { reviewRouting: { effort: "high" } }, storedReason("planReview")],
+    [{ reviewRouting: damaged, planReview: damaged }, { memtrace: { enabled: false } }, storedReason("reviewRouting")],
+    [
+      { reviewRouting: damaged, planReview: damaged },
+      { reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP] } },
+      storedReason("planReview"),
+    ],
+    [{ reviewRouting: damaged }, { reviewRouting: { fallbackChain: null } }, /^Error: reviewRouting\.fallbackChain must be an array$/],
+    [
+      { reviewRouting: damaged },
+      { reviewRouting: { fallbackChain: [NEON_STEP, { provider: "other" }] } },
+      /^Error: reviewRouting\.fallbackChain\[1\]\.provider must be/,
+    ],
+    [{ planReview: damaged }, { reviewRouting: { strategy: "bogus" } }, /^Error: invalid reviewRouting\.strategy: bogus$/],
+    [
+      { reviewRouting: { strategy: "chain", fallbackChain: null } },
+      { memtrace: { enabled: false } },
+      /^Error: reviewRouting\.fallbackChain must be an array$/,
+    ],
+    [
+      { planReview: { strategy: "bogus" } },
+      { planReview: { strategy: "chain" } },
+      /^Error: planReview\.fallbackChain must be an array$/,
+    ],
+  ]) {
+    withIso((iso) => {
+      loadRaw(iso, stored);
+      const before = fs.readFileSync(stateFile(iso), "utf8");
+      assert.throws(() => saveOnboardingState(iso.dirs.brokerData, patch), expected);
+      assert.equal(fs.readFileSync(stateFile(iso), "utf8"), before);
+    });
+  }
+});
+
+test("an invalid stored tracker.kind is bounded and escaped in the load error", () => {
+  const kind = `bad\n${"x".repeat(500)}`;
+  for (const sections of [{ tracker: { kind } }, { trackers: [{ kind }] }]) {
+    withIso((iso) => {
+      writeRawState(iso, JSON.stringify(sections));
+      assert.throws(() => loadOnboardingState(iso.dirs.brokerData), {
+        message: `invalid tracker.kind: "bad\\n${"x".repeat(60)}..."`,
+      });
     });
   }
 });
@@ -2239,7 +2292,10 @@ test("saveOnboardingState throws and leaves disk bytes untouched on partial save
       },
     });
     fs.writeFileSync(stateFile(iso), raw);
-    assert.throws(() => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } }), /reviewRouting\.fallbackChain/);
+    assert.throws(
+      () => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } }),
+      /^Error: not saved: unknown reviewRouting\.strategy "unsupported_mode" ignored; .+\/ignis-onboarding is run$/
+    );
     assert.equal(fs.readFileSync(stateFile(iso), "utf8"), raw);
   });
 });

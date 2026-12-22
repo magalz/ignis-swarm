@@ -848,6 +848,23 @@ describe("plan-review runner: routing matrix", () => {
     });
   });
 
+  it("a planReview that is not an object skips with a reason naming the damaged setting", async () => {
+    await withFixture(async ({ run, dataDir, planPath }) => {
+      fs.writeFileSync(
+        path.join(dataDir, "onboarding.json"),
+        JSON.stringify({ version: 1, completed: true, planReview: 5 }),
+        "utf8"
+      );
+      const out = parseOut(run(["--plan", planPath, "--backend", "auto", "--json"]));
+      assert.equal(out.skipped, true);
+      assert.equal(out.blocked, false);
+      assert.equal(
+        out.reason,
+        "planReview.strategy=disabled (planReview is not an object; Phase 0 review is disabled until /ignis-onboarding is run)"
+      );
+    });
+  });
+
   it("explicit --backend agy with --model overrides strategy=disabled and isolates cwd with deny-all settings", async () => {
     await withFixture(
       async ({ run, dataDir, planPath, planText, shimDir }) => {
