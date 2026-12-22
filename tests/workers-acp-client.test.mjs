@@ -196,7 +196,7 @@ rl.on("line", async (line) => {
           },
         });
       }
-      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: turn.stopReason ?? "end_turn" } });
       return;
     }
 
@@ -1089,23 +1089,96 @@ describe("AcpWorkerClient permission requests", () => {
   );
 
   it(
-    "allows the files of a workspace that is itself on a network share",
+    "keeps the files of a workspace that is itself on a network share",
     { skip: process.platform !== "win32" },
-    async (t) => {
-      const { cwd, inside, outside } = makeRepoWithOutside();
-      const share = (target) => `\\\\localhost\\${target[0]}$${target.slice(2)}`;
-      if (!fs.existsSync(share(cwd))) {
-        t.skip("the local drive is not shared");
-        return;
-      }
-      const read = (target) => request({ kind: "read", locations: [{ path: target }] });
-      await assertDecisions(share(cwd), [
-        { name: "relative", request: read("notes.txt"), allow: true },
-        { name: "on the share", request: read(share(inside)), allow: true },
-        { name: "outside", request: read(share(outside)), allow: false },
-      ]);
+    (t) => {
+      const bare = (target) => (target.length > 3 ? target.replace(/\\+$/, "") : target);
+      const decideOnShare = (cwd, realCwd, targets) => {
+        const lookups = [];
+        t.mock.method(fs, "existsSync", (target) => {
+          lookups.push(bare(target));
+          return [bare(cwd), bare(realCwd)].includes(bare(target));
+        });
+        t.mock.method(fs, "lstatSync", () => {
+          throw Object.assign(new Error("not found"), { code: "ENOENT" });
+        });
+        t.mock.method(fs.realpathSync, "native", () => bare(realCwd));
+        const decisions = [];
+        const client = new AcpWorkerClient({
+          workerId: "w-share",
+          cwd,
+          model: "deepseek-flash",
+          gatewayUrl: "http://127.0.0.1:41234/v1",
+          gatewayToken: "gw-tok-share",
+          onEvent: (ev) => decisions.push(ev.data.decision),
+        });
+        client._write = () => {};
+        for (const target of targets) {
+          client._handleServerRequest({
+            id: 1,
+            method: "session/request_permission",
+            params: request({ kind: "read", locations: [{ path: target }] }),
+          });
+        }
+        t.mock.restoreAll();
+        assert.equal(lookups.some((target) => target.includes("other.invalid")), false);
+        return decisions;
+      };
+
+      assert.deepEqual(
+        decideOnShare("\\\\srv.invalid\\share\\repo", "\\\\real.invalid\\data\\repo", [
+          "notes.txt",
+          "\\\\real.invalid\\data\\repo\\notes.txt",
+          "\\\\SRV.invalid\\share\\repo",
+          "\\\\srv.invalid\\share\\else.txt",
+          "\\\\other.invalid\\share\\repo\\notes.txt",
+        ]),
+        ["allow", "allow", "allow", "deny", "deny"],
+      );
+      assert.deepEqual(
+        decideOnShare("\\\\srv.invalid\\share", "\\\\srv.invalid\\share", [
+          "notes.txt",
+          "\\\\srv.invalid\\share\\notes.txt",
+          "\\\\other.invalid\\share\\notes.txt",
+        ]),
+        ["allow", "allow", "deny"],
+      );
     },
   );
+
+  it("refuses a link that leaves the workspace under another spelling of its name", async () => {
+    const { cwd, outside } = makeRepoWithOutside();
+    const folder = path.dirname(outside);
+    fs.symlinkSync(folder, path.join(cwd, "linked-out"), LINK_TYPE);
+    fs.symlinkSync(folder, path.join(cwd, "spaced\u00a0"), LINK_TYPE);
+    const targets = ["spaced\u00a0", path.join(cwd, "spaced\u00a0"), ` ${outside}`, `${outside} `];
+    if (process.platform === "win32") {
+      targets.push("linked-out.", "linked-out./other.txt", "linked-out../other.txt", "linked-out /other.txt");
+    } else {
+      fs.mkdirSync(path.join(folder, "deep"));
+      fs.symlinkSync(path.join(folder, "deep"), path.join(cwd, "linked-deep"), LINK_TYPE);
+      targets.push("linked-deep/../other.txt", path.join(cwd, "linked-deep") + "/../other.txt");
+    }
+    await assertDecisions(
+      cwd,
+      ["read", "search", "edit"].flatMap((kind) =>
+        targets.map((target) => ({
+          name: `${kind} [${target}]`,
+          request: request({ kind, locations: [{ path: target }] }),
+          allow: false,
+        })),
+      ),
+    );
+  });
+
+  it("allows a path that goes up from a folder of the workspace", async () => {
+    const { cwd } = makeRepoWithOutside();
+    fs.mkdirSync(path.join(cwd, "src"));
+    await assertDecisions(cwd, [
+      { name: "up", request: request({ kind: "read", locations: [{ path: "src/../notes.txt" }] }), allow: true },
+      { name: "missing", request: request({ kind: "edit", locations: [{ path: "new/../notes.txt" }] }), allow: true },
+    ]);
+  });
 
   it("finds the path under every key name, without case, underscores or hyphens", async () => {
     const { cwd, inside, outside } = makeRepoWithOutside();
@@ -1127,7 +1200,14 @@ describe("AcpWorkerClient permission requests", () => {
   it("refuses a request with one path inside the workspace and one outside", async () => {
     const { cwd, inside, outside } = makeRepoWithOutside();
     const locations = [{ path: inside }, { path: outside }];
+    const listed = [{ path: inside }];
     await assertDecisions(cwd, [
+      { name: "args", request: request({ kind: "read", locations: listed, args: { Path: outside } }), allow: false },
+      {
+        name: "diff",
+        request: request({ kind: "edit", locations: listed, content: [{ type: "diff", path: outside, newText: "x" }] }),
+        allow: false,
+      },
       { name: "read", request: request({ kind: "read", locations }), allow: false },
       { name: "edit", request: request({ kind: "edit", locations }), allow: false },
       {
@@ -1289,6 +1369,26 @@ describe("AcpWorkerClient refused turns", () => {
       results.slice(1, 4).map((entry) => entry.text),
       ["I could not write it.", "", ""],
     );
+  });
+
+  it("does not blame a refusal for a cancelled turn", async () => {
+    const { cwd, outside } = makeRepoWithOutside();
+    const { results } = await runTurns({
+      cwd,
+      turns: [{ permissions: [realFileRequest("read_file", "read", outside)], stopReason: "cancelled" }],
+    });
+    assert.deepEqual([results[0].stopReason, results[0].text], ["cancelled", ""]);
+  });
+
+  it("masks the gateway token in the text of a refusal", async () => {
+    const { cwd, outside } = makeRepoWithOutside();
+    const target = path.join(path.dirname(outside), "gw-tok-turns.txt");
+    const { results } = await runTurns({
+      cwd,
+      turns: [{ permissions: [realFileRequest("read_file", "read", target)] }],
+    });
+    assert.match(results[0].text, /permission was refused.*\*\*\*\.txt/);
+    assert.equal(results[0].text.includes("gw-tok-turns"), false);
   });
 
   it("names the title of a refused request that has no path", async () => {
