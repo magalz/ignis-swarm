@@ -7,7 +7,7 @@ import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/conf
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import {
   loadOnboardingWithDiagnostics,
-  probeEnvironment,
+  probeMcpsAndClis,
 } from "../scripts/broker/onboarding.mjs";
 import { CONTROL_CHARS_RE, isMainModule } from "../scripts/lib/common.mjs";
 import { formatChainSummary, resolveEffectiveChain, validateFallbackChain } from "../scripts/lib/review-chain.mjs";
@@ -31,8 +31,8 @@ import { DEFAULT_MAX_WORKERS, resolveDeepSeekApiKey } from "../scripts/workers/c
 import { isHeadlessReviewSession, isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WORKSPACE_RUNNER = path.resolve(PLUGIN_ROOT, "scripts", "ignis-workspace.mjs");
-const PROJECT_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-project.mjs");
+const WORKSPACE_RUNNER = pluginScript("ignis-workspace.mjs");
+const PROJECT_CLI = pluginScript("ignis-project.mjs");
 const UPDATE_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-update.mjs");
 const PROJECT_BRIEF_FILE = "project-brief.md";
 const PROJECT_STATE_TRACKED_ALERT =
@@ -42,7 +42,9 @@ const PROJECT_BRIEF_POINTER =
 const PROJECT_BACKLOG_ALERT =
   "[ignis-swarm][Project State Alert] .ignis-swarm/backlog.json is invalid or unreadable.";
 const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
-const PLAN_REVIEW_DOWNGRADE_NOTICE = `[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose headless_always or to keep the native review.`;
+const PLAN_REVIEW_DOWNGRADE_NOTICE = `[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose a review chain or to keep the native review.`;
+const REVIEWER_POLICY =
+  'Gemini reviewers are Neon, or Carbon at a much higher cost for about the same quality; Helium, Hydrogen, "pro" and "flash" are refused.';
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 export const CHECKS_DEADLINE_MS = 3500;
@@ -52,8 +54,13 @@ const MAX_CHILD_OUTPUT = 1024 * 1024;
 
 const runningChildren = new Set();
 
-export function isQuotablePath() {
-  return true;
+export function isQuotablePath(target) {
+  return !CONTROL_CHARS_RE.test(target) && !/["$`%]|\\$/.test(target);
+}
+
+function pluginScript(file) {
+  const target = path.resolve(PLUGIN_ROOT, "scripts", file);
+  return isQuotablePath(target) ? target : `<plugin-root>/scripts/${file}`;
 }
 
 function isProjectWorkspace(dir) {
@@ -134,7 +141,7 @@ function buildProjectNotices(cwd, onboardingDone) {
   }
 
   const notices = [];
-  const cwdSuffix = CONTROL_CHARS_RE.test(root) || root.includes('"') ? "" : ` --cwd "${root}"`;
+  const cwdSuffix = isQuotablePath(root) ? ` --cwd "${root}"` : "";
   if (stateInvalid) {
     notices.push(
       `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status${cwdSuffix}`
@@ -310,9 +317,9 @@ async function checkBrokerWarning(cwd, home, dataDir) {
   return null;
 }
 
-function buildOnboardingNotice(home, dataDir) {
+function buildOnboardingNotice(home) {
   const fromMcpPath = (process.env.IGNIS_MCP_CONFIG_PATH || "").trim() || undefined;
-  const probe = probeEnvironment(home, dataDir, fromMcpPath);
+  const probe = probeMcpsAndClis(home, fromMcpPath);
   const mcpSummary =
     probe.discoveredMcps.length > 0
       ? probe.discoveredMcps.map((m) => `${m.name} (${m.transport})`).join(", ")
@@ -321,7 +328,7 @@ function buildOnboardingNotice(home, dataDir) {
     .map(([name, info]) => `${name}=${info.available ? "yes" : "no"}`)
     .join(", ");
 
-  const brokerCli = path.resolve(PLUGIN_ROOT, "scripts", "ignis-broker.mjs");
+  const brokerCli = pluginScript("ignis-broker.mjs");
 
   return (
     `[ignis-swarm][First-Run Onboarding Required] Load skill \`ignis-onboarding\` before starting the user's request (or let the user skip). ` +
@@ -335,7 +342,7 @@ function buildOnboardingNotice(home, dataDir) {
 function buildPlanReviewNotice(planReview) {
   const resolved = resolveEffectiveChain(planReview, { phase: "phase0" });
   if (resolved.mode === "disabled" || resolved.mode === "native_inherit") return null;
-  const runnerPath = path.resolve(PLUGIN_ROOT, "scripts", "run-plan-review.mjs");
+  const runnerPath = pluginScript("run-plan-review.mjs");
   if (resolved.mode === "unconfigured") {
     if (!planReview) return null;
     if (planReview.strategy === "headless_always") {
@@ -363,18 +370,18 @@ function buildPlanReviewNotice(planReview) {
 
 function buildReviewRoutingNotice(routing, legacyStrategy = null) {
   const resolved = resolveEffectiveChain(routing, { phase: "phase4" });
-  const blindRunner = path.resolve(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
-  const acceptanceRunner = path.resolve(PLUGIN_ROOT, "scripts", "run-acceptance-review.mjs");
+  const blindRunner = pluginScript("run-blind-review.mjs");
+  const acceptanceRunner = pluginScript("run-acceptance-review.mjs");
   const lines = [];
   if (resolved.mode === "unconfigured") {
     lines.push(
-      '[ignis-swarm][Phase 4 Review Routing] reviewRouting is unconfigured. Run /ignis-onboarding to configure reviewRouting.fallbackChain. Model "pro" (Hydrogen) is prohibited for Phase 4 review.',
+      `[ignis-swarm][Phase 4 Review Routing] reviewRouting is unconfigured. Run /ignis-onboarding to configure reviewRouting.fallbackChain. ${REVIEWER_POLICY}`,
     );
   } else {
     lines.push(
       `[ignis-swarm][Phase 4 Review Routing] chain=[${formatChainSummary(resolved.steps)}]. ` +
         `Runners: blind=\`node "${blindRunner}" --base <base-sha>\`, acceptance=\`node "${acceptanceRunner}" --plan <plan-path> --base <base-sha>\` ` +
-        `(add \`--execution-context swarm\` in /swarm). Never use "pro" (Hydrogen) for Phase 4 review.`,
+        `(add \`--execution-context swarm\` in /swarm). ${REVIEWER_POLICY}`,
     );
   }
   if (typeof legacyStrategy === "string" && legacyStrategy !== "") {
@@ -454,9 +461,9 @@ async function checkUpdateAlert(dataDir) {
   if (!pending) return null;
 
   const actionTail =
-    CONTROL_CHARS_RE.test(UPDATE_CLI) || UPDATE_CLI.includes('"')
-      ? `To update manually, run: agy plugin install ${PLUGIN_REPO_URL}`
-      : `Based on the choice, run: node "${UPDATE_CLI}" install | snooze | skip ${pending.latestVersion} | disable`;
+    isQuotablePath(UPDATE_CLI)
+      ? `Based on the choice, run: node "${UPDATE_CLI}" install | snooze | skip ${pending.latestVersion} | disable`
+      : `To update manually, run: agy plugin install ${PLUGIN_REPO_URL}`;
 
   return (
     `[ignis-swarm][Update Available] ignis-swarm ${pending.currentVersion} -> ${pending.latestVersion} (${pending.releaseUrl}). ` +
@@ -483,6 +490,7 @@ function emit(result) {
 }
 
 async function main() {
+  const deadlineAt = Date.now() + CHECKS_DEADLINE_MS;
   const payload = readStdin();
   if (isHeadlessReviewSession(payload)) {
     emit({});
@@ -512,11 +520,10 @@ async function main() {
   let onboardingNotice = null;
   if (!onboardingDone && interactive) {
     try {
-      onboardingNotice = buildOnboardingNotice(home, dataDir);
+      onboardingNotice = buildOnboardingNotice(home);
     } catch {}
   }
 
-  const deadlineAt = Date.now() + CHECKS_DEADLINE_MS;
   const results = { memtrace: null, broker: null, update: null };
   const checks = [];
   const track = (slot, check) => check.then((notice) => { results[slot] = notice; }, () => {});

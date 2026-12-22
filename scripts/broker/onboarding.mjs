@@ -48,6 +48,8 @@ export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
 export { MODEL_SLUG_RE, VALID_REVIEW_EFFORTS };
 export const VALID_PLAN_REVIEW_EFFORTS = VALID_REVIEW_EFFORTS;
 const MAX_CHAIN_PROBLEM_LENGTH = 160;
+const AGY_MODELS_TIMEOUT_MS = 15_000;
+const MAX_AGY_ERROR_LENGTH = 160;
 const RESET_HINT = 'correct the file, or run "ignis-broker onboarding --reset" to discard every saved choice';
 const STATE_KEYS = new Set([
   "version",
@@ -902,54 +904,44 @@ function resolveAgyCommand() {
   return detected.available ? detected.path : null;
 }
 
-export function probeAgyModels() {
+function unreadAgyModels(cliAvailable, error) {
+  return { cliAvailable, available: false, ...parseAgyModelsOutput(""), error };
+}
+
+function agyModelsFailure(res, timeoutMs) {
+  if (res.error?.code === "ETIMEDOUT") return `agy models timed out after ${timeoutMs} ms`;
+  if (res.error) return `agy models failed: ${boundedEcho(res.error.message, MAX_AGY_ERROR_LENGTH)}`;
+  if (res.status === null) return `agy models was stopped by ${res.signal}`;
+  return res.status === 0 ? null : `agy models exited with code ${res.status}`;
+}
+
+export function probeAgyModels({ timeoutMs = AGY_MODELS_TIMEOUT_MS } = {}) {
   const cmd = resolveAgyCommand();
-  if (!cmd) {
-    return {
-      cliAvailable: false,
-      available: false,
-      claudeModels: [],
-      geminiNeonModels: [],
-      geminiCarbonModels: [],
-      otherModels: [],
-      allModels: [],
-    };
-  }
+  if (!cmd) return unreadAgyModels(false, null);
   try {
     const resolved = resolvePlatformCommand(cmd, ["models"], process.env);
     const res = spawnSync(resolved.command, resolved.args, {
       encoding: "utf8",
-      timeout: 3000,
+      timeout: timeoutMs,
       windowsHide: true,
       ...resolved.options,
     });
-    if (res.error || res.status !== 0) {
-      return {
-        cliAvailable: true,
-        available: false,
-        claudeModels: [],
-        geminiNeonModels: [],
-        geminiCarbonModels: [],
-        otherModels: [],
-        allModels: [],
-      };
-    }
+    const error = agyModelsFailure(res, timeoutMs);
+    if (error) return unreadAgyModels(true, error);
     return {
       cliAvailable: true,
       available: true,
       ...parseAgyModelsOutput(res.stdout || ""),
+      error: null,
     };
-  } catch {
-    return {
-      cliAvailable: true,
-      available: false,
-      claudeModels: [],
-      geminiNeonModels: [],
-      geminiCarbonModels: [],
-      otherModels: [],
-      allModels: [],
-    };
+  } catch (error) {
+    return unreadAgyModels(true, agyModelsFailure({ error }, timeoutMs));
   }
+}
+
+function agyReviewNotice(agy) {
+  if (!agy.available || agy.geminiNeonModels.length > 0 || agy.geminiCarbonModels.length > 0) return null;
+  return `This account lists no Gemini reviewer (Neon or Carbon), so the default review chain (agy/${DEFAULT_AGY_GEMINI_MODEL}) cannot run on it. The review needs a Claude or Codex step.`;
 }
 
 export function defaultMcpSourcePath(fromFlag) {
@@ -968,19 +960,26 @@ function probeLocalBrokerConfig(dataDir, cwd) {
   return { path: read.path, trusted: read.status === "trusted", servers: describeServers(read.parsed) };
 }
 
-export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
-  const sourcePath = defaultMcpSourcePath(fromMcpPath || undefined);
+export function probeMcpsAndClis(home, fromMcpPath) {
   return {
-    onboarding: loadOnboardingState(dataDir),
-    discoveredMcps: discoverMcpConfig(sourcePath, home),
+    discoveredMcps: discoverMcpConfig(defaultMcpSourcePath(fromMcpPath || undefined), home),
     clis: {
       claude: detectCli("claude"),
       codex: detectCli("codex"),
       memtrace: detectCli("memtrace"),
       agy: detectCli("agy"),
     },
+  };
+}
+
+export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
+  const onboarding = loadOnboardingState(dataDir);
+  const agy = probeAgyModels();
+  return {
+    onboarding,
+    ...probeMcpsAndClis(home, fromMcpPath),
     codex: probeCodexModels(codexHome),
-    agy: probeAgyModels(),
+    agy: { ...agy, reviewNotice: agyReviewNotice(agy) },
     localBrokerConfig: probeLocalBrokerConfig(dataDir, cwd),
     workers: {
       deepseekKeySet: Boolean(resolveDeepSeekApiKey(home)),
