@@ -2110,23 +2110,25 @@ test("onboarding --save without a Carbon step has no notices key", () => {
   });
 });
 
-function writeFakeAgyShim(dir, { exitCode = 0, lines = [] } = {}) {
+function writeFakeAgyShim(dir, { exitCode = 0, lines = [], delayMs = 0 } = {}) {
   fs.mkdirSync(dir, { recursive: true });
+  const body = [
+    `const lines = ${JSON.stringify(lines)};`,
+    "setTimeout(() => {",
+    '  for (const l of lines) process.stdout.write(l + "\\n");',
+    `  process.exitCode = ${exitCode};`,
+    `}, ${delayMs});`,
+    "",
+  ].join("\n");
   if (process.platform === "win32") {
     const file = path.join(dir, "fake-agy.cmd");
     const script = path.join(dir, "fake-agy.mjs");
-    fs.writeFileSync(
-      script,
-      `const lines = ${JSON.stringify(lines)};\nfor (const l of lines) process.stdout.write(l + "\\n");\nprocess.exit(${exitCode});\n`
-    );
+    fs.writeFileSync(script, body);
     fs.writeFileSync(file, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
     return file;
   }
   const file = path.join(dir, "fake-agy");
-  fs.writeFileSync(
-    file,
-    `#!/usr/bin/env node\nconst lines = ${JSON.stringify(lines)};\nfor (const l of lines) process.stdout.write(l + "\\n");\nprocess.exit(${exitCode});\n`
-  );
+  fs.writeFileSync(file, `#!/usr/bin/env node\n${body}`);
   fs.chmodSync(file, 0o755);
   return file;
 }
@@ -2157,6 +2159,8 @@ test("onboarding --probe populates agy models via IGNIS_AGY_CMD and filters Hydr
       geminiCarbonModels: ["gemini-4-carbon-high"],
       otherModels: ["gpt-5.4"],
       allModels: ["claude-opus-5-5-medium", "gemini-4-neon-high", "gemini-4-carbon-high", "gpt-5.4"],
+      error: null,
+      reviewNotice: null,
     });
   });
 });
@@ -2179,6 +2183,8 @@ test("onboarding --probe reports agy cliAvailable true and available false when 
       geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
+      error: "agy models exited with code 1",
+      reviewNotice: null,
     });
   });
 });
@@ -2199,6 +2205,8 @@ test("onboarding --probe reports agy cliAvailable false and available false when
       geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
+      error: null,
+      reviewNotice: null,
     });
 
     const prev = process.env.IGNIS_AGY_CMD;
@@ -2212,6 +2220,7 @@ test("onboarding --probe reports agy cliAvailable false and available false when
         geminiCarbonModels: [],
         otherModels: [],
         allModels: [],
+        error: null,
       });
     } finally {
       if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
@@ -2219,6 +2228,79 @@ test("onboarding --probe reports agy cliAvailable false and available false when
     }
   });
 });
+
+function probeAgyWith(shimOptions) {
+  return withIso((iso) => {
+    const shim = writeFakeAgyShim(path.join(iso.dirs.root, "agy-shim"), shimOptions);
+    const mcpPath = writeMcpConfig(iso, {});
+    return cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env: { ...iso.env, IGNIS_AGY_CMD: shim } }).agy;
+  });
+}
+
+test("onboarding --probe waits for an `agy models` that answers after 3.5 s", () => {
+  const agy = probeAgyWith({ lines: ["gemini-4-neon-high\tGemini 4 Neon High"], delayMs: 3500 });
+  assert.equal(agy.available, true);
+  assert.deepEqual(agy.allModels, ["gemini-4-neon-high"]);
+  assert.equal(agy.error, null);
+});
+
+test("probeAgyModels reports a timeout as the reason the list is missing", () => {
+  withIso((iso) => {
+    const shim = writeFakeAgyShim(path.join(iso.dirs.root, "agy-slow"), { lines: ["gemini-4-neon-high"], delayMs: 1500 });
+    const prev = process.env.IGNIS_AGY_CMD;
+    process.env.IGNIS_AGY_CMD = shim;
+    try {
+      const agy = probeAgyModels({ timeoutMs: 200 });
+      assert.equal(agy.cliAvailable, true);
+      assert.equal(agy.available, false);
+      assert.equal(agy.error, "agy models timed out after 200 ms");
+    } finally {
+      if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
+      else process.env.IGNIS_AGY_CMD = prev;
+    }
+  });
+});
+
+function probeAgyFile(content, mode) {
+  return withIso((iso) => {
+    const file = path.join(iso.dirs.root, "agy.exe");
+    fs.writeFileSync(file, content, { mode });
+    const mcpPath = writeMcpConfig(iso, {});
+    return cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env: { ...iso.env, IGNIS_AGY_CMD: file } }).agy;
+  });
+}
+
+test("onboarding --probe reports why an agy CLI file that exists cannot start", () => {
+  const agy = probeAgyFile("not a program\n", 0o644);
+  assert.equal(agy.cliAvailable, true);
+  assert.equal(agy.available, false);
+  assert.match(agy.error, /^agy models failed: "spawnSync .+"$/);
+});
+
+test("onboarding --probe reports the signal that stopped `agy models`", { skip: process.platform === "win32" && "POSIX signals only" }, () => {
+  const agy = probeAgyFile("#!/bin/sh\nkill -9 $$\n", 0o755);
+  assert.equal(agy.available, false);
+  assert.equal(agy.error, "agy models was stopped by SIGKILL");
+});
+
+const NO_GEMINI_REVIEWER =
+  "This account lists no Gemini reviewer (Neon or Carbon), so the default review chain (agy/gemini-4-neon-high) cannot run on it. The review needs a Claude or Codex step.";
+const REFUSED_GEMINI_LINES = [
+  "gemini-4-helium-high\tGemini 4 Helium High",
+  "gemini-4-hydrogen-high\tGemini 4 Hydrogen High",
+  "gpt-oss-120b\tGPT-OSS 120B",
+];
+
+for (const [label, options, expected] of [
+  ["only Helium, Hydrogen and GPT-OSS", { lines: REFUSED_GEMINI_LINES }, NO_GEMINI_REVIEWER],
+  ["a Neon model", { lines: [...REFUSED_GEMINI_LINES, "gemini-4-neon-low\tGemini 4 Neon Low"] }, null],
+  ["a Carbon model", { lines: [...REFUSED_GEMINI_LINES, "gemini-4-carbon-high\tGemini 4 Carbon High"] }, null],
+  ["no Gemini reviewer in a failed probe", { lines: REFUSED_GEMINI_LINES, exitCode: 1 }, null],
+]) {
+  test(`onboarding --probe sets reviewNotice for ${label}`, () => {
+    assert.equal(probeAgyWith(options).reviewNotice, expected);
+  });
+}
 
 test("loadOnboardingWithDiagnostics degrades unknown reviewRouting.strategy fail-closed, preserves other sections, and emits structured warning", () => {
   withIso((iso) => {

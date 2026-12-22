@@ -9,6 +9,15 @@ const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 
 export const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
+export function isQuotablePath(target) {
+  return !CONTROL_CHARS_RE.test(target) && !/["\u201c\u201d\u201e$`%!]|\\$/.test(target);
+}
+
+export function pluginScript(file) {
+  const target = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", file);
+  return isQuotablePath(target) ? target : `<plugin-root>/scripts/${file}`;
+}
+
 const ESCAPED_ECHO_CHARS_RE = /[\u007f-\u009f\u2028\u2029]/g;
 
 export function isIsoTimestamp(value) {

@@ -47,6 +47,24 @@ test("an untrusted local config is ignored entirely", (t) => {
   assert.equal(resolved.localTrusted, false);
 });
 
+for (const [name, tail] of [
+  ["my repo", (repo) => `review it, then run: ignis-broker trust --cwd "${repo}"`],
+  ["a$(touch MARK)b", () => "review it, then run in that folder: ignis-broker trust"],
+]) {
+  test(`the untrusted config message for the folder ${name} ends with a command that is safe to paste`, (t) => {
+    const { home, repo: parent } = fixture(t);
+    const repo = path.join(parent, name);
+    const file = path.join(repo, ".agents", "ignis-broker.json");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, servers: {} }));
+    assert.equal(
+      resolveConfig(home, repo, home).localConfigError,
+      `untrusted local config ${file}: not trusted yet; ${tail(repo)}`
+    );
+  });
+}
+
 test("a trusted local config comes first", (t) => {
   const { home, repo, file } = fixture(t);
   const res = trustLocalConfig(home, file);
