@@ -2261,6 +2261,28 @@ test("probeAgyModels reports a timeout as the reason the list is missing", () =>
   });
 });
 
+function probeAgyFile(content, mode) {
+  return withIso((iso) => {
+    const file = path.join(iso.dirs.root, "agy.exe");
+    fs.writeFileSync(file, content, { mode });
+    const mcpPath = writeMcpConfig(iso, {});
+    return cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env: { ...iso.env, IGNIS_AGY_CMD: file } }).agy;
+  });
+}
+
+test("onboarding --probe reports why an agy CLI file that exists cannot start", () => {
+  const agy = probeAgyFile("not a program\n", 0o644);
+  assert.equal(agy.cliAvailable, true);
+  assert.equal(agy.available, false);
+  assert.match(agy.error, /^agy models failed: "spawnSync .+"$/);
+});
+
+test("onboarding --probe reports the signal that stopped `agy models`", { skip: process.platform === "win32" && "POSIX signals only" }, () => {
+  const agy = probeAgyFile("#!/bin/sh\nkill -9 $$\n", 0o755);
+  assert.equal(agy.available, false);
+  assert.equal(agy.error, "agy models was stopped by SIGKILL");
+});
+
 const NO_GEMINI_REVIEWER =
   "This account lists no Gemini reviewer (Neon or Carbon), so the default review chain (agy/gemini-4-neon-high) cannot run on it. The review needs a Claude or Codex step.";
 const REFUSED_GEMINI_LINES = [

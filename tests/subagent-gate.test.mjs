@@ -183,6 +183,43 @@ for (const [name, safe] of [
   });
 }
 
+for (const [label, git, commandLines] of [
+  [
+    "a fresh review that is not a handoff",
+    true,
+    [
+      "No fresh swarm_handoff authorizes this model at the current HEAD. Run:",
+      `- node "${BLIND_RUNNER}" --base <base-sha> --execution-context swarm`,
+    ],
+  ],
+  [
+    "no git repository",
+    false,
+    [
+      `No fresh swarm_handoff authorizes this model. Run: node "${BLIND_RUNNER}" --base <base-sha> --execution-context swarm`,
+    ],
+  ],
+]) {
+  test(`the swarm denial for an unsafe folder with ${label} says where to run the command`, (t) => {
+    const { swarmGate, mark, dirs, env } = setup(t);
+    const cwd = path.join(dirs.root, "a$(touch MARK)b");
+    if (git) {
+      initGitRepo(cwd, { env });
+      mark(cwd, "reviewed");
+    } else {
+      fs.mkdirSync(cwd);
+    }
+    assert.equal(
+      swarmGate({ cwd, args: { action: "add", name: "blind-edge-hunter", model: "gemini-4-neon-high" } }).out.reason,
+      [
+        `Blocked by ignis-swarm: swarm Phase 4 reviewer \`blind-edge-hunter\` with model "gemini-4-neon-high" is not authorized yet (chain=[${CHAIN_SUMMARY}]).`,
+        ...commandLines,
+        RUN_FROM_FOLDER,
+      ].join("\n"),
+    );
+  });
+}
+
 test("the reviewer denial prints <plugin-root> when the plugin path is not safe between quotes", (t) => {
   const { dirs, env, repo } = setup(t);
   const pluginDir = path.join(dirs.root, "plugin$(touch MARK)x");

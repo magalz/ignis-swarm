@@ -918,25 +918,21 @@ function agyModelsFailure(res, timeoutMs) {
 export function probeAgyModels({ timeoutMs = AGY_MODELS_TIMEOUT_MS } = {}) {
   const cmd = resolveAgyCommand();
   if (!cmd) return unreadAgyModels(false, null);
-  try {
-    const resolved = resolvePlatformCommand(cmd, ["models"], process.env);
-    const res = spawnSync(resolved.command, resolved.args, {
-      encoding: "utf8",
-      timeout: timeoutMs,
-      windowsHide: true,
-      ...resolved.options,
-    });
-    const error = agyModelsFailure(res, timeoutMs);
-    if (error) return unreadAgyModels(true, error);
-    return {
-      cliAvailable: true,
-      available: true,
-      ...parseAgyModelsOutput(res.stdout || ""),
-      error: null,
-    };
-  } catch (error) {
-    return unreadAgyModels(true, agyModelsFailure({ error }, timeoutMs));
-  }
+  const resolved = resolvePlatformCommand(cmd, ["models"], process.env);
+  const res = spawnSync(resolved.command, resolved.args, {
+    encoding: "utf8",
+    timeout: timeoutMs,
+    windowsHide: true,
+    ...resolved.options,
+  });
+  const error = agyModelsFailure(res, timeoutMs);
+  if (error) return unreadAgyModels(true, error);
+  return {
+    cliAvailable: true,
+    available: true,
+    ...parseAgyModelsOutput(res.stdout || ""),
+    error: null,
+  };
 }
 
 function agyReviewNotice(agy) {
