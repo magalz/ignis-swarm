@@ -10,7 +10,7 @@ scope: [scripts/lib/common.mjs, hooks/session-start.mjs, hooks/subagent-gate.mjs
 
 # ADR-031: Unsafe Paths Are Left Out of Suggested Commands
 
-**Refines ADR-007** (section 3, the trust command).
+**Refines ADR-007** (section 3, the trust command), **ADR-017** (when a notice leaves out `--cwd`) and **ADR-014** (the text of the `native_first` notice).
 
 ## Context
 Session notices, gate denials and the trust message print commands for a model or a user to paste. A folder named like `a$(touch MARK)b` would run in the shell, and a repository can bring such a folder.
@@ -20,10 +20,12 @@ Session notices, gate denials and the trust message print commands for a model o
 2. **Leave the path out (chosen).**
 
 ## Decision
-`isQuotablePath` (`scripts/lib/common.mjs`) refuses a path that holds a control character, `"`, a curly double quote (PowerShell reads it as `"`), `$`, a backtick or `%`, or that ends in a backslash. Safe paths print as before.
+`isQuotablePath` (`scripts/lib/common.mjs`) refuses a path that holds a control character, `"`, a curly double quote (PowerShell reads it as `"`), `$`, a backtick, `%` or `!` (an interactive bash expands history between double quotes), or that ends in a backslash. Safe paths print as before.
 
 - **Unsafe folder:** the command has no `--cwd`. The gate denial adds that such a command must be run from the repository folder, and the trust message says to run `ignis-broker trust` in that folder.
 - **Unsafe plugin path:** the command names `<plugin-root>/scripts/<file>` (`pluginScript`). The update notice gives the manual `agy plugin install` command instead.
+
+The same change also updated the `native_first` notice of ADR-014: it now offers a review chain or keeping the native review.
 
 `pluginScript` is in `scripts/lib/common.mjs`, not in `hooks/lib.mjs`, because `hooks/lib.mjs` must not import from `scripts/` (ADR-006, section 3).
 
