@@ -65,7 +65,7 @@ table("a documentation template line naming both verdicts is not a verdict", [
   ["Status: PASS / ISSUES\n", null],
   ["- Status: ISSUES / PASS\n", null],
   ["End with Status: PASS | ISSUES\nStatus: ISSUES\n", "ISSUES"],
-  ["Status: PASS\nTemplate: Status: PASS | ISSUES\n", "PASS"],
+  ["Status: PASS\nTemplate: Status: PASS | ISSUES\n", null],
 ]);
 
 table("the last Status line wins", [
@@ -73,6 +73,38 @@ table("the last Status line wins", [
   ["- Status: ISSUES\nRetracted.\n**Status: PASS**\n", "PASS"],
   ["Status: PASS\nOn reflection, one bug.\nStatus: ISSUES\n", "ISSUES"],
   ["Status: ISSUES\nRetracted.\nStatus: PASS\n", "PASS"],
+]);
+
+table("a status line with any other text after the token is not a verdict", [
+  ["- Status: PASS is wrongly returned when auth fails (auth.mjs:42)\n", null],
+  ["Status: pass or issues\n", null],
+  ["Status: PASS_OR_FAIL\n", null],
+  ["Status: PASS (with notes)\n", null],
+  ["Status: ISSUES is wrongly returned when auth passes\n", null],
+  ["Status: ISSUES\nRetracted.\nStatus: PASS (with notes)\n", "ISSUES"],
+]);
+
+table("PASS counts only as the last non-empty line", [
+  ["Status: PASS\n\nVerdict: ISSUES\n", null],
+  ["Status: PASS\nOne more thought about app.js.\n", null],
+  ["Looks good.\n\n**Status:** PASS\n\n  \n\n", "PASS"],
+]);
+
+table("a closing code fence after the PASS line is ignored", [
+  ["Looks good.\n\n```\n**Status:** PASS\n```\n", "PASS"],
+  ["Looks good.\r\n\r\n~~~text\r\nStatus: PASS\r\n\r\n~~~\r\n\r\n", "PASS"],
+  ["> ```\n> Status: PASS\n> ```\n", "PASS"],
+  ["```\nStatus: PASS\n```\nOne more thought.\n", null],
+]);
+
+table("a code fence that opens after the PASS line is truncated output, not an approval", [
+  ["Status: PASS\n```\n", null],
+  ["```js\nrun();\n```\nStatus: PASS\n```\n", null],
+  ["Status: PASS\n```js\n", null],
+]);
+
+table("a clean ISSUES line counts wherever it stands", [
+  ["Status: ISSUES\n\n- HIGH app.js:3 race condition.\n", "ISSUES"],
 ]);
 
 for (const text of ["", "  \n\t\n"]) {
