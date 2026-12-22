@@ -1092,7 +1092,7 @@ describe("AcpWorkerClient permission requests", () => {
     "keeps the files of a workspace that is itself on a network share",
     { skip: process.platform !== "win32" },
     (t) => {
-      const bare = (target) => (target.length > 3 ? target.replace(/\\+$/, "") : target);
+      const bare = (target) => target.replace(/\\+$/, "").toLowerCase();
       const decideOnShare = (cwd, realCwd, targets) => {
         const lookups = [];
         t.mock.method(fs, "existsSync", (target) => {
@@ -1102,7 +1102,7 @@ describe("AcpWorkerClient permission requests", () => {
         t.mock.method(fs, "lstatSync", () => {
           throw Object.assign(new Error("not found"), { code: "ENOENT" });
         });
-        t.mock.method(fs.realpathSync, "native", () => bare(realCwd));
+        t.mock.method(fs.realpathSync, "native", () => realCwd);
         const decisions = [];
         const client = new AcpWorkerClient({
           workerId: "w-share",

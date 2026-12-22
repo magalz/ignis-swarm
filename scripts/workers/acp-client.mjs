@@ -106,20 +106,39 @@ function toFileSystemPath(targetPath) {
   return targetPath;
 }
 
-function isOnAnotherShare(canonicalCwd, resolvedTarget) {
+function isOnAnotherShare(ownPaths, resolvedTarget) {
   if (process.platform !== "win32" || !resolvedTarget.startsWith("\\\\")) return false;
-  return path.parse(resolvedTarget).root.toLowerCase() !== path.parse(canonicalCwd).root.toLowerCase();
+  const rootOf = (value) => path.parse(path.resolve(value)).root.toLowerCase();
+  return !ownPaths.some((own) => rootOf(own) === rootOf(resolvedTarget));
+}
+
+function isSpelledDifferently(resolvedTarget) {
+  return process.platform === "win32" && resolvedTarget.split(path.sep).some((part) => /[. ]$/.test(part));
+}
+
+function climbsFromLink(base, targetPath) {
+  if (process.platform === "win32") return false;
+  const parts = targetPath.split("/");
+  return parts.some((part, i) => {
+    if (part !== "..") return false;
+    try {
+      return fs.lstatSync(path.resolve(base, parts.slice(0, i).join("/"))).isSymbolicLink();
+    } catch (err) {
+      return err.code !== "ENOENT" && err.code !== "ENOTDIR";
+    }
+  });
 }
 
 function isPathInsideCwd(cwd, targetPath) {
   if (typeof cwd !== "string" || !cwd.trim()) return false;
-  if (typeof targetPath !== "string" || !targetPath.trim()) return false;
-  const fsPath = toFileSystemPath(targetPath.trim());
+  if (typeof targetPath !== "string" || !targetPath || targetPath !== targetPath.trim()) return false;
+  const fsPath = toFileSystemPath(targetPath);
   if (!fsPath) return false;
   const canonicalCwd = resolveCanonicalPath(cwd);
   if (!canonicalCwd) return false;
   const resolvedTarget = path.resolve(canonicalCwd, fsPath);
-  if (isOnAnotherShare(canonicalCwd, resolvedTarget)) return false;
+  if (isOnAnotherShare([cwd, canonicalCwd], resolvedTarget)) return false;
+  if (isSpelledDifferently(resolvedTarget) || climbsFromLink(canonicalCwd, fsPath)) return false;
   const canonicalTarget = resolveCanonicalPath(resolvedTarget);
   if (!canonicalTarget) return false;
   const cwdPrefix = canonicalCwd.endsWith(path.sep) ? canonicalCwd : canonicalCwd + path.sep;
@@ -130,7 +149,7 @@ function collectPermissionPaths(params) {
   const paths = [];
   const pushStrings = (val) => {
     for (const item of Array.isArray(val) ? val : [val]) {
-      if (typeof item === "string" && item.trim()) paths.push(item.trim());
+      if (typeof item === "string" && item.trim()) paths.push(item);
     }
   };
   const scanInput = (obj) => {
@@ -148,8 +167,10 @@ function collectPermissionPaths(params) {
   };
 
   scanLocations(params?.toolCall?.locations);
+  scanLocations(params?.toolCall?.content);
   scanLocations(params?.locations);
   scanInput(params?.toolCall?.rawInput);
+  scanInput(params?.toolCall?.args);
   scanInput(params);
   return paths;
 }
@@ -660,7 +681,7 @@ export class AcpWorkerClient {
       const stopReason = typeof res?.stopReason === "string" ? res.stopReason : "end_turn";
       const usage = normalizeUsage(res?.usage) ?? state.usage ?? null;
       const finalText = state.text || extractText(res?.content ?? res?.text ?? "");
-      if (state.refusal && !finalText.trim()) {
+      if (state.refusal && stopReason !== "cancelled" && !finalText.trim()) {
         return { stopReason, usage, text: this._redact(describeRefusedTurn(state.refusal)) };
       }
       return { stopReason, usage, text: finalText };
