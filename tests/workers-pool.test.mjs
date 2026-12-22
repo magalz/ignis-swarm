@@ -718,7 +718,7 @@ describe("WorkerPool", () => {
 const OFF_PEAK = new Date("2026-12-21T12:00:00Z");
 const PEAK = new Date("2026-12-21T02:00:00Z");
 const MILLION_TOKENS_USAGE = {
-  inputTokens: 2_000_000,
+  inputTokens: 1_000_000,
   cachedReadTokens: 1_000_000,
   outputTokens: 1_000_000,
   totalTokens: 3_000_000,
