@@ -532,7 +532,7 @@ export class DeepSeekGateway {
       let upstreamRes = await callUpstream(translated);
       const fallback = upstreamRes.status === 400 ? withoutThinking(translated) : null;
       if (fallback) {
-        await upstreamRes.body?.cancel();
+        await upstreamRes.body?.cancel().catch(() => {});
         controller.signal.throwIfAborted();
         upstreamRes = await callUpstream(fallback);
       }
