@@ -502,9 +502,9 @@ function reviewerRunner({ dirs, env, repo }, runner) {
   fs.writeFileSync(path.join(repo, "feature.txt"), "feature\n");
   runGit(repo, ["add", "feature.txt"], { env });
   runGit(repo, ["commit", "-m", "feature"], { env });
-  return (reviewRouting, base = "base-ref") => {
+  return (reviewRouting, base = "base-ref", cwd = repo) => {
     writeOnboardingState(dirs.brokerData, { reviewRouting });
-    const res = runNode(runner, ["--base", base, "--cwd", repo, "--execution-context", "swarm", "--json"], {
+    const res = runNode(runner, ["--base", base, "--cwd", cwd, "--execution-context", "swarm", "--json"], {
       env: { ...env, IGNIS_CLAUDE_CMD: "ignis-nonexistent-binary-xyz-9999" },
       cwd: PLUGIN_ROOT,
       timeoutMs: HOOK_TIMEOUT_MS,
@@ -561,7 +561,22 @@ for (const [name, runner] of [
     assert.equal(runReview(CHAIN_CLAUDE_THEN_AGY, "HEAD").blocked, true);
     const { out } = fixture.swarmGate({ args });
     assert.equal(out.decision, "deny");
-    assert.ok(out.reason.includes("review is blocked: no changes between HEAD and the working tree"), out.reason);
+    assert.ok(out.reason.includes("No fresh swarm_handoff authorizes this model at the current HEAD"), out.reason);
+  });
+
+  test(`a second workspace root with an empty diff keeps the ${name} handoff of the first, and two empty roots deny`, (t) => {
+    const fixture = setup(t, { git: true });
+    const { swarmGate, repo, other } = fixture;
+    const workspacePaths = [repo, other];
+    const runReview = reviewerRunner(fixture, runner);
+    assert.equal(runReview(CHAIN_CLAUDE_THEN_AGY).swarmHandoff, true);
+    assert.equal(runReview(CHAIN_CLAUDE_THEN_AGY, "HEAD", other).blocked, true);
+    assert.equal(swarmGate({ args, workspacePaths }).raw, NO_OPINION_STDOUT);
+
+    assert.equal(runReview(CHAIN_CLAUDE_THEN_AGY, "HEAD").blocked, true);
+    const { out } = swarmGate({ args, workspacePaths });
+    assert.equal(out.decision, "deny");
+    assert.ok(out.reason.includes("No fresh swarm_handoff authorizes this model at the current HEAD"), out.reason);
   });
 }
 

@@ -1094,7 +1094,7 @@ describe("blind-review runner: review state and empty diff", () => {
           diffBytes: 0,
         });
         assert.equal(fs.existsSync(marker), false);
-        assert.equal(assertState("blocked").reason, reason);
+        assert.equal(assertState("empty").reason, null);
         assert.equal(gateAllows("gemini-4-neon-high"), false);
       });
     });
@@ -1109,14 +1109,15 @@ describe("blind-review runner: review state and empty diff", () => {
     });
   });
 
-  it("an empty diff replaces an earlier reviewed state with blocked", async () => {
+  it("an empty diff replaces an earlier blocked state with empty", async () => {
     await withFixture(async ({ repo, shimDir, run, assertState }) => {
-      const env = { IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "ok") };
-      run(jsonArgs(repo), env);
-      assertState("reviewed");
-      const res = run(jsonArgs(repo, { base: "HEAD" }), env);
+      run(jsonArgs(repo), { IGNIS_CLAUDE_CMD: createFailingShim(shimDir, "fail", 3) });
+      assertState("blocked");
+      const res = run(jsonArgs(repo, { base: "HEAD" }), {
+        IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "ok"),
+      });
       assert.equal(res.status, 0, res.stderr);
-      assert.match(assertState("blocked").reason, /no reviewer ran/);
+      assert.equal(assertState("empty").reason, null);
     });
   });
 

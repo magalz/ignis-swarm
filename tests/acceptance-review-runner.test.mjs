@@ -491,13 +491,27 @@ describe("acceptance-review runner: plan loading & empty diff", () => {
             reason,
           });
           assert.equal(fs.existsSync(marker), false);
-          assert.equal(assertState("blocked").reason, reason);
+          assert.equal(assertState("empty").reason, null);
           assert.equal(gateAllows("gemini-4-neon-high"), false);
         },
         { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
       );
     });
   }
+
+  it("an unconfigured chain stays blocked when the diff is empty and there is no plan", async () => {
+    await withFixture(
+      async ({ repo, run, assertState }) => {
+        const out = parseOut(run(["--base", "HEAD", "--cwd", repo, "--json"]));
+        assert.equal(out.blocked, true);
+        assert.equal(out.diffBytes, 0);
+        assert.equal(out.planPath, null);
+        assert.match(out.reason, /unconfigured/);
+        assert.equal(assertState("blocked").reason, out.reason);
+      },
+      { routing: chainRouting(null) }
+    );
+  });
 
   it("refuses to auto-load .ignis-swarm/active/plan.md when it is a symlink escaping repoRoot", async (t) => {
     await withFixture(
