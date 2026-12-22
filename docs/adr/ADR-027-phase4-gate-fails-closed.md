@@ -44,9 +44,9 @@ A reviewer cannot be added with `fork`. `swarm{action:"model", name:"all"}` with
 - `strategy: "chain"` with a null or missing chain gives no loader warning; session start reports Phase 4 as unconfigured.
 
 ### 5. Saves over damaged settings
-While a stored chain is damaged, a save that does not replace that chain is refused with `not saved:` and the stored problem. This includes `ignis-update disable`, an exception to ADR-019: the save would replace the damaged chain with something the user did not choose. The way out is to correct the chain with `/ignis-onboarding`. An unknown `reviewRouting.strategy` already behaved this way (ADR-023).
+While a stored chain is damaged, a save that neither replaces that chain nor changes that section to a strategy that needs no chain is refused with `not saved:` and the stored problem. This includes `ignis-update disable`, an exception to ADR-019: the save would replace the damaged chain with something the user did not choose. The way out is to correct the chain with `/ignis-onboarding`. An unknown `reviewRouting.strategy` already behaved this way (ADR-023).
 
-A file that is not valid JSON or not an object makes `onboarding --get` and `--save` fail, so `/ignis-onboarding` alone cannot repair it. The user corrects the file, or runs `ignis-broker onboarding --reset`, which discards every saved choice. Both loader errors say this.
+A file that is not valid JSON or not an object makes `onboarding --get` and `--save` fail, so `/ignis-onboarding` alone cannot repair it. The user corrects the file, or runs `ignis-broker onboarding --reset`, which discards every saved choice. Both loader errors say this. An invalid value such as `tracker.kind` also makes the load fail; that error does not name the way out.
 
 ## Consequences
 - A broken setting or gate stops reviews until someone repairs it.

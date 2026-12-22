@@ -43,7 +43,7 @@ node "<plugin-root>/scripts/run-plan-review.mjs" --plan <draft-plan.md> --backen
 ```
 `--stdin` instead of `--plan <file>` is still accepted for a caller that already has the text in a pipe; prefer the file, because a plan holds pipes, backticks and quotes that a shell can mangle.
 Then act on the result:
-- `skipped: true` means no review ran: record the verdict as `SKIPPED`.
+- `skipped: true` means no review ran: record the verdict as `SKIPPED`. When `reason` names an unreadable or damaged setting, show it to the user.
 - `blocked: true` means the configured chain is unconfigured or every step failed: report the explicit block to the user with the runner's `reason` and `attempts` (directing them to `/ignis-onboarding` if unconfigured) — never silently drop to `"pro"` or another refused model.
 - `useNative: true` means run exactly one read-only native review subagent with `Model: "inherit"` (never `"pro"`; among Gemini only Neon or Carbon) on the plan text with the **reviewer checklist** below.
 - Otherwise use the returned `verdict` and `output` directly.

@@ -21,6 +21,8 @@ scope: [scripts/lib/headless-cli.mjs]
 3. **Strict approval, loose rejection (chosen).**
 
 ## Decision
+This contract covers the headless runners. For a `/swarm` reviewer, the coordinator reads the `**Status:**` line of its report.
+
 `parseVerdict` (`scripts/lib/headless-cli.mjs`) ignores blank lines.
 - **PASS:** the last line is `Status: PASS` with nothing after it but spaces and `*`, `_` or backticks. Quote marks (`>`) and `-`, `*`, `+` bullets may come before it; a heading or a numbered item does not approve. One exception: when the last line is a bare closing code fence and the number of fence lines is even, the line before it is judged.
 - **ISSUES:** otherwise, when any line reads `Status: ISSUES`, with any text after it, also as a heading or a numbered item. The quoted template (`ISSUES | PASS`, `ISSUES or PASS`, also with `/` or `,`) does not count.

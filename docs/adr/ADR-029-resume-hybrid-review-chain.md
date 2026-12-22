@@ -10,7 +10,7 @@ scope: [scripts/broker/review-state.mjs, scripts/run-blind-review.mjs, scripts/r
 
 # ADR-029: Resuming a Hybrid Review Chain
 
-**Refines ADR-021.**
+**Refines ADR-021.** Extends ADR-008 (section 1, state record).
 
 ## Context
 A run with `--start-index` that skipped an external CLI step never recorded a new handoff, so the gate could not authorize the `agy` reviewers that came after it.

@@ -24,6 +24,8 @@ Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (
 node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
 ```
 
+Then run `node "<broker-cli>" onboarding --get`. When the output has `warnings`, show them before the questions: they name stored settings that are damaged and ignored.
+
 Parse the JSON output before asking any questions. Do **not** print raw secrets or tokens. Fields used later:
 
 - `discoveredMcps[]`: `name`, `transport`, `alreadyManaged`, `disabled`, `suggestedPerWorkspace` (true when the server sets a `cwd` or its name looks workspace-bound, such as context, serena, lsp, git, fs, repo, sqlite).
@@ -33,7 +35,7 @@ Parse the JSON output before asking any questions. Do **not** print raw secrets 
 
 ### Damaged `onboarding.json`
 
-When `--probe`, `--get` or a save fails because `onboarding.json` cannot be parsed, show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. Never reset without the user's answer.
+When `--probe`, `--get` or a save fails because `onboarding.json` cannot be loaded (invalid JSON, not an object, or an invalid value such as `tracker.kind`), show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. Never reset without the user's answer. After either choice, run `--probe` again and continue.
 
 ### Trust step (only when `localBrokerConfig` is not null and `trusted` is false)
 
@@ -200,8 +202,8 @@ Execute the setup commands on the user's behalf based on their answers.
    - The wizard no longer writes `tracker` or `trackers`; a save without them keeps the stored global trackers, which projects without setup still use.
    - Unknown top-level keys are rejected, and unknown nested keys inside `planReview`, `executionModes`, `updateAlerts`, or `workers` are strictly rejected on save.
    - Accepted field constraints: tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase); `reviewRouting.strategy` is `chain` (legacy `antigravity_gemini_only`, `antigravity_first`, `headless_always` remain read-compatible); `reviewRouting.fallbackChain` is required when `strategy` is `chain` (1–5 steps of `{ provider: "claude" | "codex" | "agy", model, effort }`, where `agy` requires an explicit model slug, `effort` is allowed only on `claude`, and every Gemini model except Neon and Carbon is rejected, as are the bare aliases `pro` and `flash`); `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`; `reviewRouting.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/`); `reviewRouting.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `memtrace.enabled` is a boolean; `compaction.transcriptThresholdKb` is a number; `planReview.strategy` is `disabled`, `native_subagent`, `chain` (or legacy `headless_always`); `planReview.fallbackChain` must be `null` when `strategy` is `disabled` or `native_subagent`, and a valid 1–5 step chain when `strategy` is `chain`; `planReview.headlessBackend` is `null`, `claude`, or `codex`; `planReview.headlessModel` is `null` or an allowed model slug matching `MODEL_SLUG_RE`; `planReview.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `executionModes.paidPlan` is `true`, `false`, or `null`; `updateAlerts.enabled` is a boolean; `workers.enabled` is a boolean; `workers.provider` is `deepseek`; `workers.defaultModel` and `workers.reasoningModel` are `deepseek-chat` or `deepseek-reasoner`; `workers.maxWorkers` is an integer between `1` and `8`; `workers.sandbox` is a boolean.
-   - When the save output has `notices`, show them to the user. `onboarding --get` returns stored problems in `warnings`; show those too.
-   - A save refused with `not saved:` names a damaged stored chain: send a new `fallbackChain` for that section. A load error names the way out: correct the file, or `onboarding --reset` (see Step 1).
+   - When the save output has `notices`, show them to the user.
+   - A save refused with `not saved:` names a damaged stored chain. Show the message, ask Q3 (`reviewRouting`) or Q5 (`planReview`) if the user has not answered it, and save that answer. Never choose a chain for the user.
    - Invalid JSON reports only a line and column, not the text; fix the file and save again.
    - If the user chose to skip onboarding entirely:
      ```bash
