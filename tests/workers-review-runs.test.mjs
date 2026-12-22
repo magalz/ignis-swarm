@@ -855,6 +855,11 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(cancelSnap.selected.worker.state, "cancelled");
     assert.equal(cancelSnap.selected.review.attempts[0].status, "cancelled");
     assert.ok(cancelSnap.selected.review.attempts[0].finishedAt);
+
+    const saved = (rec) =>
+      JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${rec.runId}.json`), "utf8")).state;
+    assert.equal(saved(staleRec), "blocked");
+    assert.equal(saved(cancelRec), "cancelled");
   });
 
   it("ignores recorder.cancel() after recorder.finish() without overwriting completed run or writing .cancel", () => {

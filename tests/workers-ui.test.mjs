@@ -423,6 +423,7 @@ function bootPanelSandbox() {
     deliverFromHost,
     tickIntervals,
     advanceTime,
+    pendingTimeouts: () => timeouts.size,
     completeHandshake,
     intervals,
   };
@@ -1649,7 +1650,7 @@ for (const action of ["send", "cancel", "stop"]) {
 
     assert.equal(panel.banner.hidden, false);
     assert.equal(panel.banner.classList.contains("error"), true);
-    assert.ok(panel.banner.textContent.includes('worker "w-alpha" is busy <b>now</b>'));
+    assert.equal(panel.banner.textContent, `Action '${action}' failed for w-alpha: worker "w-alpha" is busy <b>now</b>`);
     assert.equal(panel.input.value, "keep this note");
     assert.equal(panel.sendBtn.disabled, false);
   });
@@ -1725,13 +1726,13 @@ test("ends a send without an answer after 30 s and ignores the late answer", asy
 
 test("an answer in time leaves no timeout behind", async () => {
   const panel = await bootReadyPanel();
+  const before = panel.pendingTimeouts();
   panel.document.getElementById("btn-cancel").click();
+  assert.equal(panel.pendingTimeouts(), before + 1);
+
   await panel.answer(panel.actionCalls()[0], { structuredContent: makeSampleSnapshot() });
-  const text = panel.banner.textContent;
 
-  await panel.elapse(200_000);
-
-  assert.equal(panel.banner.textContent, text);
+  assert.equal(panel.pendingTimeouts(), before);
   assert.equal(panel.banner.classList.contains("error"), false);
 });
 
@@ -1765,6 +1766,7 @@ test("a failed snapshot is reported, and its recovery brings back the message of
   panel.tickIntervals();
   await panel.answer(panel.snapshotCalls()[1], toolError("board unavailable"));
   assert.match(panel.banner.textContent, /^Snapshot error: .*board unavailable/);
+  assert.ok(panel.banner.textContent.endsWith(actionText), "the failed action stays readable");
   assert.equal(panel.banner.classList.contains("error"), true);
 
   panel.tickIntervals();
