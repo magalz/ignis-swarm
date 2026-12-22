@@ -65,7 +65,7 @@ export const REVIEW_RUN_TTL_MS = 24 * 60 * 60 * 1000;
 export const WORKERS_UI_URI = "ui://ignis-swarm/workers.html";
 export const WORKERS_UI_MIME = "text/html;profile=mcp-app";
 
-const CHILD_ENV_ALLOWLIST = new Set([
+export const CHILD_ENV_ALLOWLIST = new Set([
   "PATH",
   "PATHEXT",
   "HOME",
