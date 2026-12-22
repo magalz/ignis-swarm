@@ -13,6 +13,7 @@ import {
   isDisallowedReviewModel,
   MODEL_SLUG_RE,
 } from "./review-chain.mjs";
+import { readReviewToolsReport, reviewToolPermissions, writeReviewToolsFiles } from "./review-tools.mjs";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
 export const DEFAULT_SMOKE_TIMEOUT_MS = 45_000;
@@ -31,6 +32,7 @@ const BARE_FENCE_LINE = /^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})\s*$/;
 const NO_VERDICT_DETAIL_CHARS = 200;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
+const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
 
 export function buildClaudeArgs(prompt, model, effort, mcpConfigPath) {
   return [
@@ -54,7 +56,7 @@ export function buildClaudeArgs(prompt, model, effort, mcpConfigPath) {
   ];
 }
 
-export function buildClaudeAcceptanceArgs(prompt, model, effort, mcpConfigPath) {
+export function buildClaudeAcceptanceArgs(prompt, model, effort, mcpConfigPath, checks = []) {
   return [
     "-p",
     prompt,
@@ -64,10 +66,11 @@ export function buildClaudeAcceptanceArgs(prompt, model, effort, mcpConfigPath) 
     effort || "medium",
     "--permission-mode",
     "dontAsk",
+    "--restricted",
     "--tools",
-    "Read,Grep,Glob,Bash",
+    CLAUDE_ACCEPTANCE_TOOLS.join(","),
     "--allowedTools",
-    "Read,Grep,Glob,Bash",
+    [...CLAUDE_ACCEPTANCE_TOOLS, ...reviewToolPermissions(checks)].join(","),
     "--disallowedTools",
     "Edit,Write,NotebookEdit",
     "--setting-sources",
@@ -601,16 +604,31 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
 
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-mcp-"));
   cleanupDirs.push(configDir);
+  const cliOptions = { ...invokeOptions, input: wrapUntrustedInput(invokeOptions?.input) };
+  if (isAcceptance) {
+    const checks = invokeOptions.checks ?? [];
+    const { mcpConfigPath, reportPath } = writeReviewToolsFiles(configDir, { root: invokeOptions.cwd, checks });
+    return {
+      cmd,
+      args: buildClaudeAcceptanceArgs(prompt, model, effort, mcpConfigPath, checks),
+      cliOptions,
+      reportPath,
+    };
+  }
   const configPath = path.join(configDir, "mcp-config.json");
   fs.writeFileSync(configPath, EMPTY_MCP_CONFIG, "utf8");
-  const args = isAcceptance
-    ? buildClaudeAcceptanceArgs(prompt, model, effort, configPath)
-    : buildClaudeArgs(prompt, model, effort, configPath);
-  return {
-    cmd,
-    args,
-    cliOptions: { ...invokeOptions, input: wrapUntrustedInput(invokeOptions?.input) },
-  };
+  return { cmd, args: buildClaudeArgs(prompt, model, effort, configPath), cliOptions };
+}
+
+function withReviewTools(res, reportPath) {
+  if (!reportPath) return res;
+  let reviewTools;
+  try {
+    reviewTools = readReviewToolsReport(reportPath);
+  } catch {
+    reviewTools = { ready: false, checks: [] };
+  }
+  return { ...res, reviewTools };
 }
 
 export function invokeBackend(backend, prompt, model, effort, invokeOptions) {
@@ -647,7 +665,7 @@ export function invokeBackend(backend, prompt, model, effort, invokeOptions) {
         parsedAgyResult: parseAgyStreamResult(res.stdout),
       };
     }
-    return res;
+    return withReviewTools(res, prepared.reportPath);
   } catch (err) {
     if (backend === "agy") {
       return {
@@ -720,7 +738,8 @@ export async function invokeBackendAsync(backend, prompt, model, effort, invokeO
         parsedAgyResult: agyParser.finish(),
       };
     }
-    return await invokeCliAsync(prepared.cmd, prepared.args, prepared.cliOptions);
+    const res = await invokeCliAsync(prepared.cmd, prepared.args, prepared.cliOptions);
+    return withReviewTools(res, prepared.reportPath);
   } catch (err) {
     return {
       error: err,
@@ -890,6 +909,7 @@ export function executeFallbackChain({
         verdict: result.verdict,
         output: result.output,
         stderr: result.stderr ?? "",
+        ...(result.checks ? { checks: result.checks } : {}),
         attempts: [
           ...attempts,
           { provider: step.provider, model: resolvedModel, ok: true, reason: null },
@@ -1060,6 +1080,7 @@ export async function executeFallbackChainAsync({
         verdict: result.verdict,
         output: result.output,
         stderr: result.stderr ?? "",
+        ...(result.checks ? { checks: result.checks } : {}),
         attempts: [
           ...attempts,
           { provider: step.provider, model: resolvedModel, ok: true, reason: null },
