@@ -6,6 +6,7 @@ import { gitToplevel, headSha } from "../lib/git-changes.mjs";
 import { MODEL_SLUG_RE, isDisallowedReviewModel } from "../lib/review-chain.mjs";
 
 export const REVIEW_STATE_TTL_MS = 10 * 60 * 1000;
+export const SWARM_RESUME_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 export const VALID_REVIEW_ROLES = new Set(["blind", "acceptance"]);
 
 const STATUSES = new Set(["swarm_handoff", "reviewed", "empty", "blocked"]);
@@ -117,6 +118,14 @@ export function recordReviewState(
   writePrivateFileAtomic(file, `${JSON.stringify(record)}\n`);
   pruneStale(path.dirname(file), file);
   return record;
+}
+
+export function reviewChainHash() {
+  return "";
+}
+
+export function isSwarmResumeAllowed() {
+  return false;
 }
 
 export function readReviewState(dataDir, root, role = "blind") {

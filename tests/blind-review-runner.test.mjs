@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { readReviewState, reviewGateDecision, reviewStatePath } from "../scripts/broker/review-state.mjs";
+import {
+  readReviewState,
+  reviewChainHash,
+  reviewGateDecision,
+  reviewStatePath,
+} from "../scripts/broker/review-state.mjs";
 import { buildClaudeArgs, buildCodexArgs } from "../scripts/run-blind-review.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
 
@@ -22,6 +27,13 @@ const WINDOWS_ONLY = process.platform === "win32" ? false : "Windows only";
 const STANDARD_CHAIN = [
   { provider: "claude", model: "opus", effort: "medium" },
   { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+  { provider: "agy", model: "gemini-4-neon-high", effort: null },
+];
+
+const HYBRID_CHAIN = [
+  { provider: "claude", model: "opus", effort: "medium" },
+  { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+  { provider: "codex", model: null, effort: null },
   { provider: "agy", model: "gemini-4-neon-high", effort: null },
 ];
 
@@ -252,6 +264,18 @@ function withFixture(fn, { routing = chainRouting(), makeRepo = createFeatureRep
     const git = (args, dir = repo) => runGit(dir, args, { env: iso.env });
     return fn({ ...base, shimDir, repo, head, assertState, gateAllows, git });
   });
+}
+
+function hybridRunner({ repo, shimDir, run }) {
+  const failing = createFailingShim(shimDir, "cli-fail", 1, { stderr: "quota exceeded\n" });
+  return (extra = []) =>
+    parseOut(
+      run(jsonArgs(repo, { extra: ["--execution-context", "swarm", ...extra] }), {
+        IGNIS_CLAUDE_CMD: failing,
+        IGNIS_CODEX_CMD: failing,
+        IGNIS_AGY_CMD: MISSING_BINARY,
+      })
+    );
 }
 
 describe("blind-review runner: multi-step fallback chain (standalone)", () => {
@@ -578,6 +602,7 @@ describe("blind-review runner: hybrid swarm handoff", () => {
         );
         assert.equal(out.swarmHandoff, true);
         assert.equal(readReviewState(dataDir, repo, "blind"), null);
+        assert.match(out.stateError ?? "", /gate will not accept/);
         assert.equal(gateAllows("gemini-4-carbon-low"), false);
         assert.equal(gateAllows("gemini-4-neon-high"), false);
       },
@@ -607,6 +632,85 @@ describe("blind-review runner: hybrid swarm handoff", () => {
         assert.equal(gateAllows("gemini-4-neon-high"), false);
       },
       { routing: chainRouting(STANDARD_CHAIN) }
+    );
+  });
+
+  it("resumes a hybrid chain into its second agy segment and unlocks only that segment", async () => {
+    await withFixture(
+      async (fixture) => {
+        const { assertState, gateAllows } = fixture;
+        const handoff = hybridRunner(fixture);
+
+        const first = handoff();
+        assert.equal(first.nextResumeIndex, 2);
+        assert.equal(first.stateError, undefined);
+        const firstRecord = assertState("swarm_handoff");
+        assert.equal(firstRecord.startIndex, 0);
+        assert.equal(firstRecord.nextResumeIndex, 2);
+        assert.equal(firstRecord.chainHash, reviewChainHash(HYBRID_CHAIN));
+        assert.equal(gateAllows("claude-opus-5-5-medium"), true);
+        assert.equal(gateAllows("gemini-4-neon-high"), false);
+
+        for (const attempt of ["resume", "repeated resume"]) {
+          const out = handoff(["--start-index", "2"]);
+          assert.equal(out.swarmHandoff, true, attempt);
+          assert.equal(out.stateError, undefined, attempt);
+          const record = assertState("swarm_handoff");
+          assert.deepEqual(record.allowedSwarmModels, ["gemini-4-neon-high"], attempt);
+          assert.equal(record.startIndex, 2, attempt);
+          assert.equal(record.nextResumeIndex, null, attempt);
+          assert.equal(gateAllows("gemini-4-neon-high"), true, attempt);
+          assert.equal(gateAllows("claude-opus-5-5-medium"), false, attempt);
+        }
+      },
+      { routing: chainRouting(HYBRID_CHAIN) }
+    );
+  });
+
+  it("accepts a resume long after the gate TTL and refuses one without a matching handoff", async () => {
+    await withFixture(
+      async (fixture) => {
+        const { dataDir, repo, gateAllows } = fixture;
+        const handoff = hybridRunner(fixture);
+        const file = reviewStatePath(dataDir, repo, "blind");
+        const resume = () => handoff(["--start-index", "2"]);
+        const assertRefused = (label) => {
+          const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+          const out = resume();
+          assert.equal(out.swarmHandoff, true, label);
+          assert.match(out.stateError ?? "", /gate will not accept.*without --start-index/, label);
+          assert.equal(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null, before, label);
+          assert.equal(gateAllows("gemini-4-neon-high"), false, label);
+        };
+
+        assertRefused("no stored record");
+
+        handoff();
+        const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+        const store = (patch = {}) => fs.writeFileSync(file, JSON.stringify({ ...stored, ...patch }), "utf8");
+        const minutesAgo = (minutes) => ({ timestampMs: Date.now() - minutes * 60_000 });
+
+        store({ nextResumeIndex: 3 });
+        assertRefused("another nextResumeIndex");
+        store({ headSha: "0".repeat(40) });
+        assertRefused("another HEAD");
+        store(minutesAgo(121));
+        assertRefused("older than two hours");
+        store({ startIndex: undefined, nextResumeIndex: undefined, chainHash: undefined });
+        assertRefused("a record written before the resume fields existed");
+
+        store();
+        writeOnboardingState(dataDir, {
+          reviewRouting: chainRouting([{ ...HYBRID_CHAIN[0], effort: "high" }, ...HYBRID_CHAIN.slice(1)]),
+        });
+        assertRefused("another chain");
+
+        writeOnboardingState(dataDir, { reviewRouting: chainRouting(HYBRID_CHAIN) });
+        store(minutesAgo(115));
+        assert.equal(resume().stateError, undefined);
+        assert.equal(gateAllows("gemini-4-neon-high"), true);
+      },
+      { routing: chainRouting(HYBRID_CHAIN) }
     );
   });
 
@@ -1423,16 +1527,61 @@ describe("blind-review runner: CLI validation and input errors", () => {
     );
   });
 
-  it("corrupt onboarding falls back to default chain [agy/gemini-4-neon-high]", async () => {
-    await withFixture(async ({ repo, dataDir, shimDir, run }) => {
-      fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{corrupt-json", "utf8");
-      const out = parseOut(
-        run(jsonArgs(repo), { IGNIS_AGY_CMD: createAgyEchoShim(shimDir, "agy-default") })
+  for (const backend of ["auto", "claude", "codex", "agy"]) {
+    it(`unreadable onboarding blocks --backend ${backend} before any reviewer starts and revokes an earlier handoff`, async () => {
+      await withFixture(
+        async ({ iso, dataDir, repo, shimDir, run, assertState, gateAllows }) => {
+          const args = ["--base", "base-ref", "--cwd", repo, "--json"];
+          assert.equal(parseOut(run([...args, "--execution-context", "swarm"])).swarmHandoff, true);
+          assert.equal(gateAllows("gemini-4-neon-high"), true);
+
+          fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{corrupt-json", "utf8");
+          const marker = path.join(iso.dirs.root, "reviewer-started.txt");
+          const shim = writeShim(
+            shimDir,
+            "started.mjs",
+            `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(marker)}, "ran", "utf8");\n`
+          );
+          const out = parseOut(
+            run([...args, "--backend", backend, ...(backend === "agy" ? ["--model", "gemini-4-neon-high"] : [])], {
+              IGNIS_CLAUDE_CMD: shim,
+              IGNIS_CODEX_CMD: shim,
+              IGNIS_AGY_CMD: shim,
+            })
+          );
+          const { reason, ...rest } = out;
+          assert.match(reason, /^onboarding\.json is unreadable: .+\/ignis-onboarding$/s);
+          assert.deepEqual(rest, {
+            completed: false,
+            blocked: true,
+            useNative: false,
+            fallbackToNative: false,
+            swarmHandoff: false,
+            swarmSteps: [],
+            nextResumeIndex: null,
+            attempts: [],
+          });
+          assert.equal(fs.existsSync(marker), false);
+          assert.equal(assertState("blocked").reason, reason);
+          assert.equal(gateAllows("gemini-4-neon-high"), false);
+        },
+        { routing: chainRouting([{ provider: "agy", model: "gemini-4-neon-high", effort: null }]) }
       );
-      assert.equal(out.completed, true);
-      assert.equal(out.backend, "agy");
-      assert.equal(out.model, "gemini-4-neon-high");
     });
+  }
+
+  it("a missing onboarding.json runs the default chain [agy/gemini-4-neon-high]", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run }) => {
+        const out = parseOut(
+          run(jsonArgs(repo), { IGNIS_AGY_CMD: createAgyEchoShim(shimDir, "agy-default") })
+        );
+        assert.equal(out.completed, true);
+        assert.equal(out.backend, "agy");
+        assert.equal(out.model, "gemini-4-neon-high");
+      },
+      { routing: null }
+    );
   });
 
   for (const badBackend of ["bogus", ""]) {
