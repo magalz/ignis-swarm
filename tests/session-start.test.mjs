@@ -261,7 +261,7 @@ test("session-start first-run notice names the real broker CLI path", () => {
     const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "start" }));
     assert.match(msg, FIRST_RUN);
     assert.equal(fs.existsSync(BROKER_CLI), true);
-    assert.equal(msg.includes(`replace \`<broker-cli>\` with this absolute path: \`${BROKER_CLI}\``), true);
+    assert.equal(msg.includes(`replace \`<broker-cli>\` with this path: \`${BROKER_CLI}\``), true);
   });
 });
 
@@ -334,7 +334,7 @@ test("session-start first-run notice lists the MCPs and CLIs without running `ag
     assert.equal(
       nonRoutingText(out),
       `[ignis-swarm][First-Run Onboarding Required] Load skill \`ignis-onboarding\` before starting the user's request (or let the user skip). ` +
-        `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this absolute path: \`${BROKER_CLI}\`. ` +
+        `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this path: \`${BROKER_CLI}\`. ` +
         `Example: \`node "${BROKER_CLI}" onboarding --probe\`. ` +
         "Discovered MCPs (redacted): linear (http), serena (stdio). Local CLIs: claude=no, codex=no, memtrace=no, agy=no. " +
         "(Main interactive session only — subagents and /swarm workers must ignore this.)"

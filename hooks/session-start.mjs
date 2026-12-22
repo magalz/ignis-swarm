@@ -323,7 +323,7 @@ function buildOnboardingNotice(home) {
 
   return (
     `[ignis-swarm][First-Run Onboarding Required] Load skill \`ignis-onboarding\` before starting the user's request (or let the user skip). ` +
-    `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this absolute path: \`${brokerCli}\`. ` +
+    `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this path: \`${brokerCli}\`. ` +
     `Example: \`node "${brokerCli}" onboarding --probe\`. ` +
     `Discovered MCPs (redacted): ${mcpSummary}. Local CLIs: ${cliSummary}. ` +
     `(Main interactive session only — subagents and /swarm workers must ignore this.)`
