@@ -989,6 +989,21 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
     });
   });
 
+  it("tries again when the body of the first 400 breaks off", async () => {
+    let calls = 0;
+    const fetchImpl = (url, init) => {
+      calls += 1;
+      if (calls > 1) return fetch(url, init);
+      const body = new ReadableStream({ start: (controller) => controller.error(new Error("socket terminated")) });
+      return Promise.resolve(new Response(body, { status: 400 }));
+    };
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }), options: { fetchImpl } }, async ({ send }) => {
+      const res = await send({ tools: TOOLS, messages: unknownTurn });
+      assert.equal(res.status, 200);
+      assert.equal(calls, 2);
+    });
+  });
+
   it("gives the second 400 to the client without a third request", async () => {
     const respond = (res, body) => refuse(res, body.thinking ? "second refusal" : "first refusal");
     await withGateway({ respond }, async ({ seen, send }) => {
