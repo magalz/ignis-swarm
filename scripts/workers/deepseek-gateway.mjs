@@ -7,7 +7,7 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_REASONING_ENTRIES = 8192;
 const DEFAULT_REASONING_TTL_MS = 7_200_000;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
-const REASONING_EFFORTS = new Set(["low", "high", "max", "minimal", "medium", "xhigh", "ultra"]);
+const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"]);
 
 class PayloadTooLargeError extends Error {
   constructor() {
@@ -165,28 +165,34 @@ export function translateChatRequest(body, reasoningCache) {
   }
 
   if (modelSpec && Array.isArray(out.messages)) {
-    let hasUnknownReasoning = false;
     out.messages = out.messages.map((msg) => {
       if (!msg || typeof msg !== "object" || msg.role !== "assistant" || msg.reasoning_content !== undefined) {
         return msg;
       }
       const reasoning = findReasoning(msg, reasoningCache);
       if (reasoning === undefined) {
-        hasUnknownReasoning = true;
         reasoningCache?.recordMiss?.();
         return msg;
       }
       reasoningCache.recordHit?.();
       return { ...msg, reasoning_content: reasoning };
     });
-
-    const hasTools = Array.isArray(out.tools) && out.tools.length > 0;
-    if (hasUnknownReasoning && hasTools && out.thinking?.type !== "disabled") {
-      out.thinking = { type: "disabled" };
-      delete out.reasoning_effort;
-    }
   }
 
+  return out;
+}
+
+function withoutThinking(request) {
+  const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
+  const thinkingIsOff = request.thinking?.type === "disabled" || request.reasoning_effort === "none";
+  const hasUnknownReasoning =
+    Array.isArray(request.messages) &&
+    request.messages.some((msg) => msg?.role === "assistant" && msg.reasoning_content === undefined);
+  if (!DEEPSEEK_MODELS[request.model] || !hasTools || thinkingIsOff || !hasUnknownReasoning) {
+    return null;
+  }
+  const out = { ...request, thinking: { type: "disabled" } };
+  delete out.reasoning_effort;
   return out;
 }
 
@@ -515,12 +521,21 @@ export class DeepSeekGateway {
         headers.Accept = req.headers.accept;
       }
 
-      const upstreamRes = await this.#fetchImpl(this.#chatCompletionsUrl(), {
-        method: "POST",
-        headers,
-        body: JSON.stringify(translated),
-        signal: controller.signal,
-      });
+      const callUpstream = (request) =>
+        this.#fetchImpl(this.#chatCompletionsUrl(), {
+          method: "POST",
+          headers,
+          body: JSON.stringify(request),
+          signal: controller.signal,
+        });
+
+      let upstreamRes = await callUpstream(translated);
+      const fallback = upstreamRes.status === 400 ? withoutThinking(translated) : null;
+      if (fallback) {
+        await upstreamRes.body?.cancel();
+        controller.signal.throwIfAborted();
+        upstreamRes = await callUpstream(fallback);
+      }
 
       if (!upstreamRes.ok) {
         const errText = await upstreamRes.text();
