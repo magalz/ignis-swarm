@@ -114,7 +114,8 @@ test("git_log lists the commits, a range narrows them and so does a path", async
   assert.equal(all.isError, false);
   const lines = all.text.trim().split("\n");
   assert.equal(lines.length, 2);
-  assert.match(lines[0], new RegExp(`^${second}\s+\d{4}-\d\d-\d\dT\S+\s+Ignis Test\s+add b$`));
+  assert.match(lines[0], /^[0-9a-f]{40}\s+\d{4}-\d\d-\d\dT\S+\s+Ignis Test\s+add b$/);
+  assert.ok(lines[0].startsWith(second));
   assert.match(lines[1], new RegExp(`^${first}.*initial commit$`));
 
   const range = await call("git_log", { rev: `${first}..main` });
