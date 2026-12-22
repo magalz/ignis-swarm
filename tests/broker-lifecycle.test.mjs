@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
@@ -259,6 +260,7 @@ const [dataDir, marker] = process.argv.slice(2);
 const server = http.createServer((req, res) => {
   res.setHeader("content-type", "application/json");
   if (req.url.includes("shutdown")) {
+    fs.writeFileSync(marker + ".stopping", "");
     res.end("{}");
     server.close();
     setTimeout(() => {
@@ -720,4 +722,386 @@ test("a data dir with spaces is matched", async (t) => {
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "spaced daemon.json");
   assert.equal(await stopDaemon(dataDir), true);
   assert.equal(isPidAlive(info.pid), false, "a daemon of a data dir with spaces was not recognised");
+});
+
+const LOCK_TIMED_OUT = /timed out acquiring ignis-broker daemon lock/;
+const DEAD_PID = 999_999_999;
+
+function mkLock(t) {
+  const root = mkTemp("ignis-life-marker-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  return { root, lockPath: path.join(root, "daemon.lock") };
+}
+
+function lockContent(pid, ts = Date.now()) {
+  return JSON.stringify({ pid, ts, nonce: crypto.randomBytes(8).toString("hex") });
+}
+
+function markerPath(lockPath, content, n = 0) {
+  return `${lockPath}.evict-${crypto.createHash("sha256").update(content).digest("hex").slice(0, 16)}-${n}`;
+}
+
+function age(file, ms) {
+  const at = new Date(Date.now() - ms);
+  fs.utimesSync(file, at, at);
+}
+
+test("a waiter that read a stale lock never touches the lock a third process acquired meanwhile", async (t) => {
+  const { root, lockPath } = mkLock(t);
+  const stale = lockContent(DEAD_PID);
+  const live = lockContent(process.pid);
+  fs.writeFileSync(lockPath, stale);
+  const readFileSync = fs.readFileSync;
+  const seen = [];
+  t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    if (seen.length > 0) {
+      seen.push(fs.existsSync(lockPath));
+      return readFileSync(file, ...rest);
+    }
+    const raw = readFileSync(file, ...rest);
+    fs.writeFileSync(lockPath, live);
+    seen.push(true);
+    return raw;
+  });
+  await assert.rejects(acquireLock(lockPath, 200), LOCK_TIMED_OUT);
+  t.mock.restoreAll();
+  assert.ok(seen.length > 1, "the waiter read the lock again");
+  assert.equal(seen.includes(false), false, "the new lock was moved away from its path");
+  assert.equal(fs.readFileSync(lockPath, "utf8"), live);
+  assert.deepEqual(fs.readdirSync(root), ["daemon.lock"]);
+});
+
+test("a waiter waits while a young marker claims the stale lock and takes over once the marker is old", async (t) => {
+  const { root, lockPath } = mkLock(t);
+  const stale = lockContent(DEAD_PID);
+  fs.writeFileSync(lockPath, stale);
+  fs.writeFileSync(markerPath(lockPath, stale), "");
+  await assert.rejects(acquireLock(lockPath, 200), LOCK_TIMED_OUT);
+  assert.equal(fs.readFileSync(lockPath, "utf8"), stale);
+
+  age(markerPath(lockPath, stale), 11_000);
+  fs.writeFileSync(markerPath(lockPath, stale, 1), "");
+  await assert.rejects(acquireLock(lockPath, 200), LOCK_TIMED_OUT);
+  assert.equal(fs.readFileSync(lockPath, "utf8"), stale);
+
+  age(markerPath(lockPath, stale, 1), 11_000);
+  const release = await acquireLock(lockPath, 2000);
+  assert.deepEqual(fs.readdirSync(root), ["daemon.lock"], "a marker was left behind");
+  release();
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("release leaves the lock to a process that holds a young marker of it", async (t) => {
+  const { root, lockPath } = mkLock(t);
+  const release = await acquireLock(lockPath, 2000);
+  const content = fs.readFileSync(lockPath, "utf8");
+  const marker = markerPath(lockPath, content);
+  fs.writeFileSync(marker, "");
+  release();
+  assert.equal(fs.existsSync(lockPath) && fs.readFileSync(lockPath, "utf8"), content);
+  age(marker, 11_000);
+  release();
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("an empty lock file is evicted only when it is older than the stale limit", async (t) => {
+  const { root, lockPath } = mkLock(t);
+  fs.writeFileSync(lockPath, "");
+  await assert.rejects(acquireLock(lockPath, 200), LOCK_TIMED_OUT);
+  assert.equal(fs.readFileSync(lockPath, "utf8"), "");
+  age(lockPath, 10 * 60_000);
+  const release = await acquireLock(lockPath, 2000);
+  release();
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("an old empty lock replaced by a fresh empty one is not evicted", async (t) => {
+  const { root, lockPath } = mkLock(t);
+  fs.writeFileSync(lockPath, "");
+  age(lockPath, 10 * 60_000);
+  const openSync = fs.openSync;
+  let replaced = false;
+  t.mock.method(fs, "openSync", (file, ...rest) => {
+    const fd = openSync(file, ...rest);
+    if (!replaced && String(file) === markerPath(lockPath, "")) {
+      replaced = true;
+      age(lockPath, 0);
+    }
+    return fd;
+  });
+  await assert.rejects(acquireLock(lockPath, 200), LOCK_TIMED_OUT);
+  t.mock.restoreAll();
+  assert.equal(replaced, true);
+  assert.deepEqual(fs.readdirSync(root), ["daemon.lock"]);
+});
+
+const ROUND_RACER = `
+import fs from "node:fs";
+import path from "node:path";
+import { acquireLock } from ${JSON.stringify(LIFECYCLE_URL)};
+const [root, start, rounds, period] = [process.argv[2], ...process.argv.slice(3).map(Number)];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+for (let k = 0; k < rounds; k += 1) {
+  const at = start + k * period;
+  await sleep(Math.max(0, at - Date.now() - 10));
+  while (Date.now() < at);
+  const dir = path.join(root, String(k));
+  const release = await acquireLock(path.join(dir, "daemon.lock"), 10_000);
+  const held = path.join(dir, "held");
+  try {
+    fs.writeFileSync(held, "", { flag: "wx" });
+  } catch {
+    console.error("overlap in round " + k);
+    process.exit(3);
+  }
+  await sleep(5);
+  fs.rmSync(held);
+  release();
+}
+`;
+
+function runAsync(args, { env, input, timeoutMs = 40_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, timeout: timeoutMs });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+    child.stdin.end(input ?? "");
+  });
+}
+
+test("several waiters of a stale lock hold it one at a time in every round", async (t) => {
+  const { root } = mkLock(t);
+  const rounds = 25;
+  for (let k = 0; k < rounds; k += 1) {
+    fs.mkdirSync(path.join(root, String(k)));
+    fs.writeFileSync(path.join(root, String(k), "daemon.lock"), lockContent(DEAD_PID));
+  }
+  const racer = path.join(root, "round-racer.mjs");
+  fs.writeFileSync(racer, ROUND_RACER);
+  const start = String(Date.now() + 500);
+  const results = await Promise.all(Array.from({ length: 3 }, () => runAsync([racer, root, start, String(rounds), "60"])));
+  for (const res of results) assert.equal(res.status, 0, res.stderr);
+  for (let k = 0; k < rounds; k += 1) assert.deepEqual(fs.readdirSync(path.join(root, String(k))), []);
+});
+
+function startSlowDaemon(t) {
+  const iso = isolatedEnv();
+  const dataDir = iso.dirs.brokerData;
+  const script = path.join(iso.dirs.root, "slow-daemon.mjs");
+  const marker = path.join(iso.dirs.root, "cleaned.txt");
+  fs.writeFileSync(script, SLOW_DAEMON);
+  const child = spawn(process.execPath, [script, dataDir, marker, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
+  t.after(() => {
+    killQuietly(child.pid);
+    iso.cleanup();
+  });
+  return { iso, dataDir, marker, child };
+}
+
+test("a daemon started while a stop is waiting starts after the stop and stays registered", async (t) => {
+  const { iso, dataDir, marker, child } = startSlowDaemon(t);
+  await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
+  const stopping = stopDaemon(dataDir);
+  await waitFor(() => fs.existsSync(`${marker}.stopping`), 10_000, "the shutdown request");
+  const started = await runAsync([BIN, "status"], { env: iso.env });
+  assert.equal(await stopping, true);
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(fs.existsSync(marker), true, "the second client killed the daemon that the stop was waiting for");
+  const fresh = readDaemonInfo(dataDir);
+  assert.ok(isPidAlive(fresh?.pid), "the new daemon is registered and alive");
+  assert.notEqual(fresh.pid, child.pid);
+  assert.equal(await stopDaemon(dataDir), true);
+});
+
+test("stopDaemon keeps a registration another daemon wrote while it was stopping", async (t) => {
+  const { dataDir, marker } = startSlowDaemon(t);
+  await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
+  const stopping = stopDaemon(dataDir);
+  await waitFor(() => fs.existsSync(`${marker}.stopping`), 10_000, "the shutdown request");
+  const other = { pid: DEAD_PID, port: 1, token: "other-token", version: BROKER_VERSION };
+  fs.writeFileSync(path.join(dataDir, "daemon.json"), JSON.stringify(other));
+  assert.equal(await stopping, true);
+  assert.deepEqual(readDaemonInfo(dataDir), other);
+});
+
+test("stopDaemon waits for a start in progress and then stops the daemon it registered", async (t) => {
+  const iso = isolatedEnv();
+  const dataDir = iso.dirs.brokerData;
+  let child;
+  t.after(() => {
+    killQuietly(child?.pid);
+    iso.cleanup();
+  });
+  const release = await acquireLock(path.join(dataDir, "daemon.lock"));
+  const stopping = stopDaemon(dataDir);
+  child = startFakeDaemon(iso.dirs.root, dataDir, BROKER_VERSION);
+  await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
+  release();
+  assert.equal(await stopping, true);
+  assert.equal(isPidAlive(child.pid), false);
+  assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
+test("stop without a broker and without a data folder reports it and creates nothing", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const home = path.join(iso.dirs.root, "no-home");
+  const data = path.join(iso.dirs.root, "no-data");
+  const res = runNode(BIN, ["stop"], { env: { ...iso.env, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: data } });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /was not running/);
+  assert.equal(fs.existsSync(home), false);
+  assert.equal(fs.existsSync(data), false);
+});
+
+function assertNewerMessage(message) {
+  assert.match(message, /99\.0\.0/);
+  assert.ok(message.includes(BROKER_VERSION), message);
+  assert.match(message, /restart the session/);
+  assert.match(message, /update ignis-swarm/);
+}
+
+function assertLeftRunning(dataDir, pid, registration) {
+  assert.equal(isPidAlive(pid), true, "the newer daemon was stopped");
+  assert.equal(fs.readFileSync(path.join(dataDir, "daemon.json"), "utf8"), registration);
+  assert.deepEqual(fs.readdirSync(dataDir), ["daemon.json"]);
+}
+
+function isolatedNewer(t) {
+  const iso = isolatedEnv();
+  const dataDir = iso.dirs.brokerData;
+  let child;
+  t.after(() => {
+    killQuietly(child?.pid);
+    killQuietly(readDaemonInfo(dataDir)?.pid);
+    iso.cleanup();
+  });
+  const start = async () => {
+    child = startFakeDaemon(iso.dirs.root, dataDir, "99.0.0");
+    await waitFor(() => readDaemonInfo(dataDir), 10_000, "newer daemon.json");
+    return { pid: child.pid, registration: fs.readFileSync(path.join(dataDir, "daemon.json"), "utf8") };
+  };
+  return { iso, dataDir, start };
+}
+
+test("ensureDaemon leaves a healthy daemon of a newer major version running and says what to do", async (t) => {
+  const { iso, dataDir, start } = isolatedNewer(t);
+  const { pid, registration } = await start();
+  await assert.rejects(ensureDaemon(iso.dirs.brokerHome, dataDir, BIN), (err) => {
+    assertNewerMessage(err.message);
+    return true;
+  });
+  assertLeftRunning(dataDir, pid, registration);
+});
+
+test("ensureDaemon leaves a newer daemon that registered while it waited for the lock", async (t) => {
+  const { iso, dataDir, start } = isolatedNewer(t);
+  const release = await acquireLock(path.join(dataDir, "daemon.lock"));
+  const outcome = ensureDaemon(iso.dirs.brokerHome, dataDir, BIN).then(
+    () => "",
+    (err) => err.message
+  );
+  const { pid, registration } = await start();
+  release();
+  assertNewerMessage(await outcome);
+  assertLeftRunning(dataDir, pid, registration);
+});
+
+test("the MCP bridge and both CLIs report a newer daemon once and leave it running", async (t) => {
+  const { iso, dataDir, start } = isolatedNewer(t);
+  const { pid, registration } = await start();
+  const workers = path.join(path.dirname(BIN), "ignis-workers.mjs");
+  const request = JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list" });
+  const [bridge, broker, pool] = await Promise.all([
+    runAsync([BIN, "mcp-bridge"], { env: iso.env, input: `${request}\n` }),
+    runAsync([BIN, "status"], { env: iso.env }),
+    runAsync([workers, "status"], { env: iso.env }),
+  ]);
+  const replies = bridge.stdout.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].id, 7);
+  assertNewerMessage(replies[0].error?.message ?? "");
+  for (const cli of [broker, pool]) {
+    assert.equal(cli.status, 1, cli.stdout);
+    assert.match(cli.stderr, /^error: /);
+    assertNewerMessage(cli.stderr);
+  }
+  assertLeftRunning(dataDir, pid, registration);
+});
+
+const WINDOWS_ONLY = { skip: POSIX && "only Windows answers EPERM for a file that is being deleted" };
+
+function denyLock(t, lockPath, times) {
+  const openSync = fs.openSync;
+  let left = times;
+  t.mock.method(fs, "openSync", (file, ...rest) => {
+    if (file !== lockPath || left === 0) return openSync(file, ...rest);
+    left -= 1;
+    throw Object.assign(new Error("EPERM: operation not permitted, open"), { code: "EPERM" });
+  });
+}
+
+test("acquireLock waits while Windows still deletes the previous lock file", WINDOWS_ONLY, async (t) => {
+  const { root, lockPath } = mkLock(t);
+  denyLock(t, lockPath, 3);
+  const release = await acquireLock(lockPath, 10_000);
+  release();
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("acquireLock reports a folder that denies the lock instead of waiting for the whole timeout", WINDOWS_ONLY, async (t) => {
+  const { lockPath } = mkLock(t);
+  denyLock(t, lockPath, Infinity);
+  await assert.rejects(acquireLock(lockPath, 15_000), { code: "EPERM" });
+});
+
+const REGISTERING_ENTRY = (version) => `
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+const dataDir = process.argv[4];
+const file = path.join(dataDir, "daemon.json");
+if (fs.existsSync(file)) fs.copyFileSync(file, path.join(path.dirname(process.argv[1]), "found.json"));
+const server = http.createServer((req, res) => {
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ ok: true, version: ${JSON.stringify(version)} }));
+});
+server.listen(0, "127.0.0.1", () => {
+  const info = { pid: process.pid, port: server.address().port, token: "fake-token", version: ${JSON.stringify(version)} };
+  fs.writeFileSync(file, JSON.stringify(info));
+});
+setInterval(() => {}, 1000);
+`;
+
+function writeEntry(root, version) {
+  const entry = path.join(root, "entry.mjs");
+  fs.writeFileSync(entry, REGISTERING_ENTRY(version));
+  return entry;
+}
+
+test("ensureDaemon reports a newer version at once when the daemon it started is newer", async (t) => {
+  const { iso, dataDir } = isolatedNewer(t);
+  const entry = writeEntry(iso.dirs.root, "99.0.0");
+  await assert.rejects(ensureDaemon(iso.dirs.brokerHome, dataDir, entry), (err) => {
+    assertNewerMessage(err.message);
+    return true;
+  });
+});
+
+test("ensureDaemon keeps a registration another daemon wrote while it stopped the outdated one", async (t) => {
+  const { iso, dataDir, marker } = startSlowDaemon(t);
+  t.after(() => killQuietly(readDaemonInfo(dataDir)?.pid));
+  await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
+  const entry = writeEntry(iso.dirs.root, BROKER_VERSION);
+  const starting = ensureDaemon(iso.dirs.brokerHome, dataDir, entry);
+  await waitFor(() => fs.existsSync(`${marker}.stopping`), 10_000, "the shutdown request");
+  const other = JSON.stringify({ pid: DEAD_PID, port: 1, token: "other-token", version: BROKER_VERSION });
+  fs.writeFileSync(path.join(dataDir, "daemon.json"), other);
+  const info = await starting;
+  assert.equal(fs.readFileSync(path.join(iso.dirs.root, "found.json"), "utf8"), other);
+  assert.equal(info.version, BROKER_VERSION);
 });
