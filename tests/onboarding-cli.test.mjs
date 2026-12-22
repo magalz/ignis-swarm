@@ -1842,6 +1842,18 @@ for (const text of ["null", "[]", '["s3cret-marker"]', '"s3cret-marker"', "5"]) 
   });
 }
 
+test("a data folder that is a file counts as no stored onboarding", () => {
+  const iso = isolatedEnv();
+  try {
+    const dataFile = path.join(iso.dirs.root, "data-as-file");
+    fs.writeFileSync(dataFile, "");
+    const missing = loadOnboardingWithDiagnostics(path.join(iso.dirs.root, "absent"));
+    assert.deepEqual(loadOnboardingWithDiagnostics(dataFile), missing);
+  } finally {
+    iso.cleanup();
+  }
+});
+
 test("an onboarding.json with invalid JSON is reported by position without quoting it", () => {
   for (const [text, where] of [
     ["s3cret-marker {not json", "line 1, column 1"],

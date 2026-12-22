@@ -474,7 +474,7 @@ function readStoredOnboarding(dataDir) {
   try {
     rawText = fs.readFileSync(onboardingPath(dataDir), "utf8");
   } catch (err) {
-    if (err?.code === "ENOENT") return null;
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return null;
     throw err;
   }
   try {
