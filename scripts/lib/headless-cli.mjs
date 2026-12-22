@@ -306,8 +306,8 @@ function destroyChildStreams(child) {
   } catch {}
 }
 
-export function invokeCli(cmd, args, { cwd, input, timeoutMs } = {}) {
-  const resolved = resolveSpawnSpec(cmd, args, process.env);
+export function invokeCli(cmd, args, { cwd, input, timeoutMs, env } = {}) {
+  const resolved = resolveSpawnSpec(cmd, args, env ?? process.env);
   if (resolved.error) {
     return { error: resolved.error, status: null, stdout: "", stderr: "" };
   }
@@ -318,6 +318,7 @@ export function invokeCli(cmd, args, { cwd, input, timeoutMs } = {}) {
     timeout: timeoutMs,
     windowsHide: true,
     ...resolved.options,
+    ...(env !== undefined ? { env } : {}),
   });
 }
 
@@ -611,7 +612,7 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
     return {
       cmd,
       args: buildClaudeAcceptanceArgs(prompt, model, effort, mcpConfigPath, checks),
-      cliOptions,
+      cliOptions: { ...cliOptions, env: { ...process.env, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0" } },
       reportPath,
     };
   }

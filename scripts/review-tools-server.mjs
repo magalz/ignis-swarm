@@ -39,6 +39,7 @@ const never = new Promise(() => {});
 let stopping = false;
 let readyReported = false;
 let checkQueue = Promise.resolve();
+let activeCheck = null;
 
 class Refusal extends Error {}
 
@@ -326,11 +327,13 @@ function tailCollector() {
 async function runCheck({ name }) {
   const { command, timeoutMs } = checks.find((check) => check.name === name);
   const output = tailCollector();
+  activeCheck = { name, startedAt: performance.now() };
   const { exitCode, timedOut, error, durationMs } = await run(command[0], command.slice(1), {
     env: checkEnv(),
     timeoutMs,
     onData: output.push,
   });
+  activeCheck = null;
   appendReviewToolsEvent(reportPath, { event: "check", name, exitCode, timedOut, durationMs });
   if (error) throw new Refusal(`${name}: could not start, ${durationMs} ms: ${echo(error.message)}.`);
   const { tail, cut } = output.end();
@@ -434,7 +437,12 @@ const METHODS = {
     serverInfo: { name: REVIEW_TOOLS_SERVER_NAME, version: BROKER_VERSION },
   }),
   ping: () => ({}),
-  "tools/list": () => ({ tools: TOOLS.map(({ handler, ...tool }) => tool) }),
+  "tools/list": () => ({
+    tools: TOOLS.map(({ handler, ...tool }) => ({
+      ...tool,
+      _meta: { "anthropic/maxResultSizeChars": MAX_ANSWER_CHARS },
+    })),
+  }),
   "tools/call": callTool,
 };
 
@@ -471,7 +479,18 @@ function receive(line) {
 async function stop() {
   if (stopping) return;
   stopping = true;
-  await Promise.all([...running].map(stopTree));
+  if (!WINDOWS) {
+    for (const { pid } of running) {
+      if (pid && hasProcessGroup(pid)) process.kill(-pid, "SIGKILL");
+    }
+  }
+  const stopped = Promise.all([...running].map(stopTree));
+  if (activeCheck) {
+    const { name, startedAt } = activeCheck;
+    const durationMs = Math.round(performance.now() - startedAt);
+    appendReviewToolsEvent(reportPath, { event: "check", name, exitCode: null, timedOut: false, durationMs });
+  }
+  await stopped;
   process.exit(0);
 }
 
