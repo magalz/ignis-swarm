@@ -841,6 +841,28 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
     }
   }
 
+  it("restores the reasoning of a streamed answer whose characters are split between chunks", async () => {
+    const delta = { reasoning_content: "Reflexão ✓", content: "Ação concluída 🚀" };
+    const bytes = Buffer.from(`data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\ndata: [DONE]\n\n`);
+    let turn = 0;
+    const fetchImpl = (url, init) => {
+      turn += 1;
+      if (turn > 1) return fetch(url, init);
+      const body = new ReadableStream({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+          controller.close();
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+    };
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }), options: { fetchImpl } }, async ({ ask }) => {
+      await ask({ stream: true, tools: TOOLS, messages: FIRST_TURN });
+      const seen = await ask({ tools: TOOLS, messages: [{ role: "assistant", content: delta.content }] });
+      assert.equal(seen.messages[0].reasoning_content, delta.reasoning_content);
+    });
+  });
+
   it("finds the reasoning by tool call id before the text", async () => {
     let turn = 0;
     const respond = (res) => {
@@ -949,6 +971,23 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
       });
     });
   }
+
+  it("releases the body of the first 400 before the second request", async () => {
+    const events = [];
+    const fetchImpl = (url, init) => {
+      if (events.length > 0) {
+        events.push("second request");
+        return fetch(url, init);
+      }
+      events.push("first request");
+      const body = new ReadableStream({ cancel: () => void events.push("body released") });
+      return Promise.resolve(new Response(body, { status: 400 }));
+    };
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }), options: { fetchImpl } }, async ({ ask }) => {
+      await ask({ tools: TOOLS, messages: unknownTurn });
+      assert.deepEqual(events, ["first request", "body released", "second request"]);
+    });
+  });
 
   it("gives the second 400 to the client without a third request", async () => {
     const respond = (res, body) => refuse(res, body.thinking ? "second refusal" : "first refusal");
@@ -1112,6 +1151,22 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
       assert.equal(res.status, 500);
       assert.equal((await res.json()).error.type, "internal_error");
       await ask({ messages: FIRST_TURN });
+    });
+  });
+
+  it("redacts the secrets from the message of an unexpected error", async (t) => {
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ port, token }) => {
+      const canParse = URL.canParse;
+      t.mock.method(URL, "canParse", (target, base) => {
+        if (target === "/unexpected") throw new Error(`failed with sk-reasoning-secret and ${token}`);
+        return canParse.call(URL, target, base);
+      });
+      const res = await fetch(`http://127.0.0.1:${port}/unexpected`, { headers: { Authorization: `Bearer ${token}` } });
+      assert.equal(res.status, 500);
+      const { message } = (await res.json()).error;
+      assert.match(message, /^failed with /);
+      assert.equal(message.includes("sk-reasoning-secret"), false);
+      assert.equal(message.includes(token), false);
     });
   });
 });
