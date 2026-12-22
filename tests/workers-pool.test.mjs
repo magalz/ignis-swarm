@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
+import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
@@ -728,19 +729,19 @@ const PEAK_COST = 1.506;
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 
-function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now } = {}) {
+function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory } = {}) {
   const gateway = {};
   const worktrees = {};
   const acp = {};
   const heldStarts = new Map();
-  const gatewayFactory = makeFakeGatewayFactory(gateway);
+  const fakeGatewayFactory = makeFakeGatewayFactory(gateway);
   const acpFactory = makeFakeAcpFactory(acp);
   const pool = new WorkerPool({
     home: dir,
     dataDir: dir,
     env,
     now,
-    gatewayFactory,
+    gatewayFactory: gatewayFactory ?? fakeGatewayFactory,
     worktreeOps: makeFakeWorktreeOps(worktrees),
     acpFactory: (opts) => {
       const client = acpFactory(opts);
@@ -855,6 +856,23 @@ describe("WorkerPool saved settings", () => {
     },
   ));
 
+  it("says how to free a place when waiting workers reach the limit", withDir(
+    () => makeEnabledDir({ maxWorkers: 1 }),
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      h.acp.clients.get("w1").resolvePrompt({ stopReason: "end_turn", usage: null, text: "done" });
+      await nextTick();
+      assert.equal((await h.pool.status({ id: "w1" })).state, "waiting");
+      await assert.rejects(() => h.spawn("w2"), {
+        message: "Maximum concurrent workers (1) reached; a waiting worker counts until it is stopped with worker_stop",
+      });
+      await h.pool.stop({ id: "w1" });
+      assert.equal((await h.spawn("w2")).state, "working");
+      await h.pool.shutdown();
+    },
+  ));
+
   for (const limit of [2, 4]) {
     it(`counts a starting worker once against a limit of ${limit}`, withDir(
       () => makeEnabledDir({ maxWorkers: limit }),
@@ -965,6 +983,24 @@ describe("WorkerPool cost", () => {
     },
   ));
 
+  it("does not read the raw token counts of DeepSeek, which include cached tokens in the input", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp, { now: () => OFF_PEAK });
+      await h.spawn("w1");
+      const raw = { prompt_tokens: 2_000_000, prompt_cache_hit_tokens: 1_000_000, completion_tokens: 1_000_000 };
+      h.acp.clients.get("w1").emit("usage", raw);
+      assert.deepEqual((await h.pool.status({ id: "w1" })).usage, {
+        inputTokens: 0,
+        cachedReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+      });
+      await h.pool.shutdown();
+    },
+  ));
+
   it("does not count a usage event that arrives after its turn ended", withDir(
     makeEnabledDir,
     async (tmp) => {
@@ -980,4 +1016,242 @@ describe("WorkerPool cost", () => {
       await h.pool.shutdown();
     },
   ));
+});
+
+const STREAMED_SECRET = ["sk", "0123456789abcdef".repeat(2)].join("-");
+const inPieces = (text, size) => text.match(new RegExp(`[^]{1,${size}}`, "g"));
+
+async function startStream(tmp) {
+  const h = makePoolHarness(tmp, { env: { DEEPSEEK_API_KEY: STREAMED_SECRET } });
+  await h.spawn("w1");
+  const events = async () => (await h.pool.status({ id: "w1" })).events;
+  return {
+    pool: h.pool,
+    client: h.acp.clients.get("w1"),
+    events,
+    async text(type) {
+      const texts = (await events()).filter((ev) => ev.type === type).map((ev) => ev.data.text);
+      assert.equal(texts.includes(""), false, "an event without text was pushed");
+      return texts.join("");
+    },
+  };
+}
+
+describe("WorkerPool streamed text", () => {
+  for (const size of [1, 7, 8]) {
+    for (const type of ["message", "thought"]) {
+      it(`never shows a secret that arrives in ${type} pieces of ${size}`, withDir(makeEnabledDir, async (tmp) => {
+        const s = await startStream(tmp);
+        for (const piece of inPieces(`key: ${STREAMED_SECRET} end`, size)) {
+          s.client.emit(type, { text: piece });
+          assert.equal((await s.text(type)).includes(STREAMED_SECRET.slice(0, 8)), false);
+        }
+        assert.equal(await s.text(type), "key: *** end");
+        await s.pool.shutdown();
+      }));
+    }
+
+    it(`keeps the held text of each type while other events arrive between pieces of ${size}`, withDir(makeEnabledDir, async (tmp) => {
+      const s = await startStream(tmp);
+      for (const piece of inPieces(`key: ${STREAMED_SECRET} end`, size)) {
+        s.client.emit("message", { text: piece });
+        s.client.emit("thought", { text: piece });
+        s.client.emit("usage", MILLION_TOKENS_USAGE);
+        s.client.emit("tool_call", { title: "read" });
+        s.client.emit("info", { event: "note" });
+        for (const type of ["message", "thought"]) {
+          assert.equal((await s.text(type)).includes(STREAMED_SECRET.slice(0, 8)), false);
+        }
+      }
+      for (const type of ["message", "thought"]) assert.equal(await s.text(type), "key: *** end");
+      await s.pool.shutdown();
+    }));
+  }
+
+  for (const [label, text] of [
+    ["goes on differently", `key: ${STREAMED_SECRET.slice(0, 20)}!`],
+    ["ends the turn after 7 characters", `key: ${STREAMED_SECRET.slice(0, 7)}`],
+  ]) {
+    it(`keeps a text that starts like a secret and ${label}`, withDir(makeEnabledDir, async (tmp) => {
+      const s = await startStream(tmp);
+      for (const piece of inPieces(text, 1)) s.client.emit("message", { text: piece });
+      s.client.resolvePrompt({ stopReason: "end_turn", usage: null, text });
+      await nextTick();
+      assert.equal(await s.text("message"), text);
+      assert.equal((await s.pool.status({ id: "w1" })).lastResponsePreview, text);
+      await s.pool.shutdown();
+    }));
+  }
+
+  const crash = new Error("crash");
+  for (const [label, end, closing] of [
+    ["ends", (s) => s.client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" }), []],
+    ["is cancelled", (s) => s.pool.cancel({ id: "w1" }), []],
+    ["fails", (s) => s.client.rejectPrompt(crash), ["error"]],
+    ["loses its child", (s) => {
+      s.client.triggerExit({ code: 1, signal: null, error: crash });
+      s.client.rejectPrompt(crash);
+    }, ["error", "error"]],
+    ["loses its child without an error", (s) => s.client.triggerExit({ code: 0, signal: null, error: null }), []],
+    ["is stopped", (s) => s.pool.stop({ id: "w1" }), ["info"]],
+  ]) {
+    for (const [length, shown] of [[7, STREAMED_SECRET.slice(0, 7)], [8, "***"], [STREAMED_SECRET.length - 1, "***"]]) {
+      it(`shows ${length} held characters as ${length < 8 ? "they are" : "***"} when the turn ${label}`, withDir(makeEnabledDir, async (tmp) => {
+        const s = await startStream(tmp);
+        for (const type of ["thought", "message"]) s.client.emit(type, { text: STREAMED_SECRET.slice(0, length) });
+        assert.deepEqual(await s.events(), []);
+        await end(s);
+        await nextTick();
+        const events = (await s.events()).filter((ev) => ev.data.event !== "cancel_requested");
+        assert.deepEqual(events.map((ev) => ev.type), ["thought", "message", ...closing]);
+        assert.deepEqual(events.slice(0, 2).map((ev) => ev.data), [{ text: shown }, { text: shown }]);
+        await s.pool.shutdown();
+      }));
+    }
+  }
+
+  it("holds nothing after a turn, so the next one starts clean", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("message", { text: STREAMED_SECRET.slice(0, 12) });
+    s.client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" });
+    await nextTick();
+    await s.pool.send({ id: "w1", message: "More" });
+    s.client.emit("message", { text: "next" });
+    assert.deepEqual((await s.events()).map((ev) => ev.data.text), ["***", "next"]);
+    await s.pool.shutdown();
+  }));
+
+  it("applies the same end rule to the response and its preview", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" });
+    await nextTick();
+    for (const [length, shown] of [[7, STREAMED_SECRET.slice(0, 7)], [8, "***"], [STREAMED_SECRET.length, "***"]]) {
+      const turn = s.pool.send({ id: "w1", message: "More", wait: true });
+      await nextTick();
+      s.client.resolvePrompt({ stopReason: "cancelled", usage: null, text: `cut ${STREAMED_SECRET.slice(0, length)}` });
+      const { response, lastResponsePreview } = await turn;
+      assert.deepEqual({ response, lastResponsePreview }, { response: `cut ${shown}`, lastResponsePreview: `cut ${shown}` });
+    }
+    await s.pool.shutdown();
+  }));
+});
+
+describe("WorkerPool with a changed API key", () => {
+  const firstKey = ["sk", "first", "a1b2c3d4"].join("-");
+  const secondKey = `${firstKey}-second`;
+  const saveKey = (dir, key) => fs.writeFileSync(path.join(dir, ".env"), key ? `DEEPSEEK_API_KEY=${key}\n` : "");
+
+  function makeKeyHarness(tmp, beforeStart = async () => {}) {
+    const seen = [];
+    let created = 0;
+    saveKey(tmp, firstKey);
+    const h = makePoolHarness(tmp, {
+      env: {},
+      gatewayFactory: (opts) => {
+        created += 1;
+        const gateway = new DeepSeekGateway({
+          ...opts,
+          fetchImpl: async (_url, init) => {
+            seen.push(init.headers.Authorization);
+            return new Response("{}", { headers: { "Content-Type": "application/json" } });
+          },
+        });
+        const start = gateway.start.bind(gateway);
+        gateway.start = async () => {
+          await beforeStart();
+          return start();
+        };
+        return gateway;
+      },
+    });
+    const keyUsedBy = async (id) => {
+      const { gatewayUrl, gatewayToken } = h.acp.clients.get(id).opts;
+      const res = await fetch(`${gatewayUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${gatewayToken}` },
+        body: JSON.stringify({ model: "deepseek-flash", messages: [] }),
+      });
+      assert.equal(res.status, 200);
+      return seen.at(-1).replace("Bearer ", "");
+    };
+    return { ...h, keyUsedBy, created: () => created };
+  }
+
+  it("uses the new key for every worker, on the same gateway, and redacts both keys", withDir(
+    () => makeEnabledDir({ maxWorkers: 3 }),
+    async (tmp) => {
+      const h = makeKeyHarness(tmp);
+      try {
+        await h.spawn("w1");
+        assert.equal(await h.keyUsedBy("w1"), firstKey);
+        saveKey(tmp, secondKey);
+        await h.spawn("w2");
+        assert.equal(await h.keyUsedBy("w2"), secondKey);
+        assert.equal(await h.keyUsedBy("w1"), secondKey);
+
+        const client = h.acp.clients.get("w1");
+        client.emit("tool_call", { title: `${firstKey} ${secondKey}` });
+        client.emit("message", { text: `${firstKey} ${secondKey}` });
+        client.rejectPrompt(new Error(`bad ${firstKey} ${secondKey}`));
+        await nextTick();
+        const { events, lastError } = await h.pool.status({ id: "w1" });
+        assert.deepEqual(events.map((ev) => ev.data), [
+          { title: "*** ***" },
+          { text: "*** ***" },
+          { message: "bad *** ***" },
+        ]);
+        assert.equal(lastError, "bad *** ***");
+
+        saveKey(tmp, firstKey);
+        await h.spawn("w3");
+        assert.equal(await h.keyUsedBy("w2"), firstKey);
+        assert.equal(h.created(), 1);
+      } finally {
+        await h.pool.shutdown();
+      }
+    },
+  ));
+
+  it("ends with the newest key when it changes while the gateway starts", withDir(makeEnabledDir, async (tmp) => {
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const h = makeKeyHarness(tmp, () => held);
+    try {
+      const first = h.spawn("w1");
+      saveKey(tmp, secondKey);
+      const second = h.spawn("w2");
+      release();
+      await Promise.all([first, second]);
+      assert.equal(await h.keyUsedBy("w1"), secondKey);
+      assert.equal(await h.keyUsedBy("w2"), secondKey);
+      assert.equal(h.created(), 1);
+    } finally {
+      await h.pool.shutdown();
+    }
+  }));
+
+  for (const [label, id, kind, prepare] of [
+    ["workers are off", "w2", "config", (dir) => saveWorkerSettings(dir, { enabled: false })],
+    ["there is no key", "w2", "config", (dir) => saveKey(dir, "")],
+    ["the ID is in use", "w1", "conflict", () => {}],
+    ["the limit is reached", "w2", "conflict", () => {}],
+  ]) {
+    it(`keeps the key of the gateway when a spawn is refused because ${label}`, withDir(
+      () => makeEnabledDir({ maxWorkers: 1 }),
+      async (tmp) => {
+        const h = makeKeyHarness(tmp);
+        try {
+          await h.spawn("w1");
+          saveKey(tmp, secondKey);
+          prepare(tmp);
+          await assert.rejects(() => h.spawn(id), (err) => err instanceof WorkerError && err.kind === kind);
+          assert.equal(await h.keyUsedBy("w1"), firstKey);
+        } finally {
+          await h.pool.shutdown();
+        }
+      },
+    ));
+  }
 });

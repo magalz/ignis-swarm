@@ -345,6 +345,10 @@ export function redactSecretValues(text, secrets) {
   return result;
 }
 
+export function splitRedactedText(text) {
+  return { shown: text, held: "" };
+}
+
 function jsonByteLength(obj) {
   return Buffer.byteLength(JSON.stringify(obj), "utf8");
 }

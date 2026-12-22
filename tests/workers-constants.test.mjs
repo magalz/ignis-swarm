@@ -54,6 +54,7 @@ import {
   resolveDeepSeekApiKey,
   buildWorkerChildEnv,
   redactSecretValues,
+  splitRedactedText,
 } from "../scripts/workers/constants.mjs";
 
 describe("workers/constants frozen exports", () => {
@@ -474,6 +475,24 @@ describe("redactSecretValues", () => {
     assert.equal(redactSecretValues("", ["secret1234"]), "");
     assert.equal(redactSecretValues("hello", null), "hello");
   });
+});
+
+describe("splitRedactedText", () => {
+  const long = ["sk", "abcdef", "123456"].join("-");
+  const short = long.slice(0, 9);
+  for (const [label, text, secrets, shown, held] of [
+    ["masks complete secrets and holds nothing", `a ${long} b`, [long], "a *** b", ""],
+    ["holds the longest end that starts a secret", "say xxsk-", ["xxsk-99999", long], "say ", "xxsk-"],
+    ["holds all of a secret but its last character", `a ${long.slice(0, -1)}`, [long], "a ", long.slice(0, -1)],
+    ["does not hold a start that goes on differently", "a sk-abX", [long], "a sk-abX", ""],
+    ["masks the longer of two secrets that start alike", `a ${long} b`, [short, long], "a *** b", ""],
+    ["ignores secrets shorter than 4 characters", "a xy", ["xyz"], "a xy", ""],
+    ["returns the text without secrets", "plain", null, "plain", ""],
+  ]) {
+    it(label, () => {
+      assert.deepEqual(splitRedactedText(text, secrets), { shown, held });
+    });
+  }
 });
 
 describe("parseBoardItemId and validateBoardItemId", () => {

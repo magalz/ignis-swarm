@@ -835,6 +835,28 @@ test("an old empty lock replaced by a fresh empty one is not evicted", async (t)
   assert.deepEqual(fs.readdirSync(root), ["daemon.lock"]);
 });
 
+function denySignals(t, pid) {
+  const original = process.kill;
+  t.mock.method(process, "kill", (target, signal) => {
+    if (target !== pid) return original.call(process, target, signal);
+    throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+  });
+}
+
+test("a fresh lock of a live process that may not be signalled is not taken, and an old one is", async (t) => {
+  const { root, lockPath } = mkLock(t);
+  denySignals(t, DEAD_PID);
+  const fresh = lockContent(DEAD_PID);
+  fs.writeFileSync(lockPath, fresh);
+  await assert.rejects(acquireLock(lockPath, 200), LOCK_TIMED_OUT);
+  assert.equal(fs.readFileSync(lockPath, "utf8"), fresh);
+
+  fs.writeFileSync(lockPath, lockContent(DEAD_PID, Date.now() - 10 * 60_000));
+  const release = await acquireLock(lockPath, 2000);
+  release();
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
 const ROUND_RACER = `
 import fs from "node:fs";
 import path from "node:path";
@@ -1104,4 +1126,14 @@ test("ensureDaemon keeps a registration another daemon wrote while it stopped th
   const info = await starting;
   assert.equal(fs.readFileSync(path.join(iso.dirs.root, "found.json"), "utf8"), other);
   assert.equal(info.version, BROKER_VERSION);
+});
+
+test("ensureDaemon starts a daemon when daemon.json names a pid that may not be signalled and health is silent", async (t) => {
+  const { iso, dataDir } = isolatedNewer(t);
+  denySignals(t, DEAD_PID);
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(path.join(dataDir, "daemon.json"), JSON.stringify({ pid: DEAD_PID, port: 1, token: "old-token", version: BROKER_VERSION }));
+  const info = await ensureDaemon(iso.dirs.brokerHome, dataDir, writeEntry(iso.dirs.root, BROKER_VERSION));
+  assert.notEqual(info.pid, DEAD_PID);
+  assert.equal(isPidAlive(info.pid), true);
 });
