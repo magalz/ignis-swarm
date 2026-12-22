@@ -209,7 +209,7 @@ Execute the setup commands on the user's behalf based on their answers.
      ```bash
      node "<broker-cli>" onboarding --skip
      ```
-     When it is refused with `not saved:`, tell the user that a stored chain is damaged, and let them choose between repairing it (Q3 or Q5) and `onboarding --reset`.
+     When it is refused with `not saved:`, tell the user that a stored chain is damaged, and let them choose between repairing it (Q3 or Q5) and `onboarding --reset`, which erases every saved answer. After a `--reset`, run `--skip` again.
    - Confirm what was configured in 2–3 lines.
    - When the current folder is a project and `node "<broker-cli-dir>/ignis-project.mjs" status --json --cwd "<repo-dir>"` shows `setup: "pending"`, load skill `ignis-project-setup`; its step 2 offers now, later or never.
    - Then resume the user's original request.
