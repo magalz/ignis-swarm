@@ -299,6 +299,7 @@ function bootPanelSandbox() {
   const postedMessages = [];
   const winListeners = new Map();
   let nextTimerId = 1;
+  let nowMs = 0;
   const intervals = new Map();
   const timeouts = new Map();
 
@@ -329,7 +330,7 @@ function bootPanelSandbox() {
     },
     setTimeout(fn, ms) {
       const id = nextTimerId++;
-      timeouts.set(id, { fn, ms });
+      timeouts.set(id, { fn, at: nowMs + ms });
       return id;
     },
     clearTimeout(id) {
@@ -381,6 +382,13 @@ function bootPanelSandbox() {
     }
   }
 
+  function advanceTime(ms) {
+    nowMs += ms;
+    for (const [id, entry] of [...timeouts]) {
+      if (entry.at <= nowMs && timeouts.delete(id)) entry.fn();
+    }
+  }
+
   function completeHandshake({
     theme = "dark",
     variables = {
@@ -414,6 +422,8 @@ function bootPanelSandbox() {
     postedMessages,
     deliverFromHost,
     tickIntervals,
+    advanceTime,
+    pendingTimeouts: () => timeouts.size,
     completeHandshake,
     intervals,
   };
@@ -1593,4 +1603,203 @@ test("queues user card/filter/swarm clicks during in-flight auto-poll and ignore
   const latestCall = snapshotCalls()[2];
   assert.equal(latestCall.msg.params.arguments.swarmId, "swarm-beta");
   assert.equal(latestCall.msg.params.arguments.sourceFilter, "native");
+});
+
+const flushPromises = () => new Promise((resolve) => setImmediate(resolve));
+
+async function bootReadyPanel() {
+  const panel = bootPanelSandbox();
+  panel.completeHandshake();
+  await flushPromises();
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeSampleSnapshot() },
+  });
+  const calls = (name) =>
+    panel.postedMessages.map((m) => m.msg).filter((m) => m.method === "tools/call" && m.params?.name === name);
+  return {
+    ...panel,
+    banner: panel.document.getElementById("status-banner"),
+    input: panel.document.getElementById("steering-input"),
+    sendBtn: panel.document.getElementById("btn-send"),
+    actionCalls: () => calls("worker_ui_action"),
+    snapshotCalls: () => calls("worker_ui_snapshot"),
+    async answer(call, result) {
+      panel.deliverFromHost({ jsonrpc: "2.0", id: call.id, result });
+      await flushPromises();
+    },
+    async elapse(ms) {
+      panel.advanceTime(ms);
+      await flushPromises();
+    },
+  };
+}
+
+function toolError(text) {
+  return { content: [{ type: "text", text }], isError: true };
+}
+
+for (const action of ["send", "cancel", "stop"]) {
+  test(`shows the broker message as an error and keeps the typed text when ${action} answers with isError`, async () => {
+    const panel = await bootReadyPanel();
+    panel.input.value = "keep this note";
+    panel.document.getElementById(`btn-${action}`).click();
+
+    await panel.answer(panel.actionCalls()[0], toolError('worker "w-alpha" is busy <b>now</b>'));
+
+    assert.equal(panel.banner.hidden, false);
+    assert.equal(panel.banner.classList.contains("error"), true);
+    assert.equal(panel.banner.textContent, `Action '${action}' failed for w-alpha: worker "w-alpha" is busy <b>now</b>`);
+    assert.equal(panel.input.value, "keep this note");
+    assert.equal(panel.sendBtn.disabled, false);
+  });
+}
+
+test("clears the typed text only after the send worked", async () => {
+  const panel = await bootReadyPanel();
+  panel.input.value = "  focus on the parser ";
+  panel.sendBtn.click();
+  assert.equal(panel.input.value, "  focus on the parser ", "the text stays while the send is running");
+
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeSampleSnapshot(), isError: false });
+
+  assert.equal(panel.input.value, "");
+  assert.equal(panel.banner.classList.contains("error"), false);
+  assert.match(panel.banner.textContent, /send.*w-alpha/);
+});
+
+test("keeps a new text typed while the send was running", async () => {
+  const panel = await bootReadyPanel();
+  panel.input.value = "first note";
+  panel.sendBtn.click();
+  panel.input.value = "second note";
+
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeSampleSnapshot() });
+
+  assert.equal(panel.input.value, "second note");
+});
+
+test("sends one call for two clicks on Send, also when a snapshot arrives between them", async () => {
+  const panel = await bootReadyPanel();
+  panel.input.value = "only once";
+  panel.sendBtn.click();
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeSampleSnapshot() },
+  });
+  assert.equal(panel.sendBtn.disabled, true);
+  panel.input.value = "only once";
+  panel.sendBtn.click();
+  assert.equal(panel.actionCalls().length, 1);
+
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.sendBtn.disabled, false);
+});
+
+test("ends a send without an answer after 30 s and ignores the late answer", async () => {
+  const panel = await bootReadyPanel();
+  panel.input.value = "are you there";
+  panel.sendBtn.click();
+
+  await panel.elapse(29_999);
+  assert.equal(panel.banner.hidden, true);
+  assert.equal(panel.sendBtn.disabled, true);
+
+  await panel.elapse(1);
+  assert.equal(panel.banner.classList.contains("error"), true);
+  assert.match(panel.banner.textContent, /no answer/i);
+  assert.match(panel.banner.textContent, /may still have run/i);
+  assert.equal(panel.input.value, "are you there");
+  assert.equal(panel.sendBtn.disabled, false);
+
+  const timeoutText = panel.banner.textContent;
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeSampleSnapshot({ workers: [] }) });
+  assert.equal(panel.banner.textContent, timeoutText);
+  assert.equal(panel.input.value, "are you there");
+  assert.equal(panel.document.getElementById("selected-worker-label").textContent, "w-alpha");
+
+  panel.sendBtn.click();
+  assert.equal(panel.actionCalls().length, 2);
+});
+
+test("an answer in time leaves no timeout behind", async () => {
+  const panel = await bootReadyPanel();
+  const before = panel.pendingTimeouts();
+  panel.document.getElementById("btn-cancel").click();
+  assert.equal(panel.pendingTimeouts(), before + 1);
+
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeSampleSnapshot() });
+
+  assert.equal(panel.pendingTimeouts(), before);
+  assert.equal(panel.banner.classList.contains("error"), false);
+});
+
+test("polls again after a snapshot without an answer and clears the snapshot error on success", async () => {
+  const panel = await bootReadyPanel();
+  panel.tickIntervals();
+  assert.equal(panel.snapshotCalls().length, 1);
+
+  await panel.elapse(30_000);
+  assert.equal(panel.banner.classList.contains("error"), true);
+  assert.match(panel.banner.textContent, /^Snapshot error: .*no answer/i);
+
+  panel.tickIntervals();
+  assert.equal(panel.snapshotCalls().length, 2);
+  await panel.answer(panel.snapshotCalls()[1], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.banner.hidden, true);
+  assert.equal(panel.banner.textContent, "");
+});
+
+test("a failed snapshot is reported, and its recovery brings back the message of the action", async () => {
+  const panel = await bootReadyPanel();
+  panel.document.getElementById("btn-stop").click();
+  await panel.answer(panel.actionCalls()[0], toolError("stop refused"));
+  const actionText = panel.banner.textContent;
+  assert.match(actionText, /stop refused/);
+
+  panel.tickIntervals();
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.banner.textContent, actionText);
+
+  panel.tickIntervals();
+  await panel.answer(panel.snapshotCalls()[1], toolError("board unavailable"));
+  assert.match(panel.banner.textContent, /^Snapshot error: .*board unavailable/);
+  assert.ok(panel.banner.textContent.endsWith(actionText), "the failed action stays readable");
+  assert.equal(panel.banner.classList.contains("error"), true);
+
+  panel.tickIntervals();
+  await panel.answer(panel.snapshotCalls()[2], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.banner.textContent, actionText);
+  assert.equal(panel.banner.classList.contains("error"), true);
+});
+
+test("gives Notify Coordinator 120 s and reports a refused message", async () => {
+  const panel = await bootReadyPanel();
+  const uiMessages = () => panel.postedMessages.map((m) => m.msg).filter((m) => m.method === "ui/message");
+  const notifyBtn = panel.document.getElementById("btn-notify");
+
+  notifyBtn.click();
+  await panel.elapse(119_999);
+  assert.equal(panel.banner.hidden, true);
+  await panel.elapse(1);
+  assert.equal(panel.banner.classList.contains("error"), true);
+  assert.match(panel.banner.textContent, /^Notify failed: .*no answer/i);
+
+  notifyBtn.click();
+  await panel.answer(uiMessages()[1], { isError: true });
+  assert.equal(panel.banner.classList.contains("error"), true);
+  assert.match(panel.banner.textContent, /^Notify failed: /);
+});
+
+test("reports a ui/initialize without an answer after 30 s", async () => {
+  const panel = bootPanelSandbox();
+  const banner = panel.document.getElementById("status-banner");
+
+  panel.advanceTime(30_000);
+  await flushPromises();
+
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /^Initialize failed: .*no answer/i);
 });

@@ -778,34 +778,34 @@ export function readReviewRunsSnapshot({
     if (!REVIEW_RUN_ID_RE.test(runId)) continue;
 
     const filePath = path.join(dir, entry);
-    const raw = readRecordOrNull(filePath);
-    if (!raw || raw.runId !== runId) continue;
-
-    const record = redactRecordForRead(normalizeStoredRecord(raw), secretList);
+    const readRecord = () => {
+      const raw = readRecordOrNull(filePath);
+      if (!raw || raw.runId !== runId) return null;
+      return redactRecordForRead(normalizeStoredRecord(raw), secretList);
+    };
+    let record = readRecord();
+    if (!record) continue;
     const cPath = cancelFilePath(dataDir, runId);
 
     if (record.state === "running") {
-      if (fs.existsSync(cPath)) {
-        record.state = "cancelled";
-        record.reason = record.reason || CANCEL_REASON_DEFAULT;
-        record.childPid = null;
-        record.finishedAt = record.finishedAt ?? nowIso;
-        record.updatedAt = nowIso;
-        reconcileRunningAttempts(record.attempts, "cancelled", record.reason, nowIso);
-        try {
-          writeJsonAtomic(filePath, record);
-        } catch {}
-      } else {
-        const runnerAlive = record.runnerPid !== null && Boolean(isPidAlive(record.runnerPid));
-        const childAlive = record.childPid !== null && Boolean(isPidAlive(record.childPid));
-        if (!runnerAlive && !childAlive) {
-          record.state = "blocked";
-          record.reason = record.reason || STALE_PID_REASON;
+      const cancelRequested = fs.existsSync(cPath);
+      const processAlive = (pid) => pid !== null && Boolean(isPidAlive(pid));
+      if (cancelRequested || (!processAlive(record.runnerPid) && !processAlive(record.childPid))) {
+        record = readRecord();
+        if (!record) continue;
+        if (record.state === "running") {
+          record.state = cancelRequested ? "cancelled" : "blocked";
+          record.reason = record.reason || (cancelRequested ? CANCEL_REASON_DEFAULT : STALE_PID_REASON);
           record.childPid = null;
           record.finishedAt = record.finishedAt ?? nowIso;
           record.updatedAt = nowIso;
-          reconcileRunningAttempts(record.attempts, "failed", record.reason, nowIso);
-          if (!fs.existsSync(cPath)) {
+          reconcileRunningAttempts(
+            record.attempts,
+            cancelRequested ? "cancelled" : "failed",
+            record.reason,
+            nowIso,
+          );
+          if (cancelRequested || !fs.existsSync(cPath)) {
             try {
               writeJsonAtomic(filePath, record);
             } catch {}
@@ -880,6 +880,17 @@ export function readReviewRunsSnapshot({
   return { workers, selected };
 }
 
+function requireRunInState(filePath, runId, allowedStates) {
+  const raw = readRecordOrNull(filePath);
+  if (!raw) {
+    throw new WorkerError("validation", `Review run not found: ${runId}`);
+  }
+  if (!allowedStates.includes(raw.state)) {
+    throw new WorkerError("conflict", `Review run "${runId}" is not running (state: ${raw.state})`);
+  }
+  return normalizeStoredRecord(raw);
+}
+
 export function cancelReviewRun({
   dataDir,
   runId,
@@ -890,19 +901,24 @@ export function cancelReviewRun({
   requireDataDir(dataDir);
   const validRunId = validateReviewRunId(runId);
   const filePath = runFilePath(dataDir, validRunId);
-  const raw = readRecordOrNull(filePath);
-  if (!raw) {
-    throw new WorkerError("validation", `Review run not found: ${validRunId}`);
-  }
-  const record = normalizeStoredRecord(raw);
-  if (record.state !== "running") {
-    throw new WorkerError(
-      "conflict",
-      `Review run "${validRunId}" is not running (state: ${record.state})`,
-    );
-  }
+  const cancelFile = cancelFilePath(dataDir, validRunId);
+  requireRunInState(filePath, validRunId, ["running"]);
 
   const nowIso = new Date().toISOString();
+  writeJsonAtomic(cancelFile, {
+    runId: validRunId,
+    cancelledAt: nowIso,
+    reason: CANCEL_REASON_DEFAULT,
+  });
+
+  let record;
+  try {
+    record = requireRunInState(filePath, validRunId, ["running", "cancelled"]);
+  } catch (err) {
+    removeQuietly(cancelFile);
+    throw err;
+  }
+
   const active = findActiveAttempt(record.attempts);
   if (active) {
     active.status = "cancelled";
@@ -927,11 +943,6 @@ export function cancelReviewRun({
     record.events.splice(0, record.events.length - MAX_REVIEW_EVENTS);
   }
 
-  writeJsonAtomic(cancelFilePath(dataDir, validRunId), {
-    runId: validRunId,
-    cancelledAt: nowIso,
-    reason: CANCEL_REASON_DEFAULT,
-  });
   writeJsonAtomic(filePath, record);
 
   const allowPosixSignal =
