@@ -482,6 +482,7 @@ describe("splitRedactedText", () => {
     ["masks complete secrets and holds nothing", `a ${long} b`, [long], "a *** b", ""],
     ["holds the longest end that starts a secret", "say xxsk-", ["xxsk-99999", long], "say ", "xxsk-"],
     ["holds all of a secret but its last character", `a ${long.slice(0, -1)}`, [long], "a ", long.slice(0, -1)],
+    ["holds the longest end of a secret that repeats its own start", "a abcabcab", ["abcabcabX"], "a ", "abcabcab"],
     ["does not hold a start that goes on differently", "a sk-abX", [long], "a sk-abX", ""],
     ["masks the longer of two secrets that start alike", `a ${long} b`, [short, long], "a *** b", ""],
     ["ignores secrets shorter than 4 characters", "a xy", ["xyz"], "a xy", ""],

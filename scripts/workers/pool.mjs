@@ -253,7 +253,6 @@ export class WorkerPool {
   }
 
   #failWorker(worker, message) {
-    this.#releaseHeldText(worker);
     worker.state = "error";
     worker.lastError = message;
     this.#pushEvent(worker, "error", { message });
