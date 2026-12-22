@@ -935,6 +935,7 @@ function finalizeAcceptanceReview(
 }
 
 function formatCheckLine({ name, exitCode, timedOut, durationMs }) {
+  if (durationMs === null) return `Check ${name}: did not finish\n`;
   const outcome = timedOut ? "timed out" : exitCode === null ? "no exit code" : `exit code ${exitCode}`;
   return `Check ${name}: ${outcome}, ${durationMs} ms\n`;
 }

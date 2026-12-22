@@ -1477,6 +1477,34 @@ process.stdout.write(JSON.stringify({ mcpConfigPath, config }));
       });
     }
 
+    it(`${label} turns off background tool calls for the acceptance claude call only`, async () => {
+      await withTempDirAsync(async (dir) => {
+        const stub = writeStub(
+          dir,
+          "env-stub.mjs",
+          `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+const { CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: ms, CLAUDE_AUTO_BACKGROUND_TASKS: tasks, IGNIS_CODEX_CMD: kept } = process.env;
+process.stdout.write(JSON.stringify({ ms, tasks, kept }));
+`
+        );
+        const env = {
+          IGNIS_CLAUDE_CMD: stub,
+          IGNIS_CODEX_CMD: stub,
+          CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "7000",
+          CLAUDE_AUTO_BACKGROUND_TASKS: "1",
+        };
+        await withEnvAsync(env, async () => {
+          const options = { cwd: dir, input: "diff", timeoutMs: 15_000 };
+          const seen = async (backend, extra) => JSON.parse((await invoke(backend, "Review", null, null, { ...options, ...extra })).stdout);
+          assert.deepEqual(await seen("claude", { mode: "acceptance" }), { ms: "0", tasks: "1", kept: stub });
+          assert.deepEqual(await seen("claude", {}), { ms: "7000", tasks: "1", kept: stub });
+          assert.deepEqual(await seen("codex", { mode: "acceptance" }), { ms: "7000", tasks: "1", kept: stub });
+          assert.equal(process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS, "7000");
+        });
+      });
+    });
+
     it(`${label} gives a blind claude call and an acceptance codex call no review tools`, async () => {
       await withTempDirAsync(async (dir) => {
         const stub = createEchoStub(dir);

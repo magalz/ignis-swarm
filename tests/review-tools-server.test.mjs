@@ -85,9 +85,10 @@ function plant(dir, name) {
   else fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
 }
 
+const pathKey = (env) => Object.keys(env).find((name) => name.toUpperCase() === "PATH");
+
 function putFirstInPath(env, ...dirs) {
-  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH");
-  env[key] = [...dirs, env[key]].join(path.delimiter);
+  env[pathKey(env)] = [...dirs, env[pathKey(env)]].join(path.delimiter);
 }
 
 const script = (name, source, extra = {}) => ({ name, command: [NODE, "--input-type=module", "-e", source], ...extra });
@@ -143,6 +144,7 @@ test("the report says ready only after the first tools/list, once", async (t) =>
   for (const tool of result.tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.equal(tool.annotations.readOnlyHint, true);
+    assert.deepEqual(tool._meta, { "anthropic/maxResultSizeChars": LIMIT });
   }
   await waitUntil("the ready event", () => server.report().ready);
   await server.request("tools/list");
@@ -362,6 +364,7 @@ test("run_check is in the catalogue only when there are checks", async (t) => {
   assert.deepEqual(tool.inputSchema.properties.name.enum, ["unit", "lint"]);
   assert.equal(tool.inputSchema.additionalProperties, false);
   assert.equal(tool.annotations.readOnlyHint, false);
+  assert.deepEqual(tool._meta, { "anthropic/maxResultSizeChars": LIMIT });
   const none = start(t, ctx);
   assert.equal((await none.call("run_check", { name: "unit" })).isError, true);
   assert.deepEqual(none.report().checks, []);
@@ -463,10 +466,11 @@ for (const [how, stop] of [
   ["SIGTERM arrives", (child) => child.kill("SIGTERM")],
   ["SIGINT arrives", (child) => child.kill("SIGINT")],
 ]) {
-  test(`when ${how} during a check, the check and the server end`, { skip: WIN && how !== "stdin closes" }, async (t) => {
+  test(`when ${how} during a check, the check and the server end and the report names the check`, { skip: WIN && how !== "stdin closes" }, async (t) => {
     const ctx = setup(t);
     const server = start(t, ctx, [script("unit", TREE)]);
-    const answer = assert.rejects(server.call("run_check", { name: "unit" }), /server closed/);
+    const calls = [server.call("run_check", { name: "unit" }), server.call("run_check", { name: "unit" })];
+    const answer = Promise.all(calls.map((call) => assert.rejects(call, /server closed/)));
     answer.catch(() => {});
     await waitUntil("the check to start", () => readPids(ctx.repo).length === 2, 5000);
     const pids = readPids(ctx.repo);
@@ -474,8 +478,35 @@ for (const [how, stop] of [
     assert.equal(await server.exited, 0);
     await answer;
     await waitUntil("both processes to end", () => !pids.some(isPidAlive), 5000);
+    assert.deepEqual(server.report().checks, [{ name: "unit", exitCode: null, timedOut: false, durationMs: null }]);
   });
 }
+
+test("a check behind a script ends with the server also when the report folder is gone", async (t) => {
+  const ctx = setup(t);
+  const wrapper = path.join(mk(t), WIN ? "long.cmd" : "long.sh");
+  fs.writeFileSync(
+    wrapper,
+    WIN
+      ? `@powershell -NoProfile -Command "[IO.File]::WriteAllText((Join-Path $pwd 'pids'), [string]$PID + ' '); Start-Sleep 30"\r\n`
+      : `#!/bin/sh\nsleep 30 &\nprintf "%s " "$!" > pids\nwait\n`,
+    { mode: 0o755 }
+  );
+  const server = start(t, ctx, [{ name: "unit", command: [wrapper] }]);
+  const answer = assert.rejects(server.call("run_check", { name: "unit" }), /server closed/);
+  answer.catch(() => {});
+  await waitUntil("the check to start", () => readPids(ctx.repo).length === 1, 15_000);
+  const [pid] = readPids(ctx.repo);
+  t.after(() => {
+    if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
+  });
+  fs.rmSync(path.dirname(server.reportPath), { recursive: true });
+  server.child.stdin.end();
+  const code = await server.exited;
+  await answer;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual({ code, checkAlive: isPidAlive(pid) }, { code: 0, checkAlive: false });
+});
 
 test("a check sees no secret and no setting of the plugin or of Claude", async (t) => {
   const ctx = setup(t, {
@@ -559,4 +590,28 @@ test("git is not taken from a PATH folder inside the repository, and the checks 
   assert.match((await server.call("git_log", {})).text, /initial commit/);
   const { text } = await server.call("run_check", { name: "unit" });
   assert.ok(text.includes(`\n${link}${path.delimiter}${inside}${path.delimiter}`), text);
+});
+
+test("git is refused when PATH has no folder outside the repository", async (t) => {
+  const ctx = setup(t);
+  const inside = path.join(ctx.repo, "bin");
+  fs.mkdirSync(inside);
+  plant(inside, "git");
+  ctx.env[pathKey(ctx.env)] = inside;
+  const { call } = start(t, ctx);
+  for (const [name, args] of [["git_log", {}], ["git_show", { rev: "HEAD" }]]) {
+    const { isError, text } = await call(name, args);
+    assert.equal(isError, true, text);
+    assert.match(text, /^[^\n]*PATH has no folder outside the repository[^\n]*\.$/);
+  }
+});
+
+test("a check program without a folder does not start when PATH has no absolute folder", async (t) => {
+  const ctx = setup(t);
+  ctx.env[pathKey(ctx.env)] = ["bin", "."].join(path.delimiter);
+  const server = start(t, ctx, [{ name: "unit", command: ["git", "--version"] }]);
+  const { isError, text } = await server.call("run_check", { name: "unit" });
+  assert.equal(isError, true, text);
+  assert.match(text, /^unit: could not start, [^\n]*PATH has no absolute folder[^\n]*\.$/);
+  assert.deepEqual(server.report().checks.map(({ exitCode, timedOut }) => ({ exitCode, timedOut })), [{ exitCode: null, timedOut: false }]);
 });

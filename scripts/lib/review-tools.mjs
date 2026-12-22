@@ -7,6 +7,7 @@ export const REVIEW_TOOLS_SERVER_NAME = "ignis-review";
 export const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 export const MAX_CHECK_TIMEOUT_MS = 1_800_000;
 export const MAX_CHECKS = 20;
+const TOOL_CALL_MARGIN_MS = 150_000;
 
 export const REVIEW_TOOLS_SERVER_ENTRY = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -68,7 +69,11 @@ export function writeReviewToolsFiles(dir, { root, checks }) {
   const mcpConfigPath = path.join(dir, "mcp-config.json");
   const configPath = path.join(dir, "review-tools.json");
   const reportPath = path.join(dir, "review-tools-report.jsonl");
-  const server = { command: process.execPath, args: [REVIEW_TOOLS_SERVER_ENTRY, configPath] };
+  const server = {
+    command: process.execPath,
+    args: [REVIEW_TOOLS_SERVER_ENTRY, configPath],
+    timeout: checks.reduce((total, check) => total + check.timeoutMs, TOOL_CALL_MARGIN_MS),
+  };
   const options = { encoding: "utf8", mode: 0o600 };
   fs.writeFileSync(configPath, JSON.stringify({ root, checks, reportPath }), options);
   fs.writeFileSync(
@@ -87,6 +92,22 @@ export function appendReviewToolsEvent(reportPath, event) {
   fs.appendFileSync(reportPath, `${JSON.stringify(event)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
+function listChecks(events) {
+  const checks = [];
+  let open = null;
+  for (const { event, name, exitCode, timedOut, durationMs } of events) {
+    if (event === "started") {
+      open = { name, exitCode: null, timedOut: false, durationMs: null };
+      checks.push(open);
+    } else if (event === "check") {
+      if (open?.name === name) checks.pop();
+      checks.push({ name, exitCode, timedOut, durationMs });
+      open = null;
+    }
+  }
+  return checks;
+}
+
 export function readReviewToolsReport(reportPath) {
   let text;
   try {
@@ -101,8 +122,6 @@ export function readReviewToolsReport(reportPath) {
     .map((line) => JSON.parse(line));
   return {
     ready: events.some(({ event }) => event === "ready"),
-    checks: events
-      .filter(({ event }) => event === "check")
-      .map(({ name, exitCode, timedOut, durationMs }) => ({ name, exitCode, timedOut, durationMs })),
+    checks: listChecks(events),
   };
 }

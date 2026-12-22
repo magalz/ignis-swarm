@@ -71,12 +71,12 @@ function gitSearchPath() {
     const relative = path.relative(realRoot, real);
     return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
   };
-  return (process.env.PATH ?? "").split(path.delimiter).filter(isOutside).join(path.delimiter) || undefined;
+  return (process.env.PATH ?? "").split(path.delimiter).filter(isOutside).join(path.delimiter);
 }
 
-function hasProcessGroup(pid) {
+function signalProcessGroup(pid, signal) {
   try {
-    process.kill(-pid, 0);
+    process.kill(-pid, signal);
     return true;
   } catch {
     return false;
@@ -89,7 +89,9 @@ async function stopTree(child) {
 }
 
 function spawnInRoot(command, args, env) {
-  const program = /[\\/]/.test(command) ? path.resolve(root, command) : command;
+  const hasFolder = /[\\/]/.test(command);
+  if (!hasFolder && !process.env.PATH) throw new Error("PATH has no absolute folder to look the program up in");
+  const program = hasFolder ? path.resolve(root, command) : command;
   const resolved = resolvePlatformCommand(program, args, env);
   if (WINDOWS && !path.isAbsolute(resolved.command)) throw new Error("the program is not in PATH");
   return spawn(resolved.command, resolved.args, {
@@ -157,7 +159,7 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
     child.stdout.destroy();
     child.stderr.destroy();
   }
-  if (!WINDOWS && child.pid && hasProcessGroup(child.pid)) await killProcessTree(child.pid);
+  if (!WINDOWS && child.pid && signalProcessGroup(child.pid, 0)) await killProcessTree(child.pid);
   if (stopping) await never;
   running.delete(child);
   if (!outcome.timedOut && !outcome.error) outcome.exitCode = exitCode;
@@ -165,11 +167,13 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
 }
 
 async function git(...args) {
+  const searchPath = gitSearchPath();
+  if (!searchPath) throw new Refusal("Git cannot be used: PATH has no folder outside the repository under review.");
   const chunks = { stdout: [], stderr: [] };
   const { exitCode, timedOut, error } = await run("git", [...GIT_OPTIONS, ...args], {
     env: {
       ...Object.fromEntries(Object.entries(gitEnv()).filter(([key]) => key.toUpperCase() !== "PATH")),
-      PATH: gitSearchPath(),
+      PATH: searchPath,
       LC_ALL: "C",
       LANGUAGE: "C",
       GIT_OPTIONAL_LOCKS: "0",
@@ -324,8 +328,10 @@ function tailCollector() {
 }
 
 async function runCheck({ name }) {
+  if (stopping) await never;
   const { command, timeoutMs } = checks.find((check) => check.name === name);
   const output = tailCollector();
+  appendReviewToolsEvent(reportPath, { event: "started", name });
   const { exitCode, timedOut, error, durationMs } = await run(command[0], command.slice(1), {
     env: checkEnv(),
     timeoutMs,
@@ -434,7 +440,12 @@ const METHODS = {
     serverInfo: { name: REVIEW_TOOLS_SERVER_NAME, version: BROKER_VERSION },
   }),
   ping: () => ({}),
-  "tools/list": () => ({ tools: TOOLS.map(({ handler, ...tool }) => tool) }),
+  "tools/list": () => ({
+    tools: TOOLS.map(({ handler, ...tool }) => ({
+      ...tool,
+      _meta: { "anthropic/maxResultSizeChars": MAX_ANSWER_CHARS },
+    })),
+  }),
   "tools/call": callTool,
 };
 
@@ -471,7 +482,12 @@ function receive(line) {
 async function stop() {
   if (stopping) return;
   stopping = true;
-  await Promise.all([...running].map(stopTree));
+  if (!WINDOWS) {
+    for (const { pid } of running) {
+      if (pid) signalProcessGroup(pid, "SIGKILL");
+    }
+  }
+  await Promise.allSettled([...running].map(stopTree));
   process.exit(0);
 }
 
