@@ -95,10 +95,10 @@ describe("translateChatRequest", () => {
     });
 
     it(`passes only the known values of reasoning_effort for ${model}`, () => {
-      for (const effort of ["low", "high", "max", "minimal", "medium", "xhigh", "ultra"]) {
+      for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"]) {
         assert.equal(translateChatRequest({ model, reasoning_effort: effort }).reasoning_effort, effort);
       }
-      for (const effort of ["none", "MAX", "", 3, null, ["max"]]) {
+      for (const effort of ["bogus", "MAX", "", 3, null, ["max"]]) {
         assert.equal("reasoning_effort" in translateChatRequest({ model, reasoning_effort: effort }), false);
       }
     });
@@ -794,7 +794,7 @@ async function withGateway({ respond, options = {} }, run) {
       await res.text();
       return seen.at(-1);
     };
-    await run({ gw, port, token, send, ask });
+    await run({ gw, seen, port, token, send, ask });
   } finally {
     await gw.close();
     await upstream.close();
@@ -908,41 +908,110 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
     });
   });
 
-  it("turns thinking off when tools are sent and the reasoning of a message is unknown", async () => {
-    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ gw, ask }) => {
-      const messages = [{ role: "assistant", content: "from before the restart" }];
-      const withTools = await ask({ tools: TOOLS, reasoning_effort: "high", messages });
-      assert.deepEqual(withTools.thinking, { type: "disabled" });
-      assert.equal("reasoning_effort" in withTools, false);
-      assert.deepEqual(withTools.messages, messages);
-      assert.equal(gw.stats().reasoningCacheMisses, 1);
+  const unknownTurn = [{ role: "assistant", content: "from before the restart" }];
+  const refuse = (res, text = "first refusal") => {
+    res.writeHead(400, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: { message: text } }));
+  };
 
-      const overridden = await ask({ tools: TOOLS, thinking: { type: "enabled" }, messages });
-      assert.deepEqual(overridden.thinking, { type: "disabled" });
-    });
-  });
-
-  it("keeps thinking on for an unknown message when there are no tools", async () => {
-    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ ask }) => {
-      const messages = [{ role: "assistant", content: "from before the restart" }];
-      for (const extra of [{}, { tools: [] }]) {
-        const seen = await ask({ ...extra, reasoning_effort: "high", messages });
-        assert.equal("thinking" in seen, false);
-        assert.equal(seen.reasoning_effort, "high");
-      }
-    });
-  });
-
-  it("leaves a request alone when the caller disabled thinking", async () => {
-    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ ask }) => {
-      const body = {
-        model: "deepseek-flash",
-        tools: TOOLS,
-        thinking: { type: "disabled" },
-        reasoning_effort: "low",
-        messages: [{ role: "assistant", content: "unknown" }],
-      };
+  it("sends an unknown message once and as it is when the upstream accepts it", async () => {
+    await withGateway({ respond: (res) => answerJson(res, { content: "ok" }) }, async ({ gw, seen, ask }) => {
+      const body = { model: "deepseek-flash", tools: TOOLS, reasoning_effort: "high", messages: unknownTurn };
       assert.deepEqual(await ask(body), body);
+      assert.equal(seen.length, 1);
+      assert.equal(gw.stats().reasoningCacheMisses, 1);
+    });
+  });
+
+  for (const [kind, answer] of Object.entries({
+    streamed: (res) => answerSse(res, [{ content: "second answer" }]),
+    JSON: (res) => answerJson(res, { content: "second answer" }),
+  })) {
+    it(`retries without thinking after a 400 for an unknown message and gives the ${kind} second answer`, async () => {
+      const respond = (res, body) => (body.thinking?.type === "disabled" ? answer(res) : refuse(res));
+      await withGateway({ respond }, async ({ seen, send }) => {
+        const body = {
+          model: "deepseek-flash",
+          tools: TOOLS,
+          thinking: { type: "enabled" },
+          reasoning_effort: "high",
+          messages: unknownTurn,
+        };
+        const res = await send(body);
+        assert.equal(res.status, 200);
+        const text = await res.text();
+        assert.match(text, /second answer/);
+        assert.equal(text.includes("first refusal"), false);
+        assert.deepEqual(seen, [
+          body,
+          { model: "deepseek-flash", tools: TOOLS, thinking: { type: "disabled" }, messages: unknownTurn },
+        ]);
+      });
+    });
+  }
+
+  it("gives the second 400 to the client without a third request", async () => {
+    const respond = (res, body) => refuse(res, body.thinking ? "second refusal" : "first refusal");
+    await withGateway({ respond }, async ({ seen, send }) => {
+      const res = await send({ tools: TOOLS, messages: unknownTurn });
+      assert.equal(res.status, 400);
+      assert.equal((await res.json()).error.message, "second refusal");
+      assert.equal(seen.length, 2);
+    });
+  });
+
+  for (const [kind, body] of Object.entries({
+    "every message is known": {
+      tools: TOOLS,
+      messages: [{ role: "assistant", content: "known", reasoning_content: "" }],
+    },
+    "there are no tools": { messages: unknownTurn },
+    "tools is empty": { tools: [], messages: unknownTurn },
+    "the caller disabled thinking": { tools: TOOLS, thinking: { type: "disabled" }, messages: unknownTurn },
+    "the caller sent the effort none": { tools: TOOLS, reasoning_effort: "none", messages: unknownTurn },
+    "the model is not a DeepSeek model": { model: "unknown-model", tools: TOOLS, messages: unknownTurn },
+  })) {
+    it(`does not retry a 400 when ${kind}`, async () => {
+      await withGateway({ respond: (res) => refuse(res) }, async ({ seen, send }) => {
+        const res = await send(body);
+        assert.equal(res.status, 400);
+        assert.equal((await res.json()).error.message, "first refusal");
+        assert.deepEqual(seen, [{ model: "deepseek-flash", ...body }]);
+      });
+    });
+  }
+
+  it("does not retry other upstream errors", async () => {
+    const respond = (res) => {
+      res.writeHead(422, { "Content-Type": "application/json" });
+      res.end("{}");
+    };
+    await withGateway({ respond }, async ({ seen, send }) => {
+      assert.equal((await send({ tools: TOOLS, messages: unknownTurn })).status, 422);
+      assert.equal(seen.length, 1);
+    });
+  });
+
+  it("sends no second request when the client left before the 400 arrived", async () => {
+    const client = new AbortController();
+    let calls = 0;
+    let settled;
+    const firstCall = new Promise((resolve) => {
+      settled = resolve;
+    });
+    const fetchImpl = async (_url, { signal }) => {
+      calls += 1;
+      client.abort();
+      if (!signal.aborted) {
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      }
+      setTimeout(settled, 50);
+      return new Response("{}", { status: 400 });
+    };
+    await withGateway({ respond: (res) => refuse(res), options: { fetchImpl } }, async ({ send }) => {
+      await assert.rejects(send({ tools: TOOLS, messages: unknownTurn }, client.signal), { name: "AbortError" });
+      await firstCall;
+      assert.equal(calls, 1);
     });
   });
 
@@ -969,7 +1038,7 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
           messages: [{ role: "assistant", content: "Partial", tool_calls: [{ id: "call_cut" }] }],
         });
         assert.equal("reasoning_content" in seen.messages[0], false);
-        assert.deepEqual(seen.thinking, { type: "disabled" });
+        assert.equal("thinking" in seen, false);
         assert.equal(gw.stats().reasoningCacheMisses, 1);
       });
     });
