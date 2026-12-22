@@ -1048,6 +1048,65 @@ describe("AcpWorkerClient permission requests", () => {
     },
   );
 
+  it(
+    "refuses a path on another network share without looking it up",
+    { skip: process.platform !== "win32" },
+    async (t) => {
+      const { cwd } = makeRepoWithOutside();
+      const lookups = [];
+      const watch = (owner, name, answer) => {
+        const original = owner[name];
+        t.mock.method(owner, name, (target, ...rest) => {
+          if (!/^[\\/]{2}/.test(String(target))) return original.call(owner, target, ...rest);
+          lookups.push(String(target));
+          return answer(target);
+        });
+      };
+      const missing = () => {
+        throw Object.assign(new Error("not found"), { code: "ENOENT" });
+      };
+      watch(fs, "existsSync", () => false);
+      watch(fs, "lstatSync", missing);
+      watch(fs.realpathSync, "native", missing);
+      const forms = [
+        "\\\\host.invalid\\share\\x.txt",
+        "//host.invalid/share/x.txt",
+        "file://host.invalid/share/x.txt",
+        "\\\\?\\UNC\\host.invalid\\share\\x.txt",
+      ];
+      await assertDecisions(
+        cwd,
+        ["read", "search", "edit"].flatMap((kind) =>
+          forms.map((target) => ({
+            name: `${kind} ${target}`,
+            request: request({ kind, locations: [{ path: target }] }),
+            allow: false,
+          })),
+        ),
+      );
+      assert.deepEqual(lookups, []);
+    },
+  );
+
+  it(
+    "allows the files of a workspace that is itself on a network share",
+    { skip: process.platform !== "win32" },
+    async (t) => {
+      const { cwd, inside, outside } = makeRepoWithOutside();
+      const share = (target) => `\\\\localhost\\${target[0]}$${target.slice(2)}`;
+      if (!fs.existsSync(share(cwd))) {
+        t.skip("the local drive is not shared");
+        return;
+      }
+      const read = (target) => request({ kind: "read", locations: [{ path: target }] });
+      await assertDecisions(share(cwd), [
+        { name: "relative", request: read("notes.txt"), allow: true },
+        { name: "on the share", request: read(share(inside)), allow: true },
+        { name: "outside", request: read(share(outside)), allow: false },
+      ]);
+    },
+  );
+
   it("finds the path under every key name, without case, underscores or hyphens", async () => {
     const { cwd, inside, outside } = makeRepoWithOutside();
     const keys = [
