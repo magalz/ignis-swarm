@@ -4,6 +4,7 @@ import { BrokerError } from "../broker/adapters.mjs";
 import { brokerDataDir } from "../broker/config.mjs";
 import { gitToplevel } from "../lib/git-changes.mjs";
 import {
+  DEFAULT_WORKER_MODEL,
   VALID_DIFF_MODES,
   VALID_ISOLATION_MODES,
   VALID_PERMISSION_MODES,
@@ -64,7 +65,7 @@ export function validateSpawnInput(rawArgs) {
   const id = runValidator(() => validateWorkerId(args.id));
   const task = requireNonEmptyString(args, "task");
   const model =
-    args.model === undefined ? "deepseek-chat" : runValidator(() => validateWorkerModel(args.model));
+    args.model === undefined ? DEFAULT_WORKER_MODEL : runValidator(() => validateWorkerModel(args.model));
   const isolation = args.isolation === undefined ? "worktree" : args.isolation;
   const permissionMode = args.permissionMode === undefined ? "accept-edits" : args.permissionMode;
   runValidator(() => validatePermissionAndIsolation(permissionMode, isolation));

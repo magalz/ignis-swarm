@@ -54,7 +54,7 @@ Both Phase 4 reviewers route through `reviewRouting.fallbackChain` in `~/.ignis-
 ## 5. Unified Mission Control & Opt-In DeepSeek Direct API ACP Workers
 The `ignis-swarm_broker` tool `worker_board` opens the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`) in `/swarm` Phase 1 regardless of DeepSeek opt-in, aggregating three live sources in one view:
 - **Native `/swarm` (read-only observer):** Live swarm roster, board messages, token telemetry, and read-only worktree diffs for `share`/`branch` workers.
-- **Opt-in DeepSeek Direct API ACP workers:** When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json`, you can optionally route coding or reasoning tasks to DeepSeek Direct API workers (`deepseek-chat` for standard/mechanical tasks, `deepseek-reasoner` for deeper reasoning) running over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, using your own `DEEPSEEK_API_KEY` through the broker's localhost loopback gateway).
+- **Opt-in DeepSeek Direct API ACP workers:** When `workers.enabled` is `true` in `~/.ignis-broker/onboarding.json`, you can optionally route coding or reasoning tasks to DeepSeek Direct API workers (`deepseek-flash` is the default, `deepseek-v4-pro` costs more) running over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, using your own `DEEPSEEK_API_KEY` through the broker's localhost loopback gateway).
 - **Level 2 external/chain reviewers (`claude`, `codex`, `agy`):** Live streaming telemetry, fallback-chain progress, and cooperative cancel for active plan, blind, and acceptance review runs.
 
 Tools, CLI, and cost boundaries:

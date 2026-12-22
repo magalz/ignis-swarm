@@ -7,6 +7,7 @@ import { ensureDaemon } from "./broker/lifecycle.mjs";
 import { isMainModule } from "./lib/common.mjs";
 import {
   DEEPSEEK_MODELS,
+  DEFAULT_WORKER_MODEL,
   VALID_DIFF_MODES,
   resolveDeepSeekApiKey,
   validatePermissionAndIsolation,
@@ -84,7 +85,6 @@ function listModels() {
     id: spec.id,
     contextWindow: spec.contextWindow,
     maxOutputTokens: spec.maxOutputTokens,
-    reasoning: spec.reasoning,
   }));
 }
 
@@ -234,7 +234,7 @@ async function cmdSpawn({ home, dataDir, flags, cwd, asJson }) {
   const id = validateWorkerId(requireStringFlag(flags, "id"));
   const task = requireStringFlag(flags, "task");
   const model = validateWorkerModel(
-    flags.model !== undefined ? requireStringFlag(flags, "model") : "deepseek-chat"
+    flags.model !== undefined ? requireStringFlag(flags, "model") : DEFAULT_WORKER_MODEL
   );
   const isolation = flags.isolation !== undefined ? requireStringFlag(flags, "isolation") : "worktree";
   const permissionMode =

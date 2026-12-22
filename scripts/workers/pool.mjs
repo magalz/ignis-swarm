@@ -3,6 +3,7 @@ import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
 import {
   DEFAULT_MAX_WORKERS,
+  DEFAULT_WORKER_MODEL,
   MAX_DIFF_PREVIEW_BYTES,
   MAX_EVENTS_PER_WORKER,
   MAX_SNAPSHOT_BYTES,
@@ -383,7 +384,7 @@ export class WorkerPool {
   async spawn({
     id,
     task,
-    model = "deepseek-chat",
+    model = DEFAULT_WORKER_MODEL,
     cwd,
     isolation = "worktree",
     permissionMode = "accept-edits",
