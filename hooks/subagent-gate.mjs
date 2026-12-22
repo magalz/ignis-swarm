@@ -1,9 +1,7 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { brokerDataDir, brokerHome } from "../scripts/broker/config.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { reviewGateDecision } from "../scripts/broker/review-state.mjs";
-import { isPlainObject } from "../scripts/lib/common.mjs";
+import { isPlainObject, isQuotablePath, pluginScript } from "../scripts/lib/common.mjs";
 import { gitEnv } from "../scripts/lib/git-changes.mjs";
 import {
   extractSwarmHandoffSegment,
@@ -12,13 +10,13 @@ import {
   resolveEffectiveChain,
 } from "../scripts/lib/review-chain.mjs";
 
-const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BLIND_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:blind-edge-hunter|blind-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
 const ACCEPTANCE_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
 const UNREADABLE_TYPE = "could not read the subagent type; refusing un-routed Phase 4 review";
 const UNREADABLE_ONBOARDING =
   "Blocked by ignis-swarm: onboarding.json is unreadable, so the Phase 4 review chain is unknown. Run /ignis-onboarding.";
 const ACCEPTED_MODELS = "Phase 4 review accepts Gemini Neon or Carbon, or another family.";
+const RUN_FROM_FOLDER = "Run a command that has no `--cwd` from the repository folder.";
 
 export function matchSubagentRole(typeName) {
   if (typeof typeName !== "string") return null;
@@ -61,11 +59,11 @@ function isForked(fork) {
 }
 
 function runnerPathForRole(role) {
-  return path.resolve(
-    PLUGIN_ROOT,
-    "scripts",
-    role === "acceptance" ? "run-acceptance-review.mjs" : "run-blind-review.mjs",
-  );
+  return pluginScript(role === "acceptance" ? "run-acceptance-review.mjs" : "run-blind-review.mjs");
+}
+
+function folderHint(dirs) {
+  return dirs.some((dir) => typeof dir === "string" && !isQuotablePath(dir.trim())) ? [RUN_FROM_FOLDER] : [];
 }
 
 function runnerCommand(role, cwd, { executionContext = null } = {}) {
@@ -78,7 +76,7 @@ function runnerCommand(role, cwd, { executionContext = null } = {}) {
   if (executionContext) {
     parts.push(`--execution-context ${executionContext}`);
   }
-  if (typeof cwd === "string" && cwd.trim() !== "") {
+  if (typeof cwd === "string" && cwd.trim() !== "" && isQuotablePath(cwd.trim())) {
     parts.push(`--cwd "${cwd.trim()}"`);
   }
   return parts.join(" ");
@@ -127,6 +125,7 @@ export function evaluateSubagent(payload) {
     [
       `Blocked by ignis-swarm: un-routed invoke_subagent for Phase 4 reviewer \`${roleLabel(role)}\` is disallowed (chain=[${chainSummary}]).`,
       `Run the Phase 4 reviewer runner instead: ${cmd}`,
+      ...folderHint([payload?.cwd]),
     ].join("\n"),
   );
 }
@@ -210,6 +209,7 @@ export function evaluateSwarm(payload) {
     lines.push("Run the Phase 4 runner first for each workspace root:");
     lines.push(
       ...decision.missing.map((root) => `- ${runnerCommand(role, root, { executionContext: "swarm" })}`),
+      ...folderHint(decision.missing),
     );
   }
   if (decision.errors.length > 0) {
@@ -223,10 +223,12 @@ export function evaluateSwarm(payload) {
       lines.push("No fresh swarm_handoff authorizes this model at the current HEAD. Run:");
       lines.push(
         ...decision.roots.map((root) => `- ${runnerCommand(role, root, { executionContext: "swarm" })}`),
+        ...folderHint(decision.roots),
       );
     } else {
       lines.push(
         `No fresh swarm_handoff authorizes this model. Run: ${runnerCommand(role, payload?.cwd, { executionContext: "swarm" })}`,
+        ...folderHint([payload?.cwd]),
       );
     }
   }

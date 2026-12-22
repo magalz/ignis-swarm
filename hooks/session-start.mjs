@@ -9,7 +9,7 @@ import {
   loadOnboardingWithDiagnostics,
   probeMcpsAndClis,
 } from "../scripts/broker/onboarding.mjs";
-import { isMainModule, isQuotablePath } from "../scripts/lib/common.mjs";
+import { isMainModule, isQuotablePath, pluginScript } from "../scripts/lib/common.mjs";
 import { formatChainSummary, resolveEffectiveChain, validateFallbackChain } from "../scripts/lib/review-chain.mjs";
 import { readActiveManifest, resolveWorkspaceRoot, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
 import { PROJECT_STATE_FILE, listTrackedStateFiles, readProjectState } from "../scripts/lib/project-state.mjs";
@@ -53,11 +53,6 @@ const BROKER_TIMEOUT_MS = 2500;
 const MAX_CHILD_OUTPUT = 1024 * 1024;
 
 const runningChildren = new Set();
-
-function pluginScript(file) {
-  const target = path.resolve(PLUGIN_ROOT, "scripts", file);
-  return isQuotablePath(target) ? target : `<plugin-root>/scripts/${file}`;
-}
 
 function isProjectWorkspace(dir) {
   if (!dir || !fs.existsSync(dir)) return false;
