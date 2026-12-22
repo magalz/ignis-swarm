@@ -4,8 +4,8 @@ title: "Worker Settings and Cost"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-204]
-scope: [scripts/workers/pool.mjs, scripts/workers/mcp-tools.mjs, scripts/workers/constants.mjs]
+issues: [AGYSWM-204, AGYSWM-207]
+scope: [scripts/workers/pool.mjs, scripts/workers/mcp-tools.mjs, scripts/workers/constants.mjs, scripts/workers/acp-client.mjs]
 ---
 
 # ADR-035: Worker Settings and Cost
@@ -25,6 +25,7 @@ The broker did not read the `workers` section of `onboarding.json`. A worker sta
 - Only the spawn is gated. A running worker can always be read, cancelled and stopped.
 - The saved model and sandbox apply when the caller names none. The saved maximum of workers always applies. A worker that is starting counts once.
 - Each turn is priced when it ends, at the rate of that moment, and added to the worker's cost. A turn that still runs is priced at the rate of the read.
+- The numbers of a running turn come from `_meta.antigravity.turnUsage` of the `usage_update` messages, or from `usage` when that is absent. An update with neither changes nothing.
 - `inputTokens` of Antigravity does not include cached tokens; `prompt_tokens` of DeepSeek does. The estimate prices cached tokens apart from the other input tokens.
 
 ## Consequences
