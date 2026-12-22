@@ -4,17 +4,10 @@ import { DEEPSEEK_MODELS, redactSecretValues } from "./constants.mjs";
 
 const DEFAULT_UPSTREAM_BASE_URL = "https://api.deepseek.com";
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
-const DEFAULT_MAX_REASONING_ENTRIES = 512;
+const DEFAULT_MAX_REASONING_ENTRIES = 8192;
 const DEFAULT_REASONING_TTL_MS = 7_200_000;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
-const REASONER_UNSUPPORTED_PARAMS = [
-  "temperature",
-  "top_p",
-  "presence_penalty",
-  "frequency_penalty",
-  "logprobs",
-  "top_logprobs",
-];
+const REASONING_EFFORTS = new Set(["low", "high", "max", "minimal", "medium", "xhigh", "ultra"]);
 
 class PayloadTooLargeError extends Error {
   constructor() {
@@ -43,8 +36,7 @@ class ReasoningCache {
       this.#entries.delete(key);
       return undefined;
     }
-    this.#entries.delete(key);
-    this.#entries.set(key, entry);
+    this.set(key, entry.value);
     return entry.value;
   }
 
@@ -122,6 +114,30 @@ function clampTokens(value, maxOutputTokens) {
   return Math.max(1, intVal);
 }
 
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("");
+}
+
+function reasoningKeys(message) {
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const keys = toolCalls.map((tc) => tc?.id).filter((id) => typeof id === "string" && id);
+  const text = messageText(message.content).trim();
+  if (text) {
+    keys.push(`text:${crypto.createHash("sha256").update(text).digest("hex")}`);
+  }
+  return keys;
+}
+
+function findReasoning(message, reasoningCache) {
+  for (const key of reasoningKeys(message)) {
+    const found = reasoningCache?.get(key);
+    if (typeof found === "string") return found;
+  }
+  return undefined;
+}
+
 export function translateChatRequest(body, reasoningCache) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return body;
@@ -144,51 +160,30 @@ export function translateChatRequest(body, reasoningCache) {
     }
   }
 
-  delete out.reasoning_effort;
+  if (!REASONING_EFFORTS.has(out.reasoning_effort)) {
+    delete out.reasoning_effort;
+  }
 
-  const isReasoner = modelSpec !== undefined;
-  if (isReasoner) {
-    for (const key of REASONER_UNSUPPORTED_PARAMS) {
-      delete out[key];
-    }
-
-    if (Array.isArray(out.messages)) {
-      out.messages = out.messages.map((msg) => {
-        if (!msg || typeof msg !== "object" || msg.role !== "assistant") {
-          return msg;
-        }
-        if (!Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0) {
-          return msg;
-        }
-        if (msg.reasoning_content !== undefined) {
-          return msg;
-        }
-
-        let cached;
-        if (reasoningCache && typeof reasoningCache.get === "function") {
-          for (const tc of msg.tool_calls) {
-            const id = tc && typeof tc.id === "string" ? tc.id : "";
-            if (!id) continue;
-            const found = reasoningCache.get(id);
-            if (typeof found === "string") {
-              cached = found;
-              break;
-            }
-          }
-        }
-
-        if (typeof cached === "string") {
-          if (reasoningCache && typeof reasoningCache.recordHit === "function") {
-            reasoningCache.recordHit();
-          }
-          return { ...msg, reasoning_content: cached };
-        }
-
-        if (reasoningCache && typeof reasoningCache.recordMiss === "function") {
-          reasoningCache.recordMiss();
-        }
+  if (modelSpec && Array.isArray(out.messages)) {
+    let hasUnknownReasoning = false;
+    out.messages = out.messages.map((msg) => {
+      if (!msg || typeof msg !== "object" || msg.role !== "assistant" || msg.reasoning_content !== undefined) {
         return msg;
-      });
+      }
+      const reasoning = findReasoning(msg, reasoningCache);
+      if (reasoning === undefined) {
+        hasUnknownReasoning = true;
+        reasoningCache?.recordMiss?.();
+        return msg;
+      }
+      reasoningCache.recordHit?.();
+      return { ...msg, reasoning_content: reasoning };
+    });
+
+    const hasTools = Array.isArray(out.tools) && out.tools.length > 0;
+    if (hasUnknownReasoning && hasTools && out.thinking?.type !== "disabled") {
+      out.thinking = { type: "disabled" };
+      delete out.reasoning_effort;
     }
   }
 
@@ -268,7 +263,7 @@ function consumeSseLines(buffer, onData) {
     buffer = buffer.slice(idx + 1);
     if (line.startsWith("data:")) {
       const payload = line.slice(5).trim();
-      if (payload && payload !== "[DONE]") {
+      if (payload) {
         onData(payload);
       }
     }
@@ -337,7 +332,7 @@ export class DeepSeekGateway {
     }
     const token = crypto.randomBytes(32).toString("hex");
     const server = http.createServer((req, res) => {
-      void this.#handleRequest(req, res);
+      this.#handleRequest(req, res).catch((err) => this.#handleUnexpectedError(res, err));
     });
     await new Promise((resolve, reject) => {
       const onError = (err) => {
@@ -397,6 +392,23 @@ export class DeepSeekGateway {
     return redactSecretValues(String(text ?? ""), this.#secrets());
   }
 
+  #handleUnexpectedError(res, err) {
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    sendJson(res, 500, {
+      error: { message: this.#redact(err instanceof Error ? err.message : err), type: "internal_error" },
+    });
+  }
+
+  #rememberReasoning(message) {
+    const reasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
+    for (const key of reasoningKeys(message)) {
+      this.#reasoningCache.set(key, reasoning);
+    }
+  }
+
   #emitUsage(model, usage) {
     if (!usage || typeof usage !== "object" || !this.#onUsage) return;
     try {
@@ -421,8 +433,14 @@ export class DeepSeekGateway {
       return;
     }
 
-    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
-    const pathname = parsedUrl.pathname;
+    const target = req.url || "/";
+    if (!URL.canParse(target, "http://127.0.0.1")) {
+      sendJson(res, 400, {
+        error: { message: "Invalid request target", type: "invalid_request_error" },
+      });
+      return;
+    }
+    const { pathname } = new URL(target, "http://127.0.0.1");
 
     if (pathname === "/v1/models" || pathname === "/models") {
       if (req.method !== "GET") {
@@ -551,15 +569,17 @@ export class DeepSeekGateway {
     });
     res.flushHeaders?.();
 
-    let reasoningContent = "";
-    let hasReasoningContent = false;
-    const toolCallIds = new Set();
+    const answer = { reasoning_content: "", content: "", tool_calls: [] };
     let sseBuffer = "";
     let lastUsage = null;
     let responseModel = requestedModel;
     const decoder = new TextDecoder();
 
     const handleSsePayload = (data) => {
+      if (data === "[DONE]") {
+        this.#rememberReasoning(answer);
+        return;
+      }
       const parsed = parseJsonSafe(data);
       if (!parsed || typeof parsed !== "object") return;
       if (typeof parsed.model === "string") {
@@ -573,15 +593,13 @@ export class DeepSeekGateway {
         const delta = choice?.delta;
         if (!delta || typeof delta !== "object") continue;
         if (typeof delta.reasoning_content === "string") {
-          reasoningContent += delta.reasoning_content;
-          hasReasoningContent = true;
+          answer.reasoning_content += delta.reasoning_content;
+        }
+        if (typeof delta.content === "string") {
+          answer.content += delta.content;
         }
         if (Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            if (tc && typeof tc.id === "string" && tc.id) {
-              toolCallIds.add(tc.id);
-            }
-          }
+          answer.tool_calls.push(...delta.tool_calls.filter((tc) => tc?.id));
         }
       }
     };
@@ -591,11 +609,11 @@ export class DeepSeekGateway {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        sseBuffer = consumeSseLines(sseBuffer, handleSsePayload);
         if (!res.writableEnded && !res.destroyed) {
           res.write(value);
         }
-        sseBuffer += decoder.decode(value, { stream: true });
-        sseBuffer = consumeSseLines(sseBuffer, handleSsePayload);
       }
       const trailing = decoder.decode();
       if (trailing) {
@@ -608,11 +626,6 @@ export class DeepSeekGateway {
       reader.releaseLock();
     }
 
-    if (hasReasoningContent && toolCallIds.size > 0) {
-      for (const id of toolCallIds) {
-        this.#reasoningCache.set(id, reasoningContent);
-      }
-    }
     this.#emitUsage(responseModel, lastUsage);
 
     if (!res.writableEnded && !res.destroyed) {
@@ -629,13 +642,7 @@ export class DeepSeekGateway {
       for (const choice of choices) {
         const msg = choice?.message;
         if (!msg || typeof msg !== "object") continue;
-        if (typeof msg.reasoning_content === "string" && Array.isArray(msg.tool_calls)) {
-          for (const tc of msg.tool_calls) {
-            if (tc && typeof tc.id === "string" && tc.id) {
-              this.#reasoningCache.set(tc.id, msg.reasoning_content);
-            }
-          }
-        }
+        this.#rememberReasoning(msg);
       }
       this.#emitUsage(responseModel, parsed.usage);
     }
