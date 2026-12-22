@@ -107,7 +107,7 @@ Ask in 2 stages. Batch 1 = Q1–Q7. Batch 2 = Q8–Q9, only if Q3 or Q5 selects 
      - `"No, keep update alerts off"` → `updateAlerts.enabled: false`
 
 7. **Q7 — Opt-In DeepSeek ACP Workers (`is_multi_select: false`)**
-   - Question: *"Enable opt-in DeepSeek Direct API ACP workers?"* (note whether `--probe` detected `agy` on `PATH` and `workers.deepseekKeySet`; neutrally explain that workers run unmodified `agy acp` against your own `DEEPSEEK_API_KEY` via a localhost gateway with zero OAuth extraction, support `deepseek-flash` and `deepseek-v4-pro`, show estimated USD costs as `Est. USD`, and require `DEEPSEEK_API_KEY` in `~/.ignis-broker/.env` or your environment)
+   - Question: *"Enable opt-in DeepSeek Direct API ACP workers?"* (note whether `--probe` detected `agy` on `PATH` and `workers.deepseekKeySet`; neutrally explain that workers run unmodified `agy acp` against your own `DEEPSEEK_API_KEY` via a localhost gateway with zero OAuth extraction, support `deepseek-flash` and `deepseek-v4-pro`, show estimated USD costs as `Est. USD`, and require `DEEPSEEK_API_KEY` in `~/.ignis-broker/.env` or your environment; say that no worker can be spawned until this is turned on, and that each spawn then reads the saved `workers.defaultModel` and `workers.sandbox` (used when the spawn names none) and `workers.maxWorkers`)
    - Options:
      - `"No — use Antigravity native workers only"` → `workers.enabled: false`
      - `"Yes — enable opt-in DeepSeek Direct API ACP workers"` → `workers.enabled: true`
