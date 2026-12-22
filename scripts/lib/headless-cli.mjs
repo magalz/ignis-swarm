@@ -20,8 +20,10 @@ export const VALID_BACKENDS = new Set(["auto", "native", "claude", "codex", "agy
 export const VALID_EXECUTION_CONTEXTS = new Set(["standalone", "swarm"]);
 
 const VERDICT_LINE =
-  /^[ \t]*(?:>[ \t]*|[-*+][ \t]+)*[*_`]*[ \t]*Status[ \t]*[*_`]*[ \t]*:[ \t*_`]*(PASS|ISSUES)[\s*_`]*$/i;
-const FENCE_LINE = /^[ \t]*(?:>[ \t]*|[-*+][ \t]+)*(?:`{3,}[^`]*|~{3,}.*)$/;
+  /^[ \t]*(?:>[ \t]*|[-*+][ \t]+)*(?:[*_`]+[ \t]*)?Status[ \t]*(?:[*_`]+[ \t]*)?:[ \t*_`]*(PASS|ISSUES)(?![\p{L}\p{N}])/iu;
+const CLEAN_TAIL = /^[\s*_`]*$/;
+const TEMPLATE_TAIL = /^[\s*_`]*(?:[|/,]|or(?![\p{L}\p{N}]))[\s*_`]*PASS_*(?![\p{L}\p{N}_])/iu;
+const FENCE_LINE = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)*(?:`{3,}[^`]*$|~{3,})/;
 const BARE_FENCE_LINE = /^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})\s*$/;
 const NO_VERDICT_DETAIL_CHARS = 200;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
@@ -713,9 +715,17 @@ export async function invokeBackendAsync(backend, prompt, model, effort, invokeO
   }
 }
 
+function lineVerdict(line) {
+  const match = VERDICT_LINE.exec(line);
+  if (!match) return null;
+  const tail = line.slice(match[0].length);
+  if (match[1].toUpperCase() === "PASS") return CLEAN_TAIL.test(tail) ? "PASS" : null;
+  return TEMPLATE_TAIL.test(tail) ? null : "ISSUES";
+}
+
 export function parseVerdict(output) {
   const lines = output.split(/\r?\n/).filter((line) => line.trim());
-  const verdicts = lines.map((line) => VERDICT_LINE.exec(line)?.[1].toUpperCase());
+  const verdicts = lines.map(lineVerdict);
   const closesFence =
     BARE_FENCE_LINE.test(lines.at(-1) ?? "") &&
     lines.filter((line) => FENCE_LINE.test(line)).length % 2 === 0;
@@ -724,8 +734,8 @@ export function parseVerdict(output) {
 }
 
 export function noVerdictReason(output) {
-  const snippet = output.replace(/\s+/g, " ").trim().slice(0, NO_VERDICT_DETAIL_CHARS);
-  const detail = snippet ? `no Status line): ${snippet}` : "empty output)";
+  const snippet = output.replace(/\s+/g, " ").trim().slice(-NO_VERDICT_DETAIL_CHARS);
+  const detail = snippet ? `no clean final Status line): ${snippet}` : "empty output)";
   return `headless reviewer returned no verdict (${detail}`;
 }
 
