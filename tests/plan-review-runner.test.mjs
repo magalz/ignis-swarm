@@ -169,6 +169,10 @@ function withFixture(fn, { planReview = planReviewConfig(), planText = "# Plan\n
   ).finally(() => iso.cleanup());
 }
 
+function untrustedText(stdin) {
+  return /^--- BEGIN UNTRUSTED INPUT ([0-9a-f]{32}) ---\n([\s\S]*)\n--- END UNTRUSTED INPUT \1 ---$/m.exec(stdin)?.[2];
+}
+
 describe("plan-review runner: exports & prompt contract", () => {
   it("exports DEFAULT_MAX_PLAN_BYTES as 512 KiB and core functions", () => {
     assert.equal(DEFAULT_MAX_PLAN_BYTES, 512 * 1024);
@@ -676,7 +680,8 @@ describe("plan-review runner: routing matrix", () => {
         assert.equal(Object.hasOwn(out, "effort"), false);
         assert.equal(out.verdict, "PASS");
         const seen = captured(out.output);
-        assert.equal(seen.stdin, `${PLAN_REVIEW_PROMPT}\n\n${planText}`);
+        assert.ok(seen.stdin.startsWith(`${PLAN_REVIEW_PROMPT}\n\n`));
+        assert.equal(untrustedText(seen.stdin), planText);
         assert.ok(seen.argv.includes("--skip-git-repo-check"));
         assert.notEqual(path.resolve(seen.cwd), path.resolve(path.dirname(planPath)));
         assert.deepEqual(seen.entries, []);
@@ -762,7 +767,7 @@ describe("plan-review runner: routing matrix", () => {
       assert.equal(out.useNative, false);
       assert.equal(out.verdict, "PASS");
       assert.equal(out.planBytes, Buffer.byteLength(stdinPlan, "utf8"));
-      assert.equal(captured(out.output).stdin, stdinPlan);
+      assert.equal(untrustedText(captured(out.output).stdin), stdinPlan);
     });
   });
 
@@ -803,7 +808,7 @@ describe("plan-review runner: routing matrix", () => {
       assert.equal(out.completed, true);
       assert.equal(out.verdict, "PASS");
       assert.equal(out.planBytes, Buffer.byteLength(draftText, "utf8"));
-      assert.equal(captured(out.output).stdin, draftText);
+      assert.equal(untrustedText(captured(out.output).stdin), draftText);
     });
   });
 
@@ -1014,7 +1019,7 @@ describe("plan-review runner: large plan stdin transport & MCP isolation", () =>
         assert.equal(seen.argv[0], "-p");
         assert.equal(seen.argv[1], PLAN_REVIEW_PROMPT);
         assert.ok(Buffer.byteLength(seen.argv[1], "utf8") < 2048);
-        assert.equal(seen.stdin, bigPlan);
+        assert.equal(untrustedText(seen.stdin), bigPlan);
         assert.deepEqual(
           { exists: seen.mcpConfig.exists, content: seen.mcpConfig.content },
           { exists: true, content: EMPTY_MCP_CONFIG }

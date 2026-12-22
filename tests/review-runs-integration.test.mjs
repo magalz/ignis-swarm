@@ -577,18 +577,19 @@ process.stdout.write(JSON.stringify({ stdin }) + "\\nStatus: PASS\\n");
           IGNIS_CLAUDE_CMD: echoShim,
         },
         async () => {
+          const fixedToken = (result) => ({ ...result, output: result.output.replace(/\b[0-9a-f]{32}\b/g, "TOKEN") });
           const planSync = runPlanReview({ plan: planPath, cwd: repo });
           const planAsync = await runPlanReviewAsync({ plan: planPath, cwd: repo });
-          assert.deepEqual(planAsync, planSync);
+          assert.deepEqual(fixedToken(planAsync), fixedToken(planSync));
 
           const blindSync = runBlindReview({ base: "base-ref", cwd: repo });
           const blindAsync = await runBlindReviewAsync({ base: "base-ref", cwd: repo });
-          assert.deepEqual(blindAsync, blindSync);
+          assert.deepEqual(fixedToken(blindAsync), fixedToken(blindSync));
           assert.equal(blindAsync.output.includes("SECRET_PLAN_MARKER_DO_NOT_READ"), false);
 
           const accSync = runAcceptanceReview({ base: "base-ref", plan: planPath, cwd: repo });
           const accAsync = await runAcceptanceReviewAsync({ base: "base-ref", plan: planPath, cwd: repo });
-          assert.deepEqual(accAsync, accSync);
+          assert.deepEqual(fixedToken(accAsync), fixedToken(accSync));
         }
       );
     });

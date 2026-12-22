@@ -1,5 +1,7 @@
 import fs from "node:fs";
 
+export const HEADLESS_REVIEW_MARKER = "[ignis-swarm:headless-review]";
+
 export function readStdin() {
   try {
     const raw = fs.readFileSync(0, "utf8").trim();
@@ -23,6 +25,10 @@ export function isSubagentPayload(payload) {
     payload?.subagent === true ||
     Boolean(payload?.parentConversationId)
   );
+}
+
+export function isHeadlessReviewSession(payload) {
+  return false;
 }
 
 export function isInteractiveUserSession(payload) {

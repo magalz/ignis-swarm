@@ -6,6 +6,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
+import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
 import { buildWorkersNotice, CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
 import {
   ensureWorkspaceStateDir,
@@ -232,6 +233,24 @@ for (const [label, payload] of [
     });
   });
 }
+
+test("session-start emits nothing for a headless review session", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { adr: true, projectState: false });
+    assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput: `${HEADLESS_REVIEW_MARKER}\nReview the diff.` }), {});
+  });
+});
+
+test("session-start treats input that only contains the headless-review marker as a user session", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { adr: true });
+    const plain = runHook(iso, { cwd: dir, lastUserInput: "Explain" });
+    assert.match(sessionMessage(plain), FIRST_RUN);
+    for (const lastUserInput of [`Explain ${HEADLESS_REVIEW_MARKER}`, `Explain\n${HEADLESS_REVIEW_MARKER}\n`]) {
+      assert.deepEqual(runHook(iso, { cwd: dir, lastUserInput }), plain);
+    }
+  });
+});
 
 test("session-start first-run notice names the real broker CLI path", () => {
   withIso((iso) => {
