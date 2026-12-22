@@ -8,12 +8,10 @@ import {
   DEFAULT_AGY_GEMINI_MODEL,
   DEFAULT_PHASE0_EFFORT,
   DEFAULT_PHASE4_EFFORT,
-  MAX_FALLBACK_CHAIN_LENGTH,
   MODEL_SLUG_RE,
   VALID_REVIEW_EFFORTS,
   isDisallowedReviewModel,
   parseAgyModelsOutput,
-  validateChainStep,
   validateFallbackChain,
 } from "../lib/review-chain.mjs";
 import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./config.mjs";
@@ -49,6 +47,10 @@ export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
 ]);
 export { MODEL_SLUG_RE, VALID_REVIEW_EFFORTS };
 export const VALID_PLAN_REVIEW_EFFORTS = VALID_REVIEW_EFFORTS;
+const MAX_CHAIN_PROBLEM_LENGTH = 160;
+const AGY_MODELS_TIMEOUT_MS = 15_000;
+const MAX_AGY_ERROR_LENGTH = 160;
+const RESET_HINT = 'correct the file, or run "ignis-broker onboarding --reset" to discard every saved choice';
 const STATE_KEYS = new Set([
   "version",
   "completed",
@@ -118,7 +120,7 @@ function normalizeTrackerEntry(entry) {
   }
   const kind = entry.kind ?? "none";
   if (!VALID_TRACKER_KINDS.has(kind)) {
-    throw new Error(`invalid tracker.kind: ${kind}`);
+    throw new Error(`invalid tracker.kind: ${boundedEcho(kind)}`);
   }
   return {
     kind,
@@ -141,19 +143,38 @@ function cloneChainStep(step) {
   };
 }
 
-function sanitizeFallbackChainTolerant(rawChain) {
-  if (!Array.isArray(rawChain)) return null;
-  const valid = [];
-  for (const step of rawChain) {
-    if (validateChainStep(step) === null) {
-      valid.push(cloneChainStep(step));
-      if (valid.length >= MAX_FALLBACK_CHAIN_LENGTH) break;
-    }
-  }
-  return valid.length > 0 ? valid : null;
+function hasStoredChain(rawChain, strategy) {
+  if (rawChain === undefined || rawChain === null) return false;
+  return strategy === "chain" || !Array.isArray(rawChain) || rawChain.length > 0;
 }
 
-function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullStrategies) {
+function sanitizeFallbackChainTolerant(rawChain, where, warnings) {
+  const refused =
+    Array.isArray(rawChain) &&
+    rawChain.find((step) => isPlainObject(step) && isDisallowedReviewModel(step.model));
+  if (refused) {
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: "disallowed_review_model",
+        message: `${where} model ${boundedEcho(refused.model)} is disallowed for review; the stored chain is ignored until /ignis-onboarding is run`,
+      });
+    }
+    return null;
+  }
+  const problem = validateFallbackChain(rawChain, where);
+  if (problem) {
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: "invalid_review_chain",
+        message: `invalid stored chain: ${boundedEcho(problem, MAX_CHAIN_PROBLEM_LENGTH)}; it is ignored until /ignis-onboarding is run`,
+      });
+    }
+    return null;
+  }
+  return rawChain.map(cloneChainStep);
+}
+
+function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullStrategies, storedProblem) {
   if (forbidNonNullStrategies?.has(strategy)) {
     if (rawChain !== undefined && rawChain !== null) {
       throw new Error(`${where} must be null when strategy is "${strategy}"`);
@@ -161,6 +182,7 @@ function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullSt
     return null;
   }
   if (strategy === "chain") {
+    if (storedProblem) throw new Error(`not saved: ${storedProblem}`);
     const err = validateFallbackChain(rawChain, where);
     if (err) throw new Error(err);
     return rawChain.map(cloneChainStep);
@@ -171,10 +193,9 @@ function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullSt
   return rawChain.map(cloneChainStep);
 }
 
-function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = null } = {}) {
+function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = null, storedProblems = {} } = {}) {
   const tolerant = Boolean(tolerantPlanReviewStrategy);
   const base = defaultOnboardingState();
-  if (!raw || typeof raw !== "object") return base;
 
   const hasTrackersArray = Array.isArray(raw.trackers);
   const rawTrackers = hasTrackersArray
@@ -202,7 +223,13 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
 
   const rawReviewStrategy = raw.reviewRouting?.strategy;
   let reviewStrategy = rawReviewStrategy === undefined ? base.reviewRouting.strategy : rawReviewStrategy;
-  let reviewRoutingDegraded = false;
+  let reviewRoutingDegraded = tolerant && raw.reviewRouting !== undefined && !isPlainObject(raw.reviewRouting);
+  if (reviewRoutingDegraded && Array.isArray(warnings)) {
+    warnings.push({
+      code: "invalid_review_routing",
+      message: "reviewRouting is not an object; Phase 4 review is unconfigured until /ignis-onboarding is run",
+    });
+  }
   if (!VALID_REVIEW_STRATEGIES.has(reviewStrategy)) {
     if (!tolerant) {
       throw new Error(`invalid reviewRouting.strategy: ${reviewStrategy}`);
@@ -225,11 +252,17 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
       raw.reviewRouting?.fallbackChain,
       "reviewRouting.fallbackChain",
       reviewStrategy,
-      null
+      null,
+      storedProblems.reviewRouting
     );
-  } else if (raw.reviewRouting?.fallbackChain !== undefined) {
-    reviewFallbackChain = sanitizeFallbackChainTolerant(raw.reviewRouting.fallbackChain);
-  } else if (raw.reviewRouting?.strategy === undefined) {
+  } else if (hasStoredChain(raw.reviewRouting?.fallbackChain, reviewStrategy)) {
+    reviewFallbackChain = sanitizeFallbackChainTolerant(
+      raw.reviewRouting.fallbackChain,
+      "reviewRouting.fallbackChain",
+      warnings
+    );
+    if (reviewFallbackChain === null && reviewStrategy !== "chain") reviewRoutingDegraded = true;
+  } else if (rawReviewStrategy === undefined && raw.reviewRouting?.fallbackChain === undefined) {
     reviewFallbackChain = base.reviewRouting.fallbackChain;
   } else {
     reviewFallbackChain = null;
@@ -253,7 +286,13 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
   if (tolerant && planReviewStrategy === "native_first") {
     planReviewStrategy = "native_subagent";
   }
-  let planReviewDegraded = false;
+  let planReviewDegraded = tolerant && raw.planReview !== undefined && !isPlainObject(raw.planReview);
+  if (planReviewDegraded && Array.isArray(warnings)) {
+    warnings.push({
+      code: "invalid_plan_review",
+      message: "planReview is not an object; Phase 0 review is disabled until /ignis-onboarding is run",
+    });
+  }
   if (!VALID_PLAN_REVIEW_STRATEGIES.has(planReviewStrategy)) {
     if (!tolerant) {
       throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);
@@ -276,12 +315,20 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
       raw.planReview?.fallbackChain,
       "planReview.fallbackChain",
       planReviewStrategy,
-      PLAN_NO_CHAIN_STRATEGIES
+      PLAN_NO_CHAIN_STRATEGIES,
+      storedProblems.planReview
     );
   } else if (PLAN_NO_CHAIN_STRATEGIES.has(planReviewStrategy)) {
     planFallbackChain = null;
+  } else if (hasStoredChain(raw.planReview?.fallbackChain, planReviewStrategy)) {
+    planFallbackChain = sanitizeFallbackChainTolerant(
+      raw.planReview.fallbackChain,
+      "planReview.fallbackChain",
+      warnings
+    );
+    if (planFallbackChain === null) planReviewStrategy = "chain";
   } else {
-    planFallbackChain = sanitizeFallbackChainTolerant(raw.planReview?.fallbackChain);
+    planFallbackChain = null;
   }
 
   const rawPlanBackend = raw.planReview?.headlessBackend;
@@ -419,33 +466,41 @@ function detectLegacyReviewRoutingStrategy(parsed) {
   if (typeof rr.strategy !== "string" || !LEGACY_REVIEW_STRATEGIES.has(rr.strategy)) {
     return null;
   }
-  if (
-    Array.isArray(rr.fallbackChain) &&
-    rr.fallbackChain.length > 0 &&
-    validateFallbackChain(rr.fallbackChain) === null
-  ) {
-    return null;
+  return hasStoredChain(rr.fallbackChain, rr.strategy) ? null : rr.strategy;
+}
+
+function readStoredOnboarding(dataDir) {
+  let rawText;
+  try {
+    rawText = fs.readFileSync(onboardingPath(dataDir), "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return null;
+    throw err;
   }
-  return rr.strategy;
+  try {
+    return parseJsonObject(rawText, "onboarding.json");
+  } catch (err) {
+    throw new Error(`${err.message}; ${RESET_HINT}`);
+  }
+}
+
+function storedChainProblem(stored, patch, section) {
+  if (isPlainObject(patch[section]) && Object.hasOwn(patch[section], "fallbackChain")) return null;
+  const warnings = [];
+  const state = normalizeState({ [section]: stored[section] }, { tolerantPlanReviewStrategy: true, warnings });
+  return state[section].strategy === "chain" && warnings.length > 0 ? warnings[0].message : null;
 }
 
 export function loadOnboardingWithDiagnostics(dataDir) {
-  const filePath = onboardingPath(dataDir);
-  let rawText;
-  try {
-    rawText = fs.readFileSync(filePath, "utf8");
-  } catch (err) {
-    if (err?.code === "ENOENT") {
-      return {
-        state: defaultOnboardingState(),
-        warnings: [],
-        legacyPlanReviewStrategy: null,
-        legacyReviewRoutingStrategy: null,
-      };
-    }
-    throw err;
+  const parsed = readStoredOnboarding(dataDir);
+  if (parsed === null) {
+    return {
+      state: defaultOnboardingState(),
+      warnings: [],
+      legacyPlanReviewStrategy: null,
+      legacyReviewRoutingStrategy: null,
+    };
   }
-  const parsed = JSON.parse(stripBom(rawText));
   const warnings = [];
   const state = normalizeState(parsed, { tolerantPlanReviewStrategy: true, warnings });
   return {
@@ -479,7 +534,8 @@ export function storedLegacyReviewRoutingStrategy(dataDir) {
 }
 
 export function saveOnboardingState(dataDir, patch = {}) {
-  const current = loadOnboardingState(dataDir);
+  const stored = readStoredOnboarding(dataDir) ?? {};
+  const current = normalizeState(stored, { tolerantPlanReviewStrategy: true });
   const patchHasTrackers = Array.isArray(patch.trackers);
   const patchHasTracker = Boolean(patch.tracker && typeof patch.tracker === "object");
 
@@ -553,7 +609,12 @@ export function saveOnboardingState(dataDir, patch = {}) {
     merged.completedAt = null;
   }
 
-  const next = normalizeState(merged);
+  const next = normalizeState(merged, {
+    storedProblems: {
+      reviewRouting: storedChainProblem(stored, patch, "reviewRouting"),
+      planReview: storedChainProblem(stored, patch, "planReview"),
+    },
+  });
   writePrivateFileAtomic(onboardingPath(dataDir), JSON.stringify(next, null, 2));
   return next;
 }
@@ -843,51 +904,40 @@ function resolveAgyCommand() {
   return detected.available ? detected.path : null;
 }
 
-export function probeAgyModels() {
+function unreadAgyModels(cliAvailable, error) {
+  return { cliAvailable, available: false, ...parseAgyModelsOutput(""), error };
+}
+
+function agyModelsFailure(res, timeoutMs) {
+  if (res.error?.code === "ETIMEDOUT") return `agy models timed out after ${timeoutMs} ms`;
+  if (res.error) return `agy models failed: ${boundedEcho(res.error.message, MAX_AGY_ERROR_LENGTH)}`;
+  if (res.status === null) return `agy models was stopped by ${res.signal}`;
+  return res.status === 0 ? null : `agy models exited with code ${res.status}`;
+}
+
+export function probeAgyModels({ timeoutMs = AGY_MODELS_TIMEOUT_MS } = {}) {
   const cmd = resolveAgyCommand();
-  if (!cmd) {
-    return {
-      cliAvailable: false,
-      available: false,
-      claudeModels: [],
-      geminiNeonModels: [],
-      otherModels: [],
-      allModels: [],
-    };
-  }
-  try {
-    const resolved = resolvePlatformCommand(cmd, ["models"], process.env);
-    const res = spawnSync(resolved.command, resolved.args, {
-      encoding: "utf8",
-      timeout: 3000,
-      windowsHide: true,
-      ...resolved.options,
-    });
-    if (res.error || res.status !== 0) {
-      return {
-        cliAvailable: true,
-        available: false,
-        claudeModels: [],
-        geminiNeonModels: [],
-        otherModels: [],
-        allModels: [],
-      };
-    }
-    return {
-      cliAvailable: true,
-      available: true,
-      ...parseAgyModelsOutput(res.stdout || ""),
-    };
-  } catch {
-    return {
-      cliAvailable: true,
-      available: false,
-      claudeModels: [],
-      geminiNeonModels: [],
-      otherModels: [],
-      allModels: [],
-    };
-  }
+  if (!cmd) return unreadAgyModels(false, null);
+  const resolved = resolvePlatformCommand(cmd, ["models"], process.env);
+  const res = spawnSync(resolved.command, resolved.args, {
+    encoding: "utf8",
+    timeout: timeoutMs,
+    windowsHide: true,
+    ...resolved.options,
+  });
+  const error = agyModelsFailure(res, timeoutMs);
+  if (error) return unreadAgyModels(true, error);
+  return {
+    cliAvailable: true,
+    available: true,
+    ...parseAgyModelsOutput(res.stdout || ""),
+    error: null,
+  };
+}
+
+function agyReviewNotice(agy) {
+  if (!agy.available || agy.geminiNeonModels.length > 0 || agy.geminiCarbonModels.length > 0) return null;
+  return `This account lists no Gemini reviewer (Neon or Carbon), so the default review chain (agy/${DEFAULT_AGY_GEMINI_MODEL}) cannot run on it. The review needs a Claude or Codex step.`;
 }
 
 export function defaultMcpSourcePath(fromFlag) {
@@ -906,19 +956,26 @@ function probeLocalBrokerConfig(dataDir, cwd) {
   return { path: read.path, trusted: read.status === "trusted", servers: describeServers(read.parsed) };
 }
 
-export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
-  const sourcePath = defaultMcpSourcePath(fromMcpPath || undefined);
+export function probeMcpsAndClis(home, fromMcpPath) {
   return {
-    onboarding: loadOnboardingState(dataDir),
-    discoveredMcps: discoverMcpConfig(sourcePath, home),
+    discoveredMcps: discoverMcpConfig(defaultMcpSourcePath(fromMcpPath || undefined), home),
     clis: {
       claude: detectCli("claude"),
       codex: detectCli("codex"),
       memtrace: detectCli("memtrace"),
       agy: detectCli("agy"),
     },
+  };
+}
+
+export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
+  const onboarding = loadOnboardingState(dataDir);
+  const agy = probeAgyModels();
+  return {
+    onboarding,
+    ...probeMcpsAndClis(home, fromMcpPath),
     codex: probeCodexModels(codexHome),
-    agy: probeAgyModels(),
+    agy: { ...agy, reviewNotice: agyReviewNotice(agy) },
     localBrokerConfig: probeLocalBrokerConfig(dataDir, cwd),
     workers: {
       deepseekKeySet: Boolean(resolveDeepSeekApiKey(home)),

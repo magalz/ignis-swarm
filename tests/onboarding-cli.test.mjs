@@ -1587,6 +1587,16 @@ const REJECTED_CHAIN_CASES = [
     /disallowed/i,
   ],
   [
+    "fallbackChain with disallowed Helium model",
+    { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "gemini-helium-high", effort: null }] } },
+    /"gemini-helium-high" is disallowed/,
+  ],
+  [
+    "planReview fallbackChain with disallowed Gemini Pro model",
+    { planReview: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "gemini-3-pro-high", effort: null }] } },
+    /"gemini-3-pro-high" is disallowed/,
+  ],
+  [
     "fallbackChain with leading-dash model",
     { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "--flag", effort: null }] } },
     /fallbackChain\[0\]\.model/,
@@ -1707,7 +1717,7 @@ test("legacy v1.5 onboarding files load cleanly and storedLegacyReviewRoutingStr
   });
 });
 
-test("loadOnboardingState safely drops invalid fallbackChain entries on corrupt files without throwing", () => {
+test("loadOnboardingState drops a whole damaged fallbackChain on corrupt files without throwing", () => {
   withIso((iso) => {
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
     fs.writeFileSync(
@@ -1718,7 +1728,7 @@ test("loadOnboardingState safely drops invalid fallbackChain entries on corrupt 
           strategy: "chain",
           fallbackChain: [
             { provider: "agy", model: "gemini-4-neon-high", effort: null },
-            { provider: "agy", model: "gemini-hydrogen-1", effort: null },
+            { provider: "agy", model: "--flag", effort: null },
             { provider: "unknown", model: "x" },
             "not-an-object",
           ],
@@ -1732,32 +1742,405 @@ test("loadOnboardingState safely drops invalid fallbackChain entries on corrupt 
       })
     );
     const loaded = loadOnboardingState(iso.dirs.brokerData);
-    assert.deepEqual(loaded.reviewRouting.fallbackChain, [
-      { provider: "agy", model: "gemini-4-neon-high", effort: null },
-    ]);
+    assert.equal(loaded.reviewRouting.fallbackChain, null);
     assert.equal(loaded.reviewRouting.headlessModel, null);
     assert.equal(loaded.reviewRouting.effort, "medium");
     assert.equal(loaded.planReview.fallbackChain, null);
   });
 });
 
-function writeFakeAgyShim(dir, { exitCode = 0, lines = [] } = {}) {
+for (const [section, other] of [
+  ["reviewRouting", "planReview"],
+  ["planReview", "reviewRouting"],
+]) {
+  test(`a stored ${section}.fallbackChain with a refused model is dropped with a warning and the other sections survive`, () => {
+    withIso((iso) => {
+      const neon = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+      const refused = { provider: "agy", model: "gemini-helium-high", effort: null };
+      fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+      const raw = JSON.stringify({
+        version: 1,
+        completed: true,
+        memtrace: { enabled: true },
+        [section]: { strategy: "chain", fallbackChain: [neon, refused], effort: "high" },
+        [other]: { strategy: "chain", fallbackChain: [neon], effort: "low" },
+      });
+      fs.writeFileSync(stateFile(iso), raw);
+
+      const { state, warnings } = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+      assert.equal(state[section].strategy, "chain");
+      assert.equal(state[section].fallbackChain, null);
+      assert.equal(state[section].effort, "high");
+      assert.deepEqual(state[other].fallbackChain, [neon]);
+      assert.equal(state[other].effort, "low");
+      assert.equal(state.completed, true);
+      assert.deepEqual(state.memtrace, { enabled: true });
+      assert.deepEqual(warnings, [
+        {
+          code: "disallowed_review_model",
+          message: `${section}.fallbackChain model "gemini-helium-high" is disallowed for review; the stored chain is ignored until /ignis-onboarding is run`,
+        },
+      ]);
+
+      assert.throws(
+        () => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: false } }),
+        new RegExp(`${section}\\.fallbackChain`)
+      );
+      assert.equal(fs.readFileSync(stateFile(iso), "utf8"), raw);
+    });
+  });
+}
+
+test("the refused model warning bounds and escapes the stored value", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    const model = `gemini\n${"x".repeat(80)}`;
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({ version: 1, reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model }] } })
+    );
+    const { warnings } = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].message, /model "gemini\\nx{57}\.\.\." is disallowed/);
+  });
+});
+
+const NEON_STEP = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+const UNCONFIGURED = { mode: "unconfigured", steps: [], isLegacy: false };
+
+function writeRawState(iso, text) {
+  fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+  fs.writeFileSync(stateFile(iso), text);
+}
+
+function loadRaw(iso, sections) {
+  writeRawState(iso, JSON.stringify({ version: 1, completed: true, memtrace: { enabled: true }, ...sections }));
+  const diag = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+  assert.equal(diag.state.completed, true);
+  assert.deepEqual(diag.state.memtrace, { enabled: true });
+  return diag;
+}
+
+const RESET_HINT = '; correct the file, or run "ignis-broker onboarding --reset" to discard every saved choice';
+
+function assertSaveRefused(iso, warnings) {
+  const before = fs.readFileSync(stateFile(iso), "utf8");
+  const res = onb(iso, ["--save", JSON.stringify({ memtrace: { enabled: false } })]);
+  assert.notEqual(res.status, 0);
+  assert.ok(res.stderr.includes(`not saved: ${warnings[0].message}`), res.stderr);
+  assert.equal(fs.readFileSync(stateFile(iso), "utf8"), before);
+}
+
+for (const text of ["null", "[]", '["s3cret-marker"]', '"s3cret-marker"', "5"]) {
+  test(`an onboarding.json that holds ${text} is refused as not a JSON object without quoting it`, () => {
+    withIso((iso) => {
+      writeRawState(iso, text);
+      for (const load of [loadOnboardingWithDiagnostics, loadOnboardingState]) {
+        assert.throws(() => load(iso.dirs.brokerData), { message: `onboarding.json must be a JSON object${RESET_HINT}` });
+      }
+    });
+  });
+}
+
+test("a data folder that is a file counts as no stored onboarding", () => {
+  const iso = isolatedEnv();
+  try {
+    const dataFile = path.join(iso.dirs.root, "data-as-file");
+    fs.writeFileSync(dataFile, "");
+    const missing = loadOnboardingWithDiagnostics(path.join(iso.dirs.root, "absent"));
+    assert.deepEqual(loadOnboardingWithDiagnostics(dataFile), missing);
+  } finally {
+    iso.cleanup();
+  }
+});
+
+test("an onboarding.json with invalid JSON is reported by position without quoting it", () => {
+  for (const [text, where] of [
+    ["s3cret-marker {not json", "line 1, column 1"],
+    ['{\n  "tracker": s3cret-marker\n}', "line 2, column 14"],
+    ['{ "s3cret-marker": "s3cret-marker"', "line 1, column 35"],
+  ]) {
+    withIso((iso) => {
+      writeRawState(iso, text);
+      assert.throws(() => loadOnboardingWithDiagnostics(iso.dirs.brokerData), {
+        message: `invalid onboarding.json JSON: invalid JSON at ${where}${RESET_HINT}`,
+      });
+    });
+  }
+});
+
+for (const value of [5, null, [], "x"]) {
+  const label = JSON.stringify(value);
+
+  test(`a stored reviewRouting of ${label} leaves Phase 4 unconfigured with one warning`, () => {
+    withIso((iso) => {
+      const { state, warnings } = loadRaw(iso, {
+        reviewRouting: value,
+        planReview: { strategy: "chain", fallbackChain: [NEON_STEP] },
+      });
+      assert.deepEqual(resolveEffectiveChain(state.reviewRouting, { phase: "phase4" }), UNCONFIGURED);
+      assert.deepEqual(state.planReview.fallbackChain, [NEON_STEP]);
+      assert.deepEqual(warnings, [
+        {
+          code: "invalid_review_routing",
+          message: "reviewRouting is not an object; Phase 4 review is unconfigured until /ignis-onboarding is run",
+        },
+      ]);
+      assertSaveRefused(iso, warnings);
+    });
+  });
+
+  test(`a stored planReview of ${label} disables Phase 0 with one warning`, () => {
+    withIso((iso) => {
+      const { state, warnings } = loadRaw(iso, {
+        planReview: value,
+        reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP] },
+      });
+      assert.deepEqual(state.planReview, defaultOnboardingState().planReview);
+      assert.deepEqual(state.reviewRouting.fallbackChain, [NEON_STEP]);
+      assert.deepEqual(warnings, [
+        {
+          code: "invalid_plan_review",
+          message: "planReview is not an object; Phase 0 review is disabled until /ignis-onboarding is run",
+        },
+      ]);
+    });
+  });
+}
+
+const DAMAGED_CHAIN_CASES = [
+  ["an unknown provider", [NEON_STEP, { provider: "cluade" }, NEON_STEP], "[1].provider must be one of claude, codex, agy"],
+  ["agy without a model", [{ provider: "agy" }, NEON_STEP], "[0].model must be a non-empty model slug"],
+  ["a step that is not an object", [NEON_STEP, NEON_STEP, "s3cret-marker"], "[2] must be a plain object"],
+  [
+    "an effort that is not allowed",
+    [NEON_STEP, { provider: "claude", effort: "turbo" }],
+    "[1].effort must be one of low, medium, high, xhigh, max",
+  ],
+  ["more than 5 steps", Array(6).fill(NEON_STEP), " must contain between 1 and 5 steps"],
+  ["a value that is not a list", "s3cret-marker", " must be an array"],
+];
+const EMPTY_CHAIN_CASE = ["an empty list", [], " must contain between 1 and 5 steps"];
+
+for (const [section, phase, strategy, cases] of [
+  ["reviewRouting", "phase4", "chain", [...DAMAGED_CHAIN_CASES, EMPTY_CHAIN_CASE]],
+  ["reviewRouting", "phase4", "antigravity_gemini_only", DAMAGED_CHAIN_CASES],
+  ["reviewRouting", "phase4", "antigravity_first", DAMAGED_CHAIN_CASES],
+  ["reviewRouting", "phase4", "headless_always", DAMAGED_CHAIN_CASES],
+  ["planReview", "phase0", "chain", [...DAMAGED_CHAIN_CASES, EMPTY_CHAIN_CASE]],
+  ["planReview", "phase0", "headless_always", DAMAGED_CHAIN_CASES],
+]) {
+  test(`a stored ${section} with strategy ${strategy} and a damaged chain is unconfigured, warns once and refuses a partial save`, () => {
+    for (const [label, fallbackChain, reason] of cases) {
+      withIso((iso) => {
+        const diag = loadRaw(iso, { [section]: { strategy, fallbackChain, headlessBackend: "codex" } });
+        assert.deepEqual(resolveEffectiveChain(diag.state[section], { phase }), UNCONFIGURED, label);
+        assert.equal(diag.state[section].strategy, "chain", label);
+        assert.equal(diag.state[section].fallbackChain, null, label);
+        assert.deepEqual(
+          diag.warnings,
+          [
+            {
+              code: "invalid_review_chain",
+              message: `invalid stored chain: "${section}.fallbackChain${reason}"; it is ignored until /ignis-onboarding is run`,
+            },
+          ],
+          label
+        );
+        assert.equal(diag.legacyReviewRoutingStrategy, null, label);
+        assertSaveRefused(iso, diag.warnings);
+      });
+    }
+  });
+}
+
+test("a refused model in the chain of a legacy strategy is unconfigured, warns once and drops the legacy notice", () => {
+  const refused = { provider: "agy", model: "gemini-helium-high" };
+  for (const [section, phase, strategy] of [
+    ["reviewRouting", "phase4", "antigravity_first"],
+    ["planReview", "phase0", "headless_always"],
+  ]) {
+    withIso((iso) => {
+      const diag = loadRaw(iso, { [section]: { strategy, fallbackChain: [refused], headlessBackend: "codex" } });
+      assert.deepEqual(resolveEffectiveChain(diag.state[section], { phase }), UNCONFIGURED, section);
+      assert.deepEqual(diag.warnings.map((w) => w.code), ["disallowed_review_model"]);
+      assert.equal(diag.legacyReviewRoutingStrategy, null);
+      assertSaveRefused(iso, diag.warnings);
+    });
+  }
+});
+
+test("the damaged chain warning bounds and escapes a stored property name", () => {
+  withIso((iso) => {
+    const { warnings } = loadRaw(iso, {
+      reviewRouting: { strategy: "chain", fallbackChain: [{ ...NEON_STEP, [`bad\n${"x".repeat(500)}`]: 1 }] },
+    });
+    assert.equal(warnings.length, 1);
+    assert.match(
+      warnings[0].message,
+      /^invalid stored chain: "reviewRouting\.fallbackChain\[0\]\.bad\\nx+\.\.\."; it is ignored until \/ignis-onboarding is run$/
+    );
+    assert.ok(warnings[0].message.length < 260, warnings[0].message);
+  });
+});
+
+test("a file without review sections or with a legacy strategy without a chain loads as before and does not warn", () => {
+  const defaultChain = { mode: "chain", steps: [NEON_STEP], isLegacy: false };
+  for (const [sections, expected, legacy] of [
+    [{}, defaultChain, null],
+    [{ reviewRouting: {} }, defaultChain, null],
+    ...[undefined, null, []].map((fallbackChain) => [
+      { reviewRouting: { strategy: "antigravity_gemini_only", fallbackChain } },
+      { ...defaultChain, isLegacy: true },
+      "antigravity_gemini_only",
+    ]),
+  ]) {
+    withIso((iso) => {
+      const diag = loadRaw(iso, sections);
+      assert.deepEqual(resolveEffectiveChain(diag.state.reviewRouting, { phase: "phase4" }), expected);
+      assert.equal(diag.state.planReview.strategy, "disabled");
+      assert.deepEqual(diag.warnings, []);
+      assert.equal(diag.legacyReviewRoutingStrategy, legacy);
+    });
+  }
+  withIso((iso) => {
+    writeRawState(iso, "{}");
+    const diag = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+    assert.deepEqual(diag.state, defaultOnboardingState());
+    assert.deepEqual(diag.warnings, []);
+  });
+});
+
+test("a planReview strategy that runs no chain ignores a damaged fallbackChain without a warning", () => {
+  for (const strategy of ["disabled", "native_subagent"]) {
+    withIso((iso) => {
+      const { state, warnings } = loadRaw(iso, { planReview: { strategy, fallbackChain: [{ provider: "cluade" }] } });
+      assert.equal(state.planReview.strategy, strategy);
+      assert.deepEqual(warnings, []);
+    });
+  }
+});
+
+test("a refused save names the damaged stored section, or the bad value when the patch holds it", () => {
+  const damaged = { strategy: "chain", fallbackChain: [{ provider: "cluade" }, NEON_STEP] };
+  const storedReason = (section) => new RegExp(`^Error: not saved: invalid stored chain: "${section}\\.fallbackChain\\[0\\]\\.provider must be`);
+  for (const [stored, patch, expected] of [
+    [{ reviewRouting: damaged }, { reviewRouting: { effort: "high" } }, storedReason("reviewRouting")],
+    [{ planReview: damaged }, { reviewRouting: { effort: "high" } }, storedReason("planReview")],
+    [{ reviewRouting: damaged, planReview: damaged }, { memtrace: { enabled: false } }, storedReason("reviewRouting")],
+    [
+      { reviewRouting: damaged, planReview: damaged },
+      { reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP] } },
+      storedReason("planReview"),
+    ],
+    [{ reviewRouting: damaged }, { reviewRouting: { fallbackChain: null } }, /^Error: reviewRouting\.fallbackChain must be an array$/],
+    [
+      { reviewRouting: damaged },
+      { reviewRouting: { fallbackChain: [NEON_STEP, { provider: "other" }] } },
+      /^Error: reviewRouting\.fallbackChain\[1\]\.provider must be/,
+    ],
+    [{ planReview: damaged }, { reviewRouting: { strategy: "bogus" } }, /^Error: invalid reviewRouting\.strategy: bogus$/],
+    [
+      { reviewRouting: { strategy: "chain", fallbackChain: null } },
+      { memtrace: { enabled: false } },
+      /^Error: reviewRouting\.fallbackChain must be an array$/,
+    ],
+    [
+      { planReview: { strategy: "bogus" } },
+      { planReview: { strategy: "chain" } },
+      /^Error: planReview\.fallbackChain must be an array$/,
+    ],
+  ]) {
+    withIso((iso) => {
+      loadRaw(iso, stored);
+      const before = fs.readFileSync(stateFile(iso), "utf8");
+      assert.throws(() => saveOnboardingState(iso.dirs.brokerData, patch), expected);
+      assert.equal(fs.readFileSync(stateFile(iso), "utf8"), before);
+    });
+  }
+});
+
+test("an invalid stored tracker.kind is bounded and escaped in the load error", () => {
+  const kind = `bad\n${"x".repeat(500)}`;
+  for (const sections of [{ tracker: { kind } }, { trackers: [{ kind }] }]) {
+    withIso((iso) => {
+      writeRawState(iso, JSON.stringify(sections));
+      assert.throws(() => loadOnboardingState(iso.dirs.brokerData), {
+        message: `invalid tracker.kind: "bad\\n${"x".repeat(60)}..."`,
+      });
+    });
+  }
+});
+
+test("a save that replaces a damaged reviewRouting with a valid chain works", () => {
+  for (const damaged of [5, { strategy: "chain", fallbackChain: [{ provider: "cluade" }] }]) {
+    withIso((iso) => {
+      loadRaw(iso, { reviewRouting: damaged });
+      const saved = onbJson(iso, [
+        "--save",
+        JSON.stringify({ reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP] } }),
+      ]);
+      assert.deepEqual(saved.reviewRouting.fallbackChain, [NEON_STEP]);
+      assert.deepEqual(saved.memtrace, { enabled: true });
+      const diag = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+      assert.deepEqual(diag.warnings, []);
+      assert.equal(resolveEffectiveChain(diag.state.reviewRouting, { phase: "phase4" }).mode, "chain");
+    });
+  }
+});
+
+test("onboarding --save reports the Carbon notice once and never stores it", () => {
+  const carbon = [{ provider: "agy", model: "gemini-4-carbon-high", effort: null }];
+  const neon = [{ provider: "agy", model: "gemini-4-neon-high", effort: null }];
+  for (const [reviewChain, planChain] of [
+    [carbon, neon],
+    [neon, carbon],
+    [carbon, carbon],
+  ]) {
+    withIso((iso) => {
+      const { notices, ...state } = onbJson(iso, [
+        "--save",
+        JSON.stringify({
+          reviewRouting: { strategy: "chain", fallbackChain: reviewChain },
+          planReview: { strategy: "chain", fallbackChain: planChain },
+        }),
+      ]);
+      assert.equal(Array.isArray(notices), true);
+      assert.equal(notices.length, 1);
+      assert.match(notices[0], /^Gemini Carbon reviews about as well as Neon/);
+      assert.deepEqual(state.reviewRouting.fallbackChain, reviewChain);
+      assert.deepEqual(state.planReview.fallbackChain, planChain);
+      assert.deepEqual(JSON.parse(fs.readFileSync(stateFile(iso), "utf8")), state);
+    });
+  }
+});
+
+test("onboarding --save without a Carbon step has no notices key", () => {
+  withIso((iso) => {
+    const saved = onbJson(iso, ["--save", JSON.stringify({ memtrace: { enabled: true } })]);
+    assert.equal(Object.hasOwn(saved, "notices"), false);
+  });
+});
+
+function writeFakeAgyShim(dir, { exitCode = 0, lines = [], delayMs = 0 } = {}) {
   fs.mkdirSync(dir, { recursive: true });
+  const body = [
+    `const lines = ${JSON.stringify(lines)};`,
+    "setTimeout(() => {",
+    '  for (const l of lines) process.stdout.write(l + "\\n");',
+    `  process.exitCode = ${exitCode};`,
+    `}, ${delayMs});`,
+    "",
+  ].join("\n");
   if (process.platform === "win32") {
     const file = path.join(dir, "fake-agy.cmd");
     const script = path.join(dir, "fake-agy.mjs");
-    fs.writeFileSync(
-      script,
-      `const lines = ${JSON.stringify(lines)};\nfor (const l of lines) process.stdout.write(l + "\\n");\nprocess.exit(${exitCode});\n`
-    );
+    fs.writeFileSync(script, body);
     fs.writeFileSync(file, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
     return file;
   }
   const file = path.join(dir, "fake-agy");
-  fs.writeFileSync(
-    file,
-    `#!/usr/bin/env node\nconst lines = ${JSON.stringify(lines)};\nfor (const l of lines) process.stdout.write(l + "\\n");\nprocess.exit(${exitCode});\n`
-  );
+  fs.writeFileSync(file, `#!/usr/bin/env node\n${body}`);
   fs.chmodSync(file, 0o755);
   return file;
 }
@@ -1771,6 +2154,8 @@ test("onboarding --probe populates agy models via IGNIS_AGY_CMD and filters Hydr
         "gemini-4-neon-high\tGemini 4 Neon High",
         "gemini-hydrogen-1\tGemini Hydrogen",
         "gemini-pro-orchestrator\tGemini Pro Orchestrator",
+        "gemini-4-carbon-high\tGemini 4 Carbon High",
+        "gemini-helium-high\tGemini Helium High",
         "gpt-5.4\tGPT 5.4",
       ],
     });
@@ -1783,8 +2168,11 @@ test("onboarding --probe populates agy models via IGNIS_AGY_CMD and filters Hydr
       available: true,
       claudeModels: ["claude-opus-5-5-medium"],
       geminiNeonModels: ["gemini-4-neon-high"],
+      geminiCarbonModels: ["gemini-4-carbon-high"],
       otherModels: ["gpt-5.4"],
-      allModels: ["claude-opus-5-5-medium", "gemini-4-neon-high", "gpt-5.4"],
+      allModels: ["claude-opus-5-5-medium", "gemini-4-neon-high", "gemini-4-carbon-high", "gpt-5.4"],
+      error: null,
+      reviewNotice: null,
     });
   });
 });
@@ -1804,8 +2192,11 @@ test("onboarding --probe reports agy cliAvailable true and available false when 
       available: false,
       claudeModels: [],
       geminiNeonModels: [],
+      geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
+      error: "agy models exited with code 1",
+      reviewNotice: null,
     });
   });
 });
@@ -1823,8 +2214,11 @@ test("onboarding --probe reports agy cliAvailable false and available false when
       available: false,
       claudeModels: [],
       geminiNeonModels: [],
+      geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
+      error: null,
+      reviewNotice: null,
     });
 
     const prev = process.env.IGNIS_AGY_CMD;
@@ -1835,8 +2229,10 @@ test("onboarding --probe reports agy cliAvailable false and available false when
         available: false,
         claudeModels: [],
         geminiNeonModels: [],
+        geminiCarbonModels: [],
         otherModels: [],
         allModels: [],
+        error: null,
       });
     } finally {
       if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
@@ -1844,6 +2240,79 @@ test("onboarding --probe reports agy cliAvailable false and available false when
     }
   });
 });
+
+function probeAgyWith(shimOptions) {
+  return withIso((iso) => {
+    const shim = writeFakeAgyShim(path.join(iso.dirs.root, "agy-shim"), shimOptions);
+    const mcpPath = writeMcpConfig(iso, {});
+    return cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env: { ...iso.env, IGNIS_AGY_CMD: shim } }).agy;
+  });
+}
+
+test("onboarding --probe waits for an `agy models` that answers after 3.5 s", () => {
+  const agy = probeAgyWith({ lines: ["gemini-4-neon-high\tGemini 4 Neon High"], delayMs: 3500 });
+  assert.equal(agy.available, true);
+  assert.deepEqual(agy.allModels, ["gemini-4-neon-high"]);
+  assert.equal(agy.error, null);
+});
+
+test("probeAgyModels reports a timeout as the reason the list is missing", () => {
+  withIso((iso) => {
+    const shim = writeFakeAgyShim(path.join(iso.dirs.root, "agy-slow"), { lines: ["gemini-4-neon-high"], delayMs: 1500 });
+    const prev = process.env.IGNIS_AGY_CMD;
+    process.env.IGNIS_AGY_CMD = shim;
+    try {
+      const agy = probeAgyModels({ timeoutMs: 200 });
+      assert.equal(agy.cliAvailable, true);
+      assert.equal(agy.available, false);
+      assert.equal(agy.error, "agy models timed out after 200 ms");
+    } finally {
+      if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
+      else process.env.IGNIS_AGY_CMD = prev;
+    }
+  });
+});
+
+function probeAgyFile(content, mode) {
+  return withIso((iso) => {
+    const file = path.join(iso.dirs.root, "agy.exe");
+    fs.writeFileSync(file, content, { mode });
+    const mcpPath = writeMcpConfig(iso, {});
+    return cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env: { ...iso.env, IGNIS_AGY_CMD: file } }).agy;
+  });
+}
+
+test("onboarding --probe reports why an agy CLI file that exists cannot start", () => {
+  const agy = probeAgyFile("not a program\n", 0o644);
+  assert.equal(agy.cliAvailable, true);
+  assert.equal(agy.available, false);
+  assert.match(agy.error, /^agy models failed: "spawnSync .+"$/);
+});
+
+test("onboarding --probe reports the signal that stopped `agy models`", { skip: process.platform === "win32" && "POSIX signals only" }, () => {
+  const agy = probeAgyFile("#!/bin/sh\nkill -9 $$\n", 0o755);
+  assert.equal(agy.available, false);
+  assert.equal(agy.error, "agy models was stopped by SIGKILL");
+});
+
+const NO_GEMINI_REVIEWER =
+  "This account lists no Gemini reviewer (Neon or Carbon), so the default review chain (agy/gemini-4-neon-high) cannot run on it. The review needs a Claude or Codex step.";
+const REFUSED_GEMINI_LINES = [
+  "gemini-4-helium-high\tGemini 4 Helium High",
+  "gemini-4-hydrogen-high\tGemini 4 Hydrogen High",
+  "gpt-oss-120b\tGPT-OSS 120B",
+];
+
+for (const [label, options, expected] of [
+  ["only Helium, Hydrogen and GPT-OSS", { lines: REFUSED_GEMINI_LINES }, NO_GEMINI_REVIEWER],
+  ["a Neon model", { lines: [...REFUSED_GEMINI_LINES, "gemini-4-neon-low\tGemini 4 Neon Low"] }, null],
+  ["a Carbon model", { lines: [...REFUSED_GEMINI_LINES, "gemini-4-carbon-high\tGemini 4 Carbon High"] }, null],
+  ["no Gemini reviewer in a failed probe", { lines: REFUSED_GEMINI_LINES, exitCode: 1 }, null],
+]) {
+  test(`onboarding --probe sets reviewNotice for ${label}`, () => {
+    assert.equal(probeAgyWith(options).reviewNotice, expected);
+  });
+}
 
 test("loadOnboardingWithDiagnostics degrades unknown reviewRouting.strategy fail-closed, preserves other sections, and emits structured warning", () => {
   withIso((iso) => {
@@ -1917,7 +2386,10 @@ test("saveOnboardingState throws and leaves disk bytes untouched on partial save
       },
     });
     fs.writeFileSync(stateFile(iso), raw);
-    assert.throws(() => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } }), /reviewRouting\.fallbackChain/);
+    assert.throws(
+      () => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } }),
+      /^Error: not saved: unknown reviewRouting\.strategy "unsupported_mode" ignored; .+\/ignis-onboarding is run$/
+    );
     assert.equal(fs.readFileSync(stateFile(iso), "utf8"), raw);
   });
 });

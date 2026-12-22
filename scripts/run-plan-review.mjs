@@ -525,7 +525,7 @@ function resolvePlanExecution(rawOpts) {
   if (opts.backend === "auto") {
     const effective = resolveEffectiveChain(planReview, { phase: "phase0" });
     if (effective.mode === "disabled") {
-      const planWarning = warnings.find((w) => w.code === "unknown_plan_review_strategy");
+      const planWarning = warnings.find((w) => ["unknown_plan_review_strategy", "invalid_plan_review"].includes(w.code));
       const reason = onboardingLoadError
         ? `planReview.strategy=disabled (onboarding.json unreadable: ${onboardingLoadError.slice(0, 400)})`
         : planWarning

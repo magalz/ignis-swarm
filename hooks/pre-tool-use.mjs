@@ -1,6 +1,14 @@
 import { evaluateCommand } from "./command-rules.mjs";
 import { readStdin } from "./lib.mjs";
 
+const REVIEWER_NAME_RE =
+  /(?:^|[/:])(?:blind-edge-hunter|blind-reviewer|acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
+const GATE_FAILED = {
+  decision: "deny",
+  reason:
+    "Blocked by ignis-swarm: the Phase 4 reviewer gate failed, so a call that may start or switch a reviewer is refused.",
+};
+
 function noOpinion() {
   return { decision: "allow" };
 }
@@ -35,6 +43,26 @@ function normalizeArgs(payload) {
   payload.toolCall.args = Object.fromEntries(Object.entries(args).map(([key, value]) => [key, unwrapJsonLiteral(value)]));
 }
 
+function readableText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function mayStartReviewer(names) {
+  const readable = names.map(readableText).filter(Boolean);
+  return readable.length === 0 || readable.some((name) => REVIEWER_NAME_RE.test(name));
+}
+
+function subagentMayBeReviewer(args) {
+  return mayStartReviewer([args?.TypeName, args?.typeName]);
+}
+
+function swarmMayTouchReviewer(args) {
+  const action = readableText(args?.action).toLowerCase();
+  if (action && action !== "add" && action !== "model") return false;
+  if (action !== "add" && readableText(args?.name).toLowerCase() === "all") return true;
+  return mayStartReviewer([args?.name]);
+}
+
 async function evaluate(payload) {
   const tool = normalizeToolName(payload.toolCall?.name);
   if (tool === "invokesubagent") {
@@ -43,7 +71,7 @@ async function evaluate(payload) {
       return await gate.evaluateSubagent(payload);
     } catch (err) {
       process.stderr.write(`ignis-swarm pre-tool-use: subagent gate failed: ${err?.message ?? err}\n`);
-      return null;
+      return subagentMayBeReviewer(payload.toolCall.args) ? GATE_FAILED : null;
     }
   }
   if (tool === "swarm") {
@@ -52,7 +80,7 @@ async function evaluate(payload) {
       return await gate.evaluateSwarm(payload);
     } catch (err) {
       process.stderr.write(`ignis-swarm pre-tool-use: swarm gate failed: ${err?.message ?? err}\n`);
-      return null;
+      return swarmMayTouchReviewer(payload.toolCall.args) ? GATE_FAILED : null;
     }
   }
   if (tool === "runcommand") {

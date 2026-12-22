@@ -3,8 +3,15 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
-import { defaultOnboardingState, loadOnboardingState } from "./broker/onboarding.mjs";
-import { recordReviewState, reviewStatePath } from "./broker/review-state.mjs";
+import { loadOnboardingState } from "./broker/onboarding.mjs";
+import {
+  SWARM_HANDOFF_REFUSED,
+  canPersistSwarmHandoff,
+  isSwarmResumeAllowed,
+  recordReviewState,
+  reviewChainHash,
+  reviewStatePath,
+} from "./broker/review-state.mjs";
 import { isMainModule } from "./lib/common.mjs";
 import { collectChanges, gitEnv, gitToplevel, headSha } from "./lib/git-changes.mjs";
 import {
@@ -226,13 +233,12 @@ function extractGitDiff(base, cwd) {
 function reviewStatus(result) {
   if (result.swarmHandoff === true) return "swarm_handoff";
   if (result.blocked === true) return "blocked";
-  return result.diffBytes === 0 ? "empty" : "reviewed";
+  return "reviewed";
 }
 
-function persistState(snapshot, result) {
+function persistState(snapshot, result, resume, status) {
   if (snapshot.error) return snapshot.error;
   try {
-    const status = reviewStatus(result);
     const allowedSwarmModels =
       status === "swarm_handoff" && Array.isArray(result.swarmSteps)
         ? result.swarmSteps.map((step) => step.model)
@@ -243,6 +249,7 @@ function persistState(snapshot, result) {
       reason: status === "blocked" || status === "swarm_handoff" ? result.reason || null : null,
       headSha: snapshot.headSha,
       allowedSwarmModels,
+      ...(status === "swarm_handoff" ? { ...resume, nextResumeIndex: result.nextResumeIndex } : {}),
     });
     return null;
   } catch (err) {
@@ -258,29 +265,28 @@ function stateHintPath(cwd) {
     : path.dirname(reviewStatePath(dataDir, cwd, "blind"));
 }
 
-function withState(snapshot, result, persist = true) {
+function withState(snapshot, result, persist = true, resume = null, status = reviewStatus(result)) {
   if (!persist) return result;
-  const stateError = persistState(snapshot, result);
+  const stateError = persistState(snapshot, result, resume, status);
   return stateError === null ? result : { ...result, stateError };
 }
 
-function canPersistSwarmHandoff(opts, configuredSteps, result) {
-  if (opts.backend !== "auto") return false;
-  if (
-    opts.startIndex > 0 &&
-    configuredSteps.slice(0, opts.startIndex).some((step) => step.provider !== "agy")
-  ) {
-    return false;
-  }
-  if (!Array.isArray(result.swarmSteps) || result.swarmSteps.length === 0) return false;
-  const configuredModels = new Set(
-    configuredSteps
-      .filter((step) => step.provider === "agy" && typeof step.model === "string")
-      .map((step) => step.model.toLowerCase())
-  );
-  return result.swarmSteps.every(
-    (step) => typeof step?.model === "string" && configuredModels.has(step.model.toLowerCase())
-  );
+function blockedBeforeDiff(cwd, reason) {
+  const repo = openRepo(cwd, gitEnv());
+  const snapshot = repo.error
+    ? { error: repo.error.message }
+    : { root: repo.root, headSha: repo.headSha };
+  return withState(snapshot, {
+    completed: false,
+    blocked: true,
+    useNative: false,
+    fallbackToNative: false,
+    swarmHandoff: false,
+    swarmSteps: [],
+    nextResumeIndex: null,
+    attempts: [],
+    reason,
+  });
 }
 
 function resolveOverrideSteps(opts, configuredSteps) {
@@ -529,13 +535,33 @@ function formatBlindChainResult(chainResult, base, diffBytes) {
   };
 }
 
-function finalizeBlindReview(opts, configuredSteps, shouldPersist, snapshot, chainResult, diffBytes) {
+function finalizeBlindReview(
+  opts,
+  configuredSteps,
+  shouldPersist,
+  resumeAllowed,
+  snapshot,
+  chainResult,
+  diffBytes
+) {
   const finalResult = formatBlindChainResult(chainResult, opts.base, diffBytes);
-  const persistResult =
+  if (
     shouldPersist &&
-    (!finalResult.swarmHandoff || canPersistSwarmHandoff(opts, configuredSteps, finalResult));
+    finalResult.swarmHandoff &&
+    !canPersistSwarmHandoff({
+      backend: opts.backend,
+      resumeAllowed,
+      configuredSteps,
+      swarmSteps: finalResult.swarmSteps,
+    })
+  ) {
+    return { ...finalResult, stateError: SWARM_HANDOFF_REFUSED };
+  }
 
-  return withState(snapshot, finalResult, persistResult);
+  return withState(snapshot, finalResult, shouldPersist, {
+    startIndex: opts.startIndex,
+    chainHash: reviewChainHash(configuredSteps),
+  });
 }
 
 function formatBlindCliOutput(opts, result) {
@@ -578,8 +604,13 @@ function resolveBlindExecution(rawOpts) {
   let onboarding;
   try {
     onboarding = loadOnboardingState(brokerDataDir(brokerHome()));
-  } catch {
-    onboarding = defaultOnboardingState();
+  } catch (err) {
+    return {
+      earlyResult: blockedBeforeDiff(
+        opts.cwd,
+        `onboarding.json is unreadable: ${err.message}; run /ignis-onboarding`
+      ),
+    };
   }
 
   const resolved = resolveEffectiveChain(onboarding.reviewRouting, { phase: "phase4" });
@@ -590,27 +621,7 @@ function resolveBlindExecution(rawOpts) {
   let steps;
   if (opts.backend === "auto") {
     if (resolved.mode === "unconfigured") {
-      const repo = openRepo(opts.cwd, gitEnv());
-      const snapshot = repo.error
-        ? { error: repo.error.message }
-        : { root: repo.root, headSha: repo.headSha };
-      return {
-        earlyResult: withState(
-          snapshot,
-          {
-            completed: false,
-            blocked: true,
-            useNative: false,
-            fallbackToNative: false,
-            swarmHandoff: false,
-            swarmSteps: [],
-            nextResumeIndex: null,
-            attempts: [],
-            reason: UNCONFIGURED_REASON,
-          },
-          shouldPersist
-        ),
-      };
+      return { earlyResult: blockedBeforeDiff(opts.cwd, UNCONFIGURED_REASON) };
     }
     steps = configuredSteps.map((step) => ({ ...step }));
     if (opts.model !== null) {
@@ -657,34 +668,39 @@ function resolveBlindExecution(rawOpts) {
       earlyResult: withState(
         extracted.snapshot,
         {
-          completed: true,
-          blocked: false,
+          completed: false,
+          blocked: true,
           useNative: false,
           fallbackToNative: false,
           swarmHandoff: false,
           swarmSteps: [],
           nextResumeIndex: null,
-          backend: null,
-          model: null,
+          attempts: [],
+          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
           base: opts.base,
           diffBytes: 0,
-          verdict: "PASS",
-          output: "No changes found in diff.\n",
-          stderr: "",
-          attempts: [],
         },
-        shouldPersist
+        shouldPersist,
+        null,
+        "empty"
       ),
     };
   }
 
-  return { opts, configuredSteps, shouldPersist, steps, extracted };
+  const resumeAllowed = isSwarmResumeAllowed(brokerDataDir(brokerHome()), extracted.snapshot.root, {
+    role: "blind",
+    headSha: extracted.snapshot.headSha,
+    configuredSteps,
+    startIndex: opts.startIndex,
+  });
+
+  return { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted };
 }
 
 export function runBlindReview(rawOpts) {
   const resolved = resolveBlindExecution(rawOpts);
   if (resolved.earlyResult) return resolved.earlyResult;
-  const { opts, configuredSteps, shouldPersist, steps, extracted } = resolved;
+  const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted } = resolved;
 
   const chainResult = executeFallbackChain({
     steps,
@@ -697,6 +713,7 @@ export function runBlindReview(rawOpts) {
     opts,
     configuredSteps,
     shouldPersist,
+    resumeAllowed,
     extracted.snapshot,
     chainResult,
     extracted.bytes
@@ -706,7 +723,7 @@ export function runBlindReview(rawOpts) {
 export async function runBlindReviewAsync(rawOpts) {
   const resolved = resolveBlindExecution(rawOpts);
   if (resolved.earlyResult) return resolved.earlyResult;
-  const { opts, configuredSteps, shouldPersist, steps, extracted } = resolved;
+  const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted } = resolved;
 
   const startedAtMs = Date.now();
   const abortController = new AbortController();
@@ -808,6 +825,7 @@ export async function runBlindReviewAsync(rawOpts) {
     opts,
     configuredSteps,
     shouldPersist,
+    resumeAllowed,
     extracted.snapshot,
     chainResult,
     extracted.bytes

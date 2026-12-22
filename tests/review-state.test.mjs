@@ -8,10 +8,13 @@ import path from "node:path";
 import { gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
 import {
   REVIEW_STATE_TTL_MS,
+  SWARM_RESUME_MAX_AGE_MS,
   VALID_REVIEW_ROLES,
+  isSwarmResumeAllowed,
   normalizeWorkspaceKey,
   readReviewState,
   recordReviewState,
+  reviewChainHash,
   reviewGateDecision,
   reviewStatePath,
 } from "../scripts/broker/review-state.mjs";
@@ -23,6 +26,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MODEL_CLAUDE = "claude-opus-5-5-medium";
 const MODEL_GEMINI = "gemini-4-neon-high";
 const DEFAULT_MODELS = [MODEL_CLAUDE, MODEL_GEMINI];
+const HYBRID_STEPS = [
+  { provider: "claude", model: "opus", effort: "medium" },
+  { provider: "agy", model: MODEL_CLAUDE, effort: null },
+  { provider: "codex", model: null, effort: null },
+  { provider: "agy", model: MODEL_GEMINI, effort: null },
+];
 
 function setup(t) {
   const iso = isolatedEnv();
@@ -453,6 +462,27 @@ test("legacy fallback file on disk is denied and treated as missing", (t) => {
   assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(repo)]);
 });
 
+test("a swarm_handoff of another chain is missing when the gate gives the expected chain hash", (t) => {
+  const s = setup(t);
+  const a = s.repo("a");
+  const b = s.repo("b");
+  const current = reviewChainHash(HYBRID_STEPS);
+  const resume = { startIndex: 0, nextResumeIndex: 2 };
+  s.record(a, "swarm_handoff", { ...resume, chainHash: current });
+  s.record(b, "swarm_handoff", { ...resume, chainHash: reviewChainHash(HYBRID_STEPS.slice(1)) });
+
+  assert.equal(s.gate([a], { expectedChainHash: current }).allow, true);
+  const decision = s.gate([a, b], { expectedChainHash: current });
+  assert.equal(decision.allow, false);
+  assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(b)]);
+  assert.deepEqual(decision.errors, []);
+  assert.deepEqual(decision.allowedModels, []);
+  assert.equal(s.gate([a, b]).allow, true, "no expected hash");
+
+  s.record(b, "swarm_handoff");
+  assert.equal(s.gate([a, b], { expectedChainHash: current }).allow, true, "a record without chainHash");
+});
+
 test("a record is fresh for the TTL, not after it and never when dated in the future", (t) => {
   const s = setup(t);
   const repo = s.repo("a");
@@ -552,6 +582,113 @@ test("an invalid role, status, headSha, or swarm_handoff allowedSwarmModels thro
     assert.throws(() => recordReviewState(s.dataDir, repo, { ...options, nowMs: NOW }), TypeError, JSON.stringify(options));
   }
   assert.deepEqual(s.stateFiles(), []);
+});
+
+test("reviewChainHash is a sha256 that depends on the order, provider, model and effort of the steps", () => {
+  const hash = reviewChainHash(HYBRID_STEPS);
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.equal(reviewChainHash(HYBRID_STEPS.map((step) => ({ ...step }))), hash);
+  assert.equal(
+    reviewChainHash(HYBRID_STEPS.map(({ provider, model, effort }) => ({ effort: effort ?? undefined, model, provider }))),
+    hash
+  );
+  const variants = [
+    [...HYBRID_STEPS].reverse(),
+    HYBRID_STEPS.slice(0, 3),
+    HYBRID_STEPS.with(0, { ...HYBRID_STEPS[0], effort: "high" }),
+    HYBRID_STEPS.with(1, { ...HYBRID_STEPS[1], model: MODEL_GEMINI }),
+    HYBRID_STEPS.with(2, { ...HYBRID_STEPS[2], provider: "claude" }),
+  ];
+  assert.equal(new Set([hash, ...variants.map(reviewChainHash)]).size, variants.length + 1);
+});
+
+test("a swarm_handoff record carries startIndex, nextResumeIndex and chainHash, and other statuses do not", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a");
+  const resume = { startIndex: 0, nextResumeIndex: 2, chainHash: "a".repeat(64) };
+  const pick = ({ startIndex, nextResumeIndex, chainHash }) => ({ startIndex, nextResumeIndex, chainHash });
+
+  s.record(repo, "swarm_handoff", resume);
+  assert.deepEqual(pick(readReviewState(s.dataDir, repo)), resume);
+  s.record(repo, "swarm_handoff", { ...resume, startIndex: 2, nextResumeIndex: null });
+  assert.deepEqual(pick(readReviewState(s.dataDir, repo)), { ...resume, startIndex: 2, nextResumeIndex: null });
+
+  for (const status of ["reviewed", "empty", "blocked"]) {
+    const record = s.record(repo, status, resume);
+    for (const key of Object.keys(resume)) assert.equal(Object.hasOwn(record, key), false, `${status} ${key}`);
+  }
+});
+
+test("a swarm_handoff with invalid resume fields throws TypeError and writes nothing", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a");
+  const resume = { startIndex: 1, nextResumeIndex: 2, chainHash: "a".repeat(64) };
+  for (const patch of [
+    { startIndex: -1 },
+    { startIndex: 0.5 },
+    { startIndex: "1" },
+    { startIndex: null },
+    { startIndex: undefined },
+    { nextResumeIndex: 1 },
+    { nextResumeIndex: 2.5 },
+    { nextResumeIndex: "2" },
+    { nextResumeIndex: undefined },
+    { chainHash: "" },
+    { chainHash: "A".repeat(64) },
+    { chainHash: null },
+    { chainHash: undefined },
+  ]) {
+    assert.throws(() => s.record(repo, "swarm_handoff", { ...resume, ...patch }), TypeError, JSON.stringify(patch));
+  }
+  assert.deepEqual(s.stateFiles(), []);
+});
+
+test("isSwarmResumeAllowed needs a matching swarm_handoff only when the start index skips a non-agy step", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a");
+  const sha = headSha(repo, { env: s.env });
+  const allowed = (extra = {}) =>
+    isSwarmResumeAllowed(s.dataDir, repo, {
+      role: "blind",
+      headSha: sha,
+      configuredSteps: HYBRID_STEPS,
+      startIndex: 2,
+      nowMs: NOW,
+      ...extra,
+    });
+  const record = (extra = {}) =>
+    s.record(repo, "swarm_handoff", {
+      startIndex: 0,
+      nextResumeIndex: 2,
+      chainHash: reviewChainHash(HYBRID_STEPS),
+      ...extra,
+    });
+
+  assert.equal(allowed(), false, "no record");
+  assert.equal(allowed({ startIndex: 0 }), true, "nothing skipped");
+  assert.equal(allowed({ configuredSteps: HYBRID_STEPS.slice(1), startIndex: 1 }), true, "only agy skipped");
+
+  record();
+  assert.equal(allowed(), true, "nextResumeIndex matches");
+  assert.equal(allowed({ startIndex: 1 }), false, "another index");
+  assert.equal(allowed({ startIndex: 3 }), false, "a later index");
+  assert.equal(allowed({ role: "acceptance" }), false, "another role");
+  assert.equal(allowed({ headSha: "0".repeat(40) }), false, "another HEAD");
+  assert.equal(allowed({ configuredSteps: HYBRID_STEPS.slice(0, 3) }), false, "another chain");
+
+  assert.equal(SWARM_RESUME_MAX_AGE_MS, 2 * 60 * 60 * 1000);
+  assert.equal(allowed({ nowMs: NOW + REVIEW_STATE_TTL_MS + 1 }), true, "past the gate TTL");
+  assert.equal(allowed({ nowMs: NOW + SWARM_RESUME_MAX_AGE_MS }), true, "exactly two hours");
+  assert.equal(allowed({ nowMs: NOW + SWARM_RESUME_MAX_AGE_MS + 1 }), false, "over two hours");
+  assert.equal(allowed({ nowMs: NOW - 1 }), false, "dated in the future");
+
+  record({ startIndex: 2, nextResumeIndex: null });
+  assert.equal(allowed(), true, "startIndex matches");
+
+  s.record(repo, "swarm_handoff");
+  assert.equal(allowed(), false, "a record without resume fields");
+  s.record(repo, "reviewed");
+  assert.equal(allowed(), false, "another status");
 });
 
 test("a rename that cannot succeed throws and leaves no temp file or in-place write", (t) => {

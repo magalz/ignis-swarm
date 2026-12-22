@@ -428,3 +428,277 @@ test("post-tool-use redactError preserves and redacts Error instance properties"
   assert.ok(result.includes("EAUTH"));
   assert.equal(result.includes("errsecret123"), false, `leaked errsecret123 in ${result}`);
 });
+
+const V = ["hunter", "seven"].join("");
+const W = ["second", "half"].join("");
+const BS = "\\";
+const TICK = "`";
+
+/** A JSON body inside a double-quoted argument, with `esc` before each inner quote. */
+function escapedBody(esc, colon = ":") {
+  const q = `${esc}"`;
+  return `curl -d "{${q}password${q}${colon}${q}${V}${q},${q}user${q}:${q}ana${q}}" x`;
+}
+
+function redactedBody(esc, colon = ":") {
+  const q = `${esc}"`;
+  return `curl -d "{${q}password${q}${colon}[REDACTED],${q}user${q}:${q}ana${q}}" x`;
+}
+
+const QUOTING_CASES = [
+  {
+    name: "a JSON body with escaped quotes and one key",
+    text: `curl -d "{\\"password\\":\\"${V}\\"}" x`,
+    expected: 'curl -d "{\\"password\\":[REDACTED]}" x',
+  },
+  ...[1, 2, 3, 4, 7].flatMap((count) =>
+    [":", ": "].map((colon) => ({
+      name: `${count} backslash(es) before each quote and "${colon}" as separator`,
+      text: escapedBody(BS.repeat(count), colon),
+      expected: redactedBody(BS.repeat(count), colon),
+    }))
+  ),
+  ...[":", ": "].map((colon) => ({
+    name: `a PowerShell backtick before each quote and "${colon}" as separator`,
+    text: escapedBody(TICK, colon),
+    expected: redactedBody(TICK, colon),
+  })),
+  {
+    name: "an escaped value with a space",
+    text: `curl --data "{\\"apiKey\\": \\"${V} ${W}\\"}" x`,
+    expected: 'curl --data "{\\"apiKey\\": [REDACTED]}" x',
+  },
+  {
+    name: "an escaped value that holds quotes escaped once more",
+    text: `curl -d "{\\"password\\":\\"a \\\\\\"${V}\\\\\\" ${W}\\",\\"user\\":\\"ana\\"}" x`,
+    expected: 'curl -d "{\\"password\\":[REDACTED],\\"user\\":\\"ana\\"}" x',
+  },
+  {
+    name: "a quoted value that holds escaped quotes",
+    text: `tool --password "my \\"${V}\\" ${W}" -u root`,
+    expected: "tool --password [REDACTED] -u root",
+  },
+  {
+    name: "a quoted value that ends with an escaped backslash",
+    text: `tool --password "${V}\\\\" -u "root"`,
+    expected: 'tool --password [REDACTED] -u "root"',
+  },
+  {
+    name: "a flag with an escaped quoted value",
+    text: `bash -c "tool --password \\"${V} ${W}\\" -u root"`,
+    expected: 'bash -c "tool --password [REDACTED] -u root"',
+  },
+  {
+    name: "an escaped Authorization key",
+    text: `curl -d "{\\"Authorization\\":\\"Bearer ${V}\\",\\"user\\":\\"ana\\"}" x`,
+    expected: 'curl -d "{\\"Authorization\\":\\"Bearer [REDACTED]\\",\\"user\\":\\"ana\\"}" x',
+  },
+  {
+    name: "a quoted value without its closing quote",
+    text: `tool --note ok password="${V} ${W} && echo done`,
+    expected: "tool --note ok password=[REDACTED]",
+  },
+  {
+    name: "a quoted flag value without its closing quote",
+    text: `tool --password '${V} ${W} && echo done`,
+    expected: "tool --password [REDACTED]",
+  },
+  {
+    name: "an escaped value without its closing quote",
+    text: `curl -d "{\\"password\\":\\"${V} ${W}" -H \\"${W}\\" x`,
+    expected: 'curl -d "{\\"password\\":[REDACTED]',
+  },
+  {
+    name: "a second secret after a literal backslash that ends a quoted flag value",
+    text: `tool --password 'dir${BS}' --token '${V}'`,
+    expected: "tool --password [REDACTED]",
+  },
+  {
+    name: "a second secret flag after a literal backslash that ends an assignment",
+    text: `token='dir${BS}' --password '${V}'`,
+    expected: "token=[REDACTED]",
+  },
+  {
+    name: "a quoted assignment that is itself the value of a secret flag",
+    text: `tool --token password="${V} ${W}" -u root`,
+    expected: "tool --token [REDACTED] -u root",
+  },
+  {
+    name: "a quoted secret key that is itself the value of a secret flag",
+    text: `tool --token "password":${V} -u root`,
+    expected: "tool --token [REDACTED]:[REDACTED] -u root",
+  },
+  {
+    name: "a secret flag with a spaced separator",
+    text: `tool --token = ${V} -u root`,
+    expected: "tool --token = [REDACTED] -u root",
+  },
+  ...['"', "'"].flatMap((q) => {
+    const d = q + q;
+    return [
+      {
+        name: `a JSON body with doubled ${q} quotes`,
+        text: `curl -d ${q}{${d}password${d}:${d}${V}${d}}${q} x`,
+        expected: `curl -d ${q}{${d}password${d}:[REDACTED]}${q} x`,
+      },
+      {
+        name: `a doubled ${q} JSON value that starts with a separator, and a second key`,
+        text: `curl -d ${q}{${d}password${d}: ${d}, ${V} ${W}${d},${d}user${d}:${d}ana${d}}${q} x`,
+        expected: `curl -d ${q}{${d}password${d}: [REDACTED],${d}user${d}:${d}ana${d}}${q} x`,
+      },
+      {
+        name: `an empty doubled ${q} JSON value`,
+        text: `curl -d ${q}{${d}password${d}:${d}${d},${d}user${d}:${d}ana${d}}${q} x`,
+        expected: `curl -d ${q}{${d}password${d}:[REDACTED],${d}user${d}:${d}ana${d}}${q} x`,
+      },
+      {
+        name: `a flag value between doubled ${q} quotes`,
+        text: `pwsh -c ${q}tool --password ${d}${V} ${W}${d} -u root${q}`,
+        expected: `pwsh -c ${q}tool --password [REDACTED] -u root${q}`,
+      },
+      {
+        name: `a doubled ${q} value that ends with its enclosing string`,
+        text: `pwsh -c ${q}tool --password ${d}${V} ${W}${d}${q} -u root`,
+        expected: `pwsh -c ${q}tool --password [REDACTED]${q} -u root`,
+      },
+      {
+        name: `a doubled ${q} value that holds quotes doubled again`,
+        text: `pwsh -c ${q}tool --password ${d}a ${d}${d}${V}${d}${d} ${W}${d} -u root${q}`,
+        expected: `pwsh -c ${q}tool --password [REDACTED] -u root${q}`,
+      },
+      {
+        name: `a doubled ${q} value without its closing quotes`,
+        text: `pwsh -c ${q}tool --password ${d}${V} ${W}${q} ${W}`,
+        expected: `pwsh -c ${q}tool --password [REDACTED]`,
+      },
+      {
+        name: `a quoted value that holds a doubled ${q} quote`,
+        text: `$env:DB_PASSWORD=${q}${V}${d}${W}${q}; tool`,
+        expected: "$env:DB_PASSWORD=[REDACTED]; tool",
+      },
+      {
+        name: `a quoted value that starts and ends with a doubled ${q} quote`,
+        text: `$env:DB_PASSWORD=${q}${d}${V} ${W}${d}${q}; tool`,
+        expected: "$env:DB_PASSWORD=[REDACTED]; tool",
+      },
+      {
+        name: `an empty ${q} value`,
+        text: `tool password=${d} -u root`,
+        expected: "tool password=[REDACTED] -u root",
+      },
+      {
+        name: `an Authorization key between doubled ${q} quotes`,
+        text: `curl -d ${q}{${d}Authorization${d}:${d}Bearer ${V}${d}}${q} x`,
+        expected: `curl -d ${q}{${d}Authorization${d}:${d}Bearer [REDACTED]${d}}${q} x`,
+      },
+    ];
+  }),
+  {
+    name: "text joined to a quoted assignment that is the value of a secret flag",
+    text: `tool --token token="a"${V} -u root`,
+    expected: "tool --token [REDACTED] -u root",
+  },
+  {
+    name: "an Authorization header inside an escaped Authorization value",
+    text: `{"message":"invalid Authorization: \\"Authorization: Bearer ${V}\\""}`,
+    expected: '{"message":"invalid Authorization: \\"[REDACTED] Bearer [REDACTED]\\""}',
+  },
+  {
+    name: "a secret key inside an escaped Authorization value",
+    text: `bash -c "curl -H Authorization:\\"Api-Key: ${V}\\" x"`,
+    expected: 'bash -c "curl -H Authorization:\\"[REDACTED] [REDACTED]" x"',
+  },
+  {
+    name: "a secret key inside a backtick-escaped Authorization value",
+    text: `$h.Authorization = ${TICK}"ApiKey: ${V}${TICK}"`,
+    expected: `$h.Authorization = ${TICK}"[REDACTED] [REDACTED]"`,
+  },
+  {
+    name: "text joined to a quoted flag value after a spaced separator",
+    text: `tool --password ="a"${V} -u root`,
+    expected: "tool --password =[REDACTED] -u root",
+  },
+  {
+    name: "a quoted flag value that starts with a separator",
+    text: `tool --password "; ${V}" -u root`,
+    expected: "tool --password [REDACTED] -u root",
+  },
+  {
+    name: "an empty JSON value before another key",
+    text: '{"password":"","user":"ana"}',
+    expected: '{"password":[REDACTED],"user":"ana"}',
+  },
+  {
+    name: "a doubled value after a key with single quotes around it",
+    text: `{"password":""${V}""} z`,
+    expected: '{"password":[REDACTED]} z',
+  },
+  {
+    name: "a doubled value closed early by a lone quote",
+    text: `password"":"""=""${V}`,
+    expected: 'password"":[REDACTED]',
+  },
+  {
+    name: "a doubled key whose value opens with a lone quote",
+    text: `password"":"&""${V}`,
+    expected: 'password"":[REDACTED]',
+  },
+  {
+    name: "a secret key inside the quoted value of a secret flag",
+    text: `tool --password "a token=b ${V}" -u root`,
+    expected: "tool --password [REDACTED] -u root",
+  },
+  {
+    name: "an Authorization header between backtick-escaped quotes",
+    text: `curl -H ${TICK}"Authorization: Bearer ${V}${TICK}" x`,
+    expected: `curl -H ${TICK}"Authorization: Bearer [REDACTED]${TICK}" x`,
+  },
+  {
+    name: "an escaped JSON body without a secret key",
+    text: '"{\\"user\\":\\"ana\\",\\"note\\":\\"tokenless\\"}"',
+    expected: '"{\\"user\\":\\"ana\\",\\"note\\":\\"tokenless\\"}"',
+  },
+];
+
+for (const [index, { name, text, expected }] of QUOTING_CASES.entries()) {
+  test(`post-tool-use redactError handles ${name}`, () => {
+    assert.equal(redactError(text), expected);
+  });
+
+  test(`post-tool-use stored command handles ${name}`, () => {
+    assert.equal(runCommand(`quoting-${index}`, text).command, expected);
+  });
+}
+
+test("post-tool-use redactError hides a whole object value that holds quotes and keeps the next key", () => {
+  assert.equal(redactError({ password: `my "${V}" ${W}`, code: "EAUTH" }), '{"password":[REDACTED],"code":"EAUTH"}');
+});
+
+const REDACTION_LIMIT_MS = 200;
+const FILL_CHARS = 8192;
+
+for (const [label, prefix, unit] of [
+  ...["password", "password:", 'password:"', 'password:\\"', "--password ", "authorization", "authorization:"].flatMap((prefix) =>
+    [BS, '"', "'", TICK, `${BS}"`, `${TICK}"`, `${BS}${BS}"`].map((unit) => [`${prefix} then ${unit}`, prefix, unit])
+  ),
+  ...["password", "password:", "--password "].flatMap((prefix) =>
+    [`""${BS}`, `''${TICK}`, `""${BS}""${TICK}`, `""a`].map((unit) => [`${prefix} then ${unit}`, prefix, unit])
+  ),
+  ["repeated doubled assignments", "", 'pwd=""a'],
+  ["repeated keywords then spaces", "--" + "token".repeat(800), " "],
+  ["a separator then spaces", "--token =", " "],
+  ["repeated assignments", "", "pwd="],
+  ["repeated quoted assignments", "", 'pwd="\\"'],
+  ["repeated escaped assignments", "", 'pwd=\\"\\\\\\"'],
+  ["repeated keys with a backslash", "", "pwd\\"],
+]) {
+  test(`post-tool-use redactError answers within ${REDACTION_LIMIT_MS} ms for ${label}`, () => {
+    const text = prefix + unit.repeat(Math.ceil(FILL_CHARS / unit.length));
+    const times = [1, 2, 3].map(() => {
+      const started = performance.now();
+      redactError(text);
+      return performance.now() - started;
+    });
+    assert.ok(Math.min(...times) < REDACTION_LIMIT_MS, `redaction took ${Math.min(...times)} ms`);
+  });
+}

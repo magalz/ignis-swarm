@@ -3,6 +3,7 @@
 ## 1. Discovery & Context Discipline
 - Before broad file dumps, read `docs/adr/INDEX.md` and `docs/bdr/INDEX.md` (if present) and use targeted symbol/code search (built-in search or connected MCPs via `ignis-swarm_broker`) to map callers, callees, and blast radius.
 - If `SessionStart` reported an `ignis-broker` local config error or fallback, note it clearly before relying on local MCP overrides.
+- **Unsafe paths in commands (ADR-031):** never put a path into a command when it holds a double quote (straight or curly), `$`, a backtick, `%`, `!` or a control character, or ends in a backslash, also where a skill shows `--cwd "<...>"`. Leave `--cwd` out and set that folder as the working directory of the command tool, not with `cd` in the command.
 
 ## 2. Core Principles (Cite only when a principle changed a concrete decision)
 1. **subtract-before-you-add**: Remove dead weight and redundant layers before adding new code.
@@ -28,7 +29,7 @@
 - `/plan` & `/swarm` Coordinator: High-reasoning tier by default; can run at `medium` effort when `.ignis-swarm/active/` contracts & briefs are pre-baked, delegating `attack-the-premise` escalations to a fresh-context high-reasoning subagent (`Model: "inherit"` / fresh `swarm` worker, never `"pro"`).
 - Coding Workers (default): Fast/low-effort coding tier; Mechanical Workers (allowlist only): Lightweight tier
 - Per-Task `@verifier` & `@doc-auditor`: Balanced verification tier
-- Final `@acceptance-auditor` & `@blind-edge-hunter`: Both routed via `reviewRouting.fallbackChain` (default `agy/gemini-4-neon-high` (Gemini Neon High), configurable via onboarding, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High; hybrid `/swarm` + CLI; fail-closed `BLOCKED`; never `"pro"` / Hydrogen — see `skills/ignis-review/SKILL.md` and `skills/ignis-swarm/references/model-routing.md`).
+- Final `@acceptance-auditor` & `@blind-edge-hunter`: Both routed via `reviewRouting.fallbackChain` (default `agy/gemini-4-neon-high` (Gemini Neon High), configurable via onboarding, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High; hybrid `/swarm` + CLI; fail-closed `BLOCKED`; never `"pro"`, and among Gemini only Neon or Carbon — see `skills/ignis-review/SKILL.md` and `skills/ignis-swarm/references/model-routing.md`).
 
 ## 5. Triggers → On-Demand Skills
 - First-run setup / reconfiguring MCP broker, update alerts, or opt-in integrations → read `ignis-onboarding`

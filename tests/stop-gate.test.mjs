@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
 import { initGitRepo, isolatedEnv, mkTemp, runGit, runNode } from "./helpers.mjs";
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "stop-gate.mjs");
@@ -306,4 +307,21 @@ test("stop-gate still flags issues when executionNum is 0 or 1 without active co
   const out1 = runStopGate(box, repoDir, { executionNum: 1, continuationActive: false }).out;
   assert.equal(out1.decision, "continue");
   assert.match(out1.reason, /ADR-001-cache\.md/);
+});
+
+test("stop-gate stays silent for a headless review session with a violation in the diff", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  append(repo, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+  const lastUserInput = `${HEADLESS_REVIEW_MARKER}\nReview the diff.`;
+  assert.deepEqual(runStopGate(box, repo, { lastUserInput }), { out: {}, stderr: "" });
+});
+
+test("stop-gate still blocks when the user input only contains the headless-review marker", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  append(repo, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+  const { out } = runStopGate(box, repo, { lastUserInput: `Explain ${HEADLESS_REVIEW_MARKER}` });
+  assert.equal(out.decision, "continue");
+  assert.match(out.reason, /src\/lib\.js: detected focused test/);
 });

@@ -33,6 +33,7 @@ import {
   revokeLocalConfig,
   trustLocalConfig,
 } from "./broker/trust.mjs";
+import { reviewChainNotices } from "./lib/review-chain.mjs";
 
 const ENTRY_SCRIPT = fileURLToPath(import.meta.url);
 const BOOLEAN_FLAGS = new Set([
@@ -392,7 +393,12 @@ function cmdOnboarding({ home, dataDir, flags, cwd }) {
   }
   const raw = readOnboardingInput(flags);
   if (raw !== null) {
-    console.log(JSON.stringify(saveOnboardingInput(dataDir, parseOnboardingInput(raw)), null, 2));
+    const state = saveOnboardingInput(dataDir, parseOnboardingInput(raw));
+    const notices = reviewChainNotices([
+      ...(state.reviewRouting.fallbackChain ?? []),
+      ...(state.planReview.fallbackChain ?? []),
+    ]);
+    console.log(JSON.stringify(notices.length > 0 ? { ...state, notices } : state, null, 2));
     return;
   }
   if (flags.skip) {

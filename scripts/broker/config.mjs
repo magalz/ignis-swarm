@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isPlainObject, writePrivateFileAtomic } from "../lib/common.mjs";
+import { isPlainObject, isQuotablePath, writePrivateFileAtomic } from "../lib/common.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
 
 export const BROKER_VERSION = "1.5.0";
@@ -220,7 +220,10 @@ export function resolveConfig(home, cwd, dataDir = brokerDataDir(home)) {
       } else if (read.status !== "trusted") {
         const dir = path.dirname(path.dirname(found));
         const why = read.status === "changed" ? "changed since it was trusted" : "not trusted yet";
-        localConfigError = `untrusted local config ${found}: ${why}; review it, then run: ignis-broker trust --cwd "${dir}"`;
+        const command = isQuotablePath(dir)
+          ? `run: ignis-broker trust --cwd "${dir}"`
+          : "run in that folder: ignis-broker trust";
+        localConfigError = `untrusted local config ${found}: ${why}; review it, then ${command}`;
       } else {
         try {
           validateServersShape(read.parsed, found);

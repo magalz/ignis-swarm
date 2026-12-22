@@ -3,7 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { readReviewState } from "../scripts/broker/review-state.mjs";
+import {
+  readReviewState,
+  reviewChainHash,
+  reviewGateDecision,
+  reviewStatePath,
+} from "../scripts/broker/review-state.mjs";
 import {
   ACCEPTANCE_REVIEW_PROMPT,
   DEFAULT_MAX_PLAN_BYTES,
@@ -15,6 +20,13 @@ import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-acceptance-review.mjs");
+
+const HYBRID_CHAIN = [
+  { provider: "claude", model: "opus", effort: "medium" },
+  { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+  { provider: "codex", model: null, effort: null },
+  { provider: "agy", model: "gemini-4-neon-high", effort: null },
+];
 
 function chainRouting(fallbackChain, overrides = {}) {
   return {
@@ -182,8 +194,21 @@ function withFixture(fn, { routing = null, repoOpts = {} } = {}) {
       assert.equal(record.headSha, head(dir));
       return record;
     };
-    return fn({ ...base, shimDir, repo, head, readAcceptanceState, assertState });
+    const gateAllows = (requestedModel) =>
+      reviewGateDecision(dataDir, [repo], { env: iso.env, role: "acceptance", requestedModel }).allow;
+    return fn({ ...base, shimDir, repo, head, readAcceptanceState, assertState, gateAllows });
   });
+}
+
+function hybridRunner({ repo, shimDir, run }) {
+  const failing = createFailingShim(shimDir, "cli-fail");
+  return (extra = []) =>
+    parseOut(
+      run(["--base", "base-ref", "--cwd", repo, "--json", "--execution-context", "swarm", ...extra], {
+        IGNIS_CLAUDE_CMD: failing,
+        IGNIS_CODEX_CMD: failing,
+      })
+    );
 }
 
 describe("acceptance-review runner: exports & CLI validation", () => {
@@ -332,6 +357,48 @@ describe("acceptance-review runner: plan loading & empty diff", () => {
     );
   });
 
+  it("reads a relative --plan from --cwd even when the process folder holds the same name", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run }) => {
+        const elsewhere = path.join(iso.dirs.root, "elsewhere");
+        fs.mkdirSync(elsewhere);
+        fs.writeFileSync(path.join(elsewhere, "plan.md"), "# Plan of the process folder\n", "utf8");
+        fs.writeFileSync(path.join(repo, "plan.md"), "# Plan of the reviewed repository\n", "utf8");
+        const out = parseOut(
+          run(
+            ["--base", "base-ref", "--cwd", repo, "--plan", "plan.md", "--json"],
+            { IGNIS_CLAUDE_CMD: createClaudeEchoShim(shimDir, "claude-echo") },
+            { cwd: elsewhere }
+          )
+        );
+        assert.equal(out.planPath, path.join(repo, "plan.md"));
+        const { stdin } = JSON.parse(out.output.split("\n")[0]);
+        assert.match(stdin, /--- BEGIN PLAN ---\n# Plan of the reviewed repository/);
+        assert.doesNotMatch(stdin, /Plan of the process folder/);
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
+  it("exits 1 naming the path under --cwd when a relative --plan exists only in the process folder", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run, readAcceptanceState }) => {
+        const elsewhere = path.join(iso.dirs.root, "elsewhere");
+        fs.mkdirSync(elsewhere);
+        fs.writeFileSync(path.join(elsewhere, "plan.md"), "# Plan of the process folder\n", "utf8");
+        const res = run(
+          ["--base", "base-ref", "--cwd", repo, "--plan", "plan.md", "--json"],
+          { IGNIS_CLAUDE_CMD: createClaudeEchoShim(shimDir, "claude-echo") },
+          { cwd: elsewhere }
+        );
+        assert.equal(res.status, 1);
+        assert.ok(res.stderr.includes(`plan file unreadable: ${path.join(repo, "plan.md")}`), res.stderr);
+        assert.equal(readAcceptanceState(), null);
+      },
+      { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+    );
+  });
+
   it("auto-loads .ignis-swarm/active/plan.md when --plan is omitted", async () => {
     await withFixture(
       async ({ repo, shimDir, run, assertState }) => {
@@ -396,36 +463,53 @@ describe("acceptance-review runner: plan loading & empty diff", () => {
     );
   });
 
-  it("short-circuits to PASS and records empty state when planPath is null and diffBytes === 0", async () => {
+  for (const extra of [["--json"], []]) {
+    it(`an empty diff without a plan is blocked before any reviewer starts with flags ${JSON.stringify(extra)}`, async () => {
+      await withFixture(
+        async ({ iso, repo, shimDir, run, assertState, gateAllows }) => {
+          const marker = path.join(iso.dirs.root, "reviewer-started.txt");
+          const out = parseOut(
+            run(["--base", "HEAD", "--cwd", repo, ...extra], {
+              IGNIS_CLAUDE_CMD: createMarkerShim(shimDir, "started", marker),
+            })
+          );
+          const reason = "no changes between HEAD and the working tree, so no reviewer ran; check --base";
+          assert.deepEqual(out, {
+            completed: false,
+            blocked: true,
+            useNative: false,
+            fallbackToNative: false,
+            swarmHandoff: false,
+            swarmSteps: [],
+            nextResumeIndex: null,
+            mutatedWorkingTree: false,
+            mutatedPaths: [],
+            base: "HEAD",
+            planPath: null,
+            diffBytes: 0,
+            attempts: [],
+            reason,
+          });
+          assert.equal(fs.existsSync(marker), false);
+          assert.equal(assertState("empty").reason, null);
+          assert.equal(gateAllows("gemini-4-neon-high"), false);
+        },
+        { routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]) }
+      );
+    });
+  }
+
+  it("an unconfigured chain stays blocked when the diff is empty and there is no plan", async () => {
     await withFixture(
       async ({ repo, run, assertState }) => {
-        const out = parseOut(run(["--base", "base-ref", "--cwd", repo, "--json"]));
-        assert.deepEqual(out, {
-          completed: true,
-          blocked: false,
-          useNative: false,
-          fallbackToNative: false,
-          swarmHandoff: false,
-          swarmSteps: [],
-          nextResumeIndex: null,
-          mutatedWorkingTree: false,
-          mutatedPaths: [],
-          base: "base-ref",
-          planPath: null,
-          diffBytes: 0,
-          backend: null,
-          model: null,
-          verdict: "PASS",
-          output: "No changes found in diff.\n",
-          stderr: "",
-          attempts: [],
-        });
-        assertState("empty");
+        const out = parseOut(run(["--base", "HEAD", "--cwd", repo, "--json"]));
+        assert.equal(out.blocked, true);
+        assert.equal(out.diffBytes, 0);
+        assert.equal(out.planPath, null);
+        assert.match(out.reason, /unconfigured/);
+        assert.equal(assertState("blocked").reason, out.reason);
       },
-      {
-        routing: chainRouting([{ provider: "claude", model: "opus", effort: "medium" }]),
-        repoOpts: { after: "export const value = 1;\n" },
-      }
+      { routing: chainRouting(null) }
     );
   });
 
@@ -660,6 +744,7 @@ describe("acceptance-review runner: fallback chain, modes & swarm handoff", () =
           ])
         );
         assert.equal(out.swarmHandoff, true);
+        assert.match(out.stateError ?? "", /gate will not accept/);
         assert.equal(readAcceptanceState(), null);
       },
       {
@@ -700,6 +785,150 @@ describe("acceptance-review runner: fallback chain, modes & swarm handoff", () =
         ]),
       }
     );
+  });
+
+  it("resumes a hybrid chain into its second agy segment and unlocks only that segment", async () => {
+    await withFixture(
+      async (fixture) => {
+        const { assertState, gateAllows } = fixture;
+        const handoff = hybridRunner(fixture);
+
+        const first = handoff();
+        assert.equal(first.nextResumeIndex, 2);
+        assert.equal(first.stateError, undefined);
+        const firstRecord = assertState("swarm_handoff");
+        assert.equal(firstRecord.startIndex, 0);
+        assert.equal(firstRecord.nextResumeIndex, 2);
+        assert.equal(firstRecord.chainHash, reviewChainHash(HYBRID_CHAIN));
+        assert.equal(gateAllows("claude-opus-5-5-medium"), true);
+        assert.equal(gateAllows("gemini-4-neon-high"), false);
+
+        for (const [attempt, override] of [
+          ["resume", []],
+          ["repeated resume", ["--effort", "high"]],
+        ]) {
+          const out = handoff(["--start-index", "2", ...override]);
+          assert.equal(out.swarmHandoff, true, attempt);
+          assert.equal(out.stateError, undefined, attempt);
+          const record = assertState("swarm_handoff");
+          assert.deepEqual(record.allowedSwarmModels, ["gemini-4-neon-high"], attempt);
+          assert.equal(record.startIndex, 2, attempt);
+          assert.equal(record.chainHash, firstRecord.chainHash, attempt);
+          assert.equal(record.nextResumeIndex, null, attempt);
+          assert.equal(gateAllows("gemini-4-neon-high"), true, attempt);
+          assert.equal(gateAllows("claude-opus-5-5-medium"), false, attempt);
+        }
+      },
+      { routing: chainRouting(HYBRID_CHAIN) }
+    );
+  });
+
+  it("accepts a resume long after the gate TTL and refuses one without a matching handoff", async () => {
+    await withFixture(
+      async (fixture) => {
+        const { dataDir, repo, gateAllows } = fixture;
+        const handoff = hybridRunner(fixture);
+        const file = reviewStatePath(dataDir, repo, "acceptance");
+        const resume = () => handoff(["--start-index", "2"]);
+        const assertRefused = (label) => {
+          const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+          const out = resume();
+          assert.equal(out.swarmHandoff, true, label);
+          assert.match(out.stateError ?? "", /gate will not accept.*without --start-index or --model$/, label);
+          assert.equal(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null, before, label);
+          assert.equal(gateAllows("gemini-4-neon-high"), false, label);
+        };
+
+        assertRefused("no stored record");
+
+        handoff();
+        const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+        const store = (patch = {}) => fs.writeFileSync(file, JSON.stringify({ ...stored, ...patch }), "utf8");
+        const minutesAgo = (minutes) => ({ timestampMs: Date.now() - minutes * 60_000 });
+
+        store({ nextResumeIndex: 3 });
+        assertRefused("another nextResumeIndex");
+        store({ headSha: "0".repeat(40) });
+        assertRefused("another HEAD");
+        store(minutesAgo(121));
+        assertRefused("older than two hours");
+        store({ startIndex: undefined, nextResumeIndex: undefined, chainHash: undefined });
+        assertRefused("a record written before the resume fields existed");
+
+        store();
+        writeOnboardingState(dataDir, {
+          reviewRouting: chainRouting([{ ...HYBRID_CHAIN[0], effort: "high" }, ...HYBRID_CHAIN.slice(1)]),
+        });
+        assertRefused("another chain");
+
+        writeOnboardingState(dataDir, { reviewRouting: chainRouting(HYBRID_CHAIN) });
+        store(minutesAgo(115));
+        assert.equal(resume().stateError, undefined);
+        assert.equal(gateAllows("gemini-4-neon-high"), true);
+      },
+      { routing: chainRouting(HYBRID_CHAIN) }
+    );
+  });
+
+  for (const backend of ["auto", "claude", "codex", "agy"]) {
+    it(`unreadable onboarding blocks --backend ${backend} before any reviewer starts and revokes an earlier handoff`, async () => {
+      await withFixture(
+        async ({ iso, dataDir, repo, shimDir, run, assertState, gateAllows }) => {
+          const args = ["--base", "base-ref", "--cwd", repo, "--json"];
+          assert.equal(parseOut(run([...args, "--execution-context", "swarm"])).swarmHandoff, true);
+          assert.equal(gateAllows("gemini-4-neon-high"), true);
+
+          fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{corrupt-json", "utf8");
+          const marker = path.join(iso.dirs.root, "reviewer-started.txt");
+          const shim = writeShim(
+            shimDir,
+            "started.mjs",
+            `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(marker)}, "ran", "utf8");\n`
+          );
+          const out = parseOut(
+            run([...args, "--backend", backend, ...(backend === "agy" ? ["--model", "gemini-4-neon-high"] : [])], {
+              IGNIS_CLAUDE_CMD: shim,
+              IGNIS_CODEX_CMD: shim,
+              IGNIS_AGY_CMD: shim,
+            })
+          );
+          const { reason, ...rest } = out;
+          assert.match(reason, /^onboarding\.json is unreadable: .+\/ignis-onboarding$/s);
+          assert.deepEqual(rest, {
+            completed: false,
+            blocked: true,
+            useNative: false,
+            fallbackToNative: false,
+            swarmHandoff: false,
+            swarmSteps: [],
+            nextResumeIndex: null,
+            mutatedWorkingTree: false,
+            mutatedPaths: [],
+            base: "base-ref",
+            planPath: null,
+            diffBytes: 0,
+            attempts: [],
+          });
+          assert.equal(fs.existsSync(marker), false);
+          assert.equal(assertState("blocked").reason, reason);
+          assert.equal(gateAllows("gemini-4-neon-high"), false);
+        },
+        { routing: chainRouting([{ provider: "agy", model: "gemini-4-neon-high", effort: null }]) }
+      );
+    });
+  }
+
+  it("a missing onboarding.json runs the default chain [agy/gemini-4-neon-high]", async () => {
+    await withFixture(async ({ repo, shimDir, run }) => {
+      const out = parseOut(
+        run(["--base", "base-ref", "--cwd", repo, "--json"], {
+          IGNIS_AGY_CMD: createAgyEchoShim(shimDir, "agy-default"),
+        })
+      );
+      assert.equal(out.completed, true);
+      assert.equal(out.backend, "agy");
+      assert.equal(out.model, "gemini-4-neon-high");
+    });
   });
 
   it("blocks and records blocked state when all configured steps fail", async () => {
@@ -801,6 +1030,45 @@ describe("acceptance-review runner: working-tree immutability abort", () => {
       }
     );
   });
+
+  for (const [label, mutation] of [
+    [
+      "edits a file that was already modified",
+      `fs.appendFileSync(path.join(process.cwd(), "app.js"), "// tampered\\n", "utf8");`,
+    ],
+    [
+      "only stages a file that was already modified",
+      `spawnSync("git", ["add", "app.js"], { cwd: process.cwd(), stdio: "ignore", windowsHide: true });`,
+    ],
+  ]) {
+    it(`aborts the chain when step 0 ${label}`, async () => {
+      await withFixture(
+        async ({ iso, repo, shimDir, run, assertState }) => {
+          fs.appendFileSync(path.join(repo, "app.js"), "// work in progress\n", "utf8");
+          const marker = path.join(iso.dirs.root, "step1-ran.txt");
+          const out = parseOut(
+            run(["--base", "base-ref", "--cwd", repo, "--json"], {
+              IGNIS_CLAUDE_CMD: createMutatingShim(shimDir, "claude-mutates", mutation),
+              IGNIS_AGY_CMD: createMarkerShim(shimDir, "agy-step1", marker),
+            })
+          );
+          assert.equal(out.completed, false);
+          assert.equal(out.blocked, true);
+          assert.equal(out.mutatedWorkingTree, true);
+          assert.deepEqual(out.mutatedPaths, ["app.js"]);
+          assert.equal(out.attempts.length, 1);
+          assert.equal(fs.existsSync(marker), false);
+          assertState("blocked");
+        },
+        {
+          routing: chainRouting([
+            { provider: "claude", model: "opus", effort: "medium" },
+            { provider: "agy", model: "gemini-4-neon-high", effort: null },
+          ]),
+        }
+      );
+    });
+  }
 
   it("aborts chain immediately when step 0 creates a git commit (HEAD changes, step 1 never runs)", async () => {
     await withFixture(

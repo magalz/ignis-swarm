@@ -233,3 +233,71 @@ test("a non-reviewer swarm worker prints exactly the no-opinion string", () => {
   const worker = toolPayload("swarm", { action: "add", name: "worker-auth", model: "claude-opus-5-5-medium" });
   assert.equal(runHook(worker, { state: CHAIN_ROUTING }).raw, NO_OPINION_STDOUT);
 });
+
+const FAILING_GATES = {
+  "throws while evaluating": [
+    'export function evaluateSubagent() { throw new Error("gate exploded"); }',
+    'export function evaluateSwarm() { throw new Error("gate exploded"); }',
+  ].join("\n"),
+  "cannot be loaded": 'import "./missing.mjs";',
+};
+
+function runWithFailingGate(gateSource, name, args) {
+  const root = mkTemp("ignis-dispatch-gate-");
+  try {
+    fs.cpSync(HOOKS_DIR, path.join(root, "hooks"), { recursive: true });
+    fs.writeFileSync(path.join(root, "hooks", "subagent-gate.mjs"), gateSource);
+    return runHook(toolPayload(name, args), { hookPath: path.join(root, "hooks", "pre-tool-use.mjs") });
+  } finally {
+    removeTree(root);
+  }
+}
+
+const DENIED_WITHOUT_A_GATE = [
+  ["invoke_subagent", { TypeName: "blind-edge-hunter" }],
+  ["invoke_subagent", { typeName: " Ignis-Swarm:Acceptance-Auditor " }],
+  ["invoke_subagent", { TypeName: "research", typeName: "blind-edge-hunter" }],
+  ["invoke_subagent", { TypeName: "a b/blind-edge-hunter" }],
+  ["invoke_subagent", { TypeName: "  " }],
+  ["invoke_subagent", {}],
+  ["invoke_subagent", undefined],
+  ["swarm", { action: "add", name: "blind-edge-hunter-opus-medium", model: "claude-opus-5-5-medium" }],
+  ["swarm", { action: "MODEL", name: "ignis-swarm/blind-reviewer_1", model: "claude-opus-5-5-medium" }],
+  ["swarm", { action: "add", name: " acceptance-reviewer ", model: "claude-opus-5-5-medium" }],
+  ["swarm", { action: "model", name: " ALL ", model: "claude-opus-5-5-medium" }],
+  ["swarm", { action: "add" }],
+  ["swarm", { action: "model", name: 7 }],
+  ["swarm", { name: "acceptance-auditor" }],
+  ["swarm", "add blind-edge-hunter"],
+  ["swarm", undefined],
+];
+
+const NO_OPINION_WITHOUT_A_GATE = [
+  ["invoke_subagent", { TypeName: "research" }],
+  ["invoke_subagent", { TypeName: "", typeName: "general-purpose" }],
+  ["swarm", { action: "add", name: "worker-auth", model: "pro", fork: "coordinator" }],
+  ["swarm", { action: "model", name: "verifier", model: "pro" }],
+  ["swarm", { action: "add", name: "all" }],
+  ["swarm", { action: "add", name: "fix-blind-reviewer" }],
+  ["swarm", { action: "status" }],
+  ["swarm", { action: "kill", name: "blind-edge-hunter" }],
+];
+
+for (const [label, source] of Object.entries(FAILING_GATES)) {
+  for (const [name, args] of DENIED_WITHOUT_A_GATE) {
+    test(`when the gate ${label}, ${name} ${JSON.stringify(args)} is denied`, () => {
+      const { out, stderr } = runWithFailingGate(source, name, args);
+      assert.equal(out.decision, "deny");
+      assert.match(out.reason, /^Blocked by ignis-swarm: the Phase 4 reviewer gate failed/);
+      assert.doesNotMatch(out.reason, /exploded|missing\.mjs/);
+      assert.match(stderr, /gate failed/);
+    });
+  }
+  for (const [name, args] of NO_OPINION_WITHOUT_A_GATE) {
+    test(`when the gate ${label}, ${name} ${JSON.stringify(args)} still gets no opinion`, () => {
+      const { raw, stderr } = runWithFailingGate(source, name, args);
+      assert.equal(raw, NO_OPINION_STDOUT);
+      assert.match(stderr, /gate failed/);
+    });
+  }
+}
