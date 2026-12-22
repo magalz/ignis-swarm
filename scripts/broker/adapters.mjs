@@ -621,6 +621,20 @@ export class McpHttpAdapter extends McpAdapterBase {
       ...(this.sessionId ? { "Mcp-Session-Id": this.sessionId } : {}),
     };
 
+    const throwIfTimeout = (err) => {
+      if (err?.name !== "TimeoutError" && err?.name !== "AbortError") return;
+      if (method !== "initialize") {
+        void this._notify("notifications/cancelled", { requestId: id, reason: "timeout" }, 5000);
+      }
+      throw this._err("timeout", `timeout after ${timeoutMs}ms`);
+    };
+    const badResponse = (problem) => {
+      const message = `HTTP response from ${safeUrl(this.url)} was ${problem}`;
+      return method === "tools/call"
+        ? this._err("protocol", `${message}; the server may have run the tool, so the call was not repeated`)
+        : this._err("transport", message);
+    };
+
     let resp;
     try {
       resp = await fetch(this.url, {
@@ -630,12 +644,7 @@ export class McpHttpAdapter extends McpAdapterBase {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
-      if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-        if (method !== "initialize") {
-          void this._notify("notifications/cancelled", { requestId: id, reason: "timeout" }, 5000);
-        }
-        throw this._err("timeout", `timeout after ${timeoutMs}ms`);
-      }
+      throwIfTimeout(err);
       this.alive = false;
       throw this._err("transport", `HTTP request failed: ${err.message}`);
     }
@@ -654,8 +663,24 @@ export class McpHttpAdapter extends McpAdapterBase {
     }
 
     const ct = (resp.headers.get("content-type") || "").toLowerCase();
-    const text = await resp.text();
-    const msg = ct.includes("text/event-stream") ? parseSseJsonRpc(text, id) : JSON.parse(text);
+    let text;
+    try {
+      text = await resp.text();
+    } catch (err) {
+      throwIfTimeout(err);
+      this.alive = false;
+      throw badResponse("incomplete");
+    }
+
+    let msg;
+    try {
+      msg = ct.includes("text/event-stream") ? parseSseJsonRpc(text, id) : JSON.parse(text);
+    } catch {
+      throw badResponse("not a valid JSON-RPC answer");
+    }
+    if (!msg?.error && msg?.result === undefined) {
+      throw badResponse("not a valid JSON-RPC answer");
+    }
 
     if (msg.error) {
       throw this._err("tool_execution", msg.error.message || "MCP HTTP JSON-RPC error");
