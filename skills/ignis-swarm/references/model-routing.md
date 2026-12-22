@@ -61,5 +61,7 @@ Tools, CLI, and cost boundaries:
 - **Broker MCP tools:** `worker_board` (renders the unified Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
 - **Saved settings:** each spawn reads `/ignis-onboarding`. Without `workers.enabled: true` it is refused. A spawn without `model` or `sandbox` uses the saved ones, and `workers.maxWorkers` limits how many run at once.
 - **Timeouts:** a timeout message does not say that the turn stopped. Read `worker_status` before you send the message again.
+- **Permissions:** outside `permissionMode: "full"`, reads, searches and writes outside the worker's workspace are refused, so put the files a task needs inside it. With `sandbox: false`, every command is refused.
+- **Refused permission:** it can end a turn; when there is no other answer, the message names what was refused. The next `worker_send` continues.
 - **Standalone CLI:** `scripts/ignis-workers.mjs` (`gateway`, `status`, `spawn`, `send`, `cancel`, `diff`, `stop`).
 - **DeepSeek-only API cost rule:** `Est. USD` applies exclusively to DeepSeek Direct API agents (estimates derived from published token rates, not billing invoices; added turn by turn, doubled in DeepSeek's peak hours). Native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost.
