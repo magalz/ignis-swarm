@@ -1587,6 +1587,16 @@ const REJECTED_CHAIN_CASES = [
     /disallowed/i,
   ],
   [
+    "fallbackChain with disallowed Helium model",
+    { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "gemini-helium-high", effort: null }] } },
+    /"gemini-helium-high" is disallowed/,
+  ],
+  [
+    "planReview fallbackChain with disallowed Gemini Pro model",
+    { planReview: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "gemini-3-pro-high", effort: null }] } },
+    /"gemini-3-pro-high" is disallowed/,
+  ],
+  [
     "fallbackChain with leading-dash model",
     { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "--flag", effort: null }] } },
     /fallbackChain\[0\]\.model/,
@@ -1718,7 +1728,7 @@ test("loadOnboardingState safely drops invalid fallbackChain entries on corrupt 
           strategy: "chain",
           fallbackChain: [
             { provider: "agy", model: "gemini-4-neon-high", effort: null },
-            { provider: "agy", model: "gemini-hydrogen-1", effort: null },
+            { provider: "agy", model: "--flag", effort: null },
             { provider: "unknown", model: "x" },
             "not-an-object",
           ],
@@ -1738,6 +1748,114 @@ test("loadOnboardingState safely drops invalid fallbackChain entries on corrupt 
     assert.equal(loaded.reviewRouting.headlessModel, null);
     assert.equal(loaded.reviewRouting.effort, "medium");
     assert.equal(loaded.planReview.fallbackChain, null);
+  });
+});
+
+for (const [section, other] of [
+  ["reviewRouting", "planReview"],
+  ["planReview", "reviewRouting"],
+]) {
+  test(`a stored ${section}.fallbackChain with a refused model is dropped with a warning and the other sections survive`, () => {
+    withIso((iso) => {
+      const neon = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+      const refused = { provider: "agy", model: "gemini-helium-high", effort: null };
+      fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+      const raw = JSON.stringify({
+        version: 1,
+        completed: true,
+        memtrace: { enabled: true },
+        [section]: { strategy: "chain", fallbackChain: [neon, refused], effort: "high" },
+        [other]: { strategy: "chain", fallbackChain: [neon], effort: "low" },
+      });
+      fs.writeFileSync(stateFile(iso), raw);
+
+      const { state, warnings } = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+      assert.equal(state[section].strategy, "chain");
+      assert.equal(state[section].fallbackChain, null);
+      assert.equal(state[section].effort, "high");
+      assert.deepEqual(state[other].fallbackChain, [neon]);
+      assert.equal(state[other].effort, "low");
+      assert.equal(state.completed, true);
+      assert.deepEqual(state.memtrace, { enabled: true });
+      assert.deepEqual(warnings, [
+        {
+          code: "disallowed_review_model",
+          message: `${section}.fallbackChain model "gemini-helium-high" is disallowed for review; the stored chain is ignored until /ignis-onboarding is run`,
+        },
+      ]);
+
+      assert.throws(
+        () => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: false } }),
+        new RegExp(`${section}\\.fallbackChain`)
+      );
+      assert.equal(fs.readFileSync(stateFile(iso), "utf8"), raw);
+    });
+  });
+}
+
+test("the refused model warning bounds and escapes the stored value", () => {
+  withIso((iso) => {
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    const model = `gemini\n${"x".repeat(80)}`;
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({ version: 1, reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model }] } })
+    );
+    const { warnings } = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].message, /model "gemini\\nx{57}\.\.\." is disallowed/);
+  });
+});
+
+test("a stored chain that is malformed without a refused model keeps its valid steps and does not warn", () => {
+  withIso((iso) => {
+    const neon = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+    fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+    fs.writeFileSync(
+      stateFile(iso),
+      JSON.stringify({
+        version: 1,
+        reviewRouting: { strategy: "chain", fallbackChain: [neon, { provider: "unknown", model: "x" }, null, 42] },
+        planReview: { strategy: "chain", fallbackChain: "not-an-array" },
+      })
+    );
+    const { state, warnings } = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+    assert.deepEqual(state.reviewRouting.fallbackChain, [neon]);
+    assert.equal(state.planReview.fallbackChain, null);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test("onboarding --save reports the Carbon notice once and never stores it", () => {
+  const carbon = [{ provider: "agy", model: "gemini-4-carbon-high", effort: null }];
+  const neon = [{ provider: "agy", model: "gemini-4-neon-high", effort: null }];
+  for (const [reviewChain, planChain] of [
+    [carbon, neon],
+    [neon, carbon],
+    [carbon, carbon],
+  ]) {
+    withIso((iso) => {
+      const { notices, ...state } = onbJson(iso, [
+        "--save",
+        JSON.stringify({
+          reviewRouting: { strategy: "chain", fallbackChain: reviewChain },
+          planReview: { strategy: "chain", fallbackChain: planChain },
+        }),
+      ]);
+      assert.equal(Array.isArray(notices), true);
+      assert.equal(notices.length, 1);
+      assert.match(notices[0], /^Gemini Carbon reviews about as well as Neon/);
+      assert.deepEqual(state.reviewRouting.fallbackChain, reviewChain);
+      assert.deepEqual(state.planReview.fallbackChain, planChain);
+      assert.deepEqual(JSON.parse(fs.readFileSync(stateFile(iso), "utf8")), state);
+    });
+  }
+});
+
+test("onboarding --save without a Carbon step has no notices key", () => {
+  withIso((iso) => {
+    const saved = onbJson(iso, ["--save", JSON.stringify({ memtrace: { enabled: true } })]);
+    assert.equal(Object.hasOwn(saved, "notices"), false);
   });
 });
 
@@ -1771,6 +1889,8 @@ test("onboarding --probe populates agy models via IGNIS_AGY_CMD and filters Hydr
         "gemini-4-neon-high\tGemini 4 Neon High",
         "gemini-hydrogen-1\tGemini Hydrogen",
         "gemini-pro-orchestrator\tGemini Pro Orchestrator",
+        "gemini-4-carbon-high\tGemini 4 Carbon High",
+        "gemini-helium-high\tGemini Helium High",
         "gpt-5.4\tGPT 5.4",
       ],
     });
@@ -1783,8 +1903,9 @@ test("onboarding --probe populates agy models via IGNIS_AGY_CMD and filters Hydr
       available: true,
       claudeModels: ["claude-opus-5-5-medium"],
       geminiNeonModels: ["gemini-4-neon-high"],
+      geminiCarbonModels: ["gemini-4-carbon-high"],
       otherModels: ["gpt-5.4"],
-      allModels: ["claude-opus-5-5-medium", "gemini-4-neon-high", "gpt-5.4"],
+      allModels: ["claude-opus-5-5-medium", "gemini-4-neon-high", "gemini-4-carbon-high", "gpt-5.4"],
     });
   });
 });
@@ -1804,6 +1925,7 @@ test("onboarding --probe reports agy cliAvailable true and available false when 
       available: false,
       claudeModels: [],
       geminiNeonModels: [],
+      geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
     });
@@ -1823,6 +1945,7 @@ test("onboarding --probe reports agy cliAvailable false and available false when
       available: false,
       claudeModels: [],
       geminiNeonModels: [],
+      geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
     });
@@ -1835,6 +1958,7 @@ test("onboarding --probe reports agy cliAvailable false and available false when
         available: false,
         claudeModels: [],
         geminiNeonModels: [],
+        geminiCarbonModels: [],
         otherModels: [],
         allModels: [],
       });

@@ -25,6 +25,14 @@ export function isDisallowedReviewModel(model) {
   return DISALLOWED_REVIEW_MODEL_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
+export function reviewModelNotice() {
+  return null;
+}
+
+export function reviewChainNotices() {
+  return [];
+}
+
 function validateModelValue(model, where, { required }) {
   if (model === undefined || model === null) {
     return required ? `${where}.model must be a non-empty model slug` : null;

@@ -6,7 +6,6 @@ import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE0_EFFORT,
   DEFAULT_PHASE4_EFFORT,
-  DISALLOWED_REVIEW_MODEL_PATTERNS,
   MAX_FALLBACK_CHAIN_LENGTH,
   MODEL_SLUG_RE,
   VALID_CHAIN_PROVIDERS,
@@ -17,9 +16,14 @@ import {
   normalizeChainStep,
   parseAgyModelsOutput,
   resolveEffectiveChain,
+  reviewChainNotices,
+  reviewModelNotice,
   validateChainStep,
   validateFallbackChain,
 } from "../scripts/lib/review-chain.mjs";
+
+const CARBON_NOTICE =
+  "Gemini Carbon reviews about as well as Neon and costs much more: Neon (high) matches Carbon (high) at less than half the cost per task (Artificial Analysis, 2026-11-18). Prefer gemini-4-neon-high unless you want Carbon.";
 
 test("exports expected frozen constants", () => {
   assert.deepEqual([...VALID_CHAIN_PROVIDERS], ["claude", "codex", "agy"]);
@@ -30,12 +34,11 @@ test("exports expected frozen constants", () => {
   assert.equal(DEFAULT_AGY_GEMINI_MODEL, "gemini-4-neon-high");
   assert.equal(DEFAULT_PHASE4_EFFORT, "medium");
   assert.equal(DEFAULT_PHASE0_EFFORT, "medium");
-  assert.equal(Array.isArray(DISALLOWED_REVIEW_MODEL_PATTERNS), true);
   assert.equal(MODEL_SLUG_RE.test("claude-opus-5-5-medium"), true);
   assert.equal(MODEL_SLUG_RE.test("--flag"), false);
 });
 
-test("isDisallowedReviewModel blocks pro, hydrogen, and gemini pro orchestrator variants", () => {
+test("isDisallowedReviewModel blocks refused tiers, bare pro and flash aliases, and Gemini names without neon or carbon", () => {
   const disallowed = [
     "pro",
     "PRO",
@@ -48,6 +51,26 @@ test("isDisallowedReviewModel blocks pro, hydrogen, and gemini pro orchestrator 
     "gemini_pro_orchestrator",
     "gemini-pro-orchestrator",
     "Gemini Pro Orchestrator",
+    "gemini-pro-orchestrator-neon",
+    "gemini-4-neon-hydrogen",
+    "helium",
+    "hydrogen-v2",
+    "agy/pro",
+    "google:pro",
+    "pro-high",
+    "Pro (High)",
+    "google/pro-high",
+    "flash",
+    "flash-low",
+    "agy:flash-medium",
+    "gemini-pro",
+    "gemini3pro",
+    "geminipro",
+    "gemini-3-pro-high",
+    "google/gemini-3-pro",
+    "Gemini 3 Pro (High)",
+    "Gemini 4 Helium (High)",
+    "gemini-5-zinc-high",
   ];
   for (const model of disallowed) {
     assert.equal(isDisallowedReviewModel(model), true, `expected disallowed: ${model}`);
@@ -60,12 +83,83 @@ test("isDisallowedReviewModel blocks pro, hydrogen, and gemini pro orchestrator 
     "gemini-4-neon-high",
     "gpt-5.4",
     "production-model",
+    "gpt-5-pro",
+    "openai/gpt-5-pro",
+    "deepseek-v4-pro",
+    "gemini-5-neon-high",
+    "gemini-neon-high",
+    "Gemini 4 Neon (High)",
+    "gemini-4-carbon-high",
+    "Gemini 4 Carbon (High)",
+    "",
+    "   ",
     null,
     undefined,
     42,
   ];
   for (const model of allowed) {
     assert.equal(isDisallowedReviewModel(model), false, `expected allowed: ${String(model)}`);
+  }
+});
+
+for (const model of [
+  "gemini-helium-high",
+  "gemini-helium-medium",
+  "gemini-4-hydrogen-high",
+  "gemini-pro",
+  "gemini-3-pro-high",
+  "gemini-3-pro-orchestrator",
+  "gemini-pro-orchestrator-neon",
+  "pro",
+  "pro-high",
+  "flash",
+  "gemini-3.8-flash-medium",
+  "gemini-5-zinc-high",
+]) {
+  test(`validateFallbackChain refuses ${model} and the reason names it`, () => {
+    const error = validateFallbackChain([
+      { provider: "agy", model: DEFAULT_AGY_GEMINI_MODEL },
+      { provider: "agy", model },
+    ]);
+    assert.equal(error, `fallbackChain[1].model "${model}" is disallowed for review`);
+  });
+}
+
+for (const step of [
+  { provider: "agy", model: "gemini-4-neon-high" },
+  { provider: "agy", model: "gemini-5-neon-high" },
+  { provider: "agy", model: "claude-opus-5-5-medium" },
+  { provider: "codex", model: "gpt-5-pro" },
+  { provider: "claude", model: "opus" },
+]) {
+  test(`validateFallbackChain accepts ${step.provider}/${step.model} without notices`, () => {
+    assert.equal(validateFallbackChain([step]), null);
+    assert.deepEqual(reviewChainNotices([step]), []);
+  });
+}
+
+test("a chain with two Carbon steps is accepted and returns the cost notice once", () => {
+  const chain = [
+    { provider: "agy", model: "gemini-4-carbon-high" },
+    { provider: "agy", model: DEFAULT_AGY_GEMINI_MODEL },
+    { provider: "agy", model: "gemini-4-carbon-low" },
+  ];
+  assert.equal(validateFallbackChain(chain), null);
+  assert.deepEqual(reviewChainNotices(chain), [CARBON_NOTICE]);
+});
+
+test("reviewModelNotice returns the cost notice only for Gemini Carbon", () => {
+  for (const model of ["gemini-4-carbon-high", "google/gemini-5-carbon-low", "Gemini 4 Carbon (High)"]) {
+    assert.equal(reviewModelNotice(model), CARBON_NOTICE, model);
+  }
+  for (const model of ["gemini-4-neon-high", "gemini-4-carbon-hydrogen", "opus", "carbonara-1", "", null, undefined, 42]) {
+    assert.equal(reviewModelNotice(model), null, String(model));
+  }
+});
+
+test("reviewChainNotices returns an empty list for anything that is not a chain", () => {
+  for (const value of [null, undefined, "gemini-4-carbon-high", 42, {}, [], [null, 42, "gemini-4-carbon-high"]]) {
+    assert.deepEqual(reviewChainNotices(value), []);
   }
 });
 
@@ -307,6 +401,10 @@ test("parseAgyModelsOutput parses tab-delimited slugs, filters disallowed models
     "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
     "gemini_pro_orchestrator\tGemini Pro Orchestrator",
     "pro\tPro",
+    "gemini-neon-high\tGemini Neon (High)",
+    "gemini-4-carbon-high\tGemini 4 Carbon (High)",
+    "gemini-helium-high\tGemini Helium (High)",
+    "gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)",
     "deepseek-r1\tDeepSeek R1",
     "",
     "--invalid-slug\tBad Flag",
@@ -314,8 +412,23 @@ test("parseAgyModelsOutput parses tab-delimited slugs, filters disallowed models
 
   assert.deepEqual(parseAgyModelsOutput(stdout), {
     claudeModels: ["claude-opus-5-5-medium", "claude-sonnet-4-6"],
-    geminiNeonModels: ["gemini-4-neon-high"],
+    geminiNeonModels: ["gemini-4-neon-high", "gemini-neon-high"],
+    geminiCarbonModels: ["gemini-4-carbon-high"],
     otherModels: ["deepseek-r1"],
-    allModels: ["claude-opus-5-5-medium", "claude-sonnet-4-6", "gemini-4-neon-high", "deepseek-r1"],
+    allModels: [
+      "claude-opus-5-5-medium",
+      "claude-sonnet-4-6",
+      "gemini-4-neon-high",
+      "gemini-neon-high",
+      "gemini-4-carbon-high",
+      "deepseek-r1",
+    ],
+  });
+  assert.deepEqual(parseAgyModelsOutput(""), {
+    claudeModels: [],
+    geminiNeonModels: [],
+    geminiCarbonModels: [],
+    otherModels: [],
+    allModels: [],
   });
 });
