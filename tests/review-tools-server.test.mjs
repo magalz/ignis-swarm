@@ -488,7 +488,7 @@ test("a check behind a script ends with the server also when the report folder i
   fs.writeFileSync(
     wrapper,
     WIN
-      ? `@powershell -NoProfile -Command "[IO.File]::WriteAllText((Join-Path $pwd 'pids'), [string]$PID + ' '); Start-Sleep 30"\r\n`
+      ? `@powershell -NoProfile -Command "[IO.File]::WriteAllText('pids', [string]$PID + ' '); [Threading.Thread]::Sleep(30000)"\r\n`
       : `#!/bin/sh\nsleep 30 &\nprintf "%s " "$!" > pids\nwait\n`,
     { mode: 0o755 }
   );
