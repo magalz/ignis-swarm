@@ -33,9 +33,9 @@ Assign the **Standard Coding Tier** for everything else:
 ## 3. Cache-Preserving Escalation Subagent
 Do **not** ask the user to switch Coordinator effort up for a single failure and back down afterward. We assume that changing the Coordinator's model or reasoning effort discards its prompt cache, so an escalation and return would pay for the whole orchestration history twice; this has not been measured.
 
-Instead, keep the Coordinator on its current model/effort and spawn a **fresh-context**, read-only high-reasoning specialist (never `Model: "pro"` / Hydrogen):
+Instead, keep the Coordinator on its current model/effort and spawn a **fresh-context**, read-only high-reasoning specialist (never `Model: "pro"`; among Gemini only Neon or Carbon):
 - **Subagent path:** `invoke_subagent(..., Model: "inherit")`
-- **Swarm worker path:** `swarm(action: "add", model: "<high-reasoning non-Hydrogen slug>", workspace: "inherit")`
+- **Swarm worker path:** `swarm(action: "add", model: "<high-reasoning slug>", workspace: "inherit")`
 
 **Strict rules:**
 1. **Tight failure bundle only:** Pass ONLY the frozen interface contract, the 2 failed attempts with their real command/verifier outputs, and the explicit shared premise to test.
@@ -44,12 +44,12 @@ Instead, keep the Coordinator on its current model/effort and spawn a **fresh-co
 
 ## 4. Phase 4 Final Slice Audit (Independent Cross-Check)
 
-Both Phase 4 reviewers route through `reviewRouting.fallbackChain` in `~/.ignis-broker/onboarding.json` (default: `agy/gemini-4-neon-high` (Gemini Neon High), configurable via `/ignis-onboarding`, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High). **`Model: "pro"` / `model: pro` and all Hydrogen-tiered models are strictly prohibited** for Phase 4 review. When the chain is unconfigured or exhausted, report `BLOCKED` (fail closed).
+Both Phase 4 reviewers route through `reviewRouting.fallbackChain` in `~/.ignis-broker/onboarding.json` (default: `agy/gemini-4-neon-high` (Gemini Neon High), configurable via `/ignis-onboarding`, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High). **Phase 4 review accepts Gemini Neon or Carbon, or another family; never `Model: "pro"` or `model: pro`** (full rule in `skills/ignis-review/SKILL.md`). When the chain is unconfigured or exhausted, report `BLOCKED` (fail closed).
 
 | Lens | Runner & Isolation | Routing & Fallback |
 | :--- | :--- | :--- |
 | **`@blind-edge-hunter`** *(100% blind — ONLY `git diff`, zero plan or tracker)* | `scripts/run-blind-review.mjs` (diff-only; `agents/blind-edge-hunter.md` isolation preserved on swarm handoff) | Configured `reviewRouting.fallbackChain` (`--execution-context swarm` in `/swarm`, `standalone` outside); see "Phase 4 Review Routing" in `skills/ignis-review/SKILL.md` |
-| **`@acceptance-auditor`** *(read-only access to plan, issue tracker, and ADRs/BDRs; aborts on `mutatedWorkingTree`)* | `scripts/run-acceptance-review.mjs` (working-tree immutability enforced) | Same `reviewRouting.fallbackChain` (`--execution-context swarm` in `/swarm`, `standalone` outside); never `pro` / Hydrogen |
+| **`@acceptance-auditor`** *(read-only access to plan, issue tracker, and ADRs/BDRs; aborts on `mutatedWorkingTree`)* | `scripts/run-acceptance-review.mjs` (working-tree immutability enforced) | Same `reviewRouting.fallbackChain` (`--execution-context swarm` in `/swarm`, `standalone` outside); among Gemini only Neon or Carbon |
 
 ## 5. Unified Mission Control & Opt-In DeepSeek Direct API ACP Workers
 The `ignis-swarm_broker` tool `worker_board` opens the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`) in `/swarm` Phase 1 regardless of DeepSeek opt-in, aggregating three live sources in one view:

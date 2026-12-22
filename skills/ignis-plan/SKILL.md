@@ -15,7 +15,7 @@ Run during `/plan` (recommended: high-reasoning planning tier) before execution.
 2. **Targeted codebase map:** Use targeted symbol search, caller/callee tracing, and connected code-intelligence MCPs (if available) to map dependencies and blast radius before broad file reads.
 3. **Existing decisions:** Read `docs/adr/INDEX.md` and `docs/bdr/INDEX.md` (if present). Open **only** the individual ADR/BDR files whose scope touches this slice.
 4. **Opt-in Memtrace & trackers:**
-   - Read `~/.ignis-broker/onboarding.json` (if present) for `memtrace.enabled` only.
+   - Read `~/.ignis-broker/onboarding.json` (if present) for two keys only: `memtrace.enabled` for this step, and `executionModes.paidPlan` for Step 2.
    - Read the project's `trackers` and `trackerSource` from `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<repo root>"`.
    - Only when `memtrace.enabled === true`, query Memtrace for prior slice context, decisions, or recurring gotchas.
    - Only when `trackers` is non-empty and `trackerSource` is not `refused` (see `ignis-audit-docs/references/tracker-profiles.md`), inspect the target epic/issues in every listed tracker. For `trackerSource: "refused"`, use no tracker and tell the user that git tracks files under `.ignis-swarm/`. Otherwise work strictly from the user's request and repo docs.
@@ -44,8 +44,8 @@ node "<plugin-root>/scripts/run-plan-review.mjs" --plan <draft-plan.md> --backen
 `--stdin` instead of `--plan <file>` is still accepted for a caller that already has the text in a pipe; prefer the file, because a plan holds pipes, backticks and quotes that a shell can mangle.
 Then act on the result:
 - `skipped: true` means no review ran: record the verdict as `SKIPPED`.
-- `blocked: true` means the configured chain is unconfigured or every step failed: report the explicit block to the user with the runner's `reason` and `attempts` (directing them to `/ignis-onboarding` if unconfigured) — never silently drop to `"pro"` or any Hydrogen model.
-- `useNative: true` means run exactly one read-only native review subagent with `Model: "inherit"` (never `"pro"` / Hydrogen) on the plan text with the **reviewer checklist** below.
+- `blocked: true` means the configured chain is unconfigured or every step failed: report the explicit block to the user with the runner's `reason` and `attempts` (directing them to `/ignis-onboarding` if unconfigured) — never silently drop to `"pro"` or another refused model.
+- `useNative: true` means run exactly one read-only native review subagent with `Model: "inherit"` (never `"pro"`; among Gemini only Neon or Carbon) on the plan text with the **reviewer checklist** below.
 - Otherwise use the returned `verdict` and `output` directly.
 - If the runner exits non-zero (for example an empty or oversized plan), tell the user its message and either fix the input or run the native reviewer with `Model: "inherit"` (never `"pro"`) and the checklist instead.
 
