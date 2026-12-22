@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import {
   buildWorkerChildEnv,
   redactSecretValues,
@@ -14,21 +15,27 @@ import { detectCli } from "../broker/onboarding.mjs";
 
 const ACP_PROTOCOL_VERSION = 1;
 const STDERR_RING_LIMIT = 200;
-const READ_KINDS = new Set(["read", "search", "think"]);
+const READ_KINDS = new Set(["read", "search"]);
 const WRITE_KINDS = new Set(["edit", "write", "delete", "move"]);
 const EXECUTE_KINDS = new Set(["execute", "bash", "shell", "terminal"]);
 const NETWORK_KINDS = new Set(["fetch", "network", "web", "http"]);
-const PATH_INPUT_KEYS = [
+const PATH_INPUT_KEYS = new Set([
   "path",
-  "file_path",
-  "filePath",
-  "targetPath",
-  "target_path",
+  "paths",
+  "filepath",
+  "targetpath",
   "destination",
   "dest",
-  "old_path",
-  "new_path",
-];
+  "oldpath",
+  "newpath",
+  "absolutepath",
+  "targetfile",
+  "directorypath",
+  "searchpath",
+  "searchdirectory",
+  "directory",
+  "uri",
+]);
 
 function extractText(content) {
   if (typeof content === "string") return content;
@@ -78,57 +85,92 @@ function resolveCanonicalPath(targetPath) {
     current = parent;
   }
   try {
-    const realBase = fs.existsSync(current) ? fs.realpathSync(current) : current;
+    const realBase = fs.existsSync(current) ? fs.realpathSync.native(current) : current;
     return missing.length > 0 ? path.join(realBase, ...missing.reverse()) : realBase;
   } catch {
     return null;
   }
 }
 
+function toFileSystemPath(targetPath) {
+  if (targetPath.startsWith("~")) return null;
+  if (/^file:/i.test(targetPath)) {
+    try {
+      return fileURLToPath(targetPath);
+    } catch {
+      return null;
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]+:\/\//i.test(targetPath)) return null;
+  if (process.platform === "win32" && /^[\\/][a-z]:[\\/]/i.test(targetPath)) return targetPath.slice(1);
+  return targetPath;
+}
+
+function isOnAnotherShare(ownPaths, resolvedTarget) {
+  if (process.platform !== "win32" || !resolvedTarget.startsWith("\\\\")) return false;
+  const rootOf = (value) => path.parse(path.resolve(value)).root.toLowerCase();
+  return !ownPaths.some((own) => rootOf(own) === rootOf(resolvedTarget));
+}
+
+function isSpelledDifferently(resolvedTarget) {
+  return process.platform === "win32" && resolvedTarget.split(path.sep).some((part) => /[. ]$/.test(part));
+}
+
+function climbsFromLink(base, targetPath) {
+  if (process.platform === "win32") return false;
+  const parts = targetPath.split("/");
+  return parts.some((part, i) => {
+    if (part !== "..") return false;
+    try {
+      return fs.lstatSync(path.resolve(base, parts.slice(0, i).join("/"))).isSymbolicLink();
+    } catch (err) {
+      return err.code !== "ENOENT" && err.code !== "ENOTDIR";
+    }
+  });
+}
+
 function isPathInsideCwd(cwd, targetPath) {
   if (typeof cwd !== "string" || !cwd.trim()) return false;
-  if (typeof targetPath !== "string" || !targetPath.trim()) return false;
+  if (typeof targetPath !== "string" || !targetPath || targetPath !== targetPath.trim()) return false;
+  const fsPath = toFileSystemPath(targetPath);
+  if (!fsPath) return false;
   const canonicalCwd = resolveCanonicalPath(cwd);
   if (!canonicalCwd) return false;
-  const rawTarget = path.isAbsolute(targetPath)
-    ? path.resolve(targetPath)
-    : path.resolve(canonicalCwd, targetPath);
-  const canonicalTarget = resolveCanonicalPath(rawTarget);
+  const resolvedTarget = path.resolve(canonicalCwd, fsPath);
+  if (isOnAnotherShare([cwd, canonicalCwd], resolvedTarget)) return false;
+  if (isSpelledDifferently(resolvedTarget) || climbsFromLink(canonicalCwd, fsPath)) return false;
+  const canonicalTarget = resolveCanonicalPath(resolvedTarget);
   if (!canonicalTarget) return false;
-  const cwdCmp = process.platform === "win32" ? canonicalCwd.toLowerCase() : canonicalCwd;
-  const targetCmp = process.platform === "win32" ? canonicalTarget.toLowerCase() : canonicalTarget;
-  const rel = path.relative(cwdCmp, targetCmp);
-  if (rel === "") return true;
-  if (path.isAbsolute(rel)) return false;
-  if (rel === ".." || rel.startsWith(`..${path.sep}`) || rel.startsWith("../")) return false;
-  return true;
+  const cwdPrefix = canonicalCwd.endsWith(path.sep) ? canonicalCwd : canonicalCwd + path.sep;
+  return canonicalTarget === canonicalCwd || canonicalTarget.startsWith(cwdPrefix);
 }
 
 function collectPermissionPaths(params) {
   const paths = [];
-  const pushIfString = (val) => {
-    if (typeof val === "string" && val.trim()) paths.push(val.trim());
-  };
-  const scanLocations = (locs) => {
-    if (!Array.isArray(locs)) return;
-    for (const loc of locs) {
-      if (typeof loc === "string") pushIfString(loc);
-      else if (loc && typeof loc === "object") pushIfString(loc.path);
+  const pushStrings = (val) => {
+    for (const item of Array.isArray(val) ? val : [val]) {
+      if (typeof item === "string" && item.trim()) paths.push(item);
     }
   };
   const scanInput = (obj) => {
     if (!obj || typeof obj !== "object") return;
-    for (const key of PATH_INPUT_KEYS) {
-      pushIfString(obj[key]);
+    for (const [key, val] of Object.entries(obj)) {
+      if (PATH_INPUT_KEYS.has(key.toLowerCase().replace(/[_-]/g, ""))) pushStrings(val);
     }
-    if (Array.isArray(obj.paths)) {
-      for (const p of obj.paths) pushIfString(p);
+  };
+  const scanLocations = (locs) => {
+    if (!Array.isArray(locs)) return;
+    for (const loc of locs) {
+      if (typeof loc === "string") pushStrings(loc);
+      else scanInput(loc);
     }
   };
 
   scanLocations(params?.toolCall?.locations);
+  scanLocations(params?.toolCall?.content);
   scanLocations(params?.locations);
   scanInput(params?.toolCall?.rawInput);
+  scanInput(params?.toolCall?.args);
   scanInput(params);
   return paths;
 }
@@ -140,8 +182,21 @@ function evaluatePermissionDecision({ permissionMode, sandbox, cwd, params }) {
     return { allow: true, kind: rawKind || "any", reason: "full permission mode" };
   }
 
+  if (rawKind === "think") {
+    return { allow: true, kind: rawKind, reason: "think permission allowed" };
+  }
+
   if (READ_KINDS.has(rawKind)) {
-    return { allow: true, kind: rawKind, reason: "read permission allowed" };
+    const targetPaths = collectPermissionPaths(params);
+    if (rawKind === "read" && targetPaths.length === 0) {
+      return { allow: false, kind: rawKind, reason: "read target path missing" };
+    }
+    const allInside = targetPaths.every((target) => isPathInsideCwd(cwd, target));
+    return {
+      allow: allInside,
+      kind: rawKind,
+      reason: allInside ? `workspace-scoped ${rawKind} allowed` : `out-of-workspace ${rawKind} denied`,
+    };
   }
 
   if (WRITE_KINDS.has(rawKind)) {
@@ -174,22 +229,20 @@ function evaluatePermissionDecision({ permissionMode, sandbox, cwd, params }) {
 
 function selectPermissionOption(options, allow) {
   const list = Array.isArray(options) ? options : [];
-  const matcher = allow
-    ? (opt) =>
-        String(opt?.kind || "").toLowerCase().startsWith("allow") ||
-        /\ballow\b/i.test(String(opt?.optionId || "")) ||
-        /\ballow\b/i.test(String(opt?.name || ""))
-    : (opt) =>
-        String(opt?.kind || "").toLowerCase().startsWith("reject") ||
-        String(opt?.kind || "").toLowerCase().startsWith("deny") ||
-        /\b(?:reject|deny)\b/i.test(String(opt?.optionId || "")) ||
-        /\b(?:reject|deny)\b/i.test(String(opt?.name || ""));
+  const findId = (kind) =>
+    list.find((opt) => opt?.kind === kind && typeof opt.optionId === "string")?.optionId ?? null;
+  const approvalId = allow ? findId("allow_once") : null;
+  const optionId = approvalId ?? findId("reject_once") ?? findId("reject_always");
+  return {
+    allowed: approvalId !== null,
+    optionId,
+    outcome: optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId },
+  };
+}
 
-  const selected = list.find((opt) => opt && typeof opt.optionId === "string" && matcher(opt));
-  if (selected) {
-    return { outcome: { outcome: "selected", optionId: selected.optionId } };
-  }
-  return { outcome: { outcome: "cancelled" } };
+function describeRefusedTurn({ kind, target, reason }) {
+  const subject = target ? `${kind} "${target}"` : kind;
+  return `The turn ended because a permission was refused: ${subject} (${reason}).`;
 }
 
 function buildCliArgs(permissionMode, sandbox) {
@@ -396,11 +449,12 @@ export class AcpWorkerClient {
     }
 
     if (kind === "usage_update" || kind === "usage" || update.usage) {
-      const usage = normalizeUsage(update.usage ?? update);
-      if (usage && this._activePrompt) {
+      const usage = normalizeUsage(update._meta?.antigravity?.turnUsage) ?? normalizeUsage(update.usage);
+      if (!usage) return;
+      if (this._activePrompt) {
         this._activePrompt.usage = usage;
       }
-      this._emit("usage", usage || {});
+      this._emit("usage", usage);
       return;
     }
 
@@ -422,15 +476,27 @@ export class AcpWorkerClient {
         cwd: this.cwd,
         params: msg.params,
       });
-      const result = selectPermissionOption(msg.params?.options, decision.allow);
+      const selection = selectPermissionOption(msg.params?.options, decision.allow);
+      const reason =
+        decision.allow && !selection.allowed
+          ? "no one-time approval option offered"
+          : decision.reason;
+      if (!selection.allowed && this._activePrompt) {
+        const title = msg.params?.toolCall?.title;
+        this._activePrompt.refusal = {
+          kind: decision.kind,
+          target: collectPermissionPaths(msg.params)[0] ?? (typeof title === "string" ? title.trim() : ""),
+          reason,
+        };
+      }
       this._emit("info", {
         event: "permission",
-        decision: decision.allow ? "allow" : "deny",
+        decision: selection.allowed ? "allow" : "deny",
         kind: decision.kind,
-        reason: decision.reason,
-        optionId: result.outcome?.optionId ?? null,
+        reason,
+        optionId: selection.optionId,
       });
-      this._write({ jsonrpc: "2.0", id: msg.id, result });
+      this._write({ jsonrpc: "2.0", id: msg.id, result: { outcome: selection.outcome } });
       return;
     }
 
@@ -605,7 +671,7 @@ export class AcpWorkerClient {
       throw new Error("ACP prompt already in flight");
     }
 
-    const state = { text: "", usage: null };
+    const state = { text: "", usage: null, refusal: null };
     this._activePrompt = state;
     try {
       const res = await this._request("session/prompt", {
@@ -615,6 +681,9 @@ export class AcpWorkerClient {
       const stopReason = typeof res?.stopReason === "string" ? res.stopReason : "end_turn";
       const usage = normalizeUsage(res?.usage) ?? state.usage ?? null;
       const finalText = state.text || extractText(res?.content ?? res?.text ?? "");
+      if (state.refusal && stopReason !== "cancelled" && !finalText.trim()) {
+        return { stopReason, usage, text: this._redact(describeRefusedTurn(state.refusal)) };
+      }
       return { stopReason, usage, text: finalText };
     } finally {
       if (this._activePrompt === state) {
