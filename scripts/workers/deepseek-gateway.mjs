@@ -4,17 +4,10 @@ import { DEEPSEEK_MODELS, redactSecretValues } from "./constants.mjs";
 
 const DEFAULT_UPSTREAM_BASE_URL = "https://api.deepseek.com";
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
-const DEFAULT_MAX_REASONING_ENTRIES = 512;
+const DEFAULT_MAX_REASONING_ENTRIES = 8192;
 const DEFAULT_REASONING_TTL_MS = 7_200_000;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
-const REASONER_UNSUPPORTED_PARAMS = [
-  "temperature",
-  "top_p",
-  "presence_penalty",
-  "frequency_penalty",
-  "logprobs",
-  "top_logprobs",
-];
+const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"]);
 
 class PayloadTooLargeError extends Error {
   constructor() {
@@ -43,8 +36,7 @@ class ReasoningCache {
       this.#entries.delete(key);
       return undefined;
     }
-    this.#entries.delete(key);
-    this.#entries.set(key, entry);
+    this.set(key, entry.value);
     return entry.value;
   }
 
@@ -122,6 +114,30 @@ function clampTokens(value, maxOutputTokens) {
   return Math.max(1, intVal);
 }
 
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("");
+}
+
+function reasoningKeys(message) {
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const keys = toolCalls.map((tc) => tc?.id).filter((id) => typeof id === "string" && id);
+  const text = messageText(message.content).trim();
+  if (text) {
+    keys.push(`text:${crypto.createHash("sha256").update(text).digest("hex")}`);
+  }
+  return keys;
+}
+
+function findReasoning(message, reasoningCache) {
+  for (const key of reasoningKeys(message)) {
+    const found = reasoningCache?.get(key);
+    if (typeof found === "string") return found;
+  }
+  return undefined;
+}
+
 export function translateChatRequest(body, reasoningCache) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return body;
@@ -144,54 +160,39 @@ export function translateChatRequest(body, reasoningCache) {
     }
   }
 
-  delete out.reasoning_effort;
-
-  const isReasoner = modelSpec?.reasoning === true || out.model === "deepseek-reasoner";
-  if (isReasoner) {
-    for (const key of REASONER_UNSUPPORTED_PARAMS) {
-      delete out[key];
-    }
-
-    if (Array.isArray(out.messages)) {
-      out.messages = out.messages.map((msg) => {
-        if (!msg || typeof msg !== "object" || msg.role !== "assistant") {
-          return msg;
-        }
-        if (!Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0) {
-          return msg;
-        }
-        if (msg.reasoning_content !== undefined) {
-          return msg;
-        }
-
-        let cached;
-        if (reasoningCache && typeof reasoningCache.get === "function") {
-          for (const tc of msg.tool_calls) {
-            const id = tc && typeof tc.id === "string" ? tc.id : "";
-            if (!id) continue;
-            const found = reasoningCache.get(id);
-            if (typeof found === "string") {
-              cached = found;
-              break;
-            }
-          }
-        }
-
-        if (typeof cached === "string") {
-          if (reasoningCache && typeof reasoningCache.recordHit === "function") {
-            reasoningCache.recordHit();
-          }
-          return { ...msg, reasoning_content: cached };
-        }
-
-        if (reasoningCache && typeof reasoningCache.recordMiss === "function") {
-          reasoningCache.recordMiss();
-        }
-        return msg;
-      });
-    }
+  if (!REASONING_EFFORTS.has(out.reasoning_effort)) {
+    delete out.reasoning_effort;
   }
 
+  if (modelSpec && Array.isArray(out.messages)) {
+    out.messages = out.messages.map((msg) => {
+      if (!msg || typeof msg !== "object" || msg.role !== "assistant" || msg.reasoning_content !== undefined) {
+        return msg;
+      }
+      const reasoning = findReasoning(msg, reasoningCache);
+      if (reasoning === undefined) {
+        reasoningCache?.recordMiss?.();
+        return msg;
+      }
+      reasoningCache.recordHit?.();
+      return { ...msg, reasoning_content: reasoning };
+    });
+  }
+
+  return out;
+}
+
+function withoutThinking(request) {
+  const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
+  const thinkingIsOff = request.thinking?.type === "disabled" || request.reasoning_effort === "none";
+  const hasUnknownReasoning =
+    Array.isArray(request.messages) &&
+    request.messages.some((msg) => msg?.role === "assistant" && msg.reasoning_content === undefined);
+  if (!DEEPSEEK_MODELS[request.model] || !hasTools || thinkingIsOff || !hasUnknownReasoning) {
+    return null;
+  }
+  const out = { ...request, thinking: { type: "disabled" } };
+  delete out.reasoning_effort;
   return out;
 }
 
@@ -268,7 +269,7 @@ function consumeSseLines(buffer, onData) {
     buffer = buffer.slice(idx + 1);
     if (line.startsWith("data:")) {
       const payload = line.slice(5).trim();
-      if (payload && payload !== "[DONE]") {
+      if (payload) {
         onData(payload);
       }
     }
@@ -278,24 +279,21 @@ function consumeSseLines(buffer, onData) {
 }
 
 function buildModelsPayload() {
-  const orderedIds = ["deepseek-chat", "deepseek-reasoner"];
   return {
     object: "list",
-    data: orderedIds.map((id) => {
-      const spec = DEEPSEEK_MODELS[id];
-      return {
-        id: spec.id,
-        object: "model",
-        owned_by: "deepseek",
-        context_window: spec.contextWindow,
-        max_output_tokens: spec.maxOutputTokens,
-      };
-    }),
+    data: Object.values(DEEPSEEK_MODELS).map((spec) => ({
+      id: spec.id,
+      object: "model",
+      owned_by: "deepseek",
+      context_window: spec.contextWindow,
+      max_output_tokens: spec.maxOutputTokens,
+    })),
   };
 }
 
 export class DeepSeekGateway {
   #apiKey;
+  #usedApiKeys = new Set();
   #upstreamBaseUrl;
   #requestedPort;
   #onUsage;
@@ -315,13 +313,10 @@ export class DeepSeekGateway {
     reasoningTtlMs = DEFAULT_REASONING_TTL_MS,
     fetchImpl = fetch,
   } = {}) {
-    if (typeof apiKey !== "string" || !apiKey.trim()) {
-      throw new Error("DeepSeekGateway requires a non-empty apiKey");
-    }
+    this.setApiKey(apiKey);
     if (!Number.isInteger(port) || port < 0 || port > 65535) {
       throw new Error(`Invalid gateway port: ${String(port)}`);
     }
-    this.#apiKey = apiKey.trim();
     this.#upstreamBaseUrl = normalizeUpstreamBaseUrl(upstreamBaseUrl);
     this.#requestedPort = port;
     this.#onUsage = typeof onUsage === "function" ? onUsage : null;
@@ -335,13 +330,21 @@ export class DeepSeekGateway {
     this.token = null;
   }
 
+  setApiKey(apiKey) {
+    if (typeof apiKey !== "string" || !apiKey.trim()) {
+      throw new Error("DeepSeekGateway requires a non-empty apiKey");
+    }
+    this.#apiKey = apiKey.trim();
+    this.#usedApiKeys.add(this.#apiKey);
+  }
+
   async start() {
     if (this.#running && this.#server) {
       return { url: this.url, port: this.port, token: this.token };
     }
     const token = crypto.randomBytes(32).toString("hex");
     const server = http.createServer((req, res) => {
-      void this.#handleRequest(req, res);
+      this.#handleRequest(req, res).catch((err) => this.#handleUnexpectedError(res, err));
     });
     await new Promise((resolve, reject) => {
       const onError = (err) => {
@@ -394,11 +397,28 @@ export class DeepSeekGateway {
   }
 
   #secrets() {
-    return [this.#apiKey, this.token].filter(Boolean);
+    return [...this.#usedApiKeys, this.token].filter(Boolean);
   }
 
   #redact(text) {
     return redactSecretValues(String(text ?? ""), this.#secrets());
+  }
+
+  #handleUnexpectedError(res, err) {
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    sendJson(res, 500, {
+      error: { message: this.#redact(err instanceof Error ? err.message : err), type: "internal_error" },
+    });
+  }
+
+  #rememberReasoning(message) {
+    const reasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
+    for (const key of reasoningKeys(message)) {
+      this.#reasoningCache.set(key, reasoning);
+    }
   }
 
   #emitUsage(model, usage) {
@@ -425,8 +445,14 @@ export class DeepSeekGateway {
       return;
     }
 
-    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
-    const pathname = parsedUrl.pathname;
+    const target = req.url || "/";
+    if (!URL.canParse(target, "http://127.0.0.1")) {
+      sendJson(res, 400, {
+        error: { message: "Invalid request target", type: "invalid_request_error" },
+      });
+      return;
+    }
+    const { pathname } = new URL(target, "http://127.0.0.1");
 
     if (pathname === "/v1/models" || pathname === "/models") {
       if (req.method !== "GET") {
@@ -493,20 +519,26 @@ export class DeepSeekGateway {
     res.once("close", onClose);
 
     try {
-      const headers = {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${this.#apiKey}`,
-      };
+      const headers = { "Content-Type": "application/json" };
       if (typeof req.headers.accept === "string" && req.headers.accept) {
         headers.Accept = req.headers.accept;
       }
 
-      const upstreamRes = await this.#fetchImpl(this.#chatCompletionsUrl(), {
-        method: "POST",
-        headers,
-        body: JSON.stringify(translated),
-        signal: controller.signal,
-      });
+      const callUpstream = (request) =>
+        this.#fetchImpl(this.#chatCompletionsUrl(), {
+          method: "POST",
+          headers: { ...headers, Authorization: `Bearer ${this.#apiKey}` },
+          body: JSON.stringify(request),
+          signal: controller.signal,
+        });
+
+      let upstreamRes = await callUpstream(translated);
+      const fallback = upstreamRes.status === 400 ? withoutThinking(translated) : null;
+      if (fallback) {
+        await upstreamRes.body?.cancel().catch(() => {});
+        controller.signal.throwIfAborted();
+        upstreamRes = await callUpstream(fallback);
+      }
 
       if (!upstreamRes.ok) {
         const errText = await upstreamRes.text();
@@ -555,15 +587,17 @@ export class DeepSeekGateway {
     });
     res.flushHeaders?.();
 
-    let reasoningContent = "";
-    let hasReasoningContent = false;
-    const toolCallIds = new Set();
+    const answer = { reasoning_content: "", content: "", tool_calls: [] };
     let sseBuffer = "";
     let lastUsage = null;
     let responseModel = requestedModel;
     const decoder = new TextDecoder();
 
     const handleSsePayload = (data) => {
+      if (data === "[DONE]") {
+        this.#rememberReasoning(answer);
+        return;
+      }
       const parsed = parseJsonSafe(data);
       if (!parsed || typeof parsed !== "object") return;
       if (typeof parsed.model === "string") {
@@ -577,15 +611,13 @@ export class DeepSeekGateway {
         const delta = choice?.delta;
         if (!delta || typeof delta !== "object") continue;
         if (typeof delta.reasoning_content === "string") {
-          reasoningContent += delta.reasoning_content;
-          hasReasoningContent = true;
+          answer.reasoning_content += delta.reasoning_content;
+        }
+        if (typeof delta.content === "string") {
+          answer.content += delta.content;
         }
         if (Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            if (tc && typeof tc.id === "string" && tc.id) {
-              toolCallIds.add(tc.id);
-            }
-          }
+          answer.tool_calls.push(...delta.tool_calls.filter((tc) => tc?.id));
         }
       }
     };
@@ -595,11 +627,11 @@ export class DeepSeekGateway {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        sseBuffer = consumeSseLines(sseBuffer, handleSsePayload);
         if (!res.writableEnded && !res.destroyed) {
           res.write(value);
         }
-        sseBuffer += decoder.decode(value, { stream: true });
-        sseBuffer = consumeSseLines(sseBuffer, handleSsePayload);
       }
       const trailing = decoder.decode();
       if (trailing) {
@@ -612,11 +644,6 @@ export class DeepSeekGateway {
       reader.releaseLock();
     }
 
-    if (hasReasoningContent && toolCallIds.size > 0) {
-      for (const id of toolCallIds) {
-        this.#reasoningCache.set(id, reasoningContent);
-      }
-    }
     this.#emitUsage(responseModel, lastUsage);
 
     if (!res.writableEnded && !res.destroyed) {
@@ -633,13 +660,7 @@ export class DeepSeekGateway {
       for (const choice of choices) {
         const msg = choice?.message;
         if (!msg || typeof msg !== "object") continue;
-        if (typeof msg.reasoning_content === "string" && Array.isArray(msg.tool_calls)) {
-          for (const tc of msg.tool_calls) {
-            if (tc && typeof tc.id === "string" && tc.id) {
-              this.#reasoningCache.set(tc.id, msg.reasoning_content);
-            }
-          }
-        }
+        this.#rememberReasoning(msg);
       }
       this.#emitUsage(responseModel, parsed.usage);
     }

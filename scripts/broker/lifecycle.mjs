@@ -120,6 +120,9 @@ const LOCK_MAX_HOLD_MS =
   SPAWN_WAIT_MS;
 const LOCK_STALE_MS = LOCK_MAX_HOLD_MS + 15_000;
 const LOCK_WAIT_MS = LOCK_STALE_MS + LOCK_MAX_HOLD_MS;
+const LOCK_POLL_MS = 30;
+const LOCK_DENIED_LIMIT = 50;
+const MARKER_ABANDONED_MS = 10_000;
 
 function readLockRaw(lockPath) {
   try {
@@ -129,10 +132,20 @@ function readLockRaw(lockPath) {
   }
 }
 
+function isLockHolderAlive(pid) {
+  if (!pid || typeof pid !== "number") return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
 function isLockStale(lockPath, raw) {
   try {
     const parsed = JSON.parse(raw);
-    return !isPidAlive(parsed.pid) || Date.now() - (parsed.ts || 0) > LOCK_STALE_MS;
+    return !isLockHolderAlive(parsed.pid) || Date.now() - (parsed.ts || 0) > LOCK_STALE_MS;
   } catch {
     try {
       return Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;
@@ -142,24 +155,53 @@ function isLockStale(lockPath, raw) {
   }
 }
 
-function evictStaleLock(lockPath, raw) {
-  const moved = `${lockPath}.stale-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+function removeQuietly(file) {
   try {
-    fs.renameSync(lockPath, moved);
-  } catch {
-    return false;
+    fs.rmSync(file, { force: true });
+  } catch {}
+}
+
+function claimLockRemoval(lockPath, content) {
+  const hash = crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
+  const markers = [];
+  for (;;) {
+    const marker = `${lockPath}.evict-${hash}-${markers.length}`;
+    try {
+      fs.closeSync(fs.openSync(marker, "wx"));
+      return [...markers, marker];
+    } catch (err) {
+      if (err?.code !== "EEXIST") return null;
+    }
+    try {
+      if (Date.now() - fs.statSync(marker).mtimeMs <= MARKER_ABANDONED_MS) return null;
+    } catch {
+      return null;
+    }
+    markers.push(marker);
   }
+}
+
+function removeLock(lockPath, content, mayRemove = () => true) {
+  const markers = claimLockRemoval(lockPath, content);
+  if (!markers) return false;
+  let removed = false;
   try {
-    if (readLockRaw(moved) !== raw) fs.linkSync(moved, lockPath);
+    if (readLockRaw(lockPath) === content && mayRemove()) {
+      fs.rmSync(lockPath, { force: true });
+      removed = true;
+    }
   } catch {}
-  try {
-    fs.rmSync(moved, { force: true });
-  } catch {}
-  return true;
+  for (const marker of removed ? markers : markers.slice(-1)) removeQuietly(marker);
+  return removed;
+}
+
+function isPendingDelete(err) {
+  return process.platform === "win32" && err?.code === "EPERM";
 }
 
 export async function acquireLock(lockPath, timeoutMs = LOCK_WAIT_MS) {
   const deadline = Date.now() + timeoutMs;
+  let denied = 0;
   while (Date.now() < deadline) {
     const content = JSON.stringify({ pid: process.pid, ts: Date.now(), nonce: crypto.randomBytes(8).toString("hex") });
     try {
@@ -170,18 +212,19 @@ export async function acquireLock(lockPath, timeoutMs = LOCK_WAIT_MS) {
         fs.closeSync(fd);
       }
       return () => {
-        if (readLockRaw(lockPath) !== content) return;
-        try {
-          fs.rmSync(lockPath, { force: true });
-        } catch {}
+        removeLock(lockPath, content);
       };
     } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-      const raw = readLockRaw(lockPath);
-      if (raw !== null && isLockStale(lockPath, raw)) {
-        if (evictStaleLock(lockPath, raw)) continue;
+      if (isPendingDelete(err) && denied < LOCK_DENIED_LIMIT) {
+        denied += 1;
+      } else if (err?.code !== "EEXIST") {
+        throw err;
+      } else {
+        denied = 0;
+        const raw = readLockRaw(lockPath);
+        if (raw !== null && isLockStale(lockPath, raw) && removeLock(lockPath, raw, () => isLockStale(lockPath, raw))) continue;
       }
-      await sleep(30);
+      await sleep(LOCK_POLL_MS);
     }
   }
   throw new Error("timed out acquiring ignis-broker daemon lock");
@@ -262,12 +305,6 @@ async function confirmedIdentity(pid, dataDir) {
   return identity;
 }
 
-function dropDaemonInfo(dataDir) {
-  try {
-    fs.rmSync(daemonInfoPath(dataDir), { force: true });
-  } catch {}
-}
-
 function notExited(pid) {
   return new Error(`ignis-broker daemon pid ${pid} did not exit`);
 }
@@ -281,18 +318,29 @@ async function shutdownAndKill(info, dataDir) {
   return (await killAndWait(info.pid)) ? "stopped" : "alive";
 }
 
-export async function stopDaemon(dataDir) {
+async function stopRegisteredDaemon(dataDir) {
   const info = readDaemonInfo(dataDir);
   if (!info) return false;
   if (!(await probeHealth(info))) {
     const identity = await pidIdentity(info.pid, dataDir);
-    if (identity === "dead" || identity === "other") dropDaemonInfo(dataDir);
+    if (identity === "dead" || identity === "other") removeDaemonInfoIfOwner(dataDir, info.pid);
     return false;
   }
   const outcome = await shutdownAndKill(info, dataDir);
   if (outcome === "alive") throw notExited(info.pid);
-  dropDaemonInfo(dataDir);
+  removeDaemonInfoIfOwner(dataDir, info.pid);
   return outcome === "stopped";
+}
+
+export async function stopDaemon(dataDir) {
+  const lockPath = daemonLockPath(dataDir);
+  if (!fs.existsSync(lockPath) && !readDaemonInfo(dataDir)) return false;
+  const release = await acquireLock(lockPath);
+  try {
+    return await stopRegisteredDaemon(dataDir);
+  } finally {
+    release();
+  }
 }
 
 export function parseSemver(version) {
@@ -312,15 +360,25 @@ export function isDaemonVersionAcceptable(daemonVersion, clientVersion = BROKER_
   return d[2] >= c[2];
 }
 
+function isReusable(info, health) {
+  if (!health?.ok) return false;
+  if (isDaemonVersionAcceptable(health.version, BROKER_VERSION)) return true;
+  const daemon = parseSemver(health.version);
+  const client = parseSemver(BROKER_VERSION);
+  if (daemon && client && daemon[0] > client[0]) {
+    throw new Error(
+      `ignis-broker daemon ${health.version} (pid ${info.pid}) is newer than this client ${BROKER_VERSION}, so it was left running: restart the session so it loads the installed plugin, or update ignis-swarm`
+    );
+  }
+  return false;
+}
+
 export async function ensureDaemon(home, dataDir, entryScript) {
   home = path.resolve(home);
   dataDir = path.resolve(dataDir);
   const existing = readDaemonInfo(dataDir);
   if (existing) {
-    const h = await probeHealth(existing);
-    if (h?.ok && isDaemonVersionAcceptable(h.version, BROKER_VERSION)) {
-      return existing;
-    }
+    if (isReusable(existing, await probeHealth(existing))) return existing;
   }
 
   ensurePrivateDir(dataDir);
@@ -330,9 +388,7 @@ export async function ensureDaemon(home, dataDir, entryScript) {
     const recheck = readDaemonInfo(dataDir);
     if (recheck) {
       const h = await probeHealth(recheck);
-      if (h?.ok && isDaemonVersionAcceptable(h.version, BROKER_VERSION)) {
-        return recheck;
-      }
+      if (isReusable(recheck, h)) return recheck;
       if (h) {
         if ((await shutdownAndKill(recheck, dataDir)) === "alive") {
           throw new Error(`could not stop the outdated ignis-broker daemon pid ${recheck.pid}`);
@@ -340,7 +396,7 @@ export async function ensureDaemon(home, dataDir, entryScript) {
       } else if ((await confirmedIdentity(recheck.pid, dataDir)) === "broker" && !(await killAndWait(recheck.pid))) {
         throw notExited(recheck.pid);
       }
-      dropDaemonInfo(dataDir);
+      removeDaemonInfoIfOwner(dataDir, recheck.pid);
     }
 
     const child = spawn(process.execPath, [entryScript, "daemon", "--data-dir", dataDir], {
@@ -360,10 +416,7 @@ export async function ensureDaemon(home, dataDir, entryScript) {
     while (Date.now() < deadline) {
       const info = readDaemonInfo(dataDir);
       if (info) {
-        const h = await probeHealth(info);
-        if (h?.ok && isDaemonVersionAcceptable(h.version, BROKER_VERSION)) {
-          return info;
-        }
+        if (isReusable(info, await probeHealth(info))) return info;
       }
       await sleep(35);
     }

@@ -8,10 +8,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPidAlive, readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../scripts/workers/constants.mjs";
+import { validateSpawnInput, workerToolsCatalog } from "../scripts/workers/mcp-tools.mjs";
 import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
 import { isolatedEnv, mkTemp, removeTree } from "./helpers.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const WORKERS_CLI = path.join(ROOT, "scripts", "ignis-workers.mjs");
 const SERVER_URL = pathToFileURL(path.join(ROOT, "scripts", "broker", "server.mjs")).href;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -66,12 +68,12 @@ async function startMockDeepSeekSseServer(expectedApiKey) {
     });
     const chunk1 = {
       id: "chatcmpl-mock-1",
-      model: body.model || "deepseek-chat",
+      model: body.model || "deepseek-flash",
       choices: [{ index: 0, delta: { content: "mock-sse-reply" }, finish_reason: null }],
     };
     const chunk2 = {
       id: "chatcmpl-mock-1",
-      model: body.model || "deepseek-chat",
+      model: body.model || "deepseek-flash",
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
       usage: {
         prompt_tokens: 120,
@@ -163,7 +165,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
         Authorization: "Bearer " + gwKey,
       },
       body: JSON.stringify({
-        model: "deepseek-chat",
+        model: "deepseek-flash",
         stream: true,
         messages: [{ role: "user", content: text }],
       }),
@@ -183,7 +185,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       params: {
         update: {
           sessionUpdate: "usage_update",
-          usage: { inputTokens: 120, cachedReadTokens: 20, outputTokens: 40, totalTokens: 160 },
+          usage: { inputTokens: 120, cachedReadTokens: 20, outputTokens: 40, totalTokens: 180 },
         },
       },
     });
@@ -248,6 +250,7 @@ async function postRoute(info, routePath, body, { auth = true } = {}) {
 test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown lifecycle", { timeout: 120_000 }, async (t) => {
   const iso = isolatedEnv();
   const workDir = mkTemp("ignis-workers-e2e-");
+  saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: true } });
   const apiKey = "sk-test-deepseek-secret-value-1234";
   const mockUpstream = await startMockDeepSeekSseServer(apiKey);
   const repoDir = initTempGitRepo(workDir);
@@ -350,12 +353,21 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   });
   assert.equal(nonGitRes.status, 400);
 
+  assert.deepEqual(toolMap.get("worker_spawn").inputSchema.properties.model.enum, ["deepseek-flash", "deepseek-v4-pro"]);
+  for (const model of ["deepseek-chat", "deepseek-reasoner"]) {
+    const retiredResp = await mcpRpc(info, 52, "tools/call", {
+      name: "worker_spawn",
+      arguments: { id: "retired-model", task: "test", model, cwd: repoDir },
+    });
+    assert.equal(retiredResp.result.isError, true);
+    assert.match(retiredResp.result.content[0].text, new RegExp(`${model}.*deepseek-flash, deepseek-v4-pro`));
+  }
+
   const spawnResp = await mcpRpc(info, 6, "tools/call", {
     name: "worker_spawn",
     arguments: {
       id: "w1",
       task: "create worker-output.txt",
-      model: "deepseek-chat",
       cwd: repoDir,
       isolation: "worktree",
       permissionMode: "accept-edits",
@@ -365,6 +377,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.equal(spawnResp.result.isError, false, JSON.stringify(spawnResp.result));
   const spawned = JSON.parse(spawnResp.result.content[0].text);
   assert.equal(spawned.id, "w1");
+  assert.equal(spawned.model, "deepseek-flash");
   assert.equal(spawned.state, "waiting");
   assert.equal(spawned.turns, 1);
   assert.ok(mockUpstream.received.length >= 1, "mock DeepSeek upstream should receive SSE request");
@@ -545,6 +558,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
 test("/v1/workers/spawn returns 400 when DEEPSEEK_API_KEY is not configured", { timeout: 60_000 }, async (t) => {
   const iso = isolatedEnv();
   const workDir = mkTemp("ignis-workers-nokey-");
+  saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: true } });
   const repoDir = initTempGitRepo(workDir);
 
   const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
@@ -594,6 +608,7 @@ test("/v1/workers/spawn returns 400 when DEEPSEEK_API_KEY is not configured", { 
 test("/v1/workers/spawn returns 502 when ACP subprocess startup fails with a plain Error", { timeout: 60_000 }, async (t) => {
   const iso = isolatedEnv();
   const workDir = mkTemp("ignis-workers-acpfail-");
+  saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: true } });
   const repoDir = initTempGitRepo(workDir);
   const failingAgyPath = path.join(workDir, "mock-agy-fail.mjs");
   fs.writeFileSync(failingAgyPath, 'process.stderr.write("acp startup boom\\n"); process.exit(1);\n');
@@ -776,6 +791,99 @@ test("unified worker_board, worker_ui_snapshot, and worker_ui_action succeed wit
   const cancelledRev = cancelledSnap.workers.find((w) => w.id === `reviewer:${rec.runId}`);
   assert.equal(cancelledRev.state, "cancelled");
   assert.equal(cancelledRev.capabilities.cancel, false);
+
+  await postRoute(info, "/admin/shutdown", {});
+  await waitFor(() => daemonProc.exitCode !== null, 15_000);
+});
+
+test("validateSpawnInput passes model and sandbox only when the caller gave them, and worker_spawn says where the defaults come from", () => {
+  const base = { id: "w1", task: "x", cwd: ROOT, isolation: "shared" };
+  const omitted = validateSpawnInput(base);
+  assert.equal(omitted.model, undefined);
+  assert.equal(omitted.sandbox, undefined);
+  for (const sandbox of [true, false]) {
+    const explicit = validateSpawnInput({ ...base, model: "deepseek-v4-pro", sandbox });
+    assert.equal(explicit.model, "deepseek-v4-pro");
+    assert.equal(explicit.sandbox, sandbox);
+  }
+  assert.throws(() => validateSpawnInput({ ...base, sandbox: "yes" }), /"sandbox" must be a boolean/);
+  assert.throws(() => validateSpawnInput({ ...base, model: null }), /Invalid worker model/);
+
+  const { properties } = workerToolsCatalog().find((tool) => tool.name === "worker_spawn").inputSchema;
+  assert.match(properties.model.description, /\/ignis-onboarding/);
+  assert.match(properties.sandbox.description, /\/ignis-onboarding/);
+});
+
+test("the saved worker settings gate spawn through MCP, HTTP and the CLI, and a change applies without a restart", { timeout: 60_000 }, async (t) => {
+  const iso = isolatedEnv();
+  const workDir = mkTemp("ignis-workers-settings-");
+  const apiKey = "sk-test-settings-key";
+  const mockUpstream = await startMockDeepSeekSseServer(apiKey);
+  const repoDir = initTempGitRepo(workDir);
+  const pidRecordFile = path.join(workDir, "mock-agy.pid");
+  const onboardingFile = path.join(iso.dirs.brokerData, "onboarding.json");
+  const { child: daemonProc, getStderr } = startDaemonHarness(iso, workDir, {
+    DEEPSEEK_API_KEY: apiKey,
+    DEEPSEEK_BASE_URL: mockUpstream.url,
+    IGNIS_AGY_CMD: writeMockAgyScript(workDir, pidRecordFile),
+  });
+
+  t.after(async () => {
+    try {
+      if (daemonProc.exitCode === null && daemonProc.signalCode === null) {
+        daemonProc.kill("SIGKILL");
+      }
+    } catch {}
+    await mockUpstream.close();
+    iso.cleanup();
+    removeTree(workDir);
+  });
+
+  const ready = await waitFor(() => Boolean(readDaemonInfo(iso.dirs.brokerData)), 15_000);
+  assert.equal(ready, true, `daemon did not start: ${getStderr()}`);
+  const info = readDaemonInfo(iso.dirs.brokerData);
+  const request = { id: "w1", task: "settings check", cwd: repoDir, isolation: "shared", wait: true };
+
+  const assertRefusedEverywhere = async (pattern) => {
+    const mcpResp = await mcpRpc(info, 1, "tools/call", { name: "worker_spawn", arguments: request });
+    assert.equal(mcpResp.result.isError, true, JSON.stringify(mcpResp.result));
+    assert.match(mcpResp.result.content[0].text, pattern);
+
+    const httpRes = await postRoute(info, "/v1/workers/spawn", request);
+    assert.equal(httpRes.status, 400);
+    assert.match((await httpRes.json()).error, pattern);
+
+    const cli = spawnSync(
+      process.execPath,
+      [WORKERS_CLI, "spawn", "--id", "w1", "--task", "settings check", "--cwd", repoDir, "--isolation", "shared"],
+      { env: iso.env, encoding: "utf8", timeout: 20_000, windowsHide: true },
+    );
+    assert.equal(cli.status, 1, cli.stderr);
+    assert.match(cli.stderr, pattern);
+
+    const board = await mcpRpc(info, 2, "tools/call", { name: "worker_board", arguments: {} });
+    assert.equal(board.result.isError, false);
+    assert.deepEqual(board.result.structuredContent.workers, []);
+    assert.equal(board.result.structuredContent.gateway.running, false);
+    assert.equal(fs.existsSync(pidRecordFile), false, "no ACP process may start");
+  };
+
+  await assertRefusedEverywhere(/turned off.*\/ignis-onboarding/);
+  saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: false } });
+  await assertRefusedEverywhere(/turned off.*\/ignis-onboarding/);
+  fs.writeFileSync(onboardingFile, "{ broken");
+  await assertRefusedEverywhere(/cannot be read.*\/ignis-onboarding/);
+
+  fs.rmSync(onboardingFile);
+  saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: true, defaultModel: "deepseek-v4-pro" } });
+  const spawnRes = await postRoute(info, "/v1/workers/spawn", request);
+  assert.equal(spawnRes.status, 200);
+  assert.equal((await spawnRes.json()).model, "deepseek-v4-pro");
+
+  saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: false } });
+  const stopResp = await mcpRpc(info, 3, "tools/call", { name: "worker_stop", arguments: { id: "w1" } });
+  assert.equal(stopResp.result.isError, false);
+  assert.equal(JSON.parse(stopResp.result.content[0].text).state, "stopped");
 
   await postRoute(info, "/admin/shutdown", {});
   await waitFor(() => daemonProc.exitCode !== null, 15_000);

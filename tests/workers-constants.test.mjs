@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   DEEPSEEK_MODELS,
+  DEFAULT_WORKER_MODEL,
+  PEAK_PRICE_FACTOR,
   WORKER_ID_RE,
   VALID_WORKER_MODELS,
   VALID_PERMISSION_MODES,
@@ -47,39 +49,44 @@ import {
   truncateUtf8Buffer,
   truncateUtf8,
   estimateCostUsd,
+  isPeakHour,
   resolveDeepSeekApiKey,
   buildWorkerChildEnv,
   redactSecretValues,
+  splitRedactedText,
 } from "../scripts/workers/constants.mjs";
 
 describe("workers/constants frozen exports", () => {
   it("exports frozen DEEPSEEK_MODELS with expected specs", () => {
     assert.equal(Object.isFrozen(DEEPSEEK_MODELS), true);
-    assert.equal(Object.isFrozen(DEEPSEEK_MODELS["deepseek-chat"]), true);
-    assert.equal(Object.isFrozen(DEEPSEEK_MODELS["deepseek-reasoner"]), true);
-    assert.deepEqual(DEEPSEEK_MODELS["deepseek-chat"], {
-      id: "deepseek-chat",
-      contextWindow: 131072,
-      maxOutputTokens: 8192,
-      reasoning: false,
-      estInputUsdPer1M: 0.27,
-      estCacheHitUsdPer1M: 0.07,
-      estOutputUsdPer1M: 1.10,
+    assert.equal(Object.isFrozen(DEEPSEEK_MODELS["deepseek-flash"]), true);
+    assert.equal(Object.isFrozen(DEEPSEEK_MODELS["deepseek-v4-pro"]), true);
+    assert.deepEqual(DEEPSEEK_MODELS["deepseek-flash"], {
+      id: "deepseek-flash",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 384_000,
+      estInputUsdPer1M: 0.15,
+      estCacheHitUsdPer1M: 0.003,
+      estOutputUsdPer1M: 0.6,
     });
-    assert.deepEqual(DEEPSEEK_MODELS["deepseek-reasoner"], {
-      id: "deepseek-reasoner",
-      contextWindow: 131072,
-      maxOutputTokens: 65536,
-      reasoning: true,
-      estInputUsdPer1M: 0.55,
-      estCacheHitUsdPer1M: 0.14,
-      estOutputUsdPer1M: 2.19,
+    assert.deepEqual(DEEPSEEK_MODELS["deepseek-v4-pro"], {
+      id: "deepseek-v4-pro",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 384_000,
+      estInputUsdPer1M: 0.66,
+      estCacheHitUsdPer1M: 0.022,
+      estOutputUsdPer1M: 1.98,
     });
+  });
+
+  it("exports the default model and the peak price factor", () => {
+    assert.equal(DEFAULT_WORKER_MODEL, "deepseek-flash");
+    assert.equal(PEAK_PRICE_FACTOR, 2);
   });
 
   it("exports valid enum sets, limits, regex, and UI constants", () => {
     assert.deepEqual(WORKER_ID_RE, /^[a-z0-9][a-z0-9_-]{0,31}$/);
-    assert.deepEqual([...VALID_WORKER_MODELS], ["deepseek-chat", "deepseek-reasoner"]);
+    assert.deepEqual([...VALID_WORKER_MODELS], ["deepseek-flash", "deepseek-v4-pro"]);
     assert.deepEqual([...VALID_PERMISSION_MODES], ["accept-edits", "sandbox", "full"]);
     assert.deepEqual([...VALID_ISOLATION_MODES], ["worktree", "shared"]);
     assert.deepEqual([...VALID_DIFF_MODES], ["diff", "check", "apply"]);
@@ -136,18 +143,21 @@ describe("validateWorkerId", () => {
 
 describe("validateWorkerModel", () => {
   it("accepts known DeepSeek models", () => {
-    assert.equal(validateWorkerModel("deepseek-chat"), "deepseek-chat");
-    assert.equal(validateWorkerModel("deepseek-reasoner"), "deepseek-reasoner");
+    assert.equal(validateWorkerModel("deepseek-flash"), "deepseek-flash");
+    assert.equal(validateWorkerModel("deepseek-v4-pro"), "deepseek-v4-pro");
   });
 
-  it("rejects unknown models and non-strings", () => {
-    for (const bad of ["gpt-4o", "deepseek-v9", "", null, undefined, 42]) {
+  it("rejects retired models, unknown models and non-strings with the accepted names", () => {
+    for (const bad of ["deepseek-chat", "deepseek-reasoner", "gpt-4o", "deepseek-v9", "", null, undefined, 42]) {
       assert.throws(
         () => validateWorkerModel(bad),
         (err) => {
           assert.ok(err instanceof WorkerError);
           assert.equal(err.kind, "validation");
-          assert.equal(err.message, `Invalid worker model: ${String(bad)}`);
+          assert.equal(
+            err.message,
+            `Invalid worker model: ${String(bad)} (accepted models: deepseek-flash, deepseek-v4-pro)`,
+          );
           return true;
         },
       );
@@ -299,30 +309,58 @@ describe("truncateUtf8Buffer and truncateUtf8", () => {
   });
 });
 
-describe("estimateCostUsd", () => {
-  it("computes cost for normalized usage fields rounded to 6 decimals", () => {
-    const cost = estimateCostUsd("deepseek-chat", {
-      inputTokens: 1_000_000,
-      cachedReadTokens: 400_000,
-      outputTokens: 500_000,
-    });
-    assert.equal(cost, 0.74);
-  });
+const OFF_PEAK = new Date("2026-12-21T12:00:00Z");
+const PEAK = new Date("2026-12-21T02:00:00Z");
 
-  it("computes cost for OpenAI/DeepSeek snake_case usage fields", () => {
-    const cost = estimateCostUsd("deepseek-reasoner", {
-      prompt_tokens: 1_000_000,
-      prompt_cache_hit_tokens: 500_000,
-      completion_tokens: 1_000_000,
+describe("isPeakHour", () => {
+  for (const [label, iso, expected] of [
+    ["Monday 00:59", "2026-12-21T00:59:59.999Z", false],
+    ["Monday 01:00", "2026-12-21T01:00:00Z", true],
+    ["Monday 03:59", "2026-12-21T03:59:59.999Z", true],
+    ["Monday 04:00", "2026-12-21T04:00:00Z", false],
+    ["Monday 05:59", "2026-12-21T05:59:59.999Z", false],
+    ["Monday 06:00", "2026-12-21T06:00:00Z", true],
+    ["Monday 09:59", "2026-12-21T09:59:59.999Z", true],
+    ["Monday 10:00", "2026-12-21T10:00:00Z", false],
+    ["Friday 07:00", "2026-12-25T07:00:00Z", true],
+    ["Saturday 02:00", "2026-12-26T02:00:00Z", false],
+    ["Sunday 07:00", "2026-12-27T07:00:00Z", false],
+  ]) {
+    it(`is ${expected} on ${label} UTC`, () => {
+      assert.equal(isPeakHour(new Date(iso)), expected);
     });
-    assert.equal(cost, 2.535);
+  }
+});
+
+describe("estimateCostUsd", () => {
+  for (const [model, offPeak, peak] of [
+    ["deepseek-flash", 0.753, 1.506],
+    ["deepseek-v4-pro", 2.662, 5.324],
+  ]) {
+    it(`prices 1M uncached, 1M cached and 1M output tokens of ${model} off-peak and at peak`, () => {
+      const normalized = { inputTokens: 1_000_000, cachedReadTokens: 1_000_000, outputTokens: 1_000_000 };
+      const snakeCase = {
+        prompt_tokens: 2_000_000,
+        prompt_cache_hit_tokens: 1_000_000,
+        completion_tokens: 1_000_000,
+      };
+      for (const usage of [normalized, snakeCase]) {
+        assert.equal(estimateCostUsd(model, usage, OFF_PEAK), offPeak);
+        assert.equal(estimateCostUsd(model, usage, PEAK), peak);
+      }
+    });
+  }
+
+  it("prices a turn as agy reports it, with the cached tokens apart from the input tokens", () => {
+    const turn = { inputTokens: 32_336, cachedReadTokens: 292_224, outputTokens: 3_456, totalTokens: 328_016 };
+    assert.equal(estimateCostUsd("deepseek-flash", turn, OFF_PEAK), 0.007801);
   });
 
   it("handles missing, zero, or unknown model cleanly", () => {
-    assert.equal(estimateCostUsd("deepseek-chat", {}), 0);
-    assert.equal(estimateCostUsd("deepseek-chat", null), 0);
-    assert.equal(estimateCostUsd("unknown-model", { inputTokens: 1000 }), 0);
-    assert.equal(estimateCostUsd("deepseek-chat", { inputTokens: 1, outputTokens: 1 }), 0.000001);
+    assert.equal(estimateCostUsd("deepseek-flash", {}, OFF_PEAK), 0);
+    assert.equal(estimateCostUsd("deepseek-flash", null, OFF_PEAK), 0);
+    assert.equal(estimateCostUsd("unknown-model", { inputTokens: 1000 }, OFF_PEAK), 0);
+    assert.equal(estimateCostUsd("deepseek-flash", { inputTokens: 1, outputTokens: 1 }, OFF_PEAK), 0.000001);
   });
 });
 
@@ -435,6 +473,25 @@ describe("redactSecretValues", () => {
     assert.equal(redactSecretValues("", ["secret1234"]), "");
     assert.equal(redactSecretValues("hello", null), "hello");
   });
+});
+
+describe("splitRedactedText", () => {
+  const long = ["sk", "abcdef", "123456"].join("-");
+  const short = long.slice(0, 9);
+  for (const [label, text, secrets, shown, held] of [
+    ["masks complete secrets and holds nothing", `a ${long} b`, [long], "a *** b", ""],
+    ["holds the longest end that starts a secret", "say xxsk-", ["xxsk-99999", long], "say ", "xxsk-"],
+    ["holds all of a secret but its last character", `a ${long.slice(0, -1)}`, [long], "a ", long.slice(0, -1)],
+    ["holds the longest end of a secret that repeats its own start", "a abcabcab", ["abcabcabX"], "a ", "abcabcab"],
+    ["does not hold a start that goes on differently", "a sk-abX", [long], "a sk-abX", ""],
+    ["masks the longer of two secrets that start alike", `a ${long} b`, [short, long], "a *** b", ""],
+    ["ignores secrets shorter than 4 characters", "a xy", ["xyz"], "a xy", ""],
+    ["returns the text without secrets", "plain", null, "plain", ""],
+  ]) {
+    it(label, () => {
+      assert.deepEqual(splitRedactedText(text, secrets), { shown, held });
+    });
+  }
 });
 
 describe("parseBoardItemId and validateBoardItemId", () => {

@@ -84,7 +84,6 @@ function listModels() {
     id: spec.id,
     contextWindow: spec.contextWindow,
     maxOutputTokens: spec.maxOutputTokens,
-    reasoning: spec.reasoning,
   }));
 }
 
@@ -233,15 +232,14 @@ async function cmdStatus({ home, dataDir, flags, asJson }) {
 async function cmdSpawn({ home, dataDir, flags, cwd, asJson }) {
   const id = validateWorkerId(requireStringFlag(flags, "id"));
   const task = requireStringFlag(flags, "task");
-  const model = validateWorkerModel(
-    flags.model !== undefined ? requireStringFlag(flags, "model") : "deepseek-chat"
-  );
+  const model =
+    flags.model !== undefined ? validateWorkerModel(requireStringFlag(flags, "model")) : undefined;
   const isolation = flags.isolation !== undefined ? requireStringFlag(flags, "isolation") : "worktree";
   const permissionMode =
     flags["permission-mode"] !== undefined ? requireStringFlag(flags, "permission-mode") : "accept-edits";
   validatePermissionAndIsolation(permissionMode, isolation);
   const targetCwd = path.resolve(flags.cwd !== undefined ? requireStringFlag(flags, "cwd") : cwd);
-  const sandbox = !flags["no-sandbox"];
+  const sandbox = flags["no-sandbox"] !== undefined ? !flags["no-sandbox"] : undefined;
   const wait = Boolean(flags.wait);
 
   const res = await postWorkerDaemon(home, dataDir, "/v1/workers/spawn", {

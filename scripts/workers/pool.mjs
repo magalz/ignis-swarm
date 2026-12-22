@@ -1,18 +1,18 @@
 import path from "node:path";
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
+import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
 import {
-  DEFAULT_MAX_WORKERS,
   MAX_DIFF_PREVIEW_BYTES,
   MAX_EVENTS_PER_WORKER,
   MAX_SNAPSHOT_BYTES,
-  MAX_WORKERS_LIMIT,
   VALID_DIFF_MODES,
   WorkerError,
   boundSnapshotPayload,
   estimateCostUsd,
   redactSecretValues,
   resolveDeepSeekApiKey,
+  splitRedactedText,
   truncateUtf8,
   validatePermissionAndIsolation,
   validateWorkerId,
@@ -30,8 +30,10 @@ const ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
+const MASKED_HELD_CHARS = 8;
 const MISSING_KEY_ERROR =
   "DEEPSEEK_API_KEY not configured in environment or ~/.ignis-broker/.env";
+const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /ignis-onboarding";
 
 function nonNegativeInt(value) {
   const num = Number(value);
@@ -53,13 +55,9 @@ function zeroUsage() {
 
 function normalizeUsage(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const inputTokens = nonNegativeInt(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens);
-  const cachedReadTokens = nonNegativeInt(
-    raw.cachedReadTokens ?? raw.cached_read_tokens ?? raw.prompt_cache_hit_tokens,
-  );
-  const outputTokens = nonNegativeInt(
-    raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens,
-  );
+  const inputTokens = nonNegativeInt(raw.inputTokens ?? raw.input_tokens);
+  const cachedReadTokens = nonNegativeInt(raw.cachedReadTokens ?? raw.cached_read_tokens);
+  const outputTokens = nonNegativeInt(raw.outputTokens ?? raw.output_tokens);
   const totalTokens = nonNegativeInt(
     raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens,
   );
@@ -80,6 +78,10 @@ function truncateChars(text, maxChars) {
   if (typeof text !== "string") return "";
   if (text.length <= maxChars) return text;
   return text.slice(0, maxChars);
+}
+
+function endHeldText(held) {
+  return held.length >= MASKED_HELD_CHARS ? "***" : held;
 }
 
 function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
@@ -104,8 +106,8 @@ function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
 export class WorkerPool {
   #home;
   #dataDir;
-  #maxWorkers;
   #env;
+  #now;
   #gatewayFactory;
   #acpFactory;
   #worktreeOps;
@@ -113,26 +115,23 @@ export class WorkerPool {
   #gatewayStartPromise = null;
   #gatewayInfo = null;
   #apiKey = null;
+  #usedApiKeys = new Set();
   #workers = new Map();
   #pendingSpawns = new Set();
 
   constructor({
     home,
     dataDir,
-    maxWorkers = DEFAULT_MAX_WORKERS,
     gatewayFactory,
     acpFactory,
     worktreeOps,
     env,
+    now = () => new Date(),
   } = {}) {
     this.#home = typeof home === "string" && home.trim() ? home : brokerHome();
     this.#dataDir = typeof dataDir === "string" && dataDir.trim() ? dataDir : brokerDataDir(this.#home);
-    const parsedMax = Math.trunc(Number(maxWorkers));
-    this.#maxWorkers =
-      Number.isFinite(parsedMax) && parsedMax >= 1
-        ? Math.min(MAX_WORKERS_LIMIT, parsedMax)
-        : DEFAULT_MAX_WORKERS;
     this.#env = env;
+    this.#now = now;
     this.#gatewayFactory =
       typeof gatewayFactory === "function"
         ? gatewayFactory
@@ -151,8 +150,7 @@ export class WorkerPool {
   }
 
   #secrets() {
-    const list = [];
-    if (this.#apiKey) list.push(this.#apiKey);
+    const list = [...this.#usedApiKeys];
     if (this.#gatewayInfo?.token) list.push(this.#gatewayInfo.token);
     return list;
   }
@@ -161,22 +159,47 @@ export class WorkerPool {
     return redactSecretValues(String(text ?? ""), this.#secrets());
   }
 
+  #redactEnded(text) {
+    const { shown, held } = splitRedactedText(String(text ?? ""), this.#secrets());
+    return shown + endHeldText(held);
+  }
+
   #activeCount() {
-    let count = this.#pendingSpawns.size;
+    const activeIds = new Set(this.#pendingSpawns);
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) {
-        count += 1;
+        activeIds.add(worker.id);
       }
     }
-    return count;
+    return activeIds.size;
   }
 
   hasActiveWorkers() {
     return this.#activeCount() > 0;
   }
 
+  #requireEnabledSettings() {
+    let settings;
+    try {
+      settings = loadOnboardingState(this.#dataDir).workers;
+    } catch (err) {
+      throw new WorkerError(
+        "config",
+        `The worker settings cannot be read: ${err.message}. Once the file is repaired, check the choices with /ignis-onboarding`,
+      );
+    }
+    if (settings.enabled !== true) {
+      throw new WorkerError("config", WORKERS_OFF_ERROR);
+    }
+    return settings;
+  }
+
   async #ensureGateway(apiKey) {
+    const changed = apiKey !== this.#apiKey;
+    this.#apiKey = apiKey;
+    this.#usedApiKeys.add(apiKey);
     if (this.#gateway && this.#gatewayInfo) {
+      if (changed) this.#gateway.setApiKey(apiKey);
       return this.#gatewayInfo;
     }
     if (this.#gatewayStartPromise) {
@@ -186,6 +209,7 @@ export class WorkerPool {
       try {
         const gw = this.#gatewayFactory({ apiKey });
         const info = await gw.start();
+        if (this.#apiKey !== apiKey) gw.setApiKey(this.#apiKey);
         this.#gateway = gw;
         this.#gatewayInfo = info;
         return info;
@@ -215,12 +239,40 @@ export class WorkerPool {
     worker.updatedAt = event.ts;
   }
 
+  #pushText(worker, type, data) {
+    const { shown, held } = splitRedactedText(worker.heldText[type] + data.text, this.#secrets());
+    worker.heldText[type] = held;
+    if (shown) this.#pushEvent(worker, type, { ...data, text: shown });
+  }
+
+  #releaseHeldText(worker) {
+    for (const [type, held] of Object.entries(worker.heldText)) {
+      worker.heldText[type] = "";
+      if (held) this.#pushEvent(worker, type, { text: endHeldText(held) });
+    }
+  }
+
+  #failWorker(worker, message) {
+    worker.state = "error";
+    worker.lastError = message;
+    this.#pushEvent(worker, "error", { message });
+  }
+
   #workerUsage(worker) {
     const combined = addUsage(worker.committedUsage, worker.currentTurnUsage);
     return {
       ...combined,
-      estimatedCostUsd: estimateCostUsd(worker.model, combined),
+      estimatedCostUsd: roundUsd(
+        worker.committedCostUsd +
+          estimateCostUsd(worker.model, worker.currentTurnUsage, this.#now()),
+      ),
     };
+  }
+
+  #commitTurnUsage(worker, turnUsage) {
+    worker.committedUsage = addUsage(worker.committedUsage, turnUsage);
+    worker.committedCostUsd += estimateCostUsd(worker.model, turnUsage, this.#now());
+    worker.currentTurnUsage = null;
   }
 
   #workerSummary(worker) {
@@ -329,18 +381,13 @@ export class WorkerPool {
 
     const turnPromise = Promise.resolve()
       .then(() => worker.client.prompt(text))
+      .finally(() => this.#releaseHeldText(worker))
       .then((result) => {
-        const turnUsage = normalizeUsage(result?.usage) ?? worker.currentTurnUsage;
-        if (turnUsage) {
-          worker.committedUsage = addUsage(worker.committedUsage, turnUsage);
-        }
-        worker.currentTurnUsage = null;
+        this.#commitTurnUsage(worker, normalizeUsage(result?.usage) ?? worker.currentTurnUsage);
 
-        if (typeof result?.text === "string" && result.text.length > 0) {
-          worker.lastResponsePreview = truncateChars(
-            this.#redact(result.text),
-            MAX_RESPONSE_PREVIEW_CHARS,
-          );
+        const response = this.#redactEnded(result?.text);
+        if (response) {
+          worker.lastResponsePreview = truncateChars(response, MAX_RESPONSE_PREVIEW_CHARS);
         }
 
         if (worker.isolation === "worktree" && worker.worktreePath && !worker.worktreeRemoved) {
@@ -353,20 +400,14 @@ export class WorkerPool {
         worker.updatedAt = new Date().toISOString();
         return {
           ...this.#workerSummary(worker),
-          response: this.#redact(result?.text ?? ""),
+          response,
           stopReason: result?.stopReason ?? "end_turn",
         };
       })
       .catch((err) => {
-        if (worker.currentTurnUsage) {
-          worker.committedUsage = addUsage(worker.committedUsage, worker.currentTurnUsage);
-          worker.currentTurnUsage = null;
-        }
+        this.#commitTurnUsage(worker, worker.currentTurnUsage);
         if (worker.state !== "stopped") {
-          const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
-          worker.state = "error";
-          worker.lastError = safeMsg;
-          this.#pushEvent(worker, "error", { message: safeMsg });
+          this.#failWorker(worker, this.#redact(err instanceof Error ? err.message : String(err)));
         }
         throw err;
       })
@@ -383,25 +424,28 @@ export class WorkerPool {
   async spawn({
     id,
     task,
-    model = "deepseek-chat",
+    model: requestedModel,
     cwd,
     isolation = "worktree",
     permissionMode = "accept-edits",
-    sandbox = true,
+    sandbox: requestedSandbox,
     wait = false,
   } = {}) {
     validateWorkerId(id);
-    validateWorkerModel(model);
+    if (requestedModel !== undefined) validateWorkerModel(requestedModel);
     validatePermissionAndIsolation(permissionMode, isolation);
     if (typeof task !== "string" || !task.trim()) {
       throw new WorkerError("validation", "Worker task must be a non-empty string");
     }
 
+    const settings = this.#requireEnabledSettings();
+    const model = requestedModel ?? settings.defaultModel;
+    const sandbox = requestedSandbox ?? settings.sandbox;
+
     const apiKey = resolveDeepSeekApiKey(this.#home, this.#env ?? process.env);
     if (!apiKey) {
       throw new WorkerError("config", MISSING_KEY_ERROR);
     }
-    this.#apiKey = apiKey;
 
     if (this.#pendingSpawns.has(id)) {
       throw new WorkerError("conflict", `Worker "${id}" is already starting`);
@@ -427,8 +471,11 @@ export class WorkerPool {
       }
     }
 
-    if (this.#activeCount() >= this.#maxWorkers) {
-      throw new WorkerError("conflict", `Maximum concurrent workers (${this.#maxWorkers}) reached`);
+    if (this.#activeCount() >= settings.maxWorkers) {
+      throw new WorkerError(
+        "conflict",
+        `Maximum concurrent workers (${settings.maxWorkers}) reached; a waiting worker counts until it is stopped with worker_stop`,
+      );
     }
 
     this.#pendingSpawns.add(id);
@@ -460,7 +507,7 @@ export class WorkerPool {
         state: "starting",
         isolation,
         permissionMode,
-        sandbox: Boolean(sandbox),
+        sandbox,
         cwd: workerCwd,
         repoRoot,
         worktreePath,
@@ -471,11 +518,13 @@ export class WorkerPool {
         turns: 0,
         filesChanged: 0,
         committedUsage: zeroUsage(),
+        committedCostUsd: 0,
         currentTurnUsage: null,
         lastError: null,
         lastResponsePreview: "",
         eventSeq: 0,
         events: [],
+        heldText: { thought: "", message: "" },
         client: null,
         activeTurn: null,
       };
@@ -487,27 +536,30 @@ export class WorkerPool {
         gatewayUrl: gwInfo.url,
         gatewayToken: gwInfo.token,
         permissionMode,
-        sandbox: Boolean(sandbox),
+        sandbox,
         onEvent: (ev) => {
           if (!ev || typeof ev !== "object") return;
-          if (ev.type === "usage") {
+          if (ev.type === "usage" && worker.activeTurn) {
             const parsed = normalizeUsage(ev.data);
             if (parsed) {
               worker.currentTurnUsage = parsed;
             }
           }
+          if (Object.hasOwn(worker.heldText, ev.type) && typeof ev.data?.text === "string") {
+            this.#pushText(worker, ev.type, ev.data);
+            return;
+          }
           this.#pushEvent(worker, ev.type, ev.data);
         },
         onExit: (info) => {
+          this.#releaseHeldText(worker);
           if (worker.state === "stopped") return;
           const err = info?.error;
           if (err || (info?.code !== 0 && info?.code !== null && info?.code !== undefined)) {
             const msg = this.#redact(
               err?.message || `ACP worker exited (code=${info?.code}, signal=${info?.signal})`,
             );
-            worker.state = "error";
-            worker.lastError = msg;
-            this.#pushEvent(worker, "error", { message: msg });
+            this.#failWorker(worker, msg);
           } else {
             worker.state = "stopped";
             worker.updatedAt = new Date().toISOString();
@@ -522,9 +574,7 @@ export class WorkerPool {
         await client.start();
       } catch (err) {
         const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
-        worker.state = "error";
-        worker.lastError = safeMsg;
-        this.#pushEvent(worker, "error", { message: safeMsg });
+        this.#failWorker(worker, safeMsg);
         try {
           await client.close();
         } catch {}
@@ -638,6 +688,7 @@ export class WorkerPool {
         await client.close();
       } catch {}
     }
+    this.#releaseHeldText(worker);
 
     if (shouldRemove && worker.worktreePath && !worker.worktreeRemoved) {
       this.#worktreeOps.removeWorktree({

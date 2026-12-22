@@ -855,6 +855,11 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(cancelSnap.selected.worker.state, "cancelled");
     assert.equal(cancelSnap.selected.review.attempts[0].status, "cancelled");
     assert.ok(cancelSnap.selected.review.attempts[0].finishedAt);
+
+    const saved = (rec) =>
+      JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${rec.runId}.json`), "utf8")).state;
+    assert.equal(saved(staleRec), "blocked");
+    assert.equal(saved(cancelRec), "cancelled");
   });
 
   it("ignores recorder.cancel() after recorder.finish() without overwriting completed run or writing .cancel", () => {
@@ -922,5 +927,149 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
     assert.equal(process.listenerCount("SIGINT"), beforeInt);
     stop3();
+  });
+});
+
+describe("workers/review-runs keeps the result of a review that finishes during a read or a cancel", () => {
+  function startRun(dataDir) {
+    const recorder = createReviewRunRecorder({
+      dataDir,
+      role: "blind",
+      repoRoot: "/repo",
+      headSha: "555",
+      chain: [{ provider: "claude", model: "opus", effort: "high" }],
+      runnerPid: 99201,
+    });
+    recorder.stepStart(0, { provider: "claude", model: "opus", effort: "high" });
+    return {
+      recorder,
+      runFile: path.join(dataDir, "review-runs", `${recorder.runId}.json`),
+      cancelFile: path.join(dataDir, "review-runs", `${recorder.runId}.cancel`),
+    };
+  }
+
+  function cancelWhile(dataDir, { recorder, cancelFile }, afterCancelFile) {
+    const origRename = fs.renameSync;
+    const signalled = [];
+    fs.renameSync = (from, to) => {
+      origRename(from, to);
+      if (to === cancelFile) {
+        fs.renameSync = origRename;
+        afterCancelFile();
+      }
+    };
+    let error = null;
+    try {
+      cancelReviewRun({
+        dataDir,
+        runId: recorder.runId,
+        isPidAlive: () => true,
+        signalPid: (pid, sig) => signalled.push([pid, sig]),
+      });
+    } catch (err) {
+      error = err;
+    } finally {
+      fs.renameSync = origRename;
+    }
+    return { error, signalled };
+  }
+
+  it("shows the verdict written just before the runner exited and leaves the file unchanged", () => {
+    const dataDir = makeTempDir();
+    const secret = "sk-late-verdict-secret-1122";
+    const { recorder, runFile } = startRun(dataDir);
+    let finalText = null;
+
+    const snap = readReviewRunsSnapshot({
+      dataDir,
+      selectedId: `reviewer:${recorder.runId}`,
+      secrets: [secret],
+      isPidAlive: () => {
+        if (finalText === null) {
+          recorder.finish({ state: "passed", verdict: "PASS", reason: `clean ${secret}`, durationMs: 42 });
+          finalText = fs.readFileSync(runFile, "utf8");
+        }
+        return false;
+      },
+    });
+
+    assert.equal(snap.workers[0].state, "passed");
+    assert.equal(snap.workers[0].verdict, "PASS");
+    assert.equal(snap.selected.review.attempts[0].status, "passed");
+    assert.equal(JSON.stringify(snap).includes(secret), false);
+    assert.equal(fs.readFileSync(runFile, "utf8"), finalText);
+  });
+
+  it("shows the verdict of a run that finished just before its cancel file was seen", () => {
+    const dataDir = makeTempDir();
+    const { recorder, runFile, cancelFile } = startRun(dataDir);
+    const origExists = fs.existsSync;
+    let finalText = null;
+    fs.existsSync = (target) => {
+      if (target === cancelFile) {
+        fs.existsSync = origExists;
+        recorder.finish({ state: "issues", verdict: "ISSUES", durationMs: 42 });
+        finalText = fs.readFileSync(runFile, "utf8");
+        fs.writeFileSync(cancelFile, "{}", "utf8");
+      }
+      return origExists(target);
+    };
+
+    let snap;
+    try {
+      snap = readReviewRunsSnapshot({ dataDir, isPidAlive: () => true });
+    } finally {
+      fs.existsSync = origExists;
+    }
+
+    assert.equal(snap.workers[0].state, "issues");
+    assert.equal(snap.workers[0].verdict, "ISSUES");
+    assert.equal(fs.readFileSync(runFile, "utf8"), finalText);
+  });
+
+  it("does not recreate a record that was removed during the read", () => {
+    const dataDir = makeTempDir();
+    const { runFile } = startRun(dataDir);
+
+    const snap = readReviewRunsSnapshot({
+      dataDir,
+      isPidAlive: () => {
+        fs.rmSync(runFile, { force: true });
+        return false;
+      },
+    });
+
+    assert.deepEqual(snap.workers, []);
+    assert.equal(fs.existsSync(runFile), false);
+  });
+
+  it("throws conflict, keeps the verdict and removes the cancel file when the review finishes during the cancel", () => {
+    const dataDir = makeTempDir();
+    const run = startRun(dataDir);
+    const running = JSON.parse(fs.readFileSync(run.runFile, "utf8"));
+    const finalText = `${JSON.stringify({ ...running, state: "passed", verdict: "PASS" })}\n`;
+
+    const { error, signalled } = cancelWhile(dataDir, run, () => fs.writeFileSync(run.runFile, finalText, "utf8"));
+
+    assert.equal(fs.readFileSync(run.runFile, "utf8"), finalText);
+    assert.ok(error instanceof WorkerError);
+    assert.equal(error.kind, "conflict");
+    assert.match(error.message, /state: passed/);
+    assert.equal(fs.existsSync(run.cancelFile), false);
+    assert.deepEqual(signalled, []);
+  });
+
+  it("completes the cancel when a snapshot already applied the cancel file", () => {
+    const dataDir = makeTempDir();
+    const run = startRun(dataDir);
+
+    const { error, signalled } = cancelWhile(dataDir, run, () =>
+      readReviewRunsSnapshot({ dataDir, isPidAlive: () => true }),
+    );
+
+    assert.equal(error, null);
+    assert.equal(JSON.parse(fs.readFileSync(run.runFile, "utf8")).state, "cancelled");
+    assert.equal(fs.existsSync(run.cancelFile), true);
+    assert.deepEqual(signalled, [[99201, "SIGTERM"]]);
   });
 });

@@ -64,12 +64,12 @@ export function validateSpawnInput(rawArgs) {
   const id = runValidator(() => validateWorkerId(args.id));
   const task = requireNonEmptyString(args, "task");
   const model =
-    args.model === undefined ? "deepseek-chat" : runValidator(() => validateWorkerModel(args.model));
+    args.model === undefined ? undefined : runValidator(() => validateWorkerModel(args.model));
   const isolation = args.isolation === undefined ? "worktree" : args.isolation;
   const permissionMode = args.permissionMode === undefined ? "accept-edits" : args.permissionMode;
   runValidator(() => validatePermissionAndIsolation(permissionMode, isolation));
 
-  const sandbox = optionalBoolean(args, "sandbox", true);
+  const sandbox = optionalBoolean(args, "sandbox", undefined);
   const wait = optionalBoolean(args, "wait", false);
 
   let targetCwd;
@@ -269,7 +269,7 @@ export function workerToolsCatalog() {
           model: {
             type: "string",
             enum: [...VALID_WORKER_MODELS],
-            description: "DeepSeek model ID.",
+            description: "DeepSeek model ID. Defaults to the model saved in /ignis-onboarding.",
           },
           cwd: { type: "string", description: "Workspace or repository directory path." },
           isolation: {
@@ -282,7 +282,10 @@ export function workerToolsCatalog() {
             enum: [...VALID_PERMISSION_MODES],
             description: "ACP permission mode.",
           },
-          sandbox: { type: "boolean", description: "Enable OS sandbox for ACP worker." },
+          sandbox: {
+            type: "boolean",
+            description: "Enable OS sandbox for ACP worker. Defaults to the choice saved in /ignis-onboarding.",
+          },
           wait: { type: "boolean", description: "Wait for the initial turn to complete." },
         },
         required: ["id", "task"],

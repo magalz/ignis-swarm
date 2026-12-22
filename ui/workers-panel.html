@@ -987,6 +987,8 @@
   const PROTOCOL_VERSION = "2026-01-26";
   const APP_INFO = { name: "ignis-workers", version: "1.5.0" };
   const POLL_INTERVAL_MS = 3000;
+  const RPC_TIMEOUT_MS = 30_000;
+  const MESSAGE_TIMEOUT_MS = 120_000;
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
   let nextRpcId = 1;
@@ -1001,6 +1003,9 @@
   let viewGeneration = 0;
   let queuedSnapshotOpts = null;
   let pollTimerId = null;
+  let sendInFlight = false;
+  let statusMessage = { text: "", isError: false };
+  let snapshotErrorShown = false;
 
   const elGatewayDot = document.getElementById("gateway-dot");
   const elGatewayLabel = document.getElementById("gateway-label");
@@ -1041,10 +1046,16 @@
     }
   }
 
-  function rpcRequest(method, params) {
+  function rpcRequest(method, params, timeoutMs = RPC_TIMEOUT_MS) {
     const id = nextRpcId++;
     return new Promise((resolve, reject) => {
-      pendingRpc.set(id, { resolve, reject });
+      const timerId = setTimeout(() => {
+        pendingRpc.delete(id);
+        const err = new Error("no answer within " + String(timeoutMs / 1000) + " s");
+        err.timedOut = true;
+        reject(err);
+      }, timeoutMs);
+      pendingRpc.set(id, { resolve, reject, timerId });
       postToHost({
         jsonrpc: "2.0",
         id,
@@ -1052,6 +1063,27 @@
         params: params === undefined ? {} : params,
       });
     });
+  }
+
+  function rejectErrorResult(result) {
+    if (!result || result.isError !== true) return result;
+    const text = (Array.isArray(result.content) ? result.content : [])
+      .map((item) => (item && typeof item.text === "string" ? item.text : ""))
+      .filter(Boolean)
+      .join("\n");
+    throw new Error(text || "the request was refused without a message");
+  }
+
+  function callTool(name, args) {
+    return rpcRequest("tools/call", { name, arguments: args }).then(rejectErrorResult);
+  }
+
+  function errorText(err) {
+    return String(err && err.message ? err.message : err);
+  }
+
+  function actionErrorText(err) {
+    return errorText(err) + (err && err.timedOut ? "; the action may still have run" : "");
   }
 
   function rpcNotify(method, params) {
@@ -1074,6 +1106,24 @@
   }
 
   function showStatus(text, isError) {
+    statusMessage = { text, isError };
+    snapshotErrorShown = false;
+    paintStatus(text, isError);
+  }
+
+  function showSnapshotError(err) {
+    snapshotErrorShown = true;
+    const failedAction = statusMessage.isError ? " | " + statusMessage.text : "";
+    paintStatus("Snapshot error: " + errorText(err) + failedAction, true);
+  }
+
+  function clearSnapshotError() {
+    if (!snapshotErrorShown) return;
+    snapshotErrorShown = false;
+    paintStatus(statusMessage.text, statusMessage.isError);
+  }
+
+  function paintStatus(text, isError) {
     if (!elStatusBanner) return;
     if (!text) {
       elStatusBanner.hidden = true;
@@ -1303,7 +1353,7 @@
       elBtnCancel.textContent = source === "reviewer" ? "Cancel Review" : "Cancel Turn";
     }
     if (elBtnStop) elBtnStop.disabled = !hasWorker || !caps.stop;
-    if (elBtnSend) elBtnSend.disabled = !hasWorker || !caps.send;
+    if (elBtnSend) elBtnSend.disabled = !hasWorker || !caps.send || sendInFlight;
     if (elSteeringInput) {
       elSteeringInput.disabled = !hasWorker || !caps.send;
       if (!hasWorker || caps.send) {
@@ -2042,15 +2092,13 @@
     if (targetId) args.selectedId = targetId;
     if (activeSwarmId) args.swarmId = activeSwarmId;
     try {
-      const result = await rpcRequest("tools/call", {
-        name: "worker_ui_snapshot",
-        arguments: args,
-      });
+      const result = await callTool("worker_ui_snapshot", args);
       if (result && result.structuredContent) {
         applySnapshot(result.structuredContent, reqGen);
+        clearSnapshotError();
       }
     } catch (err) {
-      showStatus("Snapshot error: " + String(err && err.message ? err.message : err), true);
+      showSnapshotError(err);
     } finally {
       snapshotInFlight = false;
       if (queuedSnapshotOpts !== null) {
@@ -2061,32 +2109,43 @@
     }
   }
 
-  function runWorkerAction(action, extraArgs) {
+  async function runWorkerAction(action, extraArgs) {
     const worker = getSelectedWorker();
-    if (!worker) return;
-    if (action !== "cancel" && action !== "stop" && action !== "send") return;
+    if (!worker) return false;
+    if (action !== "cancel" && action !== "stop" && action !== "send") return false;
     const caps = getWorkerCapabilities(worker);
-    if (action === "send" && !caps.send) return;
-    if (action === "cancel" && !caps.cancel) return;
-    if (action === "stop" && !caps.stop) return;
+    if (action === "send" && !caps.send) return false;
+    if (action === "cancel" && !caps.cancel) return false;
+    if (action === "stop" && !caps.stop) return false;
     const actionGen = viewGeneration;
     const args = Object.assign({ action, id: worker.id, sourceFilter: activeSourceFilter }, extraArgs || {});
     if (activeSwarmId) {
       args.swarmId = activeSwarmId;
     }
-    rpcRequest("tools/call", {
-      name: "worker_ui_action",
-      arguments: args,
-    })
-      .then((result) => {
-        if (result && result.structuredContent) {
-          applySnapshot(result.structuredContent, actionGen);
-        }
-        showStatus("Action '" + action + "' sent to " + worker.id, false);
-      })
-      .catch((err) => {
-        showStatus("Action failed: " + String(err && err.message ? err.message : err), true);
-      });
+    try {
+      const result = await callTool("worker_ui_action", args);
+      if (result && result.structuredContent) {
+        applySnapshot(result.structuredContent, actionGen);
+      }
+      showStatus("Action '" + action + "' sent to " + worker.id, false);
+      return true;
+    } catch (err) {
+      showStatus("Action '" + action + "' failed for " + worker.id + ": " + actionErrorText(err), true);
+      return false;
+    }
+  }
+
+  async function sendSteeringNote() {
+    if (sendInFlight || !elSteeringInput) return;
+    const typed = elSteeringInput.value;
+    const note = typed.trim();
+    if (!note) return;
+    sendInFlight = true;
+    updateActionButtons();
+    const sent = await runWorkerAction("send", { message: note });
+    sendInFlight = false;
+    if (sent && elSteeringInput.value === typed) elSteeringInput.value = "";
+    updateActionButtons();
   }
 
   function notifyCoordinator() {
@@ -2098,12 +2157,13 @@
     rpcRequest("ui/message", {
       role: "user",
       content: [{ type: "text", text: metadataText }],
-    })
+    }, MESSAGE_TIMEOUT_MS)
+      .then(rejectErrorResult)
       .then(() => {
         showStatus("Notified Coordinator with metadata for " + worker.id, false);
       })
       .catch((err) => {
-        showStatus("Notify failed: " + String(err && err.message ? err.message : err), true);
+        showStatus("Notify failed: " + actionErrorText(err), true);
       });
   }
 
@@ -2139,6 +2199,7 @@
     if (msg.id !== undefined && pendingRpc.has(msg.id)) {
       const pending = pendingRpc.get(msg.id);
       pendingRpc.delete(msg.id);
+      clearTimeout(pending.timerId);
       if (msg.error) {
         pending.reject(new Error(msg.error.message || "RPC error"));
       } else {
@@ -2204,14 +2265,7 @@
   if (elTogglePoll) elTogglePoll.addEventListener("change", () => syncPolling());
   if (elBtnCancel) elBtnCancel.addEventListener("click", () => runWorkerAction("cancel"));
   if (elBtnStop) elBtnStop.addEventListener("click", () => runWorkerAction("stop"));
-  if (elBtnSend) {
-    elBtnSend.addEventListener("click", () => {
-      const note = elSteeringInput ? elSteeringInput.value.trim() : "";
-      if (!note) return;
-      runWorkerAction("send", { message: note });
-      if (elSteeringInput) elSteeringInput.value = "";
-    });
-  }
+  if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
   window.addEventListener("message", handleIncomingMessage);
@@ -2235,7 +2289,7 @@
       syncPolling();
     })
     .catch((err) => {
-      showStatus("Initialize failed: " + String(err && err.message ? err.message : err), true);
+      showStatus("Initialize failed: " + errorText(err), true);
     });
 })();
 </script>

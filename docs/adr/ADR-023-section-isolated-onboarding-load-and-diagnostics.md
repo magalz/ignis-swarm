@@ -32,7 +32,7 @@ scope: [scripts/broker/onboarding.mjs, hooks/session-start.mjs, scripts/ignis-br
 { state, warnings, legacyPlanReviewStrategy, legacyReviewRoutingStrategy }
 ```
 
-- Missing `onboarding.json` (`ENOENT`) returns `defaultOnboardingState()`, empty `warnings`, and `null` legacy fields.
+- Missing `onboarding.json` (`ENOENT` or `ENOTDIR`) returns `defaultOnboardingState()`, empty `warnings`, and `null` legacy fields.
 - Each warning is a structured `{ code, message }` object whose echoed raw value is sanitized and length-bounded with `boundedEcho` (`scripts/lib/common.mjs`).
 - `loadOnboardingState(dataDir)` delegates to `loadOnboardingWithDiagnostics(dataDir).state`.
 - Recognized legacy strategies (`LEGACY_REVIEW_STRATEGIES` for `reviewRouting`, and `planReview.strategy: "native_first"`) emit **zero** unknown-strategy warnings and continue to be reported through `legacyReviewRoutingStrategy` and `legacyPlanReviewStrategy`.
