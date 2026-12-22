@@ -141,8 +141,18 @@ function cloneChainStep(step) {
   };
 }
 
-function sanitizeFallbackChainTolerant(rawChain) {
+function sanitizeFallbackChainTolerant(rawChain, where, warnings) {
   if (!Array.isArray(rawChain)) return null;
+  const refused = rawChain.find((step) => isPlainObject(step) && isDisallowedReviewModel(step.model));
+  if (refused) {
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: "disallowed_review_model",
+        message: `${where} model ${boundedEcho(refused.model)} is disallowed for review; the stored chain is ignored until /ignis-onboarding is run`,
+      });
+    }
+    return null;
+  }
   const valid = [];
   for (const step of rawChain) {
     if (validateChainStep(step) === null) {
@@ -228,7 +238,11 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
       null
     );
   } else if (raw.reviewRouting?.fallbackChain !== undefined) {
-    reviewFallbackChain = sanitizeFallbackChainTolerant(raw.reviewRouting.fallbackChain);
+    reviewFallbackChain = sanitizeFallbackChainTolerant(
+      raw.reviewRouting.fallbackChain,
+      "reviewRouting.fallbackChain",
+      warnings
+    );
   } else if (raw.reviewRouting?.strategy === undefined) {
     reviewFallbackChain = base.reviewRouting.fallbackChain;
   } else {
@@ -281,7 +295,11 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
   } else if (PLAN_NO_CHAIN_STRATEGIES.has(planReviewStrategy)) {
     planFallbackChain = null;
   } else {
-    planFallbackChain = sanitizeFallbackChainTolerant(raw.planReview?.fallbackChain);
+    planFallbackChain = sanitizeFallbackChainTolerant(
+      raw.planReview?.fallbackChain,
+      "planReview.fallbackChain",
+      warnings
+    );
   }
 
   const rawPlanBackend = raw.planReview?.headlessBackend;
@@ -851,6 +869,7 @@ export function probeAgyModels() {
       available: false,
       claudeModels: [],
       geminiNeonModels: [],
+      geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
     };
@@ -869,6 +888,7 @@ export function probeAgyModels() {
         available: false,
         claudeModels: [],
         geminiNeonModels: [],
+        geminiCarbonModels: [],
         otherModels: [],
         allModels: [],
       };
@@ -884,6 +904,7 @@ export function probeAgyModels() {
       available: false,
       claudeModels: [],
       geminiNeonModels: [],
+      geminiCarbonModels: [],
       otherModels: [],
       allModels: [],
     };

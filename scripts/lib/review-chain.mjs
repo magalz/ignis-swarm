@@ -9,28 +9,51 @@ export const DEFAULT_AGY_CLAUDE_MODEL = "claude-opus-5-5-medium";
 export const DEFAULT_AGY_GEMINI_MODEL = "gemini-4-neon-high";
 export const DEFAULT_PHASE4_EFFORT = "medium";
 export const DEFAULT_PHASE0_EFFORT = "medium";
-export const DISALLOWED_REVIEW_MODEL_PATTERNS = [
-  /(?:^|[:/])pro$/i,
-  /hydrogen/i,
-  /gemini[-_\s.]*pro[-_\s.]*orchestrator/i,
-];
 
+const REFUSED_MODEL_TOKENS = new Set(["helium", "hydrogen", "orchestrator"]);
+const BARE_ALIAS_TOKENS = new Set(["pro", "flash"]);
+const CARBON_NOTICE =
+  "Gemini Carbon reviews about as well as Neon and costs much more: Neon (high) matches Carbon (high) at less than half the cost per task (Artificial Analysis, 2026-11-18). Prefer gemini-4-neon-high unless you want Carbon.";
 const KNOWN_STEP_KEYS = new Set(["provider", "model", "effort"]);
 const LEGACY_EXTERNAL_PROVIDERS = new Set(["claude", "codex"]);
 
+function modelTokens(model) {
+  return typeof model === "string" ? model.toLowerCase().match(/[a-z]+|\d+/g) ?? [] : [];
+}
+
+function isGeminiName(tokens) {
+  return tokens.some((token) => token.startsWith("gemini"));
+}
+
+function isBareAlias(model) {
+  const [alias, effort, ...rest] = modelTokens(model.split(/[:/]/).at(-1));
+  return (
+    BARE_ALIAS_TOKENS.has(alias) &&
+    (effort === undefined || VALID_REVIEW_EFFORTS.has(effort)) &&
+    rest.length === 0
+  );
+}
+
 export function isDisallowedReviewModel(model) {
-  if (typeof model !== "string") return false;
-  const trimmed = model.trim();
-  if (!trimmed) return false;
-  return DISALLOWED_REVIEW_MODEL_PATTERNS.some((pattern) => pattern.test(trimmed));
+  const tokens = modelTokens(model);
+  if (tokens.length === 0) return false;
+  if (tokens.some((token) => REFUSED_MODEL_TOKENS.has(token))) return true;
+  if (isGeminiName(tokens)) return !tokens.includes("neon") && !tokens.includes("carbon");
+  return isBareAlias(model);
 }
 
-export function reviewModelNotice() {
-  return null;
+function isGeminiCarbonModel(model) {
+  const tokens = modelTokens(model);
+  return isGeminiName(tokens) && tokens.includes("carbon") && !isDisallowedReviewModel(model);
 }
 
-export function reviewChainNotices() {
-  return [];
+export function reviewModelNotice(model) {
+  return isGeminiCarbonModel(model) ? CARBON_NOTICE : null;
+}
+
+export function reviewChainNotices(chain) {
+  if (!Array.isArray(chain)) return [];
+  return [...new Set(chain.map((step) => reviewModelNotice(step?.model)).filter(Boolean))];
 }
 
 function validateModelValue(model, where, { required }) {
@@ -237,10 +260,11 @@ export function formatChainSummary(steps) {
 export function parseAgyModelsOutput(stdout) {
   const claudeModels = [];
   const geminiNeonModels = [];
+  const geminiCarbonModels = [];
   const otherModels = [];
   const allModels = [];
   if (typeof stdout !== "string" || stdout.trim() === "") {
-    return { claudeModels, geminiNeonModels, otherModels, allModels };
+    return { claudeModels, geminiNeonModels, geminiCarbonModels, otherModels, allModels };
   }
   const seen = new Set();
   for (const rawLine of stdout.split(/\r?\n/)) {
@@ -256,11 +280,13 @@ export function parseAgyModelsOutput(stdout) {
     allModels.push(slug);
     if (/^claude-/i.test(slug)) {
       claudeModels.push(slug);
-    } else if (/^gemini-.*-neon/i.test(slug)) {
+    } else if (isGeminiCarbonModel(slug)) {
+      geminiCarbonModels.push(slug);
+    } else if (isGeminiName(modelTokens(slug))) {
       geminiNeonModels.push(slug);
     } else {
       otherModels.push(slug);
     }
   }
-  return { claudeModels, geminiNeonModels, otherModels, allModels };
+  return { claudeModels, geminiNeonModels, geminiCarbonModels, otherModels, allModels };
 }
