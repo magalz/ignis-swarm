@@ -7,7 +7,6 @@ import {
   DEEPSEEK_MODELS,
   DEEPSEEK_PRICES_AS_OF,
   DEFAULT_WORKER_MODEL,
-  LEGACY_WORKER_MODELS,
   PEAK_PRICE_FACTOR,
   WORKER_ID_RE,
   VALID_WORKER_MODELS,
@@ -80,13 +79,8 @@ describe("workers/constants frozen exports", () => {
     });
   });
 
-  it("exports the default model, the retired names, and the price metadata", () => {
+  it("exports the default model and the price metadata", () => {
     assert.equal(DEFAULT_WORKER_MODEL, "deepseek-flash");
-    assert.equal(Object.isFrozen(LEGACY_WORKER_MODELS), true);
-    assert.deepEqual(LEGACY_WORKER_MODELS, {
-      "deepseek-chat": "deepseek-flash",
-      "deepseek-reasoner": "deepseek-flash",
-    });
     assert.equal(PEAK_PRICE_FACTOR, 2);
     assert.equal(DEEPSEEK_PRICES_AS_OF, "2026-12-22");
   });

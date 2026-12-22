@@ -20,10 +20,6 @@ export const DEEPSEEK_MODELS = Object.freeze({
 });
 
 export const DEFAULT_WORKER_MODEL = "deepseek-flash";
-export const LEGACY_WORKER_MODELS = Object.freeze({
-  "deepseek-chat": "deepseek-flash",
-  "deepseek-reasoner": "deepseek-flash",
-});
 export const PEAK_PRICE_FACTOR = 2;
 export const DEEPSEEK_PRICES_AS_OF = "2026-12-22";
 

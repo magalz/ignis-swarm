@@ -19,7 +19,6 @@ import { readTrustedLocalConfig } from "./trust.mjs";
 import {
   DEFAULT_MAX_WORKERS,
   DEFAULT_WORKER_MODEL,
-  LEGACY_WORKER_MODELS,
   MAX_WORKERS_LIMIT,
   VALID_WORKER_MODELS,
   resolveDeepSeekApiKey,
@@ -138,9 +137,7 @@ function isValidHeadlessModel(value) {
 }
 
 function normalizeWorkerModel(stored) {
-  if (typeof stored !== "string") return DEFAULT_WORKER_MODEL;
-  const model = LEGACY_WORKER_MODELS[stored] ?? stored;
-  return VALID_WORKER_MODELS.has(model) ? model : DEFAULT_WORKER_MODEL;
+  return VALID_WORKER_MODELS.has(stored) ? stored : DEFAULT_WORKER_MODEL;
 }
 
 function cloneChainStep(step) {
