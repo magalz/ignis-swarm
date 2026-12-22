@@ -1530,7 +1530,7 @@ for (const safe of ["C:\\Users\\Some One\\my repo", "D:\\Repos\\a & b (1)", "/ho
   });
 }
 
-for (const unsafe of ["/a\nb", "/a\x00b", "/a\x7fb", '/a"b', "/a$b", "/a`b", "C:\\a%PATH%b", "D:\\", "/a\u201cb", "/a\u201db", "/a\u201eb"]) {
+for (const unsafe of ["/a\nb", "/a\x00b", "/a\x7fb", '/a"b', "/a$b", "/a`b", "C:\\a%PATH%b", "D:\\", "/a\u201cb", "/a\u201db", "/a\u201eb", "/a!b"]) {
   test(`isQuotablePath refuses ${JSON.stringify(unsafe)}`, () => {
     assert.equal(isQuotablePath(unsafe), false);
   });
