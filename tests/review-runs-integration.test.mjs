@@ -697,7 +697,7 @@ process.stdout.write(JSON.stringify({ stdin }) + "\\nStatus: PASS\\n");
         const leakyShim = writeShim(
           shimDir,
           `leaky-${spec.role}`,
-          `for await (const _chunk of process.stdin) {}
+          `${REVIEW_TOOLS_READY}for await (const _chunk of process.stdin) {}
 process.stderr.write("stderr echo ${dotenvSecret}\\n");
 process.stdout.write("stdout echo ${dotenvSecret} and ${envDeepSeekSecret}\\nStatus: PASS\\n");
 `,
@@ -721,6 +721,7 @@ process.stdout.write("stdout echo ${dotenvSecret} and ${envDeepSeekSecret}\\nSta
         assert.ok(rawDisk.includes("***"));
 
         const stored = JSON.parse(rawDisk);
+        assert.equal(stored.state, "passed", `${spec.role} run did not complete: ${stored.reason}`);
         const aggregator = new BoardAggregator({
           home: iso.dirs.brokerHome,
           dataDir,

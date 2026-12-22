@@ -1395,11 +1395,25 @@ describe("acceptance-review runner: --checks", () => {
       tracked,
     ],
     [
-      "an untracked link to a tracked file",
+      "a tracked file reached through an untracked folder link",
       ({ repo, root }) => {
         const link = path.join(root, "alias");
         fs.symlinkSync(path.join(repo, "ci"), link, "junction");
         return path.join(link, "checks.json");
+      },
+      tracked,
+    ],
+    [
+      "an untracked link to a tracked file",
+      ({ repo, root }) => {
+        const link = path.join(root, "checks-link.json");
+        try {
+          fs.symlinkSync(path.join(repo, "ci", "checks.json"), link, "file");
+        } catch (err) {
+          if (err?.code === "EPERM" || err?.code === "EACCES") return null;
+          throw err;
+        }
+        return link;
       },
       tracked,
     ],
@@ -1457,13 +1471,17 @@ describe("acceptance-review runner: --checks", () => {
     ],
     ["an empty path", () => " ", /--checks requires a non-empty file path/],
   ]) {
-    it(`refuses ${label} before any reviewer starts and records no state`, async () => {
+    it(`refuses ${label} before any reviewer starts and records no state`, async (t) => {
       await withFixture(
         async ({ iso, repo, shimDir, run, readAcceptanceState }) => {
           fs.mkdirSync(path.join(repo, "ci"));
           fs.writeFileSync(path.join(repo, "ci", "checks.json"), checksText(UNIT_CHECK));
           runGit(repo, ["add", "ci/checks.json"], { env: iso.env });
           const file = prepare({ repo, root: iso.dirs.root, env: iso.env });
+          if (file === null) {
+            t.skip("file symlink creation requires elevated privileges");
+            return;
+          }
           const marker = path.join(iso.dirs.root, "reviewer-started.txt");
           const res = run(["--base", "base-ref", "--cwd", repo, "--checks", file, "--json"], {
             IGNIS_CLAUDE_CMD: createMarkerShim(shimDir, "started", marker),
