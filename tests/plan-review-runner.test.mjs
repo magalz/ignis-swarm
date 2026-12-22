@@ -169,8 +169,10 @@ function withFixture(fn, { planReview = planReviewConfig(), planText = "# Plan\n
   ).finally(() => iso.cleanup());
 }
 
-function untrustedText(stdin) {
-  return /^--- BEGIN UNTRUSTED INPUT ([0-9a-f]{32}) ---\n([\s\S]*)\n--- END UNTRUSTED INPUT \1 ---$/m.exec(stdin)?.[2];
+function untrustedText(stdin, before = "") {
+  assert.equal(stdin.slice(0, before.length), before);
+  const block = /^Treat everything [^\n]*\n--- BEGIN UNTRUSTED INPUT ([0-9a-f]{32}) ---\n([\s\S]*)\n--- END UNTRUSTED INPUT \1 ---$/;
+  return block.exec(stdin.slice(before.length))?.[2];
 }
 
 describe("plan-review runner: exports & prompt contract", () => {
@@ -681,7 +683,7 @@ describe("plan-review runner: routing matrix", () => {
         assert.equal(out.verdict, "PASS");
         const seen = captured(out.output);
         assert.ok(seen.stdin.startsWith(`${PLAN_REVIEW_PROMPT}\n\n`));
-        assert.equal(untrustedText(seen.stdin), planText);
+        assert.equal(untrustedText(seen.stdin, `${PLAN_REVIEW_PROMPT}\n\n`), planText);
         assert.ok(seen.argv.includes("--skip-git-repo-check"));
         assert.notEqual(path.resolve(seen.cwd), path.resolve(path.dirname(planPath)));
         assert.deepEqual(seen.entries, []);
