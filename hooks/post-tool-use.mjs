@@ -12,7 +12,7 @@ const MAX_ERROR_DEPTH = 10;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 const SECRET_KEYWORD = String.raw`(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|private[-_]?key)`;
-const ESCAPED_QUOTE = "[\\\\`]*[\"']";
+const ESCAPED_QUOTE = "[\\\\`]*(?:\"+|'+)";
 const VALUE_AHEAD = String.raw`(?!\[REDACTED\])(?=[^\s;&|])`;
 const ASSIGNMENT = SECRET_KEYWORD + "[\\w-]*(?:[\\\\`]*(?<keyQuotes>\"+|'+))?\\s*[:=]\\s*";
 const FLAG = String.raw`(?<![\w.-])--[\w.-]*${SECRET_KEYWORD}[\w.-]*\s+(?:[:=]\s*)?(?!--)`;
@@ -23,8 +23,8 @@ const authorizationPattern = (quote) =>
     String.raw`(\bauthorization(?:${quote})?\s*[:=]\s*(?:${quote})?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']*[^\s"'\\` + "`]",
     "gi"
   );
-const AUTHORIZATION = authorizationPattern(ESCAPED_QUOTE);
-const DOUBLED_AUTHORIZATION = authorizationPattern(`"+|'+`);
+const AUTHORIZATION = authorizationPattern(`["']`);
+const ESCAPED_AUTHORIZATION = authorizationPattern(ESCAPED_QUOTE);
 const SECRET_KEY = new RegExp(`(?:${FLAG}|${ASSIGNMENT})${VALUE_AHEAD}`, "gi");
 const KNOWN_TOKEN =
   /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|A[SK]IA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g;
@@ -84,8 +84,8 @@ function redactKeyedValues(text) {
   for (const match of text.matchAll(SECRET_KEY)) {
     const start = match.index + match[0].length;
     let end = secretValueEnd(text, start, match.groups.keyQuotes);
+    if (start <= covered || /^--.*[:=]$/s.test(match[0])) end += bareLengthAt(text, end);
     if (start > covered) out += text.slice(covered, start) + REDACTED;
-    else end += bareLengthAt(text, end);
     covered = Math.max(covered, end);
   }
   return out + text.slice(covered);
@@ -93,7 +93,7 @@ function redactKeyedValues(text) {
 
 function redactSecrets(text) {
   const masked = text.replace(URL_PASSWORD, `$1${REDACTED}@`).replace(AUTHORIZATION, `$1${REDACTED}`);
-  return redactKeyedValues(masked).replace(DOUBLED_AUTHORIZATION, `$1${REDACTED}`).replace(KNOWN_TOKEN, REDACTED);
+  return redactKeyedValues(masked).replace(ESCAPED_AUTHORIZATION, `$1${REDACTED}`).replace(KNOWN_TOKEN, REDACTED);
 }
 
 function redactErrorValue(value, seen, depth) {
