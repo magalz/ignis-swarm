@@ -4,8 +4,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
-import { defaultOnboardingState, loadOnboardingState } from "./broker/onboarding.mjs";
-import { recordReviewState, reviewStatePath } from "./broker/review-state.mjs";
+import { loadOnboardingState } from "./broker/onboarding.mjs";
+import {
+  SWARM_HANDOFF_REFUSED,
+  canPersistSwarmHandoff,
+  isSwarmResumeAllowed,
+  recordReviewState,
+  reviewChainHash,
+  reviewStatePath,
+} from "./broker/review-state.mjs";
 import { isMainModule } from "./lib/common.mjs";
 import { collectChanges, gitEnv, gitToplevel, headSha } from "./lib/git-changes.mjs";
 import {
@@ -286,13 +293,6 @@ function loadPlanFile(filePath, limit = DEFAULT_MAX_PLAN_BYTES) {
   return { planPath: filePath, planText, planBytes };
 }
 
-function resolveExplicitPlanPath(rawPlan, cwd) {
-  if (path.isAbsolute(rawPlan)) return rawPlan;
-  const fromProcess = path.resolve(rawPlan);
-  if (fs.existsSync(fromProcess)) return fromProcess;
-  return path.resolve(cwd, rawPlan);
-}
-
 function isPathInsideRoot(candidatePath, rootPath) {
   const realRoot = fs.realpathSync(rootPath);
   const realCandidate = fs.realpathSync(candidatePath);
@@ -303,10 +303,7 @@ function isPathInsideRoot(candidatePath, rootPath) {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
-function resolvePlan(opts, repoRoot) {
-  if (opts.plan !== null) {
-    return loadPlanFile(resolveExplicitPlanPath(opts.plan, opts.cwd), DEFAULT_MAX_PLAN_BYTES);
-  }
+function resolveActivePlan(repoRoot) {
   if (!repoRoot) {
     return { planPath: null, planText: null, planBytes: 0 };
   }
@@ -501,7 +498,7 @@ function reviewStatus(result) {
   return "reviewed";
 }
 
-function persistState(snapshot, result) {
+function persistState(snapshot, result, resume) {
   if (snapshot.error) return snapshot.error;
   try {
     const status = reviewStatus(result);
@@ -513,6 +510,7 @@ function persistState(snapshot, result) {
     };
     if (status === "swarm_handoff") {
       payload.allowedSwarmModels = result.swarmSteps.map((step) => step.model);
+      Object.assign(payload, resume, { nextResumeIndex: result.nextResumeIndex });
     }
     recordReviewState(brokerDataDir(brokerHome()), snapshot.root, payload);
     return null;
@@ -521,29 +519,10 @@ function persistState(snapshot, result) {
   }
 }
 
-function withState(snapshot, result, persist = true) {
+function withState(snapshot, result, persist = true, resume = null) {
   if (!persist) return result;
-  const stateError = persistState(snapshot, result);
+  const stateError = persistState(snapshot, result, resume);
   return stateError === null ? result : { ...result, stateError };
-}
-
-function canPersistSwarmHandoff(opts, configuredSteps, result) {
-  if (opts.backend !== "auto") return false;
-  if (
-    opts.startIndex > 0 &&
-    configuredSteps.slice(0, opts.startIndex).some((step) => step.provider !== "agy")
-  ) {
-    return false;
-  }
-  if (!Array.isArray(result.swarmSteps) || result.swarmSteps.length === 0) return false;
-  const configuredModels = new Set(
-    configuredSteps
-      .filter((step) => step.provider === "agy" && typeof step.model === "string")
-      .map((step) => step.model.toLowerCase())
-  );
-  return result.swarmSteps.every(
-    (step) => typeof step?.model === "string" && configuredModels.has(step.model.toLowerCase())
-  );
 }
 
 function stateHintPath(cwd) {
@@ -839,17 +818,30 @@ function finalizeAcceptanceReview(
   opts,
   configuredSteps,
   shouldPersist,
+  resumeAllowed,
   snapshot,
   plan,
   diffBytes,
   chainResult
 ) {
   const finalResult = formatAcceptanceChainResult(chainResult, opts, plan, diffBytes);
-  const persistResult =
+  if (
     shouldPersist &&
-    (!finalResult.swarmHandoff || canPersistSwarmHandoff(opts, configuredSteps, finalResult));
+    finalResult.swarmHandoff &&
+    !canPersistSwarmHandoff({
+      backend: opts.backend,
+      resumeAllowed,
+      configuredSteps,
+      swarmSteps: finalResult.swarmSteps,
+    })
+  ) {
+    return { ...finalResult, stateError: SWARM_HANDOFF_REFUSED };
+  }
 
-  return withState(snapshot, finalResult, persistResult);
+  return withState(snapshot, finalResult, shouldPersist, {
+    startIndex: opts.startIndex,
+    chainHash: reviewChainHash(configuredSteps),
+  });
 }
 
 function formatAcceptanceCliOutput(opts, result) {
@@ -876,8 +868,29 @@ function resolveAcceptanceExecution(rawOpts) {
   let onboarding;
   try {
     onboarding = loadOnboardingState(brokerDataDir(brokerHome()));
-  } catch {
-    onboarding = defaultOnboardingState();
+  } catch (err) {
+    const repo = openRepo(opts.cwd, gitEnv());
+    const snapshot = repo.error
+      ? { error: repo.error.message }
+      : { root: repo.root, headSha: repo.headSha };
+    return {
+      earlyResult: withState(snapshot, {
+        completed: false,
+        blocked: true,
+        useNative: false,
+        fallbackToNative: false,
+        swarmHandoff: false,
+        swarmSteps: [],
+        nextResumeIndex: null,
+        mutatedWorkingTree: false,
+        mutatedPaths: [],
+        base: opts.base,
+        planPath: null,
+        diffBytes: 0,
+        attempts: [],
+        reason: `onboarding.json is unreadable: ${err.message}; run /ignis-onboarding`,
+      }),
+    };
   }
   const resolved = resolveEffectiveChain(onboarding.reviewRouting, { phase: "phase4" });
   const configuredSteps = resolved.steps;
@@ -890,10 +903,7 @@ function resolveAcceptanceExecution(rawOpts) {
 
   let explicitPlan = null;
   if (opts.plan !== null) {
-    explicitPlan = loadPlanFile(
-      resolveExplicitPlanPath(opts.plan, opts.cwd),
-      DEFAULT_MAX_PLAN_BYTES
-    );
+    explicitPlan = loadPlanFile(path.resolve(opts.cwd, opts.plan), DEFAULT_MAX_PLAN_BYTES);
   }
 
   const env = gitEnv();
@@ -923,7 +933,7 @@ function resolveAcceptanceExecution(rawOpts) {
     };
   }
 
-  const plan = explicitPlan ?? resolvePlan(opts, extracted.snapshot.root);
+  const plan = explicitPlan ?? resolveActivePlan(extracted.snapshot.root);
   if (plan.blocked) {
     return {
       earlyResult: withState(
@@ -1003,6 +1013,13 @@ function resolveAcceptanceExecution(rawOpts) {
     };
   }
 
+  const resumeAllowed = isSwarmResumeAllowed(brokerDataDir(brokerHome()), extracted.snapshot.root, {
+    role: "acceptance",
+    headSha: extracted.snapshot.headSha,
+    configuredSteps,
+    startIndex: opts.startIndex,
+  });
+
   const reviewPayload = buildReviewPayload({
     base: opts.base,
     planPath: plan.planPath,
@@ -1015,6 +1032,7 @@ function resolveAcceptanceExecution(rawOpts) {
     opts,
     configuredSteps,
     shouldPersist,
+    resumeAllowed,
     effectiveSteps,
     env,
     extracted,
@@ -1030,6 +1048,7 @@ export function runAcceptanceReview(rawOpts) {
     opts,
     configuredSteps,
     shouldPersist,
+    resumeAllowed,
     effectiveSteps,
     env,
     extracted,
@@ -1055,6 +1074,7 @@ export function runAcceptanceReview(rawOpts) {
     opts,
     configuredSteps,
     shouldPersist,
+    resumeAllowed,
     extracted.snapshot,
     plan,
     extracted.bytes,
@@ -1069,6 +1089,7 @@ export async function runAcceptanceReviewAsync(rawOpts) {
     opts,
     configuredSteps,
     shouldPersist,
+    resumeAllowed,
     effectiveSteps,
     env,
     extracted,
@@ -1181,6 +1202,7 @@ export async function runAcceptanceReviewAsync(rawOpts) {
     opts,
     configuredSteps,
     shouldPersist,
+    resumeAllowed,
     extracted.snapshot,
     plan,
     extracted.bytes,
