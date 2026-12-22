@@ -533,6 +533,81 @@ const QUOTING_CASES = [
     text: `tool --token = ${V} -u root`,
     expected: "tool --token = [REDACTED] -u root",
   },
+  ...['"', "'"].flatMap((q) => {
+    const d = q + q;
+    return [
+      {
+        name: `a JSON body with doubled ${q} quotes`,
+        text: `curl -d ${q}{${d}password${d}:${d}${V}${d}}${q} x`,
+        expected: `curl -d ${q}{${d}password${d}:[REDACTED]}${q} x`,
+      },
+      {
+        name: `a doubled ${q} JSON value that starts with a separator, and a second key`,
+        text: `curl -d ${q}{${d}password${d}: ${d}, ${V} ${W}${d},${d}user${d}:${d}ana${d}}${q} x`,
+        expected: `curl -d ${q}{${d}password${d}: [REDACTED],${d}user${d}:${d}ana${d}}${q} x`,
+      },
+      {
+        name: `an empty doubled ${q} JSON value`,
+        text: `curl -d ${q}{${d}password${d}:${d}${d},${d}user${d}:${d}ana${d}}${q} x`,
+        expected: `curl -d ${q}{${d}password${d}:[REDACTED],${d}user${d}:${d}ana${d}}${q} x`,
+      },
+      {
+        name: `a flag value between doubled ${q} quotes`,
+        text: `pwsh -c ${q}tool --password ${d}${V} ${W}${d} -u root${q}`,
+        expected: `pwsh -c ${q}tool --password [REDACTED] -u root${q}`,
+      },
+      {
+        name: `a doubled ${q} value that ends with its enclosing string`,
+        text: `pwsh -c ${q}tool --password ${d}${V} ${W}${d}${q} -u root`,
+        expected: `pwsh -c ${q}tool --password [REDACTED]${q} -u root`,
+      },
+      {
+        name: `a doubled ${q} value that holds quotes doubled again`,
+        text: `pwsh -c ${q}tool --password ${d}a ${d}${d}${V}${d}${d} ${W}${d} -u root${q}`,
+        expected: `pwsh -c ${q}tool --password [REDACTED] -u root${q}`,
+      },
+      {
+        name: `a doubled ${q} value without its closing quotes`,
+        text: `pwsh -c ${q}tool --password ${d}${V} ${W}${q} ${W}`,
+        expected: `pwsh -c ${q}tool --password [REDACTED]`,
+      },
+      {
+        name: `a quoted value that holds a doubled ${q} quote`,
+        text: `$env:DB_PASSWORD=${q}${V}${d}${W}${q}; tool`,
+        expected: "$env:DB_PASSWORD=[REDACTED]; tool",
+      },
+      {
+        name: `a quoted value that starts and ends with a doubled ${q} quote`,
+        text: `$env:DB_PASSWORD=${q}${d}${V} ${W}${d}${q}; tool`,
+        expected: "$env:DB_PASSWORD=[REDACTED]; tool",
+      },
+      {
+        name: `an empty ${q} value`,
+        text: `tool password=${d} -u root`,
+        expected: "tool password=[REDACTED] -u root",
+      },
+      {
+        name: `an Authorization key between doubled ${q} quotes`,
+        text: `curl -d ${q}{${d}Authorization${d}:${d}Bearer ${V}${d}}${q} x`,
+        expected: `curl -d ${q}{${d}Authorization${d}:${d}Bearer [REDACTED]${d}}${q} x`,
+      },
+    ];
+  }),
+  {
+    name: "text joined to a quoted assignment that is the value of a secret flag",
+    text: `tool --token token="a"${V} -u root`,
+    expected: "tool --token [REDACTED] -u root",
+  },
+  {
+    name: "a secret key inside the quoted value of a secret flag",
+    text: `tool --password "a token=b ${V}" -u root`,
+    expected: "tool --password [REDACTED] -u root",
+  },
+  {
+    name: "an Authorization header between backtick-escaped quotes",
+    text: `curl -H ${TICK}"Authorization: Bearer ${V}${TICK}" x`,
+    expected: `curl -H ${TICK}"Authorization: Bearer [REDACTED]${TICK}" x`,
+  },
   {
     name: "an escaped JSON body without a secret key",
     text: '"{\\"user\\":\\"ana\\",\\"note\\":\\"tokenless\\"}"',
@@ -561,6 +636,10 @@ for (const [label, prefix, unit] of [
   ...["password", "password:", 'password:"', 'password:\\"', "--password ", "authorization", "authorization:"].flatMap((prefix) =>
     [BS, '"', "'", TICK, `${BS}"`, `${TICK}"`, `${BS}${BS}"`].map((unit) => [`${prefix} then ${unit}`, prefix, unit])
   ),
+  ...["password", "password:", "--password "].flatMap((prefix) =>
+    [`""${BS}`, `''${TICK}`, `""${BS}""${TICK}`, `""a`].map((unit) => [`${prefix} then ${unit}`, prefix, unit])
+  ),
+  ["repeated doubled assignments", "", 'pwd=""a'],
   ["repeated keywords then spaces", "--" + "token".repeat(800), " "],
   ["a separator then spaces", "--token =", " "],
   ["repeated assignments", "", "pwd="],
