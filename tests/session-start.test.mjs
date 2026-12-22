@@ -2131,8 +2131,8 @@ test("session-start emits Workers discovery notice with deepseekKey=set without 
       workers: {
         enabled: true,
         provider: "deepseek",
-        defaultModel: "deepseek-reasoner",
-        reasoningModel: "deepseek-reasoner",
+        defaultModel: "deepseek-v4-pro",
+        reasoningModel: "deepseek-v4-pro",
         maxWorkers: 6,
         sandbox: true,
       },
@@ -2143,10 +2143,24 @@ test("session-start emits Workers discovery notice with deepseekKey=set without 
     const msg = nonRoutingText(out);
     assert.equal(
       msg,
-      "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-reasoner, maxWorkers=6). Unified board tool: `worker_board`."
+      "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-v4-pro, maxWorkers=6). Unified board tool: `worker_board`."
     );
     assert.equal(msg.includes(secretKey), false);
     assert.equal(msg.includes("sk-deepseek"), false);
+  });
+});
+
+test("session-start Workers notice shows deepseek-flash when onboarding.json stores a retired model", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { markers: [".git"] });
+    writeOnboardingState(iso.dirs.brokerData, {
+      workers: { enabled: true, defaultModel: "deepseek-chat", reasoningModel: "deepseek-reasoner" },
+    });
+    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, envWithoutDeepSeekKey(iso.env));
+    assert.equal(
+      nonRoutingText(out),
+      "[ignis-swarm][Workers] enabled (deepseekKey=missing, defaultModel=deepseek-flash, maxWorkers=4). Unified board tool: `worker_board`."
+    );
   });
 });
 
@@ -2169,7 +2183,7 @@ for (const [label, keyValue] of [
       const msg = nonRoutingText(out);
       assert.equal(
         msg,
-        "[ignis-swarm][Workers] enabled (deepseekKey=missing, defaultModel=deepseek-chat, maxWorkers=4). Unified board tool: `worker_board`."
+        "[ignis-swarm][Workers] enabled (deepseekKey=missing, defaultModel=deepseek-flash, maxWorkers=4). Unified board tool: `worker_board`."
       );
     });
   });
@@ -2212,7 +2226,7 @@ test("session-start reads onboarding.json at most once when workers.enabled is t
     const dir = projectDir(iso, { markers: [".git"] });
     writeOnboardingState(iso.dirs.brokerData, {
       completed: true,
-      workers: { enabled: true, defaultModel: "deepseek-chat", maxWorkers: 3 },
+      workers: { enabled: true, defaultModel: "deepseek-flash", maxWorkers: 3 },
     });
     const targetFile = path.join(iso.dirs.brokerData, "onboarding.json");
     const countFile = path.join(iso.dirs.root, "read-count-workers.txt");
@@ -2262,11 +2276,11 @@ test("buildWorkersNotice returns null unless workers.enabled is strictly true an
   assert.equal(buildWorkersNotice({ enabled: "true" }, { DEEPSEEK_API_KEY: "sk-abc" }), null);
   assert.equal(
     buildWorkersNotice({ enabled: true, defaultModel: "", maxWorkers: 0 }, { DEEPSEEK_API_KEY: "sk-secret" }),
-    "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-chat, maxWorkers=4). Unified board tool: `worker_board`."
+    "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-flash, maxWorkers=4). Unified board tool: `worker_board`."
   );
   assert.equal(
-    buildWorkersNotice({ enabled: true, defaultModel: "deepseek-reasoner", maxWorkers: 2 }, {}, ""),
-    "[ignis-swarm][Workers] enabled (deepseekKey=missing, defaultModel=deepseek-reasoner, maxWorkers=2). Unified board tool: `worker_board`."
+    buildWorkersNotice({ enabled: true, defaultModel: "deepseek-v4-pro", maxWorkers: 2 }, {}, ""),
+    "[ignis-swarm][Workers] enabled (deepseekKey=missing, defaultModel=deepseek-v4-pro, maxWorkers=2). Unified board tool: `worker_board`."
   );
 });
 
@@ -2276,7 +2290,7 @@ test("session-start and buildWorkersNotice resolve DEEPSEEK_API_KEY from .ignis-
     writeOnboardingState(iso.dirs.brokerData, {
       workers: {
         enabled: true,
-        defaultModel: "deepseek-chat",
+        defaultModel: "deepseek-flash",
         maxWorkers: 4,
       },
     });
@@ -2288,13 +2302,13 @@ test("session-start and buildWorkersNotice resolve DEEPSEEK_API_KEY from .ignis-
     );
 
     const directNotice = buildWorkersNotice(
-      { enabled: true, defaultModel: "deepseek-chat", maxWorkers: 4 },
+      { enabled: true, defaultModel: "deepseek-flash", maxWorkers: 4 },
       {},
       iso.dirs.brokerHome,
     );
     assert.equal(
       directNotice,
-      "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-chat, maxWorkers=4). Unified board tool: `worker_board`."
+      "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-flash, maxWorkers=4). Unified board tool: `worker_board`."
     );
     assert.equal(directNotice.includes(dotenvSecret), false);
 
@@ -2303,7 +2317,7 @@ test("session-start and buildWorkersNotice resolve DEEPSEEK_API_KEY from .ignis-
     const msg = nonRoutingText(out);
     assert.equal(
       msg,
-      "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-chat, maxWorkers=4). Unified board tool: `worker_board`."
+      "[ignis-swarm][Workers] enabled (deepseekKey=set, defaultModel=deepseek-flash, maxWorkers=4). Unified board tool: `worker_board`."
     );
     assert.equal(msg.includes(dotenvSecret), false);
   });

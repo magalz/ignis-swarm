@@ -119,8 +119,10 @@ describe("ignis-workers CLI — gateway subcommand", () => {
       assert.equal(parsed.port, 0);
       assert.equal(parsed.upstreamBaseUrl, "https://api.deepseek.com");
       assert.ok(Array.isArray(parsed.models));
-      const ids = parsed.models.map((m) => (typeof m === "string" ? m : m.id));
-      assert.deepEqual(ids, ["deepseek-chat", "deepseek-reasoner"]);
+      assert.deepEqual(parsed.models, [
+        { id: "deepseek-flash", contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+        { id: "deepseek-v4-pro", contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      ]);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -137,8 +139,8 @@ describe("ignis-workers CLI — gateway subcommand", () => {
       assert.equal(res.code, 0, `expected exit 0, stderr: ${res.stderr}`);
       assert.ok(!res.stdout.includes(secretKey), "stdout must never leak DEEPSEEK_API_KEY");
       assert.ok(!res.stderr.includes(secretKey), "stderr must never leak DEEPSEEK_API_KEY");
-      assert.match(res.stdout, /deepseek-chat/);
-      assert.match(res.stdout, /deepseek-reasoner/);
+      assert.match(res.stdout, /deepseek-flash/);
+      assert.match(res.stdout, /deepseek-v4-pro/);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -208,7 +210,7 @@ describe("ignis-workers CLI — gateway subcommand", () => {
       const body = await resp.json();
       assert.deepEqual(
         body.data.map((m) => m.id),
-        ["deepseek-chat", "deepseek-reasoner"]
+        ["deepseek-flash", "deepseek-v4-pro"]
       );
     } finally {
       child.kill();
@@ -341,7 +343,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
             workers: [
               {
                 id: body.id || "w1",
-                model: "deepseek-reasoner",
+                model: "deepseek-v4-pro",
                 state: "waiting",
                 isolation: "worktree",
                 permissionMode: "accept-edits",
@@ -416,7 +418,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
           "--task",
           "Implement feature X",
           "--model",
-          "deepseek-reasoner",
+          "deepseek-v4-pro",
           "--cwd",
           targetCwd,
           "--isolation",
@@ -436,7 +438,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       assert.deepEqual(daemon.requests.at(-1).body, {
         id: "worker-1",
         task: "Implement feature X",
-        model: "deepseek-reasoner",
+        model: "deepseek-v4-pro",
         cwd: targetCwd,
         isolation: "worktree",
         permissionMode: "sandbox",
@@ -514,7 +516,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       assert.deepEqual(daemon.requests.at(-1).body, {
         id: "w2",
         task: "Default opts",
-        model: "deepseek-chat",
+        model: "deepseek-flash",
         cwd: targetCwd,
         isolation: "worktree",
         permissionMode: "accept-edits",
@@ -547,6 +549,22 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       assert.equal(diffCheckHumanRes.code, 0, diffCheckHumanRes.stderr);
       assert.match(diffCheckHumanRes.stdout, /clean/);
       assert.deepEqual(daemon.requests.at(-1).body, { id: "w2", mode: "check" });
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("refuses a retired model in spawn, lists the accepted names, and sends nothing to the daemon", async () => {
+    const daemon = await startMockBrokerDaemon(() => ({ payload: { ok: true } }));
+    try {
+      for (const model of ["deepseek-chat", "deepseek-reasoner"]) {
+        const res = await runCliSubprocess(["spawn", "--id", "w1", "--task", "x", "--model", model], {
+          env: daemon.env,
+        });
+        assert.equal(res.code, 1);
+        assert.match(res.stderr, new RegExp(`${model}.*deepseek-flash, deepseek-v4-pro`));
+      }
+      assert.deepEqual(daemon.requests, []);
     } finally {
       await daemon.close();
     }

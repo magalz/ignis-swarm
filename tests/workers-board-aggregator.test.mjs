@@ -166,7 +166,7 @@ describe("BoardAggregator", () => {
       workers: [
         {
           id: "ds-1",
-          model: "deepseek-chat",
+          model: "deepseek-flash",
           state: "waiting",
           isolation: "worktree",
           permissionMode: "accept-edits",
@@ -378,7 +378,7 @@ describe("BoardAggregator", () => {
       workers: [
         {
           id: "ds-stopped",
-          model: "deepseek-chat",
+          model: "deepseek-flash",
           state: "stopped",
           isolation: "worktree",
           permissionMode: "accept-edits",
@@ -527,7 +527,7 @@ describe("handleWorkerToolCall unified routing", () => {
       workers: [
         {
           id: "w1",
-          model: "deepseek-chat",
+          model: "deepseek-flash",
           state: "waiting",
           isolation: "worktree",
           permissionMode: "accept-edits",

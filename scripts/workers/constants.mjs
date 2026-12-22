@@ -21,6 +21,15 @@ export const DEEPSEEK_MODELS = Object.freeze({
   }),
 });
 
+export const DEFAULT_WORKER_MODEL = "";
+export const LEGACY_WORKER_MODELS = Object.freeze({});
+export const PEAK_PRICE_FACTOR = 1;
+export const DEEPSEEK_PRICES_AS_OF = "";
+
+export function isPeakHour() {
+  return false;
+}
+
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const NATIVE_MEMBER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
