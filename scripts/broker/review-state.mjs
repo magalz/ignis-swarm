@@ -6,10 +6,14 @@ import { gitToplevel, headSha } from "../lib/git-changes.mjs";
 import { MODEL_SLUG_RE, isDisallowedReviewModel } from "../lib/review-chain.mjs";
 
 export const REVIEW_STATE_TTL_MS = 10 * 60 * 1000;
+export const SWARM_RESUME_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 export const VALID_REVIEW_ROLES = new Set(["blind", "acceptance"]);
+export const SWARM_HANDOFF_REFUSED =
+  "swarm handoff not recorded: the gate will not accept this reviewer; start the runner again with --backend auto and without --start-index or --model";
 
 const STATUSES = new Set(["swarm_handoff", "reviewed", "empty", "blocked"]);
 const PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const CHAIN_HASH_RE = /^[0-9a-f]{64}$/;
 
 function assertValidRole(role) {
   if (!VALID_REVIEW_ROLES.has(role)) {
@@ -78,10 +82,34 @@ function pruneStale(dir, keep) {
   }
 }
 
+function resumeFields({ startIndex, nextResumeIndex, chainHash }) {
+  if (startIndex === undefined && nextResumeIndex === undefined && chainHash === undefined) return {};
+  if (!Number.isInteger(startIndex) || startIndex < 0) {
+    throw new TypeError("swarm_handoff startIndex must be a non-negative integer");
+  }
+  if (nextResumeIndex !== null && (!Number.isInteger(nextResumeIndex) || nextResumeIndex <= startIndex)) {
+    throw new TypeError("swarm_handoff nextResumeIndex must be null or an integer greater than startIndex");
+  }
+  if (typeof chainHash !== "string" || !CHAIN_HASH_RE.test(chainHash)) {
+    throw new TypeError("swarm_handoff chainHash must be a sha256 hex digest");
+  }
+  return { startIndex, nextResumeIndex, chainHash };
+}
+
 export function recordReviewState(
   dataDir,
   root,
-  { status, reason = null, headSha: sha, nowMs = Date.now(), role = "blind", allowedSwarmModels = null } = {}
+  {
+    status,
+    reason = null,
+    headSha: sha,
+    nowMs = Date.now(),
+    role = "blind",
+    allowedSwarmModels = null,
+    startIndex,
+    nextResumeIndex,
+    chainHash,
+  } = {}
 ) {
   assertValidRole(role);
   if (!STATUSES.has(status)) {
@@ -112,6 +140,7 @@ export function recordReviewState(
     headSha: sha,
     timestampMs: nowMs,
     allowedSwarmModels: storedAllowedModels,
+    ...(status === "swarm_handoff" ? resumeFields({ startIndex, nextResumeIndex, chainHash }) : {}),
   };
   const file = statePathForKey(dataDir, key, role);
   writePrivateFileAtomic(file, `${JSON.stringify(record)}\n`);
@@ -133,10 +162,44 @@ export function readReviewState(dataDir, root, role = "blind") {
   return parsed;
 }
 
-function isFresh(record, nowMs) {
+function isFresh(record, nowMs, maxAgeMs = REVIEW_STATE_TTL_MS) {
   if (!Number.isFinite(record.timestampMs)) return false;
   const age = nowMs - record.timestampMs;
-  return age >= 0 && age <= REVIEW_STATE_TTL_MS;
+  return age >= 0 && age <= maxAgeMs;
+}
+
+export function reviewChainHash(steps) {
+  const identity = steps.map((step) => [step.provider, step.model ?? null, step.effort ?? null]);
+  return crypto.createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
+export function isSwarmResumeAllowed(
+  dataDir,
+  root,
+  { role, headSha: sha, configuredSteps, startIndex, nowMs = Date.now() }
+) {
+  if (configuredSteps.slice(0, startIndex).every((step) => step.provider === "agy")) return true;
+  const record = readReviewState(dataDir, root, role);
+  return (
+    record?.status === "swarm_handoff" &&
+    record.headSha === sha &&
+    record.chainHash === reviewChainHash(configuredSteps) &&
+    isFresh(record, nowMs, SWARM_RESUME_MAX_AGE_MS) &&
+    (record.nextResumeIndex === startIndex || record.startIndex === startIndex)
+  );
+}
+
+export function canPersistSwarmHandoff({ backend, resumeAllowed, configuredSteps, swarmSteps }) {
+  if (backend !== "auto" || !resumeAllowed) return false;
+  if (!Array.isArray(swarmSteps) || swarmSteps.length === 0) return false;
+  const configuredModels = new Set(
+    configuredSteps
+      .filter((step) => step.provider === "agy" && typeof step.model === "string")
+      .map((step) => step.model.toLowerCase())
+  );
+  return swarmSteps.every(
+    (step) => typeof step?.model === "string" && configuredModels.has(step.model.toLowerCase())
+  );
 }
 
 function satisfies(record, currentSha, nowMs) {
