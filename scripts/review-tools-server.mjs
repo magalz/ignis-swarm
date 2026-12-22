@@ -39,7 +39,6 @@ const never = new Promise(() => {});
 let stopping = false;
 let readyReported = false;
 let checkQueue = Promise.resolve();
-let activeCheck = null;
 
 class Refusal extends Error {}
 
@@ -75,9 +74,9 @@ function gitSearchPath() {
   return (process.env.PATH ?? "").split(path.delimiter).filter(isOutside).join(path.delimiter);
 }
 
-function hasProcessGroup(pid) {
+function signalProcessGroup(pid, signal) {
   try {
-    process.kill(-pid, 0);
+    process.kill(-pid, signal);
     return true;
   } catch {
     return false;
@@ -160,7 +159,7 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
     child.stdout.destroy();
     child.stderr.destroy();
   }
-  if (!WINDOWS && child.pid && hasProcessGroup(child.pid)) await killProcessTree(child.pid);
+  if (!WINDOWS && child.pid && signalProcessGroup(child.pid, 0)) await killProcessTree(child.pid);
   if (stopping) await never;
   running.delete(child);
   if (!outcome.timedOut && !outcome.error) outcome.exitCode = exitCode;
@@ -329,15 +328,15 @@ function tailCollector() {
 }
 
 async function runCheck({ name }) {
+  if (stopping) await never;
   const { command, timeoutMs } = checks.find((check) => check.name === name);
   const output = tailCollector();
-  activeCheck = { name, startedAt: performance.now() };
+  appendReviewToolsEvent(reportPath, { event: "started", name });
   const { exitCode, timedOut, error, durationMs } = await run(command[0], command.slice(1), {
     env: checkEnv(),
     timeoutMs,
     onData: output.push,
   });
-  activeCheck = null;
   appendReviewToolsEvent(reportPath, { event: "check", name, exitCode, timedOut, durationMs });
   if (error) throw new Refusal(`${name}: could not start, ${durationMs} ms: ${echo(error.message)}.`);
   const { tail, cut } = output.end();
@@ -485,16 +484,10 @@ async function stop() {
   stopping = true;
   if (!WINDOWS) {
     for (const { pid } of running) {
-      if (pid && hasProcessGroup(pid)) process.kill(-pid, "SIGKILL");
+      if (pid) signalProcessGroup(pid, "SIGKILL");
     }
   }
-  const stopped = Promise.all([...running].map(stopTree));
-  if (activeCheck) {
-    const { name, startedAt } = activeCheck;
-    const durationMs = Math.round(performance.now() - startedAt);
-    appendReviewToolsEvent(reportPath, { event: "check", name, exitCode: null, timedOut: false, durationMs });
-  }
-  await stopped;
+  await Promise.allSettled([...running].map(stopTree));
   process.exit(0);
 }
 
