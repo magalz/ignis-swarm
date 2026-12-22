@@ -106,6 +106,11 @@ function toFileSystemPath(targetPath) {
   return targetPath;
 }
 
+function isOnAnotherShare(canonicalCwd, resolvedTarget) {
+  if (process.platform !== "win32" || !resolvedTarget.startsWith("\\\\")) return false;
+  return path.parse(resolvedTarget).root.toLowerCase() !== path.parse(canonicalCwd).root.toLowerCase();
+}
+
 function isPathInsideCwd(cwd, targetPath) {
   if (typeof cwd !== "string" || !cwd.trim()) return false;
   if (typeof targetPath !== "string" || !targetPath.trim()) return false;
@@ -113,7 +118,9 @@ function isPathInsideCwd(cwd, targetPath) {
   if (!fsPath) return false;
   const canonicalCwd = resolveCanonicalPath(cwd);
   if (!canonicalCwd) return false;
-  const canonicalTarget = resolveCanonicalPath(path.resolve(canonicalCwd, fsPath));
+  const resolvedTarget = path.resolve(canonicalCwd, fsPath);
+  if (isOnAnotherShare(canonicalCwd, resolvedTarget)) return false;
+  const canonicalTarget = resolveCanonicalPath(resolvedTarget);
   if (!canonicalTarget) return false;
   const cwdPrefix = canonicalCwd.endsWith(path.sep) ? canonicalCwd : canonicalCwd + path.sep;
   return canonicalTarget === canonicalCwd || canonicalTarget.startsWith(cwdPrefix);
