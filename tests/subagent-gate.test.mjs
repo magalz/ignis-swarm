@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { REVIEW_STATE_TTL_MS, recordReviewState } from "../scripts/broker/review-state.mjs";
 import { gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
@@ -150,6 +150,64 @@ for (const [role, runner, spellings] of [
     });
   }
 }
+
+const CHAIN_SUMMARY = "claude/opus(medium) -> agy/claude-opus-5-5-medium -> agy/gemini-4-neon-high";
+const RUN_FROM_FOLDER = "Run a command that has no `--cwd` from the repository folder.";
+
+for (const [name, safe] of [
+  ["my repo", true],
+  ["a$(touch MARK)b", false],
+]) {
+  test(`the reviewer denials print a command that is safe to paste for the folder ${name}`, (t) => {
+    const { gate, swarmGate, dirs, env, rootOf } = setup(t);
+    const cwd = initGitRepo(path.join(dirs.root, name), { env });
+    const suffix = (dir) => (safe ? ` --cwd "${dir}"` : "");
+    const hint = safe ? [] : [RUN_FROM_FOLDER];
+    assert.equal(
+      gate({ cwd, args: { TypeName: "acceptance-auditor" } }).reason,
+      [
+        `Blocked by ignis-swarm: un-routed invoke_subagent for Phase 4 reviewer \`acceptance-auditor\` is disallowed (chain=[${CHAIN_SUMMARY}]).`,
+        `Run the Phase 4 reviewer runner instead: node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha>${suffix(cwd)}`,
+        ...hint,
+      ].join("\n"),
+    );
+    assert.equal(
+      swarmGate({ cwd, args: { action: "add", name: "blind-edge-hunter", model: "gemini-4-neon-high" } }).out.reason,
+      [
+        `Blocked by ignis-swarm: swarm Phase 4 reviewer \`blind-edge-hunter\` with model "gemini-4-neon-high" is not authorized yet (chain=[${CHAIN_SUMMARY}]).`,
+        "Run the Phase 4 runner first for each workspace root:",
+        `- node "${BLIND_RUNNER}" --base <base-sha> --execution-context swarm${suffix(rootOf(cwd))}`,
+        ...hint,
+      ].join("\n"),
+    );
+  });
+}
+
+test("the reviewer denial prints <plugin-root> when the plugin path is not safe between quotes", (t) => {
+  const { dirs, env, repo } = setup(t);
+  const pluginDir = path.join(dirs.root, "plugin$(touch MARK)x");
+  for (const entry of ["hooks", "scripts"]) {
+    fs.cpSync(path.join(PLUGIN_ROOT, entry), path.join(pluginDir, entry), { recursive: true });
+  }
+  const launcher = path.join(dirs.root, "launch-hook.mjs");
+  const hookUrl = pathToFileURL(path.join(pluginDir, "hooks", "pre-tool-use.mjs")).href;
+  fs.writeFileSync(launcher, `await import(${JSON.stringify(hookUrl)});\n`);
+  for (const [TypeName, script] of [
+    ["blind-edge-hunter", "run-blind-review.mjs"],
+    ["acceptance-auditor", "run-acceptance-review.mjs"],
+  ]) {
+    const res = runNode(launcher, [], {
+      input: JSON.stringify({ cwd: repo, toolCall: { name: "invoke_subagent", args: { TypeName } } }),
+      env,
+      cwd: dirs.root,
+      timeoutMs: HOOK_TIMEOUT_MS,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const { reason } = JSON.parse(res.stdout);
+    assert.ok(reason.includes(`node "<plugin-root>/scripts/${script}" `), reason);
+    assert.equal(reason.includes("touch MARK"), false, reason);
+  }
+});
 
 for (const [label, reviewRouting] of [
   ["chain", CHAIN_CLAUDE_THEN_AGY],

@@ -9,6 +9,10 @@ const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 
 export const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
+export function isQuotablePath(target) {
+  return !CONTROL_CHARS_RE.test(target) && !/["$`%]|\\$/.test(target);
+}
+
 const ESCAPED_ECHO_CHARS_RE = /[\u007f-\u009f\u2028\u2029]/g;
 
 export function isIsoTimestamp(value) {

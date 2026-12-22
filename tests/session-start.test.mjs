@@ -7,7 +7,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
-import { buildWorkersNotice, CHECKS_DEADLINE_MS, isQuotablePath } from "../hooks/session-start.mjs";
+import { buildWorkersNotice, CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
+import { isQuotablePath } from "../scripts/lib/common.mjs";
 import {
   ensureWorkspaceStateDir,
   MANIFEST_FILE,
@@ -1441,6 +1442,20 @@ for (const name of ["a$(touch MARK)b", "a`touch MARK`b", "a%PATH%b"]) {
   });
 }
 
+test("session-start repeats the untrusted local config message without an unsafe folder in its command", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { name: "a$(touch MARK)b", markers: [".git"] });
+    const file = path.join(dir, ".agents", "ignis-broker.json");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, servers: {} }));
+    assert.equal(
+      projectMessage(iso, dir),
+      `[ignis-broker Alert] Local config error detected (untrusted local config ${file}: not trusted yet; review it, then run in that folder: ignis-broker trust). Global fallback config is active.`
+    );
+  });
+});
+
 test("session-start prints <plugin-root> in its commands when the plugin path is not safe between quotes", () => {
   withIso((iso) => {
     const pluginDir = path.join(iso.dirs.root, "plugin$(touch MARK)x");
@@ -1515,7 +1530,7 @@ for (const safe of ["C:\\Users\\Some One\\my repo", "D:\\Repos\\a & b (1)", "/ho
   });
 }
 
-for (const unsafe of ["/a\nb", "/a\x00b", "/a\x7fb", '/a"b', "/a$b", "/a`b", "C:\\a%PATH%b", "D:\\"]) {
+for (const unsafe of ["/a\nb", "/a\x00b", "/a\x7fb", '/a"b', "/a$b", "/a`b", "C:\\a%PATH%b", "D:\\", "/a\u201cb", "/a\u201db", "/a\u201eb"]) {
   test(`isQuotablePath refuses ${JSON.stringify(unsafe)}`, () => {
     assert.equal(isQuotablePath(unsafe), false);
   });
