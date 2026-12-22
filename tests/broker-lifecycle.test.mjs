@@ -919,6 +919,7 @@ function startSlowDaemon(t) {
   const child = spawn(process.execPath, [script, dataDir, marker, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
     killQuietly(child.pid);
+    killQuietly(readDaemonInfo(dataDir)?.pid);
     iso.cleanup();
   });
   return { iso, dataDir, marker, child };
@@ -1116,7 +1117,6 @@ test("ensureDaemon reports a newer version at once when the daemon it started is
 
 test("ensureDaemon keeps a registration another daemon wrote while it stopped the outdated one", async (t) => {
   const { iso, dataDir, marker } = startSlowDaemon(t);
-  t.after(() => killQuietly(readDaemonInfo(dataDir)?.pid));
   await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
   const entry = writeEntry(iso.dirs.root, BROKER_VERSION);
   const starting = ensureDaemon(iso.dirs.brokerHome, dataDir, entry);
