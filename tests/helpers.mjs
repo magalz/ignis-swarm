@@ -12,12 +12,18 @@ export const BROKER_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.
 const TEST_GIT_NAME = "Ignis Test";
 const TEST_GIT_EMAIL = "ignis-test@example.invalid";
 
-const ISOLATED_GIT_CONFIG = `[user]
+const REPO_GIT_CONFIG = `[user]
 \tname = ${TEST_GIT_NAME}
 \temail = ${TEST_GIT_EMAIL}
 [commit]
 \tgpgsign = false
-[init]
+[maintenance]
+\tauto = false
+[gc]
+\tauto = 0
+`;
+
+const ISOLATED_GIT_CONFIG = `${REPO_GIT_CONFIG}[init]
 \tdefaultBranch = main
 [core]
 \tautocrlf = false
@@ -219,14 +225,13 @@ export function runGit(cwd, args, { env } = {}) {
  * Create a git repository in `dir` on branch main, write `files` (relative path
  * to content) and, unless `commit` is false, record them in one commit. The repo
  * carries its own identity and commit.gpgsign=false, so it commits even when
- * `env` is not isolated.
+ * `env` is not isolated. Automatic maintenance is off (maintenance.auto=false,
+ * gc.auto=0), so a commit starts no extra git process.
  */
 export function initGitRepo(dir, { env, commit = true, files = {} } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   runGit(dir, ["init", "--initial-branch=main"], { env });
-  runGit(dir, ["config", "user.name", TEST_GIT_NAME], { env });
-  runGit(dir, ["config", "user.email", TEST_GIT_EMAIL], { env });
-  runGit(dir, ["config", "commit.gpgsign", "false"], { env });
+  fs.appendFileSync(path.join(dir, ".git", "config"), REPO_GIT_CONFIG);
   for (const [relPath, content] of Object.entries(files)) {
     const target = path.join(dir, relPath);
     fs.mkdirSync(path.dirname(target), { recursive: true });

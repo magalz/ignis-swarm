@@ -243,7 +243,10 @@ test("initGitRepo commits even when the real global config signs commits with a 
         assert.equal(runGit(repo, ["rev-list", "--count", "HEAD"], { env: iso.env }), "1");
         assert.equal(runGit(repo, ["rev-parse", "--abbrev-ref", "HEAD"], { env: iso.env }), "main");
         assert.equal(runGit(repo, ["ls-files"], { env: iso.env }), "a.txt");
-        assert.equal(runGit(repo, ["log", "-1", "--format=%ae"], { env: iso.env }), "ignis-test@example.invalid");
+        assert.equal(runGit(repo, ["log", "-1", "--format=%an <%ae> %s"], { env: iso.env }), "Ignis Test <ignis-test@example.invalid> initial commit");
+        assert.equal(runGit(repo, ["config", "--local", "--get", "user.name"], { env: iso.env }), "Ignis Test");
+        assert.equal(runGit(repo, ["config", "--local", "--get", "user.email"], { env: iso.env }), "ignis-test@example.invalid");
+        assert.equal(runGit(repo, ["config", "--local", "--get", "commit.gpgsign"], { env: iso.env }), "false");
       } finally {
         iso.cleanup();
       }
@@ -299,6 +302,47 @@ test("initGitRepo writes nested files and leaves the repo unborn with commit: fa
     assert.equal(fs.readFileSync(path.join(repo, "src", "deep", "a.txt"), "utf8"), "nested\n");
     assert.equal(runGit(repo, ["rev-list", "--all", "--count"], { env: iso.env }), "0");
     assert.throws(() => runGit(repo, ["rev-parse", "--verify", "HEAD"], { env: iso.env }), /HEAD/);
+  } finally {
+    iso.cleanup();
+  }
+});
+
+test("isolatedEnv writes a git config that turns automatic maintenance off", () => {
+  const iso = isolatedEnv();
+  try {
+    const read = (key) => git(iso.env, iso.dirs.root, ["config", "--file", iso.env.GIT_CONFIG_GLOBAL, "--get", key]).stdout.trim();
+    assert.equal(read("maintenance.auto"), "false");
+    assert.equal(read("gc.auto"), "0");
+  } finally {
+    iso.cleanup();
+  }
+});
+
+test("initGitRepo creates a repository with automatic maintenance off in an isolated env", () => {
+  const iso = isolatedEnv();
+  try {
+    const repo = initGitRepo(path.join(iso.dirs.root, "repo"), { env: iso.env });
+    const read = (key) => git(iso.env, repo, ["config", "--get", key]).stdout.trim();
+    assert.equal(read("maintenance.auto"), "false");
+    assert.equal(read("gc.auto"), "0");
+  } finally {
+    iso.cleanup();
+  }
+});
+
+test("initGitRepo records automatic maintenance off in the repository itself when the caller passes no env", (t) => {
+  const repo = initGitRepo(path.join(mk(t), "repo"));
+  const settings = runGit(repo, ["config", "--local", "--list"]);
+  assert.match(settings, /^maintenance\.auto=false$/m);
+  assert.match(settings, /^gc\.auto=0$/m);
+});
+
+test("initGitRepo starts exactly three git processes for a repository with a commit", (t) => {
+  const traceDir = mk(t, "ignis-trace-");
+  const iso = isolatedEnv({ GIT_TRACE2_EVENT: traceDir });
+  try {
+    initGitRepo(path.join(iso.dirs.root, "repo"), { env: iso.env, files: { "a.txt": "hello\n" } });
+    assert.equal(fs.readdirSync(traceDir).length, 3, "init, add and commit: git writes one trace file per process");
   } finally {
     iso.cleanup();
   }
