@@ -20,8 +20,9 @@ export const VALID_BACKENDS = new Set(["auto", "native", "claude", "codex", "agy
 export const VALID_EXECUTION_CONTEXTS = new Set(["standalone", "swarm"]);
 
 const VERDICT_LINE =
-  /^[ \t]*(?:>[ \t]*|[-*+][ \t]+)*[*_`]*[ \t]*Status[ \t]*[*_`]*[ \t]*:[ \t*_`]*(PASS|ISSUES)(?![A-Za-z0-9])(.*)$/i;
-const VERDICT_TEMPLATE_TAIL = /^[\s*_`]*[|/]|\b(?:PASS|ISSUES)\b/;
+  /^[ \t]*(?:>[ \t]*|[-*+][ \t]+)*[*_`]*[ \t]*Status[ \t]*[*_`]*[ \t]*:[ \t*_`]*(PASS|ISSUES)[\s*_`]*$/i;
+const FENCE_LINE = /^[ \t]*(?:>[ \t]*|[-*+][ \t]+)*(?:`{3,}[^`]*|~{3,}.*)$/;
+const BARE_FENCE_LINE = /^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})\s*$/;
 const NO_VERDICT_DETAIL_CHARS = 200;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
@@ -713,12 +714,13 @@ export async function invokeBackendAsync(backend, prompt, model, effort, invokeO
 }
 
 export function parseVerdict(output) {
-  let verdict = null;
-  for (const line of output.split(/\r?\n/)) {
-    const match = VERDICT_LINE.exec(line);
-    if (match && !VERDICT_TEMPLATE_TAIL.test(match[2])) verdict = match[1].toUpperCase();
-  }
-  return verdict;
+  const lines = output.split(/\r?\n/).filter((line) => line.trim());
+  const verdicts = lines.map((line) => VERDICT_LINE.exec(line)?.[1].toUpperCase());
+  const closesFence =
+    BARE_FENCE_LINE.test(lines.at(-1) ?? "") &&
+    lines.filter((line) => FENCE_LINE.test(line)).length % 2 === 0;
+  if (verdicts.at(closesFence ? -2 : -1) === "PASS") return "PASS";
+  return verdicts.includes("ISSUES") ? "ISSUES" : null;
 }
 
 export function noVerdictReason(output) {
