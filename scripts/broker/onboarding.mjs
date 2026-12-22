@@ -8,12 +8,10 @@ import {
   DEFAULT_AGY_GEMINI_MODEL,
   DEFAULT_PHASE0_EFFORT,
   DEFAULT_PHASE4_EFFORT,
-  MAX_FALLBACK_CHAIN_LENGTH,
   MODEL_SLUG_RE,
   VALID_REVIEW_EFFORTS,
   isDisallowedReviewModel,
   parseAgyModelsOutput,
-  validateChainStep,
   validateFallbackChain,
 } from "../lib/review-chain.mjs";
 import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./config.mjs";
@@ -49,6 +47,7 @@ export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
 ]);
 export { MODEL_SLUG_RE, VALID_REVIEW_EFFORTS };
 export const VALID_PLAN_REVIEW_EFFORTS = VALID_REVIEW_EFFORTS;
+const MAX_CHAIN_PROBLEM_LENGTH = 160;
 const STATE_KEYS = new Set([
   "version",
   "completed",
@@ -141,9 +140,15 @@ function cloneChainStep(step) {
   };
 }
 
+function hasStoredChain(rawChain, strategy) {
+  if (rawChain === undefined || rawChain === null) return false;
+  return strategy === "chain" || !Array.isArray(rawChain) || rawChain.length > 0;
+}
+
 function sanitizeFallbackChainTolerant(rawChain, where, warnings) {
-  if (!Array.isArray(rawChain)) return null;
-  const refused = rawChain.find((step) => isPlainObject(step) && isDisallowedReviewModel(step.model));
+  const refused =
+    Array.isArray(rawChain) &&
+    rawChain.find((step) => isPlainObject(step) && isDisallowedReviewModel(step.model));
   if (refused) {
     if (Array.isArray(warnings)) {
       warnings.push({
@@ -153,14 +158,17 @@ function sanitizeFallbackChainTolerant(rawChain, where, warnings) {
     }
     return null;
   }
-  const valid = [];
-  for (const step of rawChain) {
-    if (validateChainStep(step) === null) {
-      valid.push(cloneChainStep(step));
-      if (valid.length >= MAX_FALLBACK_CHAIN_LENGTH) break;
+  const problem = validateFallbackChain(rawChain, where);
+  if (problem) {
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: "invalid_review_chain",
+        message: `invalid stored chain: ${boundedEcho(problem, MAX_CHAIN_PROBLEM_LENGTH)}; it is ignored until /ignis-onboarding is run`,
+      });
     }
+    return null;
   }
-  return valid.length > 0 ? valid : null;
+  return rawChain.map(cloneChainStep);
 }
 
 function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullStrategies) {
@@ -184,7 +192,6 @@ function normalizeFallbackChainStrict(rawChain, where, strategy, forbidNonNullSt
 function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = null } = {}) {
   const tolerant = Boolean(tolerantPlanReviewStrategy);
   const base = defaultOnboardingState();
-  if (!raw || typeof raw !== "object") return base;
 
   const hasTrackersArray = Array.isArray(raw.trackers);
   const rawTrackers = hasTrackersArray
@@ -212,7 +219,13 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
 
   const rawReviewStrategy = raw.reviewRouting?.strategy;
   let reviewStrategy = rawReviewStrategy === undefined ? base.reviewRouting.strategy : rawReviewStrategy;
-  let reviewRoutingDegraded = false;
+  let reviewRoutingDegraded = tolerant && raw.reviewRouting !== undefined && !isPlainObject(raw.reviewRouting);
+  if (reviewRoutingDegraded && Array.isArray(warnings)) {
+    warnings.push({
+      code: "invalid_review_routing",
+      message: "reviewRouting is not an object; Phase 4 review is unconfigured until /ignis-onboarding is run",
+    });
+  }
   if (!VALID_REVIEW_STRATEGIES.has(reviewStrategy)) {
     if (!tolerant) {
       throw new Error(`invalid reviewRouting.strategy: ${reviewStrategy}`);
@@ -237,13 +250,14 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
       reviewStrategy,
       null
     );
-  } else if (raw.reviewRouting?.fallbackChain !== undefined) {
+  } else if (hasStoredChain(raw.reviewRouting?.fallbackChain, reviewStrategy)) {
     reviewFallbackChain = sanitizeFallbackChainTolerant(
       raw.reviewRouting.fallbackChain,
       "reviewRouting.fallbackChain",
       warnings
     );
-  } else if (raw.reviewRouting?.strategy === undefined) {
+    if (reviewFallbackChain === null && reviewStrategy !== "chain") reviewRoutingDegraded = true;
+  } else if (rawReviewStrategy === undefined && raw.reviewRouting?.fallbackChain === undefined) {
     reviewFallbackChain = base.reviewRouting.fallbackChain;
   } else {
     reviewFallbackChain = null;
@@ -267,7 +281,13 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
   if (tolerant && planReviewStrategy === "native_first") {
     planReviewStrategy = "native_subagent";
   }
-  let planReviewDegraded = false;
+  let planReviewDegraded = tolerant && raw.planReview !== undefined && !isPlainObject(raw.planReview);
+  if (planReviewDegraded && Array.isArray(warnings)) {
+    warnings.push({
+      code: "invalid_plan_review",
+      message: "planReview is not an object; Phase 0 review is disabled until /ignis-onboarding is run",
+    });
+  }
   if (!VALID_PLAN_REVIEW_STRATEGIES.has(planReviewStrategy)) {
     if (!tolerant) {
       throw new Error(`invalid planReview.strategy: ${planReviewStrategy}`);
@@ -294,12 +314,15 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
     );
   } else if (PLAN_NO_CHAIN_STRATEGIES.has(planReviewStrategy)) {
     planFallbackChain = null;
-  } else {
+  } else if (hasStoredChain(raw.planReview?.fallbackChain, planReviewStrategy)) {
     planFallbackChain = sanitizeFallbackChainTolerant(
-      raw.planReview?.fallbackChain,
+      raw.planReview.fallbackChain,
       "planReview.fallbackChain",
       warnings
     );
+    if (planFallbackChain === null) planReviewStrategy = "chain";
+  } else {
+    planFallbackChain = null;
   }
 
   const rawPlanBackend = raw.planReview?.headlessBackend;
@@ -437,14 +460,7 @@ function detectLegacyReviewRoutingStrategy(parsed) {
   if (typeof rr.strategy !== "string" || !LEGACY_REVIEW_STRATEGIES.has(rr.strategy)) {
     return null;
   }
-  if (
-    Array.isArray(rr.fallbackChain) &&
-    rr.fallbackChain.length > 0 &&
-    validateFallbackChain(rr.fallbackChain) === null
-  ) {
-    return null;
-  }
-  return rr.strategy;
+  return hasStoredChain(rr.fallbackChain, rr.strategy) ? null : rr.strategy;
 }
 
 export function loadOnboardingWithDiagnostics(dataDir) {
@@ -463,7 +479,7 @@ export function loadOnboardingWithDiagnostics(dataDir) {
     }
     throw err;
   }
-  const parsed = JSON.parse(stripBom(rawText));
+  const parsed = parseJsonObject(rawText, "onboarding.json");
   const warnings = [];
   const state = normalizeState(parsed, { tolerantPlanReviewStrategy: true, warnings });
   return {
