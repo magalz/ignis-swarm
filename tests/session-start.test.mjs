@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
-import { buildWorkersNotice, CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
+import { buildWorkersNotice, CHECKS_DEADLINE_MS, isQuotablePath } from "../hooks/session-start.mjs";
 import {
   ensureWorkspaceStateDir,
   MANIFEST_FILE,
@@ -47,6 +47,8 @@ const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/
 
 const ADR_HINT =
   "[ignis-swarm] Decision indexes detected (docs/adr/INDEX.md). Check relevant ADRs/BDRs before planning or modifying architecture.";
+const REVIEWER_POLICY =
+  'Gemini reviewers are Neon, or Carbon at a much higher cost for about the same quality; Helium, Hydrogen, "pro" and "flash" are refused.';
 const FIRST_RUN = /\[ignis-swarm\]\[First-Run Onboarding Required\]/;
 
 function withIso(fn) {
@@ -111,7 +113,7 @@ function chainRoutingNotice(chainSummary) {
   return (
     `[ignis-swarm][Phase 4 Review Routing] chain=[${chainSummary}]. ` +
     `Runners: blind=\`node "${RUNNER}" --base <base-sha>\`, acceptance=\`node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha>\` ` +
-    `(add \`--execution-context swarm\` in /swarm). Never use "pro" (Hydrogen) for Phase 4 review.`
+    `(add \`--execution-context swarm\` in /swarm). ${REVIEWER_POLICY}`
   );
 }
 
@@ -120,7 +122,7 @@ function legacyMigrationNotice(legacyStrategy) {
 }
 
 function unconfiguredRoutingNotice() {
-  return '[ignis-swarm][Phase 4 Review Routing] reviewRouting is unconfigured. Run /ignis-onboarding to configure reviewRouting.fallbackChain. Model "pro" (Hydrogen) is prohibited for Phase 4 review.';
+  return `[ignis-swarm][Phase 4 Review Routing] reviewRouting is unconfigured. Run /ignis-onboarding to configure reviewRouting.fallbackChain. ${REVIEWER_POLICY}`;
 }
 
 function writeShim(dir, baseName, stdoutText, exitCode = 0) {
@@ -297,6 +299,65 @@ test("`onboarding --skip` records skipped true and completed false", () => {
     const saved = JSON.parse(fs.readFileSync(path.join(iso.dirs.brokerData, "onboarding.json"), "utf8"));
     assert.equal(saved.skipped, true);
     assert.equal(saved.completed, false);
+  });
+});
+
+function onboardingReadSpy(iso, statement) {
+  const target = path.join(iso.dirs.brokerData, "onboarding.json");
+  const script = path.join(iso.dirs.root, "onboarding-read-spy.mjs");
+  fs.writeFileSync(
+    script,
+    [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      `const target = path.resolve(${JSON.stringify(target)}).toLowerCase();`,
+      "const orig = fs.readFileSync;",
+      "fs.readFileSync = function (...args) {",
+      `  if (typeof args[0] === "string" && path.resolve(args[0]).toLowerCase() === target) { ${statement} }`,
+      "  return orig.apply(this, args);",
+      "};",
+      "",
+    ].join("\n")
+  );
+  return { NODE_OPTIONS: `--import ${pathToFileURL(script).href}` };
+}
+
+test("session-start first-run notice lists the MCPs and CLIs without running `agy models`", () => {
+  withIso((iso) => {
+    const { dir, env } = firstRunProject(iso);
+    const emptyBin = path.join(iso.dirs.root, "empty-bin");
+    fs.mkdirSync(emptyBin);
+    const marker = path.join(iso.dirs.root, "agy.started");
+    const agyShim = writeNodeShim(iso.dirs.root, "shim-agy", { sleepMs: 0, stdoutText: "gemini-4-neon-high", marker });
+    const out = runHook(iso, { cwd: dir, lastUserInput: "start" }, { ...env, PATH: emptyBin, IGNIS_AGY_CMD: agyShim });
+    assert.equal(
+      nonRoutingText(out),
+      `[ignis-swarm][First-Run Onboarding Required] Load skill \`ignis-onboarding\` before starting the user's request (or let the user skip). ` +
+        `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this absolute path: \`${BROKER_CLI}\`. ` +
+        `Example: \`node "${BROKER_CLI}" onboarding --probe\`. ` +
+        "Discovered MCPs (redacted): linear (http), serena (stdio). Local CLIs: claude=no, codex=no, memtrace=no, agy=no. " +
+        "(Main interactive session only — subagents and /swarm workers must ignore this.)"
+    );
+    assert.equal(fs.existsSync(marker), false, "the hook started the agy CLI");
+  });
+});
+
+test("session-start reads onboarding.json once while onboarding is pending", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso);
+    writeOnboardingState(iso.dirs.brokerData, { completed: false });
+    const log = path.join(iso.dirs.root, "reads.log");
+    const env = onboardingReadSpy(iso, `fs.appendFileSync(${JSON.stringify(log)}, "r");`);
+    assert.match(sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" }, env)), FIRST_RUN);
+    assert.equal(fs.readFileSync(log, "utf8"), "r");
+  });
+});
+
+test("session-start asks for onboarding when onboarding.json is damaged", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso);
+    fs.writeFileSync(path.join(iso.dirs.brokerData, "onboarding.json"), "{ damaged");
+    assert.match(sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" })), FIRST_RUN);
   });
 });
 
@@ -547,6 +608,17 @@ describe("session-start with slow memtrace and broker checks", () => {
   test("keeps the ready notices, reports the memtrace timeout and says nothing about the timed-out broker check", () => {
     assert.equal(sessionMessage(run.out), [MEMTRACE_TIMEOUT_NOTICE, headlessAlwaysNotice(), ADR_HINT].join("\n"));
   });
+});
+
+test("session-start counts the work before the checks against the deadline", () => {
+  const sc = slowChecksScenario(SLOW_CHECK_MS);
+  try {
+    const spy = onboardingReadSpy(sc.iso, "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);");
+    const { out } = runHookTimed(sc.iso, { cwd: sc.projDir, lastUserInput: "hi" }, { ...sc.env, ...spy }, 60_000);
+    assert.equal(sessionMessage(out), [headlessAlwaysNotice(), ADR_HINT].join("\n"));
+  } finally {
+    sc.iso.cleanup();
+  }
 });
 
 test("session-start starts no memtrace or broker process for a payload with a transcript but no user input", () => {
@@ -1096,7 +1168,7 @@ for (const strategy of ["headless_always"]) {
 }
 
 const DOWNGRADE_NOTICE =
-  "[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose headless_always or to keep the native review.";
+  "[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose a review chain or to keep the native review.";
 
 function writeLegacyPlanReview(iso) {
   writeOnboardingState(iso.dirs.brokerData, {
@@ -1115,6 +1187,7 @@ test("session-start says once that a stored native_first was downgraded", () => 
     const dir = projectDir(iso, { markers: [".git"] });
     const msg = sessionText(runHook(iso, { cwd: dir, lastUserInput: "hi" }));
     assert.equal(msg.split(DOWNGRADE_NOTICE).length - 1, 1);
+    assert.equal(msg.includes("headless_always"), false);
     assert.equal(msg.split("[ignis-swarm][Phase 0 Plan Review]").length - 1, 1);
   });
 });
@@ -1161,20 +1234,24 @@ const LOCAL_BRIEF_POINTER =
 const INVALID_BACKLOG_ALERT =
   "[ignis-swarm][Project State Alert] .ignis-swarm/backlog.json is invalid or unreadable.";
 
+function cwdSuffix(root) {
+  return root === null ? "" : ` --cwd "${root}"`;
+}
+
 function setupNotice(root) {
-  return `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json --cwd "${root}"`;
+  return `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json${cwdSuffix(root)}`;
 }
 
 function staleBriefNotice(count, root) {
-  return `[ignis-swarm][Project Brief] ${count} key files changed since the brief was last checked. Offer to refresh it; the list: node "${PROJECT_CLI}" status --json --cwd "${root}"`;
+  return `[ignis-swarm][Project Brief] ${count} key files changed since the brief was last checked. Offer to refresh it; the list: node "${PROJECT_CLI}" status --json${cwdSuffix(root)}`;
 }
 
 function backlogCountNotice(count, root) {
-  return `[ignis-swarm][Backlog] ${count} open items in the local backlog. List them before planning: node "${PROJECT_CLI}" backlog list --cwd "${root}"`;
+  return `[ignis-swarm][Backlog] ${count} open items in the local backlog. List them before planning: node "${PROJECT_CLI}" backlog list${cwdSuffix(root)}`;
 }
 
 function invalidProjectNotice(root) {
-  return `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status --cwd "${root}"`;
+  return `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status${cwdSuffix(root)}`;
 }
 
 function projectMessage(iso, dir, payload = {}) {
@@ -1341,6 +1418,108 @@ test("session-start skips the backlog count notice when git fails in a git repos
     assert.equal(msg.includes("[ignis-swarm][Backlog]"), false, msg);
   });
 });
+
+for (const name of ["a$(touch MARK)b", "a`touch MARK`b", "a%PATH%b"]) {
+  test(`session-start keeps the workspace folder ${name} out of the commands it prints`, () => {
+    withIso((iso) => {
+      writeOnboardingState(iso.dirs.brokerData);
+      const dir = path.join(iso.dirs.root, name);
+      initGitRepo(dir, { files: { "package.json": "{}" } });
+      addBacklogItem(dir, { title: "Open item", source: "plan" });
+      assert.equal(projectMessage(iso, dir), [setupNotice(null), backlogCountNotice(1, null)].join("\n"));
+
+      writeProjectState(dir, {
+        setup: "done",
+        fingerprint: { recordedAt: "2026-01-01T00:00:00.000Z", files: computeFingerprint(dir) },
+      });
+      fs.writeFileSync(path.join(dir, "package.json"), '{"changed":true}\n');
+      assert.equal(projectMessage(iso, dir), [staleBriefNotice(1, null), backlogCountNotice(1, null)].join("\n"));
+
+      fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, PROJECT_STATE_FILE), "{ broken");
+      assert.equal(projectMessage(iso, dir), [invalidProjectNotice(null), backlogCountNotice(1, null)].join("\n"));
+    });
+  });
+}
+
+test("session-start prints <plugin-root> in its commands when the plugin path is not safe between quotes", () => {
+  withIso((iso) => {
+    const pluginDir = path.join(iso.dirs.root, "plugin$(touch MARK)x");
+    for (const entry of ["hooks", "scripts", "plugin.json"]) {
+      fs.cpSync(path.join(PLUGIN_ROOT, entry), path.join(pluginDir, entry), { recursive: true });
+    }
+    const hook = path.join(pluginDir, "hooks", "session-start.mjs");
+    const launcher = path.join(iso.dirs.root, "launch-hook.mjs");
+    fs.writeFileSync(
+      launcher,
+      `process.argv[1] = ${JSON.stringify(hook)};\nawait import(${JSON.stringify(pathToFileURL(hook).href)});\n`
+    );
+    const chain = { strategy: "chain", fallbackChain: [{ provider: "agy", model: "gemini-4-neon-high", effort: null }] };
+    writeOnboardingState(iso.dirs.brokerData, {
+      completed: false,
+      planReview: chain,
+      reviewRouting: chain,
+      updateAlerts: { enabled: true },
+    });
+    writeUpdateState(iso.dirs.brokerData, {
+      version: 1,
+      lastCheckedAt: new Date().toISOString(),
+      lastErrorAt: null,
+      latestVersion: "9.9.9",
+      snoozeUntil: null,
+      skippedVersions: [],
+    });
+    const dir = projectDir(iso);
+    writeProjectState(dir, {
+      setup: "done",
+      fingerprint: { recordedAt: "2026-01-01T00:00:00.000Z", files: computeFingerprint(dir) },
+    });
+    fs.writeFileSync(path.join(dir, "package.json"), '{"changed":true}\n');
+    writeManifestFixture(dir);
+    const launch = () => {
+      const res = runNode(launcher, [], {
+        input: JSON.stringify({ cwd: dir, lastUserInput: "hi" }),
+        env: iso.env,
+        cwd: iso.dirs.root,
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return sessionMessage(JSON.parse(res.stdout));
+    };
+
+    const msg = launch();
+    assert.equal(msg.includes("touch MARK"), false, msg);
+    for (const script of [
+      "ignis-broker",
+      "ignis-project",
+      "ignis-workspace",
+      "run-plan-review",
+      "run-blind-review",
+      "run-acceptance-review",
+    ]) {
+      assert.equal(msg.includes(`node "<plugin-root>/scripts/${script}.mjs"`), true, script);
+    }
+    assert.match(msg, /To update manually, run: agy plugin install https:/);
+
+    fs.writeFileSync(path.join(dir, WORKSPACE_STATE_DIR, "active", MANIFEST_FILE), "{ broken");
+    const alert = launch();
+    assert.equal(alert.includes("touch MARK"), false, alert);
+    assert.equal(
+      alert.includes(ACTIVE_PLAN_ALERT.replace(WORKSPACE_RUNNER, "<plugin-root>/scripts/ignis-workspace.mjs")),
+      true
+    );
+  });
+});
+
+for (const safe of ["C:\\Users\\Some One\\my repo", "D:\\Repos\\a & b (1)", "/home/some one/my repo", "/srv/it's"]) {
+  test(`isQuotablePath accepts ${safe}`, () => {
+    assert.equal(isQuotablePath(safe), true);
+  });
+}
+
+for (const unsafe of ["/a\nb", "/a\x00b", "/a\x7fb", '/a"b', "/a$b", "/a`b", "C:\\a%PATH%b", "D:\\"]) {
+  test(`isQuotablePath refuses ${JSON.stringify(unsafe)}`, () => {
+    assert.equal(isQuotablePath(unsafe), false);
+  });
+}
 
 async function withIsoAsync(fn) {
   const iso = isolatedEnv();

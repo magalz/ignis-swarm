@@ -52,6 +52,10 @@ const MAX_CHILD_OUTPUT = 1024 * 1024;
 
 const runningChildren = new Set();
 
+export function isQuotablePath() {
+  return true;
+}
+
 function isProjectWorkspace(dir) {
   if (!dir || !fs.existsSync(dir)) return false;
   const markers = [".git", ".ignis-swarm", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "docs"];
