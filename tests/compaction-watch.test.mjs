@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
 import { isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -232,4 +233,19 @@ test("compaction-watch stores the last CHECKPOINT end and the active size in its
   const state = JSON.parse(fs.readFileSync(statePath("conv-two-c"), "utf8"));
   assert.equal(state.lastMarkerEnd, boundary);
   assert.equal(state.lastPromptedBytes, fs.statSync(transcriptPath).size - boundary);
+});
+
+test("compaction-watch stays silent and writes no state for a headless review session over the threshold", (t) => {
+  const { iso, transcriptPath, statePath } = setup(t);
+  fs.writeFileSync(transcriptPath, userInput() + pad(1, 110 * KB));
+  const lastUserInput = `${HEADLESS_REVIEW_MARKER}\nReview the diff.`;
+  assert.deepEqual(runHook({ conversationId: "conv-headless", transcriptPath, lastUserInput }, iso), {});
+  assert.equal(fs.existsSync(statePath("conv-headless")), false);
+});
+
+test("compaction-watch still prompts when the user input only contains the headless-review marker", (t) => {
+  const { iso, transcriptPath } = setup(t);
+  fs.writeFileSync(transcriptPath, userInput() + pad(1, 110 * KB));
+  const lastUserInput = `Explain this line:\n${HEADLESS_REVIEW_MARKER}`;
+  assert.match(messageOf(runHook({ conversationId: "conv-quoted", transcriptPath, lastUserInput }, iso)), PROMPT_TAG);
 });

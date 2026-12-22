@@ -172,3 +172,56 @@ test("the reason for a long output shows the final line that was refused", () =>
 test("the reason for a long output stays on a single line", () => {
   assert.doesNotMatch(noVerdictReason(LONG_OUTPUT), /[\r\n]/);
 });
+
+table("a rejection written as a heading or a numbered item is still a rejection", [
+  ["## Status: ISSUES\n", "ISSUES"],
+  ["# Status: ISSUES\n", "ISSUES"],
+  ["###### Status: ISSUES\n", "ISSUES"],
+  ["## **Status:** ISSUES\n", "ISSUES"],
+  ["### **Status: ISSUES** (1 HIGH)\n", "ISSUES"],
+  ["## Status: ISSUES ##\n", "ISSUES"],
+  ["1. Status: ISSUES\n", "ISSUES"],
+  ["1) Status: ISSUES\n", "ISSUES"],
+  ["12. **Status:** ISSUES - one race condition\n", "ISSUES"],
+  ["> ## Status: ISSUES\n", "ISSUES"],
+  ["## 3. Status: ISSUES\n", "ISSUES"],
+  ["## Status: ISSUES\n\n- HIGH app.js:3 race condition.\n", "ISSUES"],
+  ["## Status: ISSUES\nRetracted.\nStatus: PASS\n", "PASS"],
+  ["Status: ISSUES\nRetracted.\n## Status: PASS\n", "ISSUES"],
+]);
+
+table("an approval written as a heading or a numbered item is not a verdict", [
+  ["## Status: PASS\n", null],
+  ["###### **Status:** PASS\n", null],
+  ["1. Status: PASS\n", null],
+  ["1) **Status: PASS**\n", null],
+  ["> ## Status: PASS\n", null],
+]);
+
+table("a heading or numbered template line is not a verdict", [
+  ["## Status: ISSUES | PASS\n", null],
+  ["## Status: PASS | ISSUES\n", null],
+  ["1. **Status:** ISSUES or PASS\n", null],
+]);
+
+table("seven hashes or a number without a delimiter are not a heading or a list item", [
+  ["####### Status: ISSUES\n", null],
+  ["1 Status: ISSUES\n", null],
+]);
+
+for (const [label, prefix] of [
+  ["hashes", "#".repeat(50_000)],
+  ["digits", "1".repeat(50_000)],
+  ["spaces", " ".repeat(50_000)],
+  ["spaces after a hash", `#${" ".repeat(50_000)}`],
+  ["heading markers", "# ".repeat(50_000)],
+  ["numbered markers", "1. ".repeat(50_000)],
+]) {
+  test(`50,000 ${label} before the token are read in under 50 ms`, () => {
+    for (const text of [`${prefix}Status: ISSUES`, `${prefix}Status ISSUES`]) {
+      const started = performance.now();
+      parseVerdict(text);
+      assert.ok(performance.now() - started < 50);
+    }
+  });
+}

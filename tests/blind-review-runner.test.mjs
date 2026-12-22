@@ -1670,6 +1670,7 @@ describe("blind-review runner: started through a link", () => {
     return withFixture(async (fixture) => {
       const realScripts = path.join(fixture.iso.dirs.root, "real-scripts");
       fs.cpSync(SCRIPTS_DIR, realScripts, { recursive: true });
+      fs.cpSync(path.join(SCRIPTS_DIR, "..", "hooks"), path.join(fixture.iso.dirs.root, "hooks"), { recursive: true });
       const linkedScripts = path.join(fixture.iso.dirs.root, "linked-scripts");
       fs.symlinkSync(realScripts, linkedScripts, process.platform === "win32" ? "junction" : "dir");
       assert.notEqual(fs.realpathSync.native(linkedScripts), path.resolve(linkedScripts));
