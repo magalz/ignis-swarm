@@ -31,7 +31,7 @@ scope: [hooks/lib.mjs, hooks/session-start.mjs, hooks/stop-gate.mjs, scripts/lib
 - A user who types the marker at the start of a message turns those three hooks off for that message.
 - The measurement covers one CLI version.
 - The token marks the data; it does not force a model to obey the boundary.
-- The Claude acceptance reviewer keeps `Bash` in v1.5.0 so it can run the tests (user's decision, 2026-12-22); `SECURITY.md` describes the risk.
+- The Claude acceptance reviewer keeps `Bash` in v1.5.0 so it can run the tests (user's decision, 2026-12-22); `SECURITY.md` describes the risk. ADR-038 replaces this.
 
 ## Verification & Links
 - **Code / Contracts:** `hooks/lib.mjs` (`HEADLESS_REVIEW_MARKER`, `isHeadlessReviewSession`), `hooks/session-start.mjs`, `hooks/stop-gate.mjs`, `scripts/lib/headless-cli.mjs` (`formatAgyPromptMessage`, `wrapUntrustedInput`, `formatCodexStdin`)

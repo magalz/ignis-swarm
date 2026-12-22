@@ -29,7 +29,10 @@ import {
   resolveCommand,
   runSmokeTest,
 } from "../scripts/lib/headless-cli.mjs";
+import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
 import { mkTemp, removeTree } from "./helpers.mjs";
+
+const REVIEW_TOOLS_URL = new URL("../scripts/lib/review-tools.mjs", import.meta.url).href;
 
 function withTempDir(fn) {
   const dir = mkTemp("ignis-headless-cli-");
@@ -561,7 +564,7 @@ describe("headless-cli: agy builders, parser, and acceptance helpers", () => {
     });
   });
 
-  it("buildClaudeAcceptanceArgs passes read-only tool allowlist and write disallowlist", () => {
+  it("buildClaudeAcceptanceArgs restricts reads to the repository, has no shell, and disallows writes", () => {
     assert.deepEqual(buildClaudeAcceptanceArgs("Verify acceptance", null, null, "/tmp/mcp.json"), [
       "-p",
       "Verify acceptance",
@@ -571,10 +574,11 @@ describe("headless-cli: agy builders, parser, and acceptance helpers", () => {
       "medium",
       "--permission-mode",
       "dontAsk",
+      "--restricted",
       "--tools",
-      "Read,Grep,Glob,Bash",
+      "Read,Grep,Glob",
       "--allowedTools",
-      "Read,Grep,Glob,Bash",
+      "Read,Grep,Glob,mcp__ignis-review__git_log,mcp__ignis-review__git_show",
       "--disallowedTools",
       "Edit,Write,NotebookEdit",
       "--setting-sources",
@@ -585,6 +589,17 @@ describe("headless-cli: agy builders, parser, and acceptance helpers", () => {
       "/tmp/mcp.json",
       "--no-session-persistence",
     ]);
+  });
+
+  it("buildClaudeAcceptanceArgs allows run_check only when there are checks", () => {
+    const args = buildClaudeAcceptanceArgs("Verify", null, null, "/tmp/mcp.json", [
+      { name: "unit", command: ["node"], timeoutMs: 1 },
+    ]);
+    assert.equal(
+      args[args.indexOf("--allowedTools") + 1],
+      "Read,Grep,Glob,mcp__ignis-review__git_log,mcp__ignis-review__git_show,mcp__ignis-review__run_check"
+    );
+    assert.equal(args[args.indexOf("--tools") + 1], "Read,Grep,Glob");
   });
 
   it("parseAgyStreamResult ignores non-JSON lines and returns the last SUCCESS result", () => {
@@ -741,10 +756,10 @@ process.stdout.write(JSON.stringify({
       );
       const claudeSeen = JSON.parse(claudeRes.stdout);
       assert.equal(fs.realpathSync(claudeSeen.cwd), fs.realpathSync(dir));
-      assert.equal(claudeSeen.argv[claudeSeen.argv.indexOf("--tools") + 1], "Read,Grep,Glob,Bash");
+      assert.equal(claudeSeen.argv[claudeSeen.argv.indexOf("--tools") + 1], "Read,Grep,Glob");
       assert.equal(
         claudeSeen.argv[claudeSeen.argv.indexOf("--allowedTools") + 1],
-        "Read,Grep,Glob,Bash"
+        "Read,Grep,Glob,mcp__ignis-review__git_log,mcp__ignis-review__git_show"
       );
       assert.equal(
         claudeSeen.argv[claudeSeen.argv.indexOf("--disallowedTools") + 1],
@@ -781,22 +796,22 @@ process.stdout.write(JSON.stringify({
       );
       const resolved = resolvePlatformCommand(cmdPath, [
         "--tools",
-        "Read,Grep,Glob,Bash",
+        "Read,Grep,Glob",
         "approval_policy=never",
       ]);
       const cmdLine = resolved.args[resolved.args.length - 1];
-      assert.match(cmdLine, /"Read,Grep,Glob,Bash"/);
+      assert.match(cmdLine, /"Read,Grep,Glob"/);
       assert.equal(cmdLine.includes('"approval_policy=never"'), false);
       assert.match(cmdLine, /(?:^|\s)approval_policy=never(?:\s|"$)/);
 
-      const res = invokeCli(cmdPath, ["--tools", "Read,Grep,Glob,Bash", "approval_policy=never"], {
+      const res = invokeCli(cmdPath, ["--tools", "Read,Grep,Glob", "approval_policy=never"], {
         cwd: dir,
         input: "",
         timeoutMs: 15_000,
       });
       assert.equal(res.status, 0);
       const lines = res.stdout.trim().split(/\r?\n/);
-      assert.ok(lines.includes("ARG=Read,Grep,Glob,Bash"), `unexpected args: ${lines.join(", ")}`);
+      assert.ok(lines.includes("ARG=Read,Grep,Glob"), `unexpected args: ${lines.join(", ")}`);
     });
   });
 });
@@ -1182,13 +1197,13 @@ setInterval(() => {}, 1000);
         fs.writeFileSync(cmdPath, "@echo off\r\nfor %%A in (%*) do echo ARG=%%~A\r\n", "utf8");
         const cmdRes = await invokeCliAsync(
           cmdPath,
-          ["--tools", "Read,Grep,Glob,Bash", "approval_policy=never"],
+          ["--tools", "Read,Grep,Glob", "approval_policy=never"],
           { cwd: dir, timeoutMs: 15_000 }
         );
         assert.equal(cmdRes.error, null);
         assert.equal(cmdRes.status, 0);
         const lines = cmdRes.stdout.trim().split(/\r?\n/);
-        assert.equal(lines.includes("ARG=Read,Grep,Glob,Bash"), true);
+        assert.equal(lines.includes("ARG=Read,Grep,Glob"), true);
       }
     });
   });
@@ -1405,6 +1420,106 @@ setInterval(() => {}, 1000);
       assert.equal(cancelledAgy.parsedAgyResult.ok, false);
     });
   });
+});
+
+describe("headless-cli: review tools of a claude acceptance call", () => {
+  const checks = [{ name: "unit", command: ["node", "--version"], timeoutMs: 5_000 }];
+  const event = { name: "unit", exitCode: 1, timedOut: false, durationMs: 12 };
+  const lines = (...events) => events.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+
+  function createReportStub(dir, report) {
+    return writeStub(
+      dir,
+      "claude-report.mjs",
+      `import fs from "node:fs";
+import { readReviewToolsConfig } from ${JSON.stringify(REVIEW_TOOLS_URL)};
+fs.readFileSync(0, "utf8");
+const argv = process.argv.slice(2);
+const mcpConfigPath = argv[argv.indexOf("--mcp-config") + 1];
+const { mcpServers } = JSON.parse(fs.readFileSync(mcpConfigPath, "utf8"));
+const server = mcpServers[${JSON.stringify(REVIEW_TOOLS_SERVER_NAME)}];
+const config = server ? readReviewToolsConfig(server.args[1]) : null;
+const report = ${JSON.stringify(report)};
+if (config && report !== null) fs.writeFileSync(config.reportPath, report);
+process.stdout.write(JSON.stringify({ mcpConfigPath, config }));
+`
+    );
+  }
+
+  const invokers = [
+    ["invokeBackend", async (...args) => invokeBackend(...args)],
+    ["invokeBackendAsync", invokeBackendAsync],
+  ];
+  for (const [label, invoke] of invokers) {
+    for (const [state, report, expected] of [
+      ["a ready server and one check", lines({ event: "ready" }, { event: "check", ...event }), { ready: true, checks: [event] }],
+      ["no report", null, { ready: false, checks: [] }],
+      ["a report that cannot be read", "not json\n", { ready: false, checks: [] }],
+    ]) {
+      it(`${label} returns the report of the review tools with ${state} and removes the folder`, async () => {
+        await withTempDirAsync(async (dir) => {
+          const res = await withEnvAsync({ IGNIS_CLAUDE_CMD: createReportStub(dir, report) }, () =>
+            invoke("claude", "Verify", "opus", "medium", {
+              mode: "acceptance",
+              cwd: dir,
+              input: "diff",
+              timeoutMs: 15_000,
+              checks,
+            })
+          );
+          assert.equal(res.status, 0, res.stderr);
+          assert.deepEqual(res.reviewTools, expected);
+          const seen = JSON.parse(res.stdout);
+          assert.equal(seen.config.root, dir);
+          assert.deepEqual(seen.config.checks, checks);
+          assert.equal(fs.existsSync(path.dirname(seen.mcpConfigPath)), false);
+        });
+      });
+    }
+
+    it(`${label} turns off background tool calls for the acceptance claude call only`, async () => {
+      await withTempDirAsync(async (dir) => {
+        const stub = writeStub(
+          dir,
+          "env-stub.mjs",
+          `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+const { CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: ms, CLAUDE_AUTO_BACKGROUND_TASKS: tasks, IGNIS_CODEX_CMD: kept } = process.env;
+process.stdout.write(JSON.stringify({ ms, tasks, kept }));
+`
+        );
+        const env = {
+          IGNIS_CLAUDE_CMD: stub,
+          IGNIS_CODEX_CMD: stub,
+          CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "7000",
+          CLAUDE_AUTO_BACKGROUND_TASKS: "1",
+        };
+        await withEnvAsync(env, async () => {
+          const options = { cwd: dir, input: "diff", timeoutMs: 15_000 };
+          const seen = async (backend, extra) => JSON.parse((await invoke(backend, "Review", null, null, { ...options, ...extra })).stdout);
+          assert.deepEqual(await seen("claude", { mode: "acceptance" }), { ms: "0", tasks: "1", kept: stub });
+          assert.deepEqual(await seen("claude", {}), { ms: "7000", tasks: "1", kept: stub });
+          assert.deepEqual(await seen("codex", { mode: "acceptance" }), { ms: "7000", tasks: "1", kept: stub });
+          assert.equal(process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS, "7000");
+        });
+      });
+    });
+
+    it(`${label} gives a blind claude call and an acceptance codex call no review tools`, async () => {
+      await withTempDirAsync(async (dir) => {
+        const stub = createEchoStub(dir);
+        await withEnvAsync({ IGNIS_CLAUDE_CMD: stub, IGNIS_CODEX_CMD: stub }, async () => {
+          const options = { cwd: dir, input: "diff", timeoutMs: 15_000 };
+          const blind = await invoke("claude", "Review", "opus", "medium", options);
+          assert.equal(Object.hasOwn(blind, "reviewTools"), false);
+          assert.equal(JSON.parse(blind.stdout).mcpConfig.content, EMPTY_MCP_CONFIG);
+          const codex = await invoke("codex", "Review", null, null, { ...options, mode: "acceptance" });
+          assert.equal(codex.status, 0, codex.stderr);
+          assert.equal(Object.hasOwn(codex, "reviewTools"), false);
+        });
+      });
+    });
+  }
 });
 
 describe("headless-cli: executeFallbackChainAsync", () => {

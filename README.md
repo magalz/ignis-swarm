@@ -181,6 +181,19 @@ flowchart LR
 2. **Phases 1–2 (`/swarm` Coordinator + Workers):** Marks the active plan `in_progress` (`ignis-workspace.mjs set-status`), reads pre-baked briefs and posts them verbatim onto the `/swarm` board (since linked git worktrees don't inherit git-ignored `.ignis-swarm/`), runs at Balanced / `medium` effort when briefs are pre-baked, pairs waves with `@verifier` (Red → Green proof, scope check, anti-mock check, factual coverage), delegates 2× gate failures (`attack-the-premise`) to a fresh-context high-reasoning escalation subagent (never `fork: "coordinator"`), and pauses for `/compact` at wave boundaries when context pressure rises.
 3. **Phase 3 (`@doc-auditor`):** `@doc-auditor` writes 1 file per `[ADR]`/`[BDR]` decision, updates `INDEX.md` and optionally mirrors links/comments into your connected issue tracker; the coordinator then refreshes the project brief (or runs `mark-fresh`) so the four-step closure runs in the same order in every mode.
 4. **Phase 4 (3-Lens Final Audit):** Runs the configured `reviewRouting.fallbackChain` (`claude` / `codex` / `agy`; among Gemini models only Neon and Carbon) for both **`scripts/run-blind-review.mjs`** (diff-only blind audit: committed, staged, unstaged, and untracked non-ignored changes) and **`scripts/run-acceptance-review.mjs`** (independent acceptance audit against the plan, tests, and `docs/{adr,bdr}/`, with working-tree immutability checks). In `/swarm`, `--execution-context swarm` hands `agy` segments off to native `@blind-edge-hunter` and `@acceptance-auditor` workers authorized via `swarm_handoff`; in standalone runs, `agy` steps execute headlessly with `--settings`.
+
+   A `claude` acceptance step has no shell. To let it run your tests, pass `--checks <file>` to `run-acceptance-review.mjs`:
+
+   ```json
+   {
+     "checks": [
+       { "name": "test", "command": ["npm", "test"], "timeoutMs": 600000 },
+       { "name": "lint", "command": ["npm", "run", "lint"] }
+     ]
+   }
+   ```
+
+   `command` is the program and then each argument, not a shell command line. `timeoutMs` is optional (default 120000, at most 1800000). A `claude` step may last 180 s plus the limits of all checks: 900 s in this example. A relative `--checks` path is read from `--cwd`. Keep the file outside the repository, or in `.ignis-swarm/active/` once Phase 0.5 has created it (git ignores that folder). Git must not track it, or the runner refuses it. A check runs the code under review with your rights: see [SECURITY.md](SECURITY.md).
 5. **Phase 5 (Closure):** Fixes proven `HIGH`/`MEDIUM` findings, archives `.ignis-swarm/active/` from the main checkout via `scripts/ignis-workspace.mjs archive --reason completed`, reports observed coverage and audit verdicts, and emits a pre-filled post-slice `/compact` checkpoint.
 
 > Detailed walkthrough, brief templates, model routing, and compaction checkpoints: **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)**.
