@@ -1335,6 +1335,45 @@ setInterval(() => {}, 1000);
     );
   });
 
+  it("a check that still ran when claude ended is in the result as not finished, and is stopped", async (t) => {
+    await withFixture(
+      async ({ iso, repo, shimDir }) => {
+        const pidFile = path.join(iso.dirs.root, "check.pid");
+        const source = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, process.pid + " "); setTimeout(() => {}, 30000);`;
+        const checks = path.join(iso.dirs.root, "checks.json");
+        fs.writeFileSync(checks, checksText({ name: "slow", command: [process.execPath, "-e", source], timeoutMs: 40_000 }));
+        const claude = writeShim(
+          shimDir,
+          "claude-leaves-early.mjs",
+          `import { spawn } from "node:child_process";
+import fs from "node:fs";
+const { mcpServers } = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--mcp-config") + 1], "utf8"));
+const { command, args } = mcpServers[${JSON.stringify(REVIEW_TOOLS_SERVER_NAME)}];
+const server = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"], windowsHide: true, detached: process.platform === "win32" });
+const send = (id, method, params) => server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n");
+send(1, "tools/list");
+send(2, "tools/call", { name: "run_check", arguments: { name: "slow" } });
+const running = () => fs.existsSync(${JSON.stringify(pidFile)}) && fs.readFileSync(${JSON.stringify(pidFile)}, "utf8").endsWith(" ");
+while (!running()) await new Promise((resolve) => setTimeout(resolve, 25));
+fs.writeSync(1, "Status: PASS\\n");
+process.exit(0);
+`
+        );
+        const out = await inProcess(iso, { IGNIS_CLAUDE_CMD: claude }, () =>
+          runAcceptanceReviewAsync({ base: "base-ref", cwd: repo, checks })
+        );
+        const pid = Number.parseInt(fs.readFileSync(pidFile, "utf8"), 10);
+        t.after(() => {
+          if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
+        });
+        assert.equal(out.verdict, "PASS", out.reason);
+        assert.deepEqual(out.checks, [{ name: "slow", exitCode: null, timedOut: false, durationMs: null }]);
+        await waitUntil("the check to end", () => !isPidAlive(pid), 5000);
+      },
+      { routing: chainRouting([CLAUDE_STEP]) }
+    );
+  });
+
   it("a claude step that exits non-zero keeps its own reason when the server was not ready", async () => {
     await withFixture(
       async ({ repo, shimDir, run }) => {
@@ -1357,16 +1396,18 @@ setInterval(() => {}, 1000);
           { event: "check", name: "unit", exitCode: 1, timedOut: false, durationMs: 12 },
           { event: "check", name: "lint", exitCode: null, timedOut: true, durationMs: 7000 },
           { event: "check", name: "gone", exitCode: null, timedOut: false, durationMs: 3 },
+          { event: "started", name: "slow" },
         ];
         const res = run(["--base", "base-ref", "--cwd", repo], {
           IGNIS_CLAUDE_CMD: createClaudeEchoShim(shimDir, "claude-text", "PASS", { events }),
         });
         assert.equal(res.status, 0, res.stderr);
         const lines = res.stdout.trimEnd().split("\n");
-        assert.deepEqual(lines.slice(0, 3), [
+        assert.deepEqual(lines.slice(0, 4), [
           "Check unit: exit code 1, 12 ms",
           "Check lint: timed out, 7000 ms",
           "Check gone: no exit code, 3 ms",
+          "Check slow: did not finish",
         ]);
         assert.equal(lines.at(-1), "Status: PASS");
       },

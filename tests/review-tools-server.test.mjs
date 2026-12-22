@@ -478,14 +478,35 @@ for (const [how, stop] of [
     assert.equal(await server.exited, 0);
     await answer;
     await waitUntil("both processes to end", () => !pids.some(isPidAlive), 5000);
-    const { checks } = server.report();
-    assert.deepEqual(
-      checks.map((check) => ({ ...check, durationMs: 0 })),
-      [{ name: "unit", exitCode: null, timedOut: false, durationMs: 0 }]
-    );
-    assert.ok(Number.isInteger(checks[0].durationMs) && checks[0].durationMs > 0);
+    assert.deepEqual(server.report().checks, [{ name: "unit", exitCode: null, timedOut: false, durationMs: null }]);
   });
 }
+
+test("a check behind a script ends with the server also when the report folder is gone", async (t) => {
+  const ctx = setup(t);
+  const wrapper = path.join(mk(t), WIN ? "long.cmd" : "long.sh");
+  fs.writeFileSync(
+    wrapper,
+    WIN
+      ? `@powershell -NoProfile -Command "[IO.File]::WriteAllText((Join-Path $pwd 'pids'), [string]$PID + ' '); Start-Sleep 30"\r\n`
+      : `#!/bin/sh\nsleep 30 &\nprintf "%s " "$!" > pids\nwait\n`,
+    { mode: 0o755 }
+  );
+  const server = start(t, ctx, [{ name: "unit", command: [wrapper] }]);
+  const answer = assert.rejects(server.call("run_check", { name: "unit" }), /server closed/);
+  answer.catch(() => {});
+  await waitUntil("the check to start", () => readPids(ctx.repo).length === 1, 15_000);
+  const [pid] = readPids(ctx.repo);
+  t.after(() => {
+    if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
+  });
+  fs.rmSync(path.dirname(server.reportPath), { recursive: true });
+  server.child.stdin.end();
+  const code = await server.exited;
+  await answer;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual({ code, checkAlive: isPidAlive(pid) }, { code: 0, checkAlive: false });
+});
 
 test("a check sees no secret and no setting of the plugin or of Claude", async (t) => {
   const ctx = setup(t, {

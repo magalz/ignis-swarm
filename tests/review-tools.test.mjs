@@ -77,13 +77,13 @@ test("the files of one review name only the review tools server and carry the ro
   assert.equal(path.dirname(reportPath), dir);
 });
 
-test("the server entry gives a tool call 60 s more than all checks together", (t) => {
+test("the server entry gives a tool call 150 s more than all checks together", (t) => {
   const timeoutOf = (checks) => {
     const { mcpConfigPath } = writeReviewToolsFiles(mk(t), { root: "/repo", checks });
     return JSON.parse(fs.readFileSync(mcpConfigPath, "utf8")).mcpServers[REVIEW_TOOLS_SERVER_NAME].timeout;
   };
-  assert.equal(timeoutOf([]), 60_000);
-  assert.equal(timeoutOf(parseChecks(text([UNIT, { ...UNIT, name: "lint", timeoutMs: 5000 }]))), 185_000);
+  assert.equal(timeoutOf([]), 150_000);
+  assert.equal(timeoutOf(parseChecks(text([UNIT, { ...UNIT, name: "lint", timeoutMs: 5000 }]))), 275_000);
 });
 
 test("the report says whether the server was ready and lists the checks in order", (t) => {
@@ -96,6 +96,24 @@ test("the report says whether the server was ready and lists the checks in order
   appendReviewToolsEvent(reportPath, { event: "ready" });
   appendReviewToolsEvent(reportPath, { event: "check", ...second });
   assert.deepEqual(readReviewToolsReport(reportPath), { ready: true, checks: [first, second] });
+});
+
+test("a check that started and did not end is in the report without exit code and duration, in its place", (t) => {
+  const reportPath = path.join(mk(t), "report.jsonl");
+  const done = { name: "unit", exitCode: 0, timedOut: false, durationMs: 12 };
+  const open = (name) => ({ name, exitCode: null, timedOut: false, durationMs: null });
+  const read = (...events) => {
+    for (const event of events) appendReviewToolsEvent(reportPath, event);
+    return readReviewToolsReport(reportPath).checks;
+  };
+  assert.deepEqual(read({ event: "started", name: "unit" }), [open("unit")]);
+  assert.deepEqual(read({ event: "check", ...done }), [done]);
+  assert.deepEqual(read({ event: "started", name: "unit" }), [done, open("unit")]);
+  assert.deepEqual(read({ event: "started", name: "lint" }, { event: "check", ...done, name: "lint" }), [
+    done,
+    open("unit"),
+    { ...done, name: "lint" },
+  ]);
 });
 
 test("a report line that was cut in the middle is left out", (t) => {
