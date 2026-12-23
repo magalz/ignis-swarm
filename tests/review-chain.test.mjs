@@ -6,6 +6,7 @@ import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE0_EFFORT,
   DEFAULT_PHASE4_EFFORT,
+  DEFAULT_WORKER_MODELS,
   MAX_FALLBACK_CHAIN_LENGTH,
   MODEL_SLUG_RE,
   VALID_CHAIN_PROVIDERS,
@@ -36,6 +37,16 @@ test("exports expected frozen constants", () => {
   assert.equal(DEFAULT_PHASE0_EFFORT, "medium");
   assert.equal(MODEL_SLUG_RE.test("claude-opus-5-5-medium"), true);
   assert.equal(MODEL_SLUG_RE.test("--flag"), false);
+});
+
+test("DEFAULT_WORKER_MODELS names one model per worker role and is frozen", () => {
+  assert.deepEqual(DEFAULT_WORKER_MODELS, {
+    coding: "gemini-helium-medium",
+    mechanical: "gemini-helium-low",
+    verifier: "gemini-4-neon-medium",
+    fallback: "gemini-4-neon-medium",
+  });
+  assert.equal(Object.isFrozen(DEFAULT_WORKER_MODELS), true);
 });
 
 test("isDisallowedReviewModel blocks refused tiers, bare pro and flash aliases, and Gemini names without neon or carbon", () => {
@@ -416,6 +427,7 @@ test("parseAgyModelsOutput parses tab-delimited slugs, filters disallowed models
     claudeModels: ["claude-opus-5-5-medium", "claude-sonnet-4-6"],
     geminiNeonModels: ["gemini-4-neon-high", "gemini-neon-high"],
     geminiCarbonModels: ["gemini-4-carbon-high"],
+    geminiHeliumModels: ["gemini-helium-high"],
     otherModels: ["deepseek-r1"],
     allModels: [
       "claude-opus-5-5-medium",
@@ -430,7 +442,31 @@ test("parseAgyModelsOutput parses tab-delimited slugs, filters disallowed models
     claudeModels: [],
     geminiNeonModels: [],
     geminiCarbonModels: [],
+    geminiHeliumModels: [],
     otherModels: [],
     allModels: [],
+  });
+});
+
+test("parseAgyModelsOutput lists Helium models only in geminiHeliumModels, once each, in the order of the list", () => {
+  const stdout = [
+    "gemini-helium-medium\tGemini Helium (Medium)",
+    "gemini-4-neon-medium\tGemini Neon (Medium)",
+    "gemini-helium-low\tGemini Helium (Low)",
+    "gemini-helium-medium\tGemini Helium (Medium)",
+    "gemini-4-hydrogen-low\tGemini Hydrogen (Low)",
+    "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+    "gemini-pro-orchestrator-helium\tOrchestrator (Helium)",
+    "gemini-helium-high\tOrchestrator (Helium)",
+    "gemini-helium-xhigh",
+  ].join("\r\n");
+
+  assert.deepEqual(parseAgyModelsOutput(stdout), {
+    claudeModels: [],
+    geminiNeonModels: ["gemini-4-neon-medium"],
+    geminiCarbonModels: [],
+    geminiHeliumModels: ["gemini-helium-medium", "gemini-helium-low", "gemini-helium-xhigh"],
+    otherModels: [],
+    allModels: ["gemini-4-neon-medium"],
   });
 });

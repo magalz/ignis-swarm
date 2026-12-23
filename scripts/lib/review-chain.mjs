@@ -7,6 +7,7 @@ export const MAX_FALLBACK_CHAIN_LENGTH = 5;
 export const DEFAULT_CLAUDE_CLI_MODEL = "opus";
 export const DEFAULT_AGY_CLAUDE_MODEL = "claude-opus-5-5-medium";
 export const DEFAULT_AGY_GEMINI_MODEL = "gemini-4-neon-high";
+export const DEFAULT_WORKER_MODELS = Object.freeze({});
 export const DEFAULT_PHASE4_EFFORT = "medium";
 export const DEFAULT_PHASE0_EFFORT = "medium";
 
