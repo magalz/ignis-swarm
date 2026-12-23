@@ -21,8 +21,13 @@ function childEnv(t) {
   return Object.fromEntries(Object.entries(iso.env).filter(([key]) => key.toUpperCase() !== LOOKUP_VARIABLE));
 }
 
-/** `<name>.exe` in `dir`: a copy of whoami.exe, so it does something else than the real program of that name. */
+/** `name` in `dir`, doing something else than the real program of that name: on Windows a copy of whoami.exe. */
 function plant(dir, name) {
+  fs.mkdirSync(dir, { recursive: true });
+  if (!WIN) {
+    fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
+    return;
+  }
   fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "whoami.exe"), path.join(dir, `${name}.exe`));
 }
 
@@ -35,33 +40,166 @@ function runSource(t, source, { cwd, env }) {
   return res.stdout.trim();
 }
 
-function repoWithPlantedGit(t) {
+const pathKey = (env) => Object.keys(env).find((key) => key.toUpperCase() === "PATH");
+
+function repoWithPlantedGit(t, dir = ".") {
   const env = childEnv(t);
   const repo = initGitRepo(path.join(mk(t), "repo"), { env, files: { "a.test.js": "\n" } });
   const head = runGit(repo, ["rev-parse", "HEAD"], { env });
-  plant(repo, "git");
+  plant(path.join(repo, dir), "git");
   return { env, repo, head };
 }
 
-test("the stop gate runs the git of PATH when the repository holds a git.exe", ONLY_WINDOWS, (t) => {
-  const { env, repo } = repoWithPlantedGit(t);
+function runStopGate({ env, repo }) {
   fs.appendFileSync(path.join(repo, "a.test.js"), `test${SKIP}("later", () => {});\n`);
-  const res = runNode(path.join(ROOT, "hooks", "stop-gate.mjs"), [], {
+  return runNode(path.join(ROOT, "hooks", "stop-gate.mjs"), [], {
     input: JSON.stringify({ cwd: repo, terminationReason: "NO_TOOL_CALL" }),
     cwd: repo,
     env,
     timeoutMs: 60_000,
   });
+}
+
+function assertStopGateReadsRepo(planted) {
+  const res = runStopGate(planted);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /a\.test\.js: detected skipped test/);
-});
+}
 
-test("ignis-workspace runs the git of PATH when the repository holds a git.exe", ONLY_WINDOWS, (t) => {
-  const { env, repo, head } = repoWithPlantedGit(t);
+function assertWorkspaceReadsRepo({ env, repo, head }) {
   const res = runNode(path.join(ROOT, "scripts", "ignis-workspace.mjs"), ["init", "--json"], { cwd: repo, env, timeoutMs: 30_000 });
   assert.equal(res.status, 0, res.stderr);
   const { baseSha, branch } = JSON.parse(res.stdout);
   assert.deepEqual({ baseSha, branch }, { baseSha: head, branch: "main" });
+}
+
+test("the stop gate runs the git of PATH when the repository holds a git.exe", ONLY_WINDOWS, (t) => {
+  assertStopGateReadsRepo(repoWithPlantedGit(t));
+});
+
+test("ignis-workspace runs the git of PATH when the repository holds a git.exe", ONLY_WINDOWS, (t) => {
+  assertWorkspaceReadsRepo(repoWithPlantedGit(t));
+});
+
+const RELATIVE_ENTRIES = [".", "bin", WIN ? "%IGNIS_NOT_SET%\\bin" : ""];
+
+for (const entry of RELATIVE_ENTRIES) {
+  const plantedFirst = (t) => {
+    const planted = repoWithPlantedGit(t, entry);
+    const key = pathKey(planted.env);
+    planted.env[key] = `${entry}${path.delimiter}${planted.env[key]}`;
+    return planted;
+  };
+
+  test(`the stop gate runs the real git when PATH starts with the entry "${entry}"`, (t) => {
+    assertStopGateReadsRepo(plantedFirst(t));
+  });
+
+  test(`ignis-workspace runs the real git when PATH starts with the entry "${entry}"`, (t) => {
+    assertWorkspaceReadsRepo(plantedFirst(t));
+  });
+}
+
+test("with only relative entries in PATH the stop gate ends as it does without git", (t) => {
+  const [relative, missing] = [RELATIVE_ENTRIES.join(path.delimiter), mk(t)].map((searchPath) => {
+    const planted = repoWithPlantedGit(t);
+    planted.env[pathKey(planted.env)] = searchPath;
+    const { status, stdout, stderr } = runStopGate(planted);
+    return { status, stdout: stdout.replaceAll(JSON.stringify(planted.repo).slice(1, -1), "<repo>"), stderr };
+  });
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.deepEqual(relative, missing);
+});
+
+test("with only relative entries in PATH a program is not found", (t) => {
+  const cwd = mk(t);
+  plant(cwd, "git");
+  const env = childEnv(t);
+  env[pathKey(env)] = RELATIVE_ENTRIES.join(path.delimiter);
+  const output = runSource(
+    t,
+    `import { spawnSync } from "node:child_process";
+    import ${moduleUrl("scripts", "lib", "program-lookup.mjs")};
+    console.log(spawnSync("git", ["--version"], { windowsHide: true }).error?.code);`,
+    { cwd, env }
+  );
+  assert.equal(output, "ENOENT");
+});
+
+test("a relative program with a folder starts, and so does one of the PATH that a server sets itself", (t) => {
+  const cwd = mk(t);
+  plant(cwd, "ignis-planted");
+  const env = childEnv(t);
+  const output = runSource(
+    t,
+    `import { spawnSync } from "node:child_process";
+    import { resolvePlatformCommand } from ${moduleUrl("scripts", "broker", "adapters.mjs")};
+    const start = (name, env) => {
+      const { command, args, options } = resolvePlatformCommand(name, [], env);
+      return spawnSync(command, args, { env, windowsHide: true, ...options }).status;
+    };
+    const own = { ...process.env, ${JSON.stringify(pathKey(env))}: "." };
+    console.log(JSON.stringify([
+      ...${JSON.stringify(WIN ? ["./ignis-planted", ".\\ignis-planted"] : ["./ignis-planted"])}.map((name) => start(name, process.env)),
+      start("ignis-planted", own),
+    ]));`,
+    { cwd, env }
+  );
+  assert.deepEqual(JSON.parse(output), WIN ? [0, 0, 0] : [0, 0]);
+});
+
+/** PATH after the import of program-lookup.mjs, for each value of PATH before it. */
+function pathsAfterImport(t, values) {
+  const output = runSource(
+    t,
+    `const after = [];
+    for (const [index, value] of ${JSON.stringify(values)}.entries()) {
+      process.env.PATH = value;
+      await import(${moduleUrl("scripts", "lib", "program-lookup.mjs")} + "?" + index);
+      after.push(process.env.PATH);
+    }
+    console.log(JSON.stringify(after));`,
+    { cwd: mk(t), env: childEnv(t) }
+  );
+  return JSON.parse(output);
+}
+
+test("a PATH without a relative entry stays as it is", (t) => {
+  const values = WIN
+    ? [
+        "C:\\a;D:\\b",
+        '"C:\\a b";C:\\c\\;C:\\a;C:\\a',
+        '"C:\\a;b";C:\\c',
+        "C:\\a;;C:\\b;",
+        "\\\\server\\share\\bin;C:/a/",
+        "",
+      ]
+    : ["/a:/b", "/a b/:/c/:/a:/a", '/a"b;c:/d'];
+  assert.deepEqual(pathsAfterImport(t, values), values);
+});
+
+test("only the folders of PATH that do not depend on the current drive or folder are kept", (t) => {
+  const cases = WIN
+    ? [
+        ["\\tools;C:\\a", "C:\\a"],
+        ["/tools;C:\\a", "C:\\a"],
+        ["C:tools;C:\\a", "C:\\a"],
+        ["C:;C:\\a", "C:\\a"],
+        ['C:\\a;".";"bin"', "C:\\a"],
+        ['"";C:\\a', "C:\\a"],
+        ['bin;"C:\\a;b"', '"C:\\a;b"'],
+        ['C:\\a";.;"C:\\b', 'C:\\a"'],
+        [".;%IGNIS_NOT_SET%\\bin", ""],
+      ]
+    : [
+        ["/a:", "/a"],
+        [":/a", "/a"],
+        ["/a::/b", "/a:/b"],
+        ["~/bin:$HOME/bin:/a", "/a"],
+        [".:bin", "/nonexistent"],
+        ["", "/nonexistent"],
+      ];
+  assert.deepEqual(pathsAfterImport(t, cases.map(([before]) => before)), cases.map(([, after]) => after));
 });
 
 test("killProcessTree stops the tree when the working folder holds a taskkill.exe", ONLY_WINDOWS, async (t) => {
@@ -154,8 +292,8 @@ test("a .cmd program with the env of a worker starts the programs of PATH, not o
   fs.writeFileSync(path.join(bin, "inner.cmd"), "@echo the real one\r\n");
   plant(cwd, "inner");
   const env = childEnv(t);
-  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH");
-  env[pathKey] = `${bin}${path.delimiter}${env[pathKey]}`;
+  const key = pathKey(env);
+  env[key] = `${bin}${path.delimiter}${env[key]}`;
   const output = runSource(
     t,
     `import { spawnSync } from "node:child_process";
@@ -176,7 +314,7 @@ test("every hook and script that starts programs imports program-lookup.mjs", ()
     .map((file) => ({ file: file.replaceAll("\\", "/"), source: fs.readFileSync(path.join(ROOT, file), "utf8") }))
     .filter(({ source }) => /["'](?:node:)?child_process["']/.test(source));
   assert.notEqual(starters.length, 0);
-  const missing = starters.filter(({ source }) => !/^import "\.[./\w-]*\/program-lookup\.mjs";\r?$/m.test(source));
+  const missing = starters.filter(({ source }) => !/^import (?:\{[^}]*\} from )?"\.[./\w-]*\/program-lookup\.mjs";\r?$/m.test(source));
   assert.equal(missing.length, 0, `no import of program-lookup.mjs in: ${missing.map(({ file }) => file).join(", ")}`);
 });
 
