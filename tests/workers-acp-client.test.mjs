@@ -1165,6 +1165,28 @@ describe("AcpWorkerClient permission requests", () => {
     await assertDecisions(cwd, [...table, { ...command, allow: false }], { sandbox: false });
   });
 
+  it("judges a command by the sandbox that agy runs in, which the mode sandbox always turns on", async () => {
+    const { cwd } = makeRepoWithOutside();
+    const cases = [
+      { permissionMode: "sandbox", sandbox: false, allow: true },
+      { permissionMode: "sandbox", sandbox: true, allow: true },
+      { permissionMode: "accept-edits", sandbox: false, allow: false },
+      { permissionMode: "accept-edits", sandbox: true, allow: true },
+    ];
+    for (const { allow, ...options } of cases) {
+      const name = `${options.permissionMode}, sandbox ${options.sandbox}`;
+      await assertDecisions(cwd, [{ name, request: realCommandRequest("npm test"), allow }], options);
+      const client = new AcpWorkerClient({ cwd, model: "deepseek-flash", agyCmd: mockScriptPath, ...options });
+      try {
+        await client.start();
+        const { args } = JSON.parse((await client.prompt("__INSPECT__")).text);
+        assert.equal(args.includes("--sandbox"), allow, name);
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
   it("refuses a read that leaves the workspace by any form of path", async () => {
     const { cwd, outside } = makeRepoWithOutside();
     fs.symlinkSync(path.dirname(outside), path.join(cwd, "linked-out"), LINK_TYPE);
