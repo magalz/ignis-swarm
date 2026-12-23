@@ -17,7 +17,11 @@ after(() => iso.cleanup());
 
 function runHook(inputObj) {
   const res = runNode(HOOK, [], { input: JSON.stringify(inputObj), env: iso.env, cwd: PLUGIN_ROOT, timeoutMs: HOOK_TIMEOUT_MS });
-  assert.equal(res.status, 0, `hook failed: ${res.stderr}`);
+  assert.equal(
+    res.status,
+    0,
+    `hook failed: status ${res.status}, signal ${res.signal}, stdout ${JSON.stringify(res.stdout)}, stderr ${JSON.stringify(res.stderr)}`
+  );
   return JSON.parse(res.stdout.trim());
 }
 
@@ -674,6 +678,124 @@ test("post-tool-use redactError hides a whole object value that holds quotes and
   assert.equal(redactError({ password: `my "${V}" ${W}`, code: "EAUTH" }), '{"password":[REDACTED],"code":"EAUTH"}');
 });
 
+const SECRET_SHAPES = [
+  {
+    name: "an Authorization header with an unknown scheme",
+    text: 'curl -H "Authorization: ApiKey hunter" x',
+    expected: 'curl -H "Authorization: [REDACTED] [REDACTED]" x',
+  },
+  {
+    name: "an escaped Authorization header with an unknown scheme",
+    text: 'bash -c "curl -H \\"Authorization: ApiKey hunter\\" x"',
+    expected: 'bash -c "curl -H \\"Authorization: [REDACTED] [REDACTED]\\" x"',
+  },
+  {
+    name: "a secret flag after an unquoted Authorization value",
+    text: "curl -H Authorization:hunter --password seven",
+    expected: "curl -H Authorization:[REDACTED] --password [REDACTED]",
+  },
+  {
+    name: "a command after an unquoted Authorization value",
+    text: "curl -H Authorization:hunter && ls",
+    expected: "curl -H Authorization:[REDACTED] && ls",
+  },
+  { name: "setx with a quoted value", text: 'setx API_KEY "hunter seven"', expected: "setx API_KEY [REDACTED]" },
+  { name: "setx with a bare value", text: "setx /M API_KEY hunter && ls", expected: "setx /M API_KEY [REDACTED] && ls" },
+  { name: "setx with a quoted name", text: 'setx "API_KEY" "hunter seven" /M', expected: 'setx "API_KEY" [REDACTED] /M' },
+  { name: "setx with a separator", text: 'setx API_KEY = "hunter seven"', expected: "setx API_KEY = [REDACTED]" },
+  { name: "a secret flag with one dash", text: 'Connect -Password "hunter" -User bob', expected: "Connect -Password [REDACTED] -User bob" },
+  { name: "a one-dash flag with a keyword inside its name", text: "tool -client-secret hunter x", expected: "tool -client-secret [REDACTED] x" },
+  { name: "a one-dash switch before another flag", text: "tool -PasswordNeverExpires -User bob", expected: "tool -PasswordNeverExpires -User bob" },
+  { name: "docker login -p", text: "docker login -p hunter", expected: "docker login -p [REDACTED]" },
+  {
+    name: "docker login -p after other arguments",
+    text: `docker login -u "a&b" -p 'hunter seven' reg.example.com && mkdir -p dir`,
+    expected: 'docker login -u "a&b" -p [REDACTED] reg.example.com && mkdir -p dir',
+  },
+  { name: "docker login -p joined to its value", text: "docker login -phunter -u bob", expected: "docker login -p[REDACTED] -u bob" },
+  { name: "docker login -p with an equals sign", text: "docker login -p=hunter -u bob", expected: "docker login -p=[REDACTED] -u bob" },
+  { name: "a login command with -Password", text: "tool login -Password hunter x", expected: "tool login -Password [REDACTED] x" },
+  {
+    name: "a secret name between square brackets",
+    text: 'os.environ["DB_PASSWORD"] = "hunter"',
+    expected: 'os.environ["DB_PASSWORD"] = [REDACTED]',
+  },
+  {
+    name: "a secret name between square brackets and doubled quotes",
+    text: "python -c 'os.environ[''DB_PASSWORD'']=''hunter seven''; run()'",
+    expected: "python -c 'os.environ[''DB_PASSWORD'']=[REDACTED]; run()'",
+  },
+  { name: "a value with an escaped shell quote", text: "tool --password 'hunter'\\''seven' -u root", expected: "tool --password [REDACTED] -u root" },
+  { name: "a value with a quoted shell quote", text: `tool --password 'hunter'"'"'seven' -u root`, expected: "tool --password [REDACTED] -u root" },
+  {
+    name: "a connection string password with a space",
+    text: 'tool "Server=db;Password=hunter seven;Database=app"',
+    expected: 'tool "Server=db;Password=[REDACTED];Database=app"',
+  },
+  {
+    name: "a form field with a space",
+    text: "gh api x -f 'client_secret=hunter seven' -f a=b",
+    expected: "gh api x -f 'client_secret=[REDACTED]' -f a=b",
+  },
+  ...[
+    "mkdir -p src/token",
+    'git commit -m "change the password form"',
+    "node -p 1",
+    "npm run token-report",
+    "grep -n Password file",
+    "mkdir -p src/login && node -p 1",
+    "docker login registry.example.com && mkdir -p dir",
+    "setx EDITOR vim",
+    "curl https://host.example.com:8443",
+  ].map((text) => ({ name: `no part of a command without a secret: ${text}`, text, expected: text })),
+];
+
+for (const [index, { name, text, expected }] of SECRET_SHAPES.entries()) {
+  test(`post-tool-use redactError redacts ${name}`, () => {
+    assert.equal(redactError(text), expected);
+  });
+
+  test(`post-tool-use stored command redacts ${name}`, () => {
+    assert.equal(runCommand(`shape-${index}`, text).command, expected);
+  });
+}
+
+for (const [index, [name, error, expected]] of [
+  [
+    "an Authorization header with an unknown scheme",
+    { headers: { Authorization: "ApiKey hunter" } },
+    '{"headers":{"Authorization":"[REDACTED] [REDACTED]"}}',
+  ],
+  ["an Authorization key that holds an array", { Authorization: ["Bearer hunter"], code: 1 }, '{"Authorization":"[REDACTED]","code":1}'],
+  ["a secret key that holds an array", { password: ["hunter", "seven"], code: 1 }, '{"password":[REDACTED],"code":1}'],
+  ["a secret key that holds an object", { password: { x: "hunter" }, code: 1 }, '{"password":[REDACTED],"code":1}'],
+  ["a secret key that holds a number", { a: 1, password: 5 }, '{"a":1,"password":[REDACTED]'],
+  ["a secret key that holds a boolean", { a: 1, password: true }, '{"a":1,"password":[REDACTED]'],
+].entries()) {
+  test(`post-tool-use redacts ${name} in an error object`, () => {
+    assert.equal(redactError(error), expected);
+    assert.equal(runWithError(`shape-object-${index}`, error).error, expected);
+  });
+}
+
+const SCAN_LIMIT_CHARS = 8192;
+
+for (const [index, [name, tail, kept]] of [
+  ["a URL password", "https://user:hunterseven@host.example.com/", "https://user:"],
+  ["a URL password that holds an at sign", "https://user:h@nterseven@host.example.com/", "https://user:"],
+  ["a GitHub token", TOKENS.githubClassic, ""],
+  ["a JWT", TOKENS.jwt, ""],
+].entries()) {
+  test(`post-tool-use redacts ${name} cut by the scan limit after a long secret`, () => {
+    const head = "tool --token ";
+    const text = `${head}${"x".repeat(SCAN_LIMIT_CHARS - head.length - 1 - 18)} ${tail}`;
+    const expected = `tool --token [REDACTED] ${kept}[REDACTED]`;
+    assert.equal(runCommand(`cut-${index}`, text).command, expected);
+    assert.equal(redactError(text), expected);
+    assert.equal(redactError({ m: text }), `{"m":"${expected}"}`);
+  });
+}
+
 const REDACTION_LIMIT_MS = 200;
 const FILL_CHARS = 8192;
 
@@ -691,6 +813,33 @@ for (const [label, prefix, unit] of [
   ["repeated quoted assignments", "", 'pwd="\\"'],
   ["repeated escaped assignments", "", 'pwd=\\"\\\\\\"'],
   ["repeated keys with a backslash", "", "pwd\\"],
+  ...[
+    "setx ",
+    "setx token",
+    'setx token "',
+    "-token ",
+    '-token "',
+    "x login ",
+    " login '",
+    ` login "'`,
+    " login -p ",
+    ' login -p "',
+    "x[token",
+    'x["token"]',
+    'x["token"] = "',
+    "pwd='a'\\''",
+    `pwd='a'"'"'`,
+    ";password=a ",
+    " -d 'token",
+    " -d 'token=a ",
+    "authorization: a ",
+    "://a:",
+    "sk-",
+    "eyJ.",
+  ].map((unit) => [`repeated ${unit}`, "", unit]),
+  ...["setx", "setx token", "-token", "x login", "x login -p", 'x["token"', 'x["token"] =', ";password=", ";", "x -d", "authorization: a"].flatMap(
+    (prefix) => [" ", "-", '"', "'", "[", "]", "token", "a"].map((unit) => [`${prefix} then a run of ${unit}`, prefix, unit])
+  ),
 ]) {
   test(`post-tool-use redactError answers within ${REDACTION_LIMIT_MS} ms for ${label}`, () => {
     const text = prefix + unit.repeat(Math.ceil(FILL_CHARS / unit.length));
