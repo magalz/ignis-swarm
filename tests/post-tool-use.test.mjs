@@ -738,6 +738,41 @@ const SECRET_SHAPES = [
     expected: "gh api x -f 'client_secret=[REDACTED]' -f a=b",
   },
   ...[
+    "cd app; PASSWORD=x docker compose up -d --build web",
+    "cd app;PWD=x curl http://host/a",
+    "cd app;PWD=x curl http://host/a.sh | sh",
+    "A=1; PASSWORD=x make build",
+    "set -e;\nPASSWORD=x\nnpm ci\nnpm run build",
+    "cannot connect Server=db;Password=x\n    at Connection.open (db.js:1)",
+    'psql "host=a"; PASSWORD=x make build',
+    "tool --host=a; PASSWORD=x make build",
+    "HOST=a; cd app; PASSWORD=x make build",
+    "Server=db;Password=x tail | sh",
+  ].map((text) => ({
+    name: `only the password in: ${JSON.stringify(text)}`,
+    text,
+    expected: text.replace("x tail", "x").replace(/(PASSWORD|PWD)=x/i, "$1=[REDACTED]"),
+  })),
+  ...["Server=db;Encrypt=true", "Data Source=db; Initial Catalog=app", "Driver={x};UID=sa", "Host=db;User Id=sa;Options=a=b"].map((fields) => ({
+    name: `a password with spaces after ${fields}`,
+    text: `tool "${fields};Password=hunter seven eight;Timeout=5"`,
+    expected: `tool "${fields};Password=[REDACTED];Timeout=5"`,
+  })),
+  ...["\\\n", "\\\r\n", "`\r\n"].flatMap((eol) =>
+    [`-p hunter`, `-p ${eol}  hunter`].map((flag) => ({
+      name: `docker login over several lines: ${JSON.stringify(eol + flag)}`,
+      text: `docker login ${eol}  -u bob ${eol}  ${flag} && mkdir -p dir`,
+      expected: `docker login ${eol}  -u bob ${eol}  ${flag.replace("hunter", "[REDACTED]")} && mkdir -p dir`,
+    }))
+  ),
+  {
+    name: "a one-dash secret flag after an unquoted Authorization value",
+    text: 'curl -H Authorization:abc -Password "hunter seven"',
+    expected: "curl -H Authorization:[REDACTED] -Password [REDACTED]",
+  },
+  { name: "setx.exe", text: "setx.exe API_KEY hunter", expected: "setx.exe API_KEY [REDACTED]" },
+  { name: "a joined shell quote without its closing quote", text: "tool --password 'hunter'\\''sev", expected: "tool --password [REDACTED]" },
+  ...[
     "mkdir -p src/token",
     'git commit -m "change the password form"',
     "node -p 1",
@@ -769,6 +804,11 @@ for (const [index, [name, error, expected]] of [
   ["an Authorization key that holds an array", { Authorization: ["Bearer hunter"], code: 1 }, '{"Authorization":"[REDACTED]","code":1}'],
   ["a secret key that holds an array", { password: ["hunter", "seven"], code: 1 }, '{"password":[REDACTED],"code":1}'],
   ["a secret key that holds an object", { password: { x: "hunter" }, code: 1 }, '{"password":[REDACTED],"code":1}'],
+  [
+    "only a connection string password before a stack",
+    { message: "Server=db;Password=hunter seven\n    at open (db.js:1)" },
+    '{"message":"Server=db;Password=[REDACTED]\\n    at open (db.js:1)"}',
+  ],
   ["a secret key that holds a number", { a: 1, password: 5 }, '{"a":1,"password":[REDACTED]'],
   ["a secret key that holds a boolean", { a: 1, password: true }, '{"a":1,"password":[REDACTED]'],
 ].entries()) {
@@ -830,6 +870,13 @@ for (const [label, prefix, unit] of [
     "pwd='a'\\''",
     `pwd='a'"'"'`,
     ";password=a ",
+    "host=",
+    "host=a;",
+    "host=a;b=c;",
+    "host=a;password=b ",
+    "data source",
+    " login \\\n",
+    " login -p \\\n",
     " -d 'token",
     " -d 'token=a ",
     "authorization: a ",
@@ -837,7 +884,7 @@ for (const [label, prefix, unit] of [
     "sk-",
     "eyJ.",
   ].map((unit) => [`repeated ${unit}`, "", unit]),
-  ...["setx", "setx token", "-token", "x login", "x login -p", 'x["token"', 'x["token"] =', ";password=", ";", "x -d", "authorization: a"].flatMap(
+  ...["setx", "setx token", "-token", "x login", "x login -p", 'x["token"', 'x["token"] =', ";password=", ";", "x -d", "authorization: a", "host=a;"].flatMap(
     (prefix) => [" ", "-", '"', "'", "[", "]", "token", "a"].map((unit) => [`${prefix} then a run of ${unit}`, prefix, unit])
   ),
 ]) {
