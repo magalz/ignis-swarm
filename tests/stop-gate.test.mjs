@@ -62,15 +62,10 @@ function withLateGit(box, arg) {
   return { box: withGitPreload(box, "late-git", late), marker };
 }
 
-/** The limits in ms that the hook itself set in the last run, for each kind of git call. */
+/** The limit in ms that the hook itself set for each git call of the last run, in the order of the calls. */
 function limitsOfLastRun({ root }) {
-  const limits = {};
-  for (const line of fs.readFileSync(path.join(root, GIT_CALLS), "utf8").split("\n").filter(Boolean)) {
-    const { args, timeout } = JSON.parse(line);
-    const kind = args.includes("--show-toplevel") ? "root" : args.includes("merge-base") ? "base" : "diff";
-    limits[kind] = [...new Set([...(limits[kind] ?? []), timeout ?? null])];
-  }
-  return limits;
+  const calls = fs.readFileSync(path.join(root, GIT_CALLS), "utf8").split("\n").filter(Boolean);
+  return calls.map((line) => JSON.parse(line).timeout);
 }
 
 /** Run the hook; its git calls get 30 s, so that the speed of the machine does not decide the result, and the limit that the hook set goes to GIT_CALLS. */
@@ -415,7 +410,8 @@ test("stop-gate compares with HEAD when the upstream shares no history, also whe
   assert.match(runStopGate(box, repo).out.reason, /z\.test\.js: detected focused test/);
 });
 
-test("stop-gate compares with origin/HEAD when the lookup of the upstream times out", (t) => {
+/** A repository without an upstream whose last commit adds a shortcut that origin/HEAD does not have. */
+function repoWithUnpushedShortcut(t) {
   const box = sandbox(t);
   const repo = repoIn(box);
   const git = (...args) => runGit(repo, args, { env: box.env });
@@ -423,13 +419,34 @@ test("stop-gate compares with origin/HEAD when the lookup of the upstream times 
   fs.writeFileSync(path.join(repo, "late.test.js"), `it${ONLY}('committed', () => {});\n`);
   git("add", "-A");
   git("commit", "-m", "committed shortcut");
+  return { box, repo, git };
+}
+
+test("stop-gate compares with origin/HEAD when the lookup of the upstream times out", (t) => {
+  const { box, repo } = repoWithUnpushedShortcut(t);
   const late = withLateGit(box, "@{upstream}");
 
-  const { out } = runStopGate(late.box, repo);
+  const { out, stderr } = runStopGate(late.box, repo);
   assert.ok(fs.existsSync(late.marker), "the stand-in answered the upstream lookup");
   assert.equal(out.decision, "continue");
   assert.match(out.reason, /late\.test\.js: detected focused test/);
+  assert.equal(stderr, "");
 });
+
+for (const [name, arg, hasOriginHead, message] of [
+  ["both lookups of the base time out", "merge-base", true, /^ignis-swarm stop-gate: git merge-base HEAD @\{upstream\}: .*ETIMEDOUT\n$/],
+  ["the lookup of the upstream times out and there is no origin/HEAD", "@{upstream}", false, /^ignis-swarm stop-gate: git merge-base HEAD @\{upstream\}: .*ETIMEDOUT\n$/],
+  ["there is no upstream and the lookup of origin/HEAD times out", "origin/HEAD", true, /^ignis-swarm stop-gate: git merge-base HEAD origin\/HEAD: .*ETIMEDOUT\n$/],
+]) {
+  test(`stop-gate compares with HEAD and says once on stderr that git was late when ${name}`, (t) => {
+    const { box, repo, git } = repoWithUnpushedShortcut(t);
+    if (!hasOriginHead) git("update-ref", "-d", "refs/remotes/origin/HEAD");
+
+    const { out, stderr } = runStopGate(withLateGit(box, arg).box, repo);
+    assert.deepEqual(out, {});
+    assert.match(stderr, message);
+  });
+}
 
 for (const [lookup, arg, message] of [
   ["lookup of the repository root", "--show-toplevel", /^ignis-swarm stop-gate: git rev-parse --show-toplevel: .*ETIMEDOUT\n$/],
@@ -456,10 +473,10 @@ test("stop-gate still asks to continue because of the ADR INDEX when the diff ti
 
 test("stop-gate limits each git call: 1500 ms for the root, 1000 ms for the base, 2500 ms for the diff", (t) => {
   const box = sandbox(t);
-  const repo = repoIn(box);
+  const repo = initGitRepo(path.join(box.root, "repo"), { env: box.env, commit: false });
   fs.writeFileSync(path.join(repo, "new.js"), LIB);
   assert.deepEqual(runStopGate(box, repo).out, {});
-  assert.deepEqual(limitsOfLastRun(box), { root: [1500], base: [1000], diff: [2500] });
+  assert.deepEqual(limitsOfLastRun(box), [1500, 1000, 1000, 2500, 2500, 2500, 2500, 2500]);
 });
 
 test("runStopGate reads the verdict of the hook also when each git call needs longer than the limits of the hook", (t) => {
