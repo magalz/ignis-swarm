@@ -244,10 +244,6 @@ export function isolatedEnv(overrides = {}) {
   };
 }
 
-/**
- * Run git in `cwd`; returns trimmed stdout and throws with the command and stderr on any failure.
- * Without `env`, git inherits process.env minus the variables that would aim it at another repository.
- */
 /** `name` in `dir`, doing something else than the real program of that name: on Windows a copy of whoami.exe. */
 export function plant(dir, name) {
   fs.mkdirSync(dir, { recursive: true });
@@ -260,6 +256,10 @@ export function plant(dir, name) {
 
 export const pathKey = (env) => Object.keys(env).find((key) => key.toUpperCase() === "PATH");
 
+/**
+ * Run git in `cwd`; returns trimmed stdout and throws with the command and stderr on any failure.
+ * Without `env`, git inherits process.env minus the variables that would aim it at another repository.
+ */
 export function runGit(cwd, args, { env } = {}) {
   const res = spawnSync("git", args, { cwd, env: env ?? withoutStrippedEnv(process.env), encoding: "utf8", windowsHide: true });
   if (res.error || res.status !== 0) {
