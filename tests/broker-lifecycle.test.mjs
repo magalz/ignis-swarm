@@ -159,6 +159,9 @@ async function waitFor(check, timeoutMs, what) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+/** A child of this process that has ended keeps its number until Node collects it, a moment after stop has returned. */
+const waitForEnd = (pid, what = "the end of the daemon") => waitFor(() => !isPidAlive(pid), 5000, what);
+
 const isRunning = (child) => child.exitCode === null && child.signalCode === null;
 
 /** Kill `child` and wait for its exit: until then its number counts as alive on Linux and macOS, and the cleanup would stop it again. */
@@ -240,7 +243,7 @@ test("stopDaemon kills a daemon that ignores the shutdown request", async (t) =>
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
   assert.equal(info.pid, child.pid);
   assert.equal(await stopDaemon(dataDir), true);
-  assert.equal(isPidAlive(info.pid), false, "the stubborn daemon is dead");
+  await waitForEnd(info.pid, "the end of the stubborn daemon");
   assert.equal(fs.existsSync(path.join(dataDir, "daemon.json")), false);
 });
 
@@ -255,11 +258,11 @@ test("ensureDaemon kills an old-version daemon that ignores shutdown and starts 
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
   const fresh = await ensureDaemon(iso.dirs.brokerHome, dataDir, BIN);
-  assert.equal(isPidAlive(oldInfo.pid), false, "the old daemon is dead");
+  await waitForEnd(oldInfo.pid, "the end of the old daemon");
   assert.notEqual(fresh.pid, oldInfo.pid);
   assert.equal(isPidAlive(fresh.pid), true);
   assert.equal(await stopDaemon(dataDir), true);
-  assert.equal(isPidAlive(fresh.pid), false);
+  await waitForEnd(fresh.pid);
 });
 
 const SLOW_DAEMON = `
@@ -302,7 +305,7 @@ test("stopDaemon lets a cooperative daemon finish its slow cleanup before escala
   await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
   assert.equal(await stopDaemon(dataDir), true);
   assert.equal(fs.readFileSync(marker, "utf8"), "cleaned", "the daemon finished its own cleanup before it was killed");
-  assert.equal(isPidAlive(child.pid), false);
+  await waitForEnd(child.pid);
   assert.equal(fs.existsSync(path.join(dataDir, "daemon.json")), false);
 });
 
@@ -391,7 +394,7 @@ test("ensureDaemon kills a hung daemon that no longer answers health before it s
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
   const fresh = await ensureDaemon(iso.dirs.brokerHome, dataDir, BIN);
-  assert.equal(isPidAlive(oldInfo.pid), false, "the hung daemon is dead");
+  await waitForEnd(oldInfo.pid, "the end of the hung daemon");
   assert.notEqual(fresh.pid, oldInfo.pid);
   assert.equal(isPidAlive(fresh.pid), true);
   assert.equal(await stopDaemon(dataDir), true);
@@ -432,7 +435,7 @@ test("stopDaemon escalates from SIGTERM to SIGKILL for a daemon that traps SIGTE
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "term daemon.json");
   assert.equal(await stopDaemon(dataDir), true);
   assert.equal((await exited).signal, "SIGKILL", "ended by SIGKILL after it ignored SIGTERM");
-  assert.equal(isPidAlive(info.pid), false);
+  await waitForEnd(info.pid);
   assert.equal(fs.existsSync(path.join(dataDir, "daemon.json")), false);
 });
 
@@ -541,7 +544,7 @@ test("ensureDaemon does not drop daemon.json while a pid that answers ok:false i
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "not-ok daemon.json");
   const fresh = await ensureDaemon(iso.dirs.brokerHome, dataDir, BIN);
-  assert.equal(isPidAlive(oldInfo.pid), false, "the ok:false daemon was orphaned alive after its daemon.json was dropped");
+  await waitForEnd(oldInfo.pid, "the end of the ok:false daemon whose daemon.json was dropped");
   assert.notEqual(fresh.pid, oldInfo.pid);
   assert.equal(isPidAlive(fresh.pid), true);
   assert.equal(await stopDaemon(dataDir), true);
@@ -577,7 +580,7 @@ test("the win32 hard kill takes the daemon's child process down too", { skip: PO
   }, 10_000, "child.pid"));
   assert.ok(isPidAlive(kidPid));
   assert.equal(await stopDaemon(dataDir), true);
-  assert.equal(isPidAlive(info.pid), false);
+  await waitForEnd(info.pid);
   await waitFor(() => !isPidAlive(kidPid), 10_000, "the daemon's child to die with it");
 });
 
@@ -857,7 +860,7 @@ test("stop with a process that does not answer or is not confirmed", { concurren
       });
       const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "spaced daemon.json");
       assert.equal(await stopDaemon(dataDir), true);
-      assert.equal(isPidAlive(info.pid), false, "a daemon of a data dir with spaces was not recognised");
+      await waitForEnd(info.pid, "the end of the daemon of a data dir with spaces");
     })
   );
   await Promise.all(runs);
@@ -1104,7 +1107,7 @@ test("stopDaemon waits for a start in progress and then stops the daemon it regi
   await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
   release();
   assert.equal(await stopping, true);
-  assert.equal(isPidAlive(child.pid), false);
+  await waitForEnd(child.pid);
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 
