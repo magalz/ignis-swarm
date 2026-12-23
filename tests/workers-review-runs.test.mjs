@@ -1,8 +1,12 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   MAX_REVIEW_EVENTS,
   MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
@@ -17,6 +21,9 @@ import {
   createReviewRunRecorder,
   readReviewRunsSnapshot,
 } from "../scripts/workers/review-runs.mjs";
+import { isolatedEnv, waitUntil, writeOnboardingState } from "./helpers.mjs";
+
+const PLAN_RUNNER = fileURLToPath(new URL("../scripts/run-plan-review.mjs", import.meta.url));
 
 const tempDirs = [];
 
@@ -1071,5 +1078,113 @@ describe("workers/review-runs keeps the result of a review that finishes during 
     assert.equal(JSON.parse(fs.readFileSync(run.runFile, "utf8")).state, "cancelled");
     assert.equal(fs.existsSync(run.cancelFile), true);
     assert.deepEqual(signalled, [[99201, "SIGTERM"]]);
+  });
+});
+
+describe("workers/review-runs cancels through the cancel file only", () => {
+  async function endChild(child) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+  }
+
+  for (const platform of ["win32", "linux", "darwin"]) {
+    it(`keeps a process that is not a runner alive when its number is in the run file (${platform})`, async (t) => {
+      const dataDir = makeTempDir();
+      const bystander = spawn(
+        process.execPath,
+        ["-e", 'process.on("message", (text) => process.send(text)); process.send("ready");'],
+        { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true },
+      );
+      t.after(() => endChild(bystander));
+      const ended = once(bystander, "exit").then(([code, signal]) => `ended: ${code} ${signal}`);
+      const nextMessage = () => Promise.race([once(bystander, "message").then(([text]) => text), ended]);
+      assert.equal(await nextMessage(), "ready");
+      const recorder = createReviewRunRecorder({ dataDir, role: "blind", runnerPid: bystander.pid });
+
+      const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+      let result;
+      try {
+        result = cancelReviewRun({ dataDir, runId: recorder.runId });
+      } finally {
+        Object.defineProperty(process, "platform", realPlatform);
+      }
+
+      const answer = nextMessage();
+      bystander.send("still here", () => {});
+      assert.equal(await answer, "still here");
+      assert.deepEqual(result, {
+        runId: recorder.runId,
+        id: `reviewer:${recorder.runId}`,
+        state: "cancelled",
+        reason: "cancelled from Ignis Workers UI",
+        runnerPid: bystander.pid,
+      });
+      const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8"));
+      assert.equal(stored.state, "cancelled");
+      assert.equal(fs.existsSync(path.join(dataDir, "review-runs", `${recorder.runId}.cancel`)), true);
+    });
+  }
+
+  it("ends a real runner with a hanging CLI, its child and its temp folder, and keeps the record cancelled", async (t) => {
+    const iso = isolatedEnv();
+    const connections = [];
+    let runner = null;
+    const server = net.createServer((socket) => {
+      const connection = { socket, text: "", closed: false };
+      connections.push(connection);
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk) => (connection.text += chunk));
+      socket.on("error", () => {});
+      socket.on("close", () => (connection.closed = true));
+    });
+    t.after(async () => {
+      if (runner) await endChild(runner);
+      for (const { socket } of connections) socket.destroy();
+      server.close();
+      iso.cleanup();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+
+    const shim = path.join(iso.dirs.root, "hanging-claude.mjs");
+    fs.writeFileSync(
+      shim,
+      `import net from "node:net";
+for await (const _chunk of process.stdin) {}
+const socket = net.connect(${server.address().port}, "127.0.0.1");
+socket.on("error", () => {});
+socket.on("close", () => process.exit(1));
+socket.write(process.argv[process.argv.indexOf("--mcp-config") + 1] + "\\n");
+`,
+      "utf8",
+    );
+    const planPath = path.join(iso.dirs.root, "plan.md");
+    fs.writeFileSync(planPath, "# Plan\n", "utf8");
+    writeOnboardingState(iso.dirs.brokerData, {
+      planReview: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+    });
+    runner = spawn(process.execPath, [PLAN_RUNNER, "--plan", planPath, "--cwd", iso.dirs.root, "--json"], {
+      env: { ...iso.env, IGNIS_CLAUDE_CMD: shim },
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    await waitUntil("the stand-in CLI to report its config file", () => connections[0]?.text.endsWith("\n"));
+    const cliTempDir = path.dirname(connections[0].text.trim());
+    assert.equal(fs.existsSync(cliTempDir), true);
+    const runsDir = path.join(iso.dirs.brokerData, "review-runs");
+    const [runFile] = fs.readdirSync(runsDir).filter((entry) => entry.endsWith(".json"));
+
+    cancelReviewRun({ dataDir: iso.dirs.brokerData, runId: path.basename(runFile, ".json") });
+
+    await waitUntil("the runner to end", () => runner.exitCode !== null || runner.signalCode !== null, 10_000);
+    await waitUntil("the child of the runner to end", () => connections[0].closed, 5_000);
+    assert.equal(runner.exitCode, 0);
+    assert.equal(connections.length, 1);
+    assert.equal(fs.existsSync(cliTempDir), false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(runsDir, runFile), "utf8")).state, "cancelled");
   });
 });
