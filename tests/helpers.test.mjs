@@ -586,7 +586,9 @@ test("a copy made by initGitRepo shows an edit of the same size made at once, an
 test("initGitRepo does not reuse a repository for other files or another git config", (t) => {
   const root = mk(t);
   const config = path.join(root, "gitconfig");
-  const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+  const iso = isolatedEnv({ GIT_CONFIG_GLOBAL: config });
+  t.after(() => iso.cleanup());
+  const { env } = iso;
   let made = 0;
   const committed = (files, autocrlf) => {
     fs.writeFileSync(config, `[core]\n\tautocrlf = ${autocrlf}\n`);
