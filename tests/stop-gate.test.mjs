@@ -390,6 +390,59 @@ test("stop-gate still blocks when the user input only contains the headless-revi
   assert.match(out.reason, /src\/lib\.js: detected focused test/);
 });
 
+const MAIN_IDS = { conversationId: "conv-main", rootConversationId: "conv-main" };
+const WORKER_IDS = { conversationId: "conv-worker", rootConversationId: "conv-main" };
+
+/** A repository with an ADR file that is not in the INDEX and a focused test in a tracked file. */
+function repoWithBothIssues(t) {
+  const { box, repoDir } = repoWithUnindexedAdr(t);
+  append(repoDir, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+  return { box, repoDir };
+}
+
+function assertJudged({ out, stderr }, label) {
+  assert.equal(out.decision, "continue", label);
+  assert.match(out.reason, /ADR-001-cache\.md/, label);
+  assert.match(out.reason, /src\/lib\.js: detected focused test/, label);
+  assert.equal(stderr, "", label);
+}
+
+for (const [name, extra] of [
+  ["whose conversation is not the root conversation", WORKER_IDS],
+  ["whose conversation is not the root conversation, on a loop-break attempt", { ...WORKER_IDS, executionNum: 2 }],
+  ["with isSubagent", { isSubagent: true }],
+  ["with subagent", { subagent: true }],
+  ["with a parentConversationId", { parentConversationId: "conv-main" }],
+]) {
+  test(`stop-gate lets the turn of a subagent end without git: a payload ${name}`, (t) => {
+    const { box, repoDir } = repoWithBothIssues(t);
+    assert.deepEqual(runStopGate(box, repoDir, extra), { out: {}, stderr: "" });
+    assert.deepEqual(limitsOfLastRun(box), []);
+  });
+}
+
+test("stop-gate judges the main session on the changes in the folder it shares with a subagent", (t) => {
+  const { box, repoDir } = repoWithBothIssues(t);
+  assert.deepEqual(runStopGate(box, repoDir, WORKER_IDS), { out: {}, stderr: "" });
+  assertJudged(runStopGate(box, repoDir, MAIN_IDS));
+  assert.ok(limitsOfLastRun(box).length > 0, "the main session is judged with git");
+});
+
+test("stop-gate judges a payload unless both conversation ids are non-empty strings", (t) => {
+  const { box, repoDir } = repoWithBothIssues(t);
+  for (const ids of [
+    { conversationId: "conv-main" },
+    { rootConversationId: "conv-main" },
+    { conversationId: "conv-main", rootConversationId: "" },
+    { conversationId: "", rootConversationId: "conv-main" },
+    { conversationId: "conv-main", rootConversationId: null },
+    { conversationId: "conv-main", rootConversationId: 7 },
+    { conversationId: 7, rootConversationId: "conv-main" },
+  ]) {
+    assertJudged(runStopGate(box, repoDir, ids), JSON.stringify(ids));
+  }
+});
+
 test("stop-gate starts at most 7 git processes, and 6 on a branch with an upstream", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box);
