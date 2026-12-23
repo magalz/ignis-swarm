@@ -99,7 +99,9 @@ const TICK_LITERAL = "literal";
 const TICK_ESCAPE = "escape";
 const MAX_DEPTH = 8;
 const MAX_WORK = 3_000_000;
+const FILE_NUMBER = /^(?:\d+|\*)$/;
 let work = 0;
+let dropsFiles = false;
 
 const deny = (reason) => ({ decision: "deny", reason });
 const forceAsk = (reason) => ({ decision: "force_ask", reason });
@@ -126,6 +128,7 @@ function newFrame(kind, string) {
     braced: false,
     current: string ? "" : null,
     hereString: false,
+    beforeFile: false,
     afterPipe: false,
     words: [],
     docs: [],
@@ -182,8 +185,9 @@ function scan(script, escapes, stringMode, ticks) {
     if (frame.current !== null) {
       const word = makeWord(frame.current, frame.quoted, cut || frame.opened, frame.quoteAt);
       if (frame.hereString) frame.strings.push(word);
-      else frame.words.push(word);
+      else if (!frame.beforeFile) frame.words.push(word);
       frame.hereString = false;
+      frame.beforeFile &&= word.text === "&";
     }
     frame.current = null;
     frame.quoted = false;
@@ -191,8 +195,14 @@ function scan(script, escapes, stringMode, ticks) {
     frame.opened = false;
     frame.braced = false;
   };
+  const beginRedirection = () => {
+    if (dropsFiles && frame.current !== null && !frame.beforeFile && !frame.quoted && !frame.opened && FILE_NUMBER.test(frame.current)) frame.current = null;
+    endWord();
+    frame.beforeFile = dropsFiles;
+  };
   const endSegment = (keepPipe) => {
     endWord();
+    frame.beforeFile = false;
     const { words, docs, strings, pipe } = frame;
     if (!frame.string && (words.length > 0 || strings.length > 0 || docs.length > 0)) {
       segments.push({ words, docs, strings, pipe });
@@ -267,7 +277,7 @@ function scan(script, escapes, stringMode, ticks) {
       } else {
         frame.current += ch;
       }
-    } else if (escapes && ch === "\\" && ESCAPABLE.includes(next) && next !== "") {
+    } else if (escapes && ch === "\\" && (ESCAPABLE.includes(next) || frame.beforeFile || (dropsFiles && frame.hereString)) && next !== "") {
       frame.current = (frame.current ?? "") + next;
       i += 1;
     } else if (ch === "'" || ch === '"') {
@@ -309,8 +319,9 @@ function scan(script, escapes, stringMode, ticks) {
     } else if (ch === "&" && script[i - 1] !== ">" && script[i - 1] !== "<") {
       endSegment(false);
     } else if (ch === "<" && next === "<" && !frame.arith) {
-      endWord();
+      beginRedirection();
       if (script[i + 2] === "<") {
+        frame.beforeFile = false;
         frame.hereString = true;
         i += 2;
       } else {
@@ -319,6 +330,7 @@ function scan(script, escapes, stringMode, ticks) {
         if (match === null) {
           i += 1;
         } else {
+          frame.beforeFile = false;
           const doc = {
             text: "",
             delimiter: match[1] ?? match[2] ?? match[3],
@@ -329,6 +341,14 @@ function scan(script, escapes, stringMode, ticks) {
           frame.pending.push(doc);
           i = HEREDOC_OPERATOR.lastIndex - 1;
         }
+      }
+    } else if (dropsFiles && (ch === ">" || ch === "<") && next !== "(") {
+      beginRedirection();
+      if (ch === ">" && next === "|") {
+        i += 1;
+      } else if (next === "&" && script[i + 2] === "-") {
+        frame.beforeFile = false;
+        i += 2;
       }
     } else if (/\s/.test(ch) || ch === ">" || ch === "<") {
       endWord();
@@ -713,9 +733,16 @@ function onlyDeletesRelativePaths(script) {
   return (command === "rm" || command === "rmdir") && args.every((word) => RELATIVE_WORD.test(word));
 }
 
+function readCommand(commandLine, withoutFiles) {
+  work = 0;
+  dropsFiles = withoutFiles;
+  return evaluateScript(commandLine, 0);
+}
+
 export function evaluateCommand(commandLine) {
   if (typeof commandLine !== "string" || !commandLine.trim()) return null;
   if (process.platform !== "win32" && onlyDeletesRelativePaths(commandLine)) return null;
-  work = 0;
-  return evaluateScript(commandLine, 0);
+  const verdict = readCommand(commandLine, false);
+  if (verdict?.decision === "deny" || !/[<>]/.test(commandLine)) return verdict;
+  return strongest(verdict, readCommand(commandLine, true));
 }
