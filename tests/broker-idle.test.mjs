@@ -374,6 +374,7 @@ setInterval(() => {
   assert.deepEqual(pids.map(isPidAlive), [true, true, true, true]);
   fs.writeFileSync(trigger, "1");
   assert.equal(await closed, 1);
-  const gone = await waitFor(() => !pids.some(isPidAlive), 4000);
-  assert.equal(gone, true, "a server or its child survived the crash");
+  await waitFor(() => !pids.some(isPidAlive), 4000);
+  // A number that is alive again may belong to another process by now: only our own count.
+  assert.deepEqual(pids.filter((pid) => killIfOwn(pid, work)), [], "a server or its child survived the crash");
 });
