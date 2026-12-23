@@ -386,7 +386,7 @@ function prepareMock() {
 
 function removeMock() {
   if (tmpRoot) {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -1326,10 +1326,18 @@ describe("AcpWorkerClient permission requests", () => {
       const link = `file://${cwd}/linked-deep`;
       const ups = ["/../", "/%2e%2e/", "/.%2E/", "/%2e./", "\\..\\", "/.\t./", "/%2\ne./"];
       const targets = ups.map((up) => `${link}${up}other.txt`);
+      targets.push(`${link}/..\x01`, `${link}/..\0`, `${link}/%2e%2e\x1f`);
       targets.push(`${link}/..`, `${link}/..?x`, `${link}/..#x`, `FILE:${cwd}/linked-deep/../other.txt`);
       await assertDecisions(cwd, forEachKind(targets, false));
     },
   );
+
+  it("refuses a path with a control character, which a URL parser would drop", async () => {
+    const { cwd, outside } = makeRepoWithOutside();
+    const url = pathToFileURL(outside).href;
+    const targets = [`\x01${url}`, `\0${url}`, url.replace("file:", "fi\tle:"), url.replace("file:", "file\n:"), "notes\x1f.txt"];
+    await assertDecisions(cwd, forEachKind(targets, false));
+  });
 
   it("refuses a relative path that leaves the workspace from the link the workspace was given as", async () => {
     const { root, cwd } = makeRepoWithOutside();
