@@ -10,6 +10,7 @@ const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "h
 const LIB = "export function add(a, b) { return a + b; }\n";
 const ONLY = [".", "only"].join("");
 const SKIP = [".", "skip"].join("");
+const GIT_CALLS = "git-calls.jsonl";
 
 function sandbox(t) {
   const iso = isolatedEnv();
@@ -22,7 +23,58 @@ function sandbox(t) {
   return { root, env };
 }
 
+/**
+ * Add a preload to NODE_OPTIONS of `box`: in the hook, `answer` is the body of the function that answers a git call.
+ * It can use command, args, options, fs, native (the real spawnSync) and timedOut (the result of a git that did not
+ * answer in time). A preload that is added later gets the call first.
+ */
+function withGitPreload(box, name, answer) {
+  const file = path.join(box.root, `${name}.mjs`);
+  fs.writeFileSync(
+    file,
+    `import childProcess from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const native = childProcess.spawnSync;
+const timedOut = () => {
+  const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
+  return { error, status: null, signal: "SIGTERM", stdout: "", stderr: "" };
+};
+childProcess.spawnSync = (command, args, options) => {
+  if (command !== "git") return native(command, args, options);
+  ${answer}
+};
+syncBuiltinESMExports();
+`
+  );
+  const imports = [box.env.NODE_OPTIONS, `--import ${pathToFileURL(file).href}`];
+  return { ...box, env: { ...box.env, NODE_OPTIONS: imports.filter(Boolean).join(" ") } };
+}
+
+/** A git that does not answer in time when `arg` is one of its arguments; each such call creates the file `marker`. */
+function withLateGit(box, arg) {
+  const marker = path.join(box.root, "timed-out");
+  const late = `if (args.includes(${JSON.stringify(arg)})) {
+    fs.writeFileSync(${JSON.stringify(marker)}, "");
+    return timedOut();
+  }
+  return native(command, args, options);`;
+  return { box: withGitPreload(box, "late-git", late), marker };
+}
+
+/** The limits in ms that the hook itself set in the last run, for each kind of git call. */
+function limitsOfLastRun({ root }) {
+  const limits = {};
+  for (const line of fs.readFileSync(path.join(root, GIT_CALLS), "utf8").split("\n").filter(Boolean)) {
+    const { args, timeout } = JSON.parse(line);
+    const kind = args.includes("--show-toplevel") ? "root" : args.includes("merge-base") ? "base" : "diff";
+    limits[kind] = [...new Set([...(limits[kind] ?? []), timeout ?? null])];
+  }
+  return limits;
+}
+
 function runStopGate({ root, env }, cwd, extra = {}) {
+  fs.writeFileSync(path.join(root, GIT_CALLS), "");
   const res = runNode(HOOK, [], {
     input: JSON.stringify({ cwd, terminationReason: "NO_TOOL_CALL", ...extra }),
     env,
@@ -366,29 +418,51 @@ test("stop-gate compares with origin/HEAD when the lookup of the upstream times 
   fs.writeFileSync(path.join(repo, "late.test.js"), `it${ONLY}('committed', () => {});\n`);
   git("add", "-A");
   git("commit", "-m", "committed shortcut");
-  const marker = path.join(box.root, "timed-out");
-  const preload = path.join(box.root, "late-upstream.mjs");
-  fs.writeFileSync(
-    preload,
-    [
-      'import childProcess from "node:child_process";',
-      'import fs from "node:fs";',
-      'import { syncBuiltinESMExports } from "node:module";',
-      "const native = childProcess.spawnSync;",
-      "childProcess.spawnSync = (command, args, options) => {",
-      '  if (!args.includes("@{upstream}")) return native(command, args, options);',
-      `  fs.writeFileSync(${JSON.stringify(marker)}, "");`,
-      '  const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });',
-      '  return { error, status: null, signal: "SIGTERM", stdout: "", stderr: "" };',
-      "};",
-      "syncBuiltinESMExports();",
-      "",
-    ].join("\n")
-  );
-  const env = { ...box.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` };
+  const late = withLateGit(box, "@{upstream}");
 
-  const { out } = runStopGate({ ...box, env }, repo);
-  assert.ok(fs.existsSync(marker), "the stand-in answered the upstream lookup");
+  const { out } = runStopGate(late.box, repo);
+  assert.ok(fs.existsSync(late.marker), "the stand-in answered the upstream lookup");
   assert.equal(out.decision, "continue");
   assert.match(out.reason, /late\.test\.js: detected focused test/);
+});
+
+for (const [lookup, arg, message] of [
+  ["lookup of the repository root", "--show-toplevel", /^ignis-swarm stop-gate: git rev-parse --show-toplevel: .*ETIMEDOUT\n$/],
+  ["diff", "diff", /^ignis-swarm stop-gate: git diff: .*ETIMEDOUT\n$/],
+]) {
+  test(`stop-gate lets the turn end and says on stderr that git was late when the ${lookup} times out`, (t) => {
+    const box = sandbox(t);
+    const repo = repoIn(box);
+    append(repo, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+
+    const { out, stderr } = runStopGate(withLateGit(box, arg).box, repo);
+    assert.deepEqual(out, {});
+    assert.match(stderr, message);
+  });
+}
+
+test("stop-gate still asks to continue because of the ADR INDEX when the diff times out", (t) => {
+  const { box, repoDir } = repoWithUnindexedAdr(t);
+  const { out, stderr } = runStopGate(withLateGit(box, "diff").box, repoDir);
+  assert.equal(out.decision, "continue");
+  assert.match(out.reason, /ADR-001-cache\.md/);
+  assert.match(stderr, /git diff: .*ETIMEDOUT/);
+});
+
+test("stop-gate limits each git call: 1500 ms for the root, 1000 ms for the base, 2500 ms for the diff", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  fs.writeFileSync(path.join(repo, "new.js"), LIB);
+  assert.deepEqual(runStopGate(box, repo).out, {});
+  assert.deepEqual(limitsOfLastRun(box), { root: [1500], base: [1000], diff: [2500] });
+});
+
+test("runStopGate reads the verdict of the hook also when each git call needs longer than the limits of the hook", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  append(repo, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+  const slow = withGitPreload(box, "slow-git", "return options.timeout < 10_000 ? timedOut() : native(command, args, options);");
+  const { out, stderr } = runStopGate(slow, repo);
+  assert.equal(stderr, "");
+  assert.match(out.reason, /src\/lib\.js: detected focused test/);
 });
