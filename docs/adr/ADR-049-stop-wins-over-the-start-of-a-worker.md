@@ -28,7 +28,7 @@ A spawn waits until `agy acp` has answered the first requests. A stop in that ti
 - Keeping a cancel until the turn starts: the turn would start and cost money.
 
 ## Consequences
-- When a start fails by itself and a stop comes while its `agy` is being ended, the worker is `stopped` and the reason of the failure is lost.
+- When a start fails by itself and a stop comes before the failure is recorded, the worker is `stopped` and the reason of the failure is lost.
 - The ID and the place in the worker limit are free from the moment a stop is called. With isolation `shared`, a spawn sent before the stop has answered can share the folder with the old `agy` until that one has ended (AGYSWM-268).
 - The first spawn of a daemon starts the gateway before the worker is listed. A stop in that short time answers `not_found` (AGYSWM-268).
 
