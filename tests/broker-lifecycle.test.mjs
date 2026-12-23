@@ -1384,12 +1384,14 @@ for (const [name, act] of [
   test(`${name} in a copied data folder does not end a daemon of an old version that runs in the original`, async (t) => {
     const { iso, dataDir, child } = await startMuteDaemonIn(t, "broker-data", { source: OBEDIENT_OLD_DAEMON });
     const copy = path.join(iso.dirs.root, "copy");
-    t.after(() => killIfOwn(readDaemonInfo(copy)?.pid, copy));
     fs.cpSync(dataDir, copy, { recursive: true });
-    await act(iso, copy);
-    assert.equal(isRunning(child), true, "the daemon of the original folder was ended");
-    assert.notEqual(readDaemonInfo(copy)?.pid, child.pid, "the stale daemon.json of the copy was kept");
-    await stopDaemon(copy);
+    try {
+      await act(iso, copy);
+      assert.equal(isRunning(child), true, "the daemon of the original folder was ended");
+      assert.notEqual(readDaemonInfo(copy)?.pid, child.pid, "the stale daemon.json of the copy was kept");
+    } finally {
+      killIfOwn(readDaemonInfo(copy)?.pid, copy);
+    }
   });
 }
 
