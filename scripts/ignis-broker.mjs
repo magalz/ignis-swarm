@@ -148,6 +148,12 @@ function parseCallArgs(flags) {
 
 async function cmdDaemon({ home, dataDir, flags }) {
   const port = typeof flags.port === "string" ? Number(flags.port) : 0;
+  const chosen = flags["data-dir"];
+  if (chosen !== undefined) {
+    if (typeof chosen !== "string" || !chosen.trim()) throw new Error("--data-dir needs a folder: ignis-broker daemon --data-dir <dir>");
+    dataDir = path.resolve(chosen);
+    process.env.IGNIS_BROKER_DATA = dataDir;
+  }
   await runDaemon(home, dataDir, Number.isFinite(port) ? port : 0);
 }
 
