@@ -843,6 +843,10 @@ const OTHER_WORKER_NAMES = [
   "w3-backend-ema",
   "w3",
   "code-review",
+  "worker-security-auditor",
+  "worker-fix-blind-reviewer",
+  "@Worker-verifier-2",
+  "impl-form-reviewer-2",
   "monitor",
 ];
 const swarmDecision = (args) => evaluateSwarm({ toolCall: { name: "swarm", args } });
