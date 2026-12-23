@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { collectChanges } from "../scripts/lib/git-changes.mjs";
 import {
   BROKER_ENTRY,
   describeRun,
@@ -511,17 +512,106 @@ test("a second initGitRepo without files starts no git process and gives everyth
   }
 });
 
-test("initGitRepo with files starts at most two git processes and commits the files", (t) => {
+test("the first initGitRepo of a process starts three git processes, with and without files", (t) => {
+  const dir = mk(t);
+  const script = path.join(dir, "first.mjs");
+  fs.writeFileSync(
+    script,
+    `import { initGitRepo } from ${JSON.stringify(new URL("./helpers.mjs", import.meta.url).href)};
+initGitRepo(process.argv[2], { files: JSON.parse(process.argv[3]) });
+`
+  );
+  for (const [name, files] of [["with", { "a.txt": "one\n" }], ["without", {}]]) {
+    const count = countGitProcesses(t, () => {
+      const res = runNode(script, [path.join(dir, name), JSON.stringify(files)], { timeoutMs: 60_000 });
+      assert.equal(res.status, 0, describeRun(res));
+    });
+    assert.equal(count, 3, `${name} files: init, add and commit`);
+  }
+});
+
+const SAME_FILES = { "a.txt": "one\n", "src/b.txt": "two\n", "bin/run.sh": "#!/bin/sh\n", "jos\u00e9.txt": "three\n" };
+
+/** What the git commands of the product and the tests say about `repo`. */
+function viewOf(repo) {
+  const read = (...args) => runGit(repo, ["-c", "core.quotePath=false", ...args]);
+  return {
+    head: read("rev-parse", "HEAD"),
+    tree: read("ls-tree", "-r", "HEAD"),
+    index: read("ls-files", "-s"),
+    changes: collectChanges(repo),
+    modified: read("ls-files", "-m"),
+    cached: read("diff", "--cached"),
+    diffHead: read("diff", "--stat", "HEAD"),
+    diff: read("diff"),
+    status: read("status", "--porcelain"),
+  };
+}
+
+test("a second initGitRepo with the same files starts no git process and equals the first", (t) => {
   const root = mk(t);
-  initGitRepo(path.join(root, "first"));
-  const repo = path.join(root, "repo");
-  const count = countGitProcesses(t, () => initGitRepo(repo, { files: { "a.txt": "one\n", "src/b.txt": "two\n" } }));
-  assert.equal(count, 2, "add and commit");
-  assert.equal(runGit(repo, ["ls-tree", "-r", "--name-only", "HEAD"]), "a.txt\nsrc/b.txt");
-  assert.equal(runGit(repo, ["rev-list", "--count", "HEAD"]), "1");
-  assert.equal(runGit(repo, ["status", "--porcelain"]), "");
-  fs.writeFileSync(path.join(repo, "a.txt"), "eno\n");
-  assert.equal(runGit(repo, ["diff", "--name-only"]), "a.txt", "git sees an edit of the same size made at once");
+  const first = initGitRepo(path.join(root, "first"), { files: SAME_FILES });
+  const sameBytes = Object.fromEntries(
+    Object.entries(SAME_FILES)
+      .reverse()
+      .map(([name, text]) => [name, Buffer.from(text)])
+  );
+  const second = path.join(root, "second");
+  assert.equal(countGitProcesses(t, () => initGitRepo(second, { files: sameBytes })), 0);
+
+  const view = viewOf(second);
+  assert.deepEqual(view, viewOf(first));
+  assert.equal(view.tree.split("\n").length, 4);
+  assert.deepEqual(view.changes, { diff: "", bytes: 0, error: null });
+  for (const key of ["modified", "cached", "diffHead", "diff", "status"]) assert.equal(view[key], "", key);
+  for (const [name, text] of Object.entries(SAME_FILES)) assert.equal(fs.readFileSync(path.join(second, name), "utf8"), text);
+  runGit(second, ["fsck", "--strict"]);
+});
+
+test("a copy made by initGitRepo shows an edit of the same size made at once, and stashes it", (t) => {
+  const root = mk(t);
+  initGitRepo(path.join(root, "first"), { files: SAME_FILES });
+  const [forStatus, forChanges, forStash] = ["status", "changes", "stash"].map((name) => {
+    const repo = initGitRepo(path.join(root, name), { files: SAME_FILES });
+    fs.writeFileSync(path.join(repo, "a.txt"), "eno\n");
+    return repo;
+  });
+  assert.equal(runGit(forStatus, ["status", "--porcelain"]), "M a.txt");
+  assert.match(collectChanges(forChanges).diff, /^-one\n\+eno$/m);
+  runGit(forStash, ["stash"]);
+  assert.equal(runGit(forStash, ["diff", "--name-only", "HEAD", "stash@{0}"]), "a.txt");
+  assert.equal(runGit(forStash, ["status", "--porcelain"]), "");
+});
+
+test("initGitRepo does not reuse a repository for other files or another git config", (t) => {
+  const root = mk(t);
+  const config = path.join(root, "gitconfig");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+  let made = 0;
+  const committed = (files, autocrlf) => {
+    fs.writeFileSync(config, `[core]\n\tautocrlf = ${autocrlf}\n`);
+    const repo = initGitRepo(path.join(root, `repo-${++made}`), { env, files });
+    const names = runGit(repo, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
+    return Object.fromEntries(
+      names.map((name) => [name, spawnSync("git", ["cat-file", "blob", `HEAD:${name}`], { cwd: repo, windowsHide: true }).stdout.toString("latin1")])
+    );
+  };
+  const cases = [
+    { "a.txt": "x\r\n" },
+    { "a.txt": "y\r\n" },
+    { "b.txt": "x\r\n" },
+    { "a.sh": "x\r\n" },
+    { "\u00e1.txt": "x\r\n" },
+    { "a.txt": "x\r\n", "b.txt": "" },
+    { "a.txt": Buffer.from([0xff, 0x00]) },
+    { "a.txt": Buffer.from([0xfe, 0x00]) },
+    { "a.txt": "\ufffd\0" },
+  ];
+  for (const files of cases) {
+    const expected = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, Buffer.from(content).toString("latin1")]));
+    assert.deepEqual(committed(files, false), expected);
+  }
+  assert.deepEqual(committed(cases[0], true), { "a.txt": "x\n" });
 });
 
 test("initGitRepo gives the .git folder that git init gives, except for the settings it adds", (t) => {
