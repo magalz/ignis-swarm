@@ -118,7 +118,8 @@ export class WorkerPool {
   #usedApiKeys = new Set();
   #workers = new Map();
   #pendingSpawns = new Set();
-  #runningStops = new Set();
+  #closings = new Set();
+  #shuttingDown = false;
 
   constructor({
     home,
@@ -179,6 +180,19 @@ export class WorkerPool {
     return this.#activeCount() > 0;
   }
 
+  #trackClosing(closing) {
+    this.#closings.add(closing);
+    const forget = () => this.#closings.delete(closing);
+    closing.then(forget, forget);
+    return closing;
+  }
+
+  #requireNotShuttingDown() {
+    if (this.#shuttingDown) {
+      throw new WorkerError("conflict", "The broker is stopping and starts no worker");
+    }
+  }
+
   #requireEnabledSettings() {
     let settings;
     try {
@@ -210,6 +224,8 @@ export class WorkerPool {
       try {
         const gw = this.#gatewayFactory({ apiKey });
         const info = await gw.start();
+        if (this.#shuttingDown) await gw.close();
+        this.#requireNotShuttingDown();
         if (this.#apiKey !== apiKey) gw.setApiKey(this.#apiKey);
         this.#gateway = gw;
         this.#gatewayInfo = info;
@@ -444,6 +460,7 @@ export class WorkerPool {
       throw new WorkerError("validation", "Worker task must be a non-empty string");
     }
 
+    this.#requireNotShuttingDown();
     const settings = this.#requireEnabledSettings();
     const model = requestedModel ?? settings.defaultModel;
     const sandbox = requestedSandbox ?? settings.sandbox;
@@ -489,6 +506,7 @@ export class WorkerPool {
     this.#pendingSpawns.add(id);
     try {
       const gwInfo = await this.#ensureGateway(apiKey);
+      this.#requireNotShuttingDown();
       const targetCwd = path.resolve(cwd || process.cwd());
 
       let workerCwd = targetCwd;
@@ -704,13 +722,7 @@ export class WorkerPool {
   }
 
   async stop(options) {
-    const stopping = this.#stopWorker(options);
-    this.#runningStops.add(stopping);
-    try {
-      return await stopping;
-    } finally {
-      this.#runningStops.delete(stopping);
-    }
+    return this.#trackClosing(this.#stopWorker(options));
   }
 
   async #stopWorker({ id, removeWorktree: shouldRemove = false } = {}) {
@@ -794,7 +806,8 @@ export class WorkerPool {
   }
 
   async shutdown() {
-    const closeTasks = [...this.#runningStops];
+    this.#shuttingDown = true;
+    if (this.#gatewayStartPromise) this.#trackClosing(this.#gatewayStartPromise);
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) {
         worker.state = "stopped";
@@ -803,19 +816,15 @@ export class WorkerPool {
       const client = worker.client;
       worker.client = null;
       if (client) {
-        closeTasks.push(Promise.resolve().then(() => client.close()));
+        this.#trackClosing(Promise.resolve().then(() => client.close()));
       }
     }
-    await Promise.allSettled(closeTasks);
+    await Promise.allSettled(this.#closings);
 
     const gw = this.#gateway;
     this.#gateway = null;
     this.#gatewayInfo = null;
-    this.#gatewayStartPromise = null;
-    if (gw) {
-      try {
-        await gw.close();
-      } catch {}
-    }
+    if (gw) this.#trackClosing(Promise.resolve().then(() => gw.close()));
+    await Promise.allSettled(this.#closings);
   }
 }
