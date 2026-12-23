@@ -29,7 +29,8 @@ Without a named model, a worker runs on the coordinator's model. In 27 local swa
 - Phase 4 reviewer names keep their own, stricter rules (ADR-006, ADR-026).
 
 ## Consequences
-- A verifier or reviewer cannot be forked from a coordinator on a refused model.
+- A fork of a verifier or reviewer that names a refused model is refused. The hook does not compare the model of a fork with the coordinator's.
+- `inherit` is looked at only on `add`: switching a running worker to it is not refused.
 - The rule reads names. A verifier with another name (`verifier2`, `verify-slice`) is not recognized, and a coding worker named `fix-blind-reviewer` counts as a reviewer.
 - It does not check that the model exists or that the account lists it.
 - When the hook cannot load its gate, every worker without a Phase 4 reviewer name passes, verifiers too.
