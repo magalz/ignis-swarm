@@ -289,8 +289,7 @@ function queryCommandLine(pid) {
 }
 
 function normalizePath(value) {
-  const slashed = value.replace(/\\/g, "/");
-  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
+  return process.platform === "win32" ? value.replace(/\\/g, "/").toLowerCase() : value;
 }
 
 function commandLineIdentity(line, dataDir) {
