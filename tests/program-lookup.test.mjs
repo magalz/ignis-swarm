@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { initGitRepo, isolatedEnv, mk, runGit, runNode, waitUntil } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, mk, runGit, runNode, waitUntil } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const ONLY_WINDOWS = { skip: !WIN && "only Windows looks a program up in the working folder" };
@@ -67,12 +67,12 @@ test("ignis-workspace runs the git of PATH when the repository holds a git.exe",
 test("killProcessTree stops the tree when the working folder holds a taskkill.exe", ONLY_WINDOWS, async (t) => {
   let pids = [];
   t.after(async () => {
-    for (const pid of pids.filter(isPidAlive)) process.kill(pid, "SIGKILL");
-    await waitUntil("the processes of the test to end", () => !pids.some(isPidAlive), 5000);
+    const killed = pids.filter((pid) => killIfOwn(pid, cwd));
+    await waitUntil("the processes of the test to end", () => !killed.some(isPidAlive), 5000);
   });
   const cwd = mk(t);
   plant(cwd, "taskkill");
-  const parent = `const { pid } = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", detached: true, windowsHide: true });
+  const parent = `const { pid } = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", process.argv[1]], { stdio: "ignore", detached: true, windowsHide: true });
     console.log(pid);
     setTimeout(() => {}, 60000);`;
   pids = JSON.parse(
@@ -81,7 +81,7 @@ test("killProcessTree stops the tree when the working folder holds a taskkill.ex
       `import { spawn } from "node:child_process";
       import os from "node:os";
       import { killProcessTree } from ${moduleUrl("scripts", "broker", "adapters.mjs")};
-      const child = spawn(process.execPath, ["-e", ${JSON.stringify(parent)}], { cwd: os.tmpdir(), stdio: ["ignore", "pipe", "ignore"], detached: true, windowsHide: true });
+      const child = spawn(process.execPath, ["-e", ${JSON.stringify(parent)}, ${JSON.stringify(cwd)}], { cwd: os.tmpdir(), stdio: ["ignore", "pipe", "ignore"], detached: true, windowsHide: true });
       const grandchild = await new Promise((resolve) => child.stdout.once("data", (data) => resolve(Number(data))));
       await killProcessTree(child.pid);
       console.log(JSON.stringify([child.pid, grandchild]));

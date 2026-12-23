@@ -7,7 +7,7 @@ import http from "node:http";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { BROKER_ENTRY, isolatedEnv, waitUntil, writeMockStdioServer } from "./helpers.mjs";
+import { BROKER_ENTRY, isolatedEnv, killIfOwn, waitUntil, writeMockStdioServer } from "./helpers.mjs";
 
 const CLI_TIMEOUT_MS = 60_000;
 const BODY_CAP_BYTES = 16 * 1024 * 1024;
@@ -176,12 +176,7 @@ test("a daemon killed hard is replaced on the next CLI call, which succeeds exac
   assert.equal(isPidAlive(oldInfo.pid), true);
   assert.equal(ctx.callCount(), 1);
 
-  if (process.platform === "win32") {
-    const killed = spawnSync("taskkill", ["/PID", String(oldInfo.pid), "/F"], { timeout: 20_000, windowsHide: true });
-    assert.equal(killed.status, 0, String(killed.stderr));
-  } else {
-    process.kill(oldInfo.pid, "SIGKILL");
-  }
+  assert.equal(killIfOwn(oldInfo.pid, ctx.iso.dirs.brokerData), true, "the daemon was not killed");
   await waitUntil("the killed daemon to exit", () => !isPidAlive(oldInfo.pid));
 
   const second = ctx.cli("call", "demo", "echo");

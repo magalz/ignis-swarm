@@ -19,7 +19,7 @@ import {
 } from "../scripts/run-acceptance-review.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { initGitRepo, isolatedEnv, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-acceptance-review.mjs");
@@ -1342,7 +1342,7 @@ describe("acceptance-review runner: review tools of the claude step", () => {
           fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + " ");
           setTimeout(() => fs.writeFileSync(${JSON.stringify(lateFile)}, "late"), 4000);`;
         const checks = path.join(iso.dirs.root, "checks.json");
-        fs.writeFileSync(checks, checksText({ name: "stubborn", command: [process.execPath, "-e", source], timeoutMs: 30_000 }));
+        fs.writeFileSync(checks, checksText({ name: "stubborn", command: [process.execPath, "-e", source, pidFile], timeoutMs: 30_000 }));
         const claude = writeShim(
           shimDir,
           "claude-real-server.mjs",
@@ -1364,9 +1364,7 @@ setInterval(() => {}, 1000);
         await waitUntil("the check to start", () => readPid() > 0, 15_000);
         const startedAt = Date.now();
         const pid = readPid();
-        t.after(() => {
-          if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
-        });
+        t.after(() => killIfOwn(pid, pidFile));
         cancel.abort(new Error("cancelled by the test"));
         const out = await review;
         assert.equal(out.completed, false);
@@ -1384,7 +1382,7 @@ setInterval(() => {}, 1000);
         const pidFile = path.join(iso.dirs.root, "check.pid");
         const source = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, process.pid + " "); setTimeout(() => {}, 30000);`;
         const checks = path.join(iso.dirs.root, "checks.json");
-        fs.writeFileSync(checks, checksText({ name: "slow", command: [process.execPath, "-e", source], timeoutMs: 40_000 }));
+        fs.writeFileSync(checks, checksText({ name: "slow", command: [process.execPath, "-e", source, pidFile], timeoutMs: 40_000 }));
         const claude = writeShim(
           shimDir,
           "claude-leaves-early.mjs",
@@ -1406,9 +1404,7 @@ process.exit(0);
           runAcceptanceReviewAsync({ base: "base-ref", cwd: repo, checks })
         );
         const pid = Number.parseInt(fs.readFileSync(pidFile, "utf8"), 10);
-        t.after(() => {
-          if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
-        });
+        t.after(() => killIfOwn(pid, pidFile));
         assert.equal(out.verdict, "PASS", out.reason);
         assert.deepEqual(out.checks, [{ name: "slow", exitCode: null, timedOut: false, durationMs: null }]);
         await waitUntil("the check to end", () => !isPidAlive(pid), 5000);

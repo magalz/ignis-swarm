@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { acquireLock, ensureDaemon, isPidAlive, readDaemonInfo, stopDaemon } from "../scripts/broker/lifecycle.mjs";
 import { truncateContentBlocks } from "../scripts/broker/spill.mjs";
-import { isolatedEnv, mkTemp, runNode } from "./helpers.mjs";
+import { isolatedEnv, killIfOwn, mkTemp, runNode } from "./helpers.mjs";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "ignis-broker.mjs");
 const POSIX = process.platform !== "win32";
@@ -24,10 +24,7 @@ function envWithoutTools(env, emptyBin) {
 function stopDaemonFor({ env, dataDir }) {
   const info = readDaemonInfo(dataDir);
   runNode(BIN, ["stop"], { env, timeoutMs: 15_000 });
-  if (isPidAlive(info?.pid)) {
-    try {
-      process.kill(info.pid, "SIGKILL");
-    } catch {}
+  if (killIfOwn(info?.pid, dataDir)) {
     const deadline = Date.now() + 5000;
     while (isPidAlive(info.pid) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
@@ -158,13 +155,6 @@ function startFakeDaemon(root, dataDir, version) {
   return spawn(process.execPath, [script, dataDir, version, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
 }
 
-function killQuietly(pid) {
-  if (!pid) return;
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch {}
-}
-
 test("a waiter outlasts a holder that keeps the lock past the old 6 s budget", async (t) => {
   const root = mkTemp("ignis-life-lock-");
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -186,7 +176,7 @@ test("racing evictors of a stale lock never both hold it", async (t) => {
   const root = mkTemp("ignis-life-race-");
   const children = [];
   t.after(() => {
-    children.forEach((c) => killQuietly(c.pid));
+    children.forEach((c) => c.kill("SIGKILL"));
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const lockPath = path.join(root, "daemon.lock");
@@ -206,7 +196,7 @@ test("racing evictors of a stale lock never both hold it", async (t) => {
     results.push(
       new Promise((resolve) => {
         const timer = setTimeout(() => {
-          killQuietly(child.pid);
+          child.kill("SIGKILL");
           resolve({ code: "timeout", stderr });
         }, 20_000);
         child.on("exit", (code) => {
@@ -224,7 +214,7 @@ test("stopDaemon kills a daemon that ignores the shutdown request", async (t) =>
   const dataDir = iso.dirs.brokerData;
   const child = startFakeDaemon(iso.dirs.root, dataDir, BROKER_VERSION);
   t.after(() => {
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
@@ -239,8 +229,8 @@ test("ensureDaemon kills an old-version daemon that ignores shutdown and starts 
   const dataDir = iso.dirs.brokerData;
   const old = startFakeDaemon(iso.dirs.root, dataDir, "0.0.1");
   t.after(() => {
-    killQuietly(old.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    old.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
@@ -286,7 +276,7 @@ test("stopDaemon lets a cooperative daemon finish its slow cleanup before escala
   fs.writeFileSync(script, SLOW_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, marker, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
@@ -316,7 +306,7 @@ test("stopDaemon keeps daemon.json while a pid that does not answer health is st
   fs.writeFileSync(script, MUTE_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
@@ -332,7 +322,7 @@ test("stopDaemon matches its own daemon when the data dir has a trailing separat
   fs.writeFileSync(script, MUTE_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
@@ -361,7 +351,7 @@ test("stopDaemon throws and keeps daemon.json when the pid survives every kill",
   let unpin = () => {};
   t.after(() => {
     unpin();
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
@@ -375,7 +365,7 @@ test("ignis-broker stop exits non-zero and names the pid when the daemon cannot 
   const dataDir = iso.dirs.brokerData;
   const child = startFakeDaemon(iso.dirs.root, dataDir, BROKER_VERSION);
   t.after(() => {
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
@@ -405,8 +395,8 @@ test("ensureDaemon kills a hung daemon that no longer answers health before it s
   fs.writeFileSync(script, MUTE_DAEMON);
   const hung = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(hung.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    hung.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
@@ -426,8 +416,8 @@ test("ensureDaemon throws instead of spawning a second daemon when the hung pid 
   let unpin = () => {};
   t.after(() => {
     unpin();
-    killQuietly(hung.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    hung.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
@@ -446,7 +436,7 @@ test("stopDaemon escalates from SIGTERM to SIGKILL for a daemon that traps SIGTE
   const child = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore" });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
   t.after(() => {
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "term daemon.json");
@@ -463,7 +453,7 @@ test("stopDaemon never kills a pid that answers health but is not a broker daemo
   fs.writeFileSync(script, FAKE_DAEMON);
   const decoy = spawn(process.execPath, [script, dataDir, BROKER_VERSION], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(decoy.pid);
+    decoy.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "decoy daemon.json");
@@ -479,7 +469,7 @@ test("stopDaemon never kills an unrelated pid that does not answer health and dr
   fs.writeFileSync(script, MUTE_DAEMON);
   const decoy = spawn(process.execPath, [script, dataDir], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(decoy.pid);
+    decoy.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "decoy daemon.json");
@@ -495,8 +485,8 @@ test("ensureDaemon never kills an unrelated live pid recorded in daemon.json and
   fs.writeFileSync(script, MUTE_DAEMON);
   const decoy = spawn(process.execPath, [script, dataDir], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(decoy.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    decoy.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "decoy daemon.json");
@@ -511,7 +501,7 @@ test("stopDaemon stops a healthy daemon through /admin/shutdown even when its id
   const iso = isolatedEnv();
   const dataDir = iso.dirs.brokerData;
   t.after(() => {
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   // Start it through the CLI, not in this process: on POSIX a daemon whose parent is
@@ -550,7 +540,7 @@ test("ensureDaemon refuses to spawn when it cannot confirm what the hung pid is"
   fs.writeFileSync(script, MUTE_DAEMON);
   const hung = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore" });
   t.after(() => {
-    killQuietly(hung.pid);
+    hung.kill("SIGKILL");
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
@@ -587,8 +577,8 @@ test("ensureDaemon does not drop daemon.json while a pid that answers ok:false i
   fs.writeFileSync(script, NOT_OK_DAEMON);
   const sick = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(sick.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    sick.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "not-ok daemon.json");
@@ -602,7 +592,7 @@ test("ensureDaemon does not drop daemon.json while a pid that answers ok:false i
 const TREE_DAEMON = FAKE_DAEMON.replace(
   "setInterval",
   `import { spawn } from "node:child_process";
-const kid = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true, detached: true });
+const kid = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", dataDir], { stdio: "ignore", windowsHide: true, detached: true });
 fs.writeFileSync(path.join(dataDir, "child.pid"), String(kid.pid));
 setInterval`
 );
@@ -615,8 +605,8 @@ test("the win32 hard kill takes the daemon's child process down too", { skip: PO
   const daemon = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   let kidPid;
   t.after(() => {
-    killQuietly(daemon.pid);
-    killQuietly(kidPid);
+    daemon.kill("SIGKILL");
+    killIfOwn(kidPid, dataDir);
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "tree daemon.json");
@@ -639,8 +629,8 @@ test("stopDaemon and ensureDaemon never kill the broker daemon of another data d
   const dataA = isoA.dirs.brokerData;
   const dataB = isoB.dirs.brokerData;
   t.after(() => {
-    killQuietly(readDaemonInfo(dataB)?.pid);
-    killQuietly(readDaemonInfo(dataA)?.pid);
+    killIfOwn(readDaemonInfo(dataB)?.pid, dataB);
+    killIfOwn(readDaemonInfo(dataA)?.pid, dataA);
     isoA.cleanup();
     isoB.cleanup();
   });
@@ -676,8 +666,8 @@ test("a broker daemon whose --data-dir only starts with this data dir counts as 
     windowsHide: true,
   });
   t.after(() => {
-    killQuietly(decoy.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    decoy.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "prefix daemon.json");
@@ -695,8 +685,8 @@ test("a broker command line without --data-dir is never killed and never replace
   fs.writeFileSync(script, MUTE_DAEMON);
   const old = spawn(process.execPath, [script, dataDir, BIN, "daemon"], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(old.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    old.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "old daemon.json");
@@ -716,7 +706,7 @@ test("a data dir with spaces is matched", async (t) => {
   fs.writeFileSync(script, FAKE_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(child.pid);
+    child.kill("SIGKILL");
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "spaced daemon.json");
@@ -918,8 +908,8 @@ function startSlowDaemon(t) {
   fs.writeFileSync(script, SLOW_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, marker, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(() => {
-    killQuietly(child.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    child.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   return { iso, dataDir, marker, child };
@@ -956,7 +946,7 @@ test("stopDaemon waits for a start in progress and then stops the daemon it regi
   const dataDir = iso.dirs.brokerData;
   let child;
   t.after(() => {
-    killQuietly(child?.pid);
+    child?.kill("SIGKILL");
     iso.cleanup();
   });
   const release = await acquireLock(path.join(dataDir, "daemon.lock"));
@@ -999,8 +989,8 @@ function isolatedNewer(t) {
   const dataDir = iso.dirs.brokerData;
   let child;
   t.after(() => {
-    killQuietly(child?.pid);
-    killQuietly(readDaemonInfo(dataDir)?.pid);
+    child?.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
   const start = async () => {

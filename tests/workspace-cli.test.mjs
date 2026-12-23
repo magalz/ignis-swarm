@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACTIVE_DIR, MANIFEST_FILE, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
-import { initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
+import { describeRun, initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
 
 const CLI_ENTRY = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -83,7 +83,7 @@ function comparablePath(target) {
 
 function initWithBadManifest(root) {
   const init = runCli(["init", "--cwd", root, "--json"]);
-  assert.equal(init.status, 0, init.stderr);
+  assert.equal(init.status, 0, describeRun(init));
   const manifestPath = path.join(root, WORKSPACE_STATE_DIR, ACTIVE_DIR, MANIFEST_FILE);
   fs.writeFileSync(manifestPath, JSON.stringify({ version: 1, sliceId: "BAD" }));
 }
@@ -675,7 +675,7 @@ test("prepare rejects invalid inputs before touching the workspace state", (t) =
   const priorManifest = path.join(seedDir, "manifest.json");
   fs.writeFileSync(priorManifest, JSON.stringify(sampleManifest()));
   const seeded = runCli(["write-manifest", "--file", priorManifest, "--cwd", priorRoot, "--json"]);
-  assert.equal(seeded.status, 0, seeded.stderr);
+  assert.equal(seeded.status, 0, describeRun(seeded));
   const activeDir = path.join(priorRoot, WORKSPACE_STATE_DIR, ACTIVE_DIR);
   const planBefore = "existing plan\n";
   fs.writeFileSync(path.join(activeDir, "plan.md"), planBefore);
@@ -739,7 +739,7 @@ test("set-status rejects completed and the usage lists only prepared and in_prog
   const manifestFile = path.join(base, "manifest.json");
   fs.writeFileSync(manifestFile, JSON.stringify(sampleManifest()));
   const seeded = runCli(["write-manifest", "--file", manifestFile, "--cwd", root, "--json"]);
-  assert.equal(seeded.status, 0, seeded.stderr);
+  assert.equal(seeded.status, 0, describeRun(seeded));
 
   const completed = runCli(["set-status", "completed", "--cwd", root]);
   assert.equal(completed.status, 1);
@@ -772,7 +772,7 @@ test("set-status enforces transition matrix and strips archive fields on reactiv
   const manifestFile = path.join(base, "manifest.json");
   fs.writeFileSync(manifestFile, JSON.stringify(sampleManifest({ status: "prepared" })));
   const seeded = runCli(["write-manifest", "--file", manifestFile, "--cwd", root, "--json"]);
-  assert.equal(seeded.status, 0, seeded.stderr);
+  assert.equal(seeded.status, 0, describeRun(seeded));
 
   const samePrepared = runCli(["set-status", "prepared", "--cwd", root]);
   assert.equal(samePrepared.status, 1);
@@ -819,7 +819,7 @@ test("archive rejects invalid --reason values before touching active/ and trims 
   const manifestFile = path.join(base, "manifest.json");
   fs.writeFileSync(manifestFile, JSON.stringify(sampleManifest()));
   const seeded = runCli(["write-manifest", "--file", manifestFile, "--cwd", root, "--json"]);
-  assert.equal(seeded.status, 0, seeded.stderr);
+  assert.equal(seeded.status, 0, describeRun(seeded));
 
   const stateDir = path.join(root, WORKSPACE_STATE_DIR);
   const activeDir = path.join(stateDir, ACTIVE_DIR);

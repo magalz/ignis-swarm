@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactError } from "../hooks/post-tool-use.mjs";
-import { isolatedEnv, runNode } from "./helpers.mjs";
+import { describeRun, isolatedEnv, runNode } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
@@ -17,11 +17,7 @@ after(() => iso.cleanup());
 
 function runHook(inputObj) {
   const res = runNode(HOOK, [], { input: JSON.stringify(inputObj), env: iso.env, cwd: PLUGIN_ROOT, timeoutMs: HOOK_TIMEOUT_MS });
-  assert.equal(
-    res.status,
-    0,
-    `hook failed: status ${res.status}, signal ${res.signal}, stdout ${JSON.stringify(res.stdout)}, stderr ${JSON.stringify(res.stderr)}`
-  );
+  assert.equal(res.status, 0, `hook failed: ${describeRun(res)}`);
   return JSON.parse(res.stdout.trim());
 }
 

@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { AcpWorkerClient } from "../scripts/workers/acp-client.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
+import { killIfOwn } from "./helpers.mjs";
 
 const MOCK_ACP_SCRIPT = `
 import { spawn } from "node:child_process";
@@ -178,7 +179,7 @@ rl.on("line", async (line) => {
       const code = cfg.childAnswersAfterMs
         ? "setTimeout(() => process.stdout.write(process.argv[1]), " + cfg.childAnswersAfterMs + ")"
         : "setTimeout(() => {}, 30000)";
-      const child = spawn(process.execPath, ["-e", code, lastAnswer(msg.id)], {
+      const child = spawn(process.execPath, ["-e", code, lastAnswer(msg.id), process.cwd()], {
         cwd: os.tmpdir(),
         detached: true,
         windowsHide: true,
@@ -1441,12 +1442,7 @@ describe("AcpWorkerClient when agy exits during a prompt", () => {
     });
     const killChild = () => {
       const pidFile = path.join(cwd, "child.pid");
-      if (!fs.existsSync(pidFile)) return;
-      try {
-        process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
-      } catch (err) {
-        if (err.code !== "ESRCH") throw err;
-      }
+      if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), cwd);
     };
     try {
       await client.start();
