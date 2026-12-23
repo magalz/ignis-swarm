@@ -1106,7 +1106,7 @@ describe("WorkerPool worktree removal", () => {
         const failed = await pool.stop({ id: "w1", removeWorktree: true });
         assert.equal(failed.worktreeRemoved, false);
         assert.ok(failed.worktreeError.includes(worktreePath), failed.worktreeError);
-        assert.match(failed.worktreeError, /could not be removed.*stop.*again/);
+        assert.match(failed.worktreeError, /could not be removed.*Repeat the stop with removeWorktree/);
         assert.equal(fs.existsSync(worktreePath), true);
 
         await assert.rejects(pool.diff({ id: "w1", mode: "apply" }), isStillInUse(worktreePath));
