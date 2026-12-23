@@ -17,6 +17,7 @@ import { detectCli } from "../broker/onboarding.mjs";
 
 const ACP_PROTOCOL_VERSION = 1;
 const STDERR_RING_LIMIT = 200;
+const EXIT_GRACE_MS = 2000;
 const READ_KINDS = new Set(["read", "search"]);
 const WRITE_KINDS = new Set(["edit", "write", "delete", "move"]);
 const EXECUTE_KINDS = new Set(["execute", "bash", "shell", "terminal"]);
@@ -326,6 +327,7 @@ export class AcpWorkerClient {
     this._started = false;
     this._closing = false;
     this._exitNotified = false;
+    this._exitTimer = null;
     this._activePrompt = null;
     this._secrets = typeof gatewayToken === "string" && gatewayToken ? [gatewayToken] : [];
   }
@@ -593,14 +595,21 @@ export class AcpWorkerClient {
       this._stopStdout = readLines(this.proc.stdout, (line) => this._handleStdoutLine(line));
     }
 
-    this.proc.on("close", (code, signal) => {
+    const onEnded = (code, signal) => {
+      clearTimeout(this._exitTimer);
       const tail = this._stderrRing.slice(-5).join(" | ");
       const baseMsg = `ACP worker exited (code=${code}, signal=${signal})`;
       const fullMsg = tail ? `${baseMsg}; stderr: ${tail}` : baseMsg;
       const exitErr = new Error(this._redact(fullMsg));
       this._failAll(exitErr);
       this._notifyExit({ code, signal, error: this._closing ? null : exitErr });
+    };
+    this.proc.on("exit", (code, signal) => {
+      if (this._closing) return;
+      this._exitTimer = setTimeout(onEnded, EXIT_GRACE_MS, code, signal);
+      this._exitTimer.unref();
     });
+    this.proc.on("close", onEnded);
 
     try {
       await this._request(
@@ -699,6 +708,7 @@ export class AcpWorkerClient {
 
   async close() {
     this._closing = true;
+    clearTimeout(this._exitTimer);
     this._failAll(new Error("ACP worker client closed"));
 
     const proc = this.proc;

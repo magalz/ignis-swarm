@@ -293,4 +293,5 @@ export function removeWorktree({ dataDir, repoRoot, worktreePath, env } = {}) {
     removeDirQuiet(worktreePath);
   }
   runGit(repoRoot, ["worktree", "prune"], { env: cleanEnv });
+  return !fs.existsSync(worktreePath);
 }

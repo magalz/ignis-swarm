@@ -347,7 +347,12 @@ export class WorkerPool {
   }
 
   #getWorkerDiff(worker, maxBytes = MAX_DIFF_PREVIEW_BYTES) {
-    if (worker.isolation !== "worktree" || !worker.worktreePath || worker.worktreeRemoved) {
+    if (
+      worker.isolation !== "worktree" ||
+      !worker.worktreePath ||
+      worker.worktreeRemoved ||
+      worker.worktreeRemovalFailed
+    ) {
       return null;
     }
     try {
@@ -513,6 +518,7 @@ export class WorkerPool {
         worktreePath,
         baseSha,
         worktreeRemoved: false,
+        worktreeRemovalFailed: false,
         startedAt: now,
         updatedAt: now,
         turns: 0,
@@ -662,6 +668,12 @@ export class WorkerPool {
     if (worker.worktreeRemoved) {
       throw new WorkerError("conflict", `Worktree for worker "${id}" has already been removed`);
     }
+    if (worker.worktreeRemovalFailed) {
+      throw new WorkerError(
+        "conflict",
+        `The removal of the worktree at ${worker.worktreePath} failed, so its files may be incomplete and it gives no diff`,
+      );
+    }
 
     const result = this.#worktreeOps.applyWorktreeDiff({
       repoRoot: worker.repoRoot,
@@ -690,13 +702,17 @@ export class WorkerPool {
     }
     this.#releaseHeldText(worker);
 
+    let worktreeError = null;
     if (shouldRemove && worker.worktreePath && !worker.worktreeRemoved) {
-      this.#worktreeOps.removeWorktree({
+      worker.worktreeRemoved = this.#worktreeOps.removeWorktree({
         dataDir: this.#dataDir,
         repoRoot: worker.repoRoot,
         worktreePath: worker.worktreePath,
       });
-      worker.worktreeRemoved = true;
+      if (!worker.worktreeRemoved) {
+        worker.worktreeRemovalFailed = true;
+        worktreeError = `The worktree at ${worker.worktreePath} is still in use; repeat the same stop to try again`;
+      }
     }
 
     this.#pushEvent(worker, "info", {
@@ -707,6 +723,7 @@ export class WorkerPool {
     return {
       ...this.#workerSummary(worker),
       worktreeRemoved: worker.worktreeRemoved,
+      ...(worktreeError ? { worktreeError } : {}),
     };
   }
 
