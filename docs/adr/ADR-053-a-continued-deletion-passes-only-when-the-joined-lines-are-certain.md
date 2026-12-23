@@ -20,7 +20,7 @@ That denial also covered for the bash reading, which joins all lines before it l
 ## Decision
 - **On Windows nothing changes.** A lone `\` is the root there for `Remove-Item`, and for the `rm.exe` of Git too. Neither the options nor the name of the command can tell a continuation from a target.
 - **On Linux and macOS a lone `\` at a line end is not a target of `rm` and `rmdir`**, because there it is never the root for them.
-- **This holds only for a command made of plain words:** ASCII letters, digits, spaces, tabs, line ends and `_ . , : ; = @ % + / & ( ) > -`, without `..` and without any other backslash. There the joined lines are what the shell runs, and each target is written out in full. With any other character the denial stays: a quote, a comment, a here-document or a CRLF can change which lines are joined, and an expansion, a pattern, `~` or a pipe can bring a target that is not in the text.
+- **This holds only for a command made of plain words:** ASCII letters, digits, spaces, tabs, line ends and `_ . , : ; = @ % + / & ( ) -`, without `..` and without any other backslash. There the joined lines are what the shell runs, and each target is written out in full. With any other character the denial stays: a quote, a comment, a here-document or a CRLF can change which lines are joined, an expansion, a pattern, `~` or a pipe can bring a target that is not in the text, and a redirection can stand before the command.
 
 ## Rejected
 - A list of the characters that make the reading uncertain: each review and each measurement found another one.
@@ -33,5 +33,5 @@ That denial also covered for the bash reading, which joins all lines before it l
 
 ## Verification & Links
 - **Code / Contracts:** `hooks/command-rules.mjs` (`NOT_PLAIN_WORDS`, `deletesRoot`)
-- **Tests:** `tests/pre-tool-use.test.mjs`. Before the merge, 4,000 generated commands that the rule newly allows, made of pieces that include CRLF, expansions and braces, also ran in a real bash with a stand-in `rm`: none reached the root, and no recursive one reached the home folder.
+- **Tests:** `tests/pre-tool-use.test.mjs`. Before the merge, about 3,500 generated commands that the rule newly allows, made of pieces that include CRLF, expansions, pipes and redirections, also ran in a real bash with a stand-in `rm`: none reached the root, and no recursive one reached the home folder.
 - **Tracker:** AGYSWM-290

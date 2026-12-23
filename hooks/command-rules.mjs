@@ -24,7 +24,7 @@ const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
-const NOT_PLAIN_WORDS = /[^\w \t\n.,:;=@%+/&()>\\-]|\\(?!\n)|\.\./;
+const NOT_PLAIN_WORDS = /[^\w \t\n.,:;=@%+/&()\\-]|\\(?!\n)|\.\./;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
 const POWERSHELL_VALUE_PARAMETERS = [
   ["-path", 2, true],

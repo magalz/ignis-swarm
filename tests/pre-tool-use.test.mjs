@@ -942,7 +942,6 @@ const CONTINUED_DELETIONS = [
   ),
   ["rm \\\n  -rf \\\n\t./build", "deny", null],
   ["rm -rf ./build \\\n  && mkdir build", "deny", null],
-  ["rm -rf ./a 2>/dev/null \\\n  ./b", "deny", null],
   ["rm -rf ./build \\\n", "deny", null],
   ["bash -c 'rm -rf \\\n  ./build'", "deny", null],
   ["bash <<'EOF'\nrm -rf \\\n  ./build\nEOF", "deny", null],
@@ -981,9 +980,12 @@ const CONTINUED_DELETIONS = [
   ]),
   ...[
     "rm -rf ~root", "echo ~ | xargs rm -rf", "echo / | xargs rm -rf --no-preserve-root", "rm -rf $(echo /)", "rm -rf $HOME/..",
-    "rm -rf /home/*/..", "rm -rf /home/x/..", "rm -rf {/,}", "cd / && rm -rf *",
+    "rm -rf /home/*/..", "rm -rf /home/x/..", "cd / && rm -rf *",
   ].map((head) => [`${head} \\\nfoo`, "deny", "deny"]),
-  ["cd /srv/app-1 && rm -rf \\\n  ./build @scope/pkg a=b,c:d+e%f; ls > x.log", "deny", null],
+  ["rm -rf --no-preserve-root \\\n{/,}", "deny", "deny"],
+  ["cd /srv/app-1 && rm -rf \\\n  ./build @scope/pkg a=b,c:d+e%f; ls", "deny", null],
+  ["rm -rf ./a 2>/dev/null \\\n  ./b", "deny", "deny"],
+  ["2>/dev/null \\\nrm -rf \\\n/ ./a", "deny", "deny"],
   ["rm -rf \\\r\n  ./build", "deny", "deny"],
   ["rm -rf ./build \\\r\n\r\necho x", "deny", "deny"],
 
