@@ -1,10 +1,12 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import childProcess, { spawn } from "node:child_process";
 import { McpStdioAdapter, killProcessTree } from "../scripts/broker/adapters.mjs";
-import { mkTemp as makeTemp, removeTree } from "./helpers.mjs";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { killIfOwn, mkTemp as makeTemp, removeTree, waitUntil } from "./helpers.mjs";
 
 const tempDirs = [];
 function mkTemp(prefix) {
@@ -35,6 +37,11 @@ const mode = ${JSON.stringify(mode)};
 const record = ${JSON.stringify(record)};
 const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
 let callId = null;
+if (mode === "stays") {
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", record], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
+  fs.writeFileSync(record, String(child.pid));
+}
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
@@ -220,4 +227,38 @@ test("killProcessTree is non-blocking and kills a child that ignores SIGTERM", a
       child.kill("SIGKILL");
     } catch {}
   }
+});
+
+test("shutdown starts no taskkill for a server that ends when its stdin closes, and resolves soon after its exit", { skip: process.platform !== "win32" }, async (t) => {
+  const { script } = writeServer(mkTemp("ignis-proto-"), "ends", "none");
+  const adapter = await startAdapter(script);
+  const { mock } = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.restore();
+    syncBuiltinESMExports();
+  });
+  let exitedAt = null;
+  adapter.proc.once("exit", () => {
+    exitedAt = performance.now();
+  });
+  await adapter.shutdown();
+  assert.deepEqual(mock.calls.map((call) => call.arguments[0]), []);
+  assert.ok(exitedAt !== null, "shutdown resolved before the exit");
+  assert.ok(performance.now() - exitedAt < 1000, "shutdown waited for the full grace");
+});
+
+test("shutdown ends a server that ignores the closed stdin, and its child", async (t) => {
+  const dir = mkTemp("ignis-proto-");
+  const { script, record } = writeServer(dir, "stays", "stays");
+  const adapter = await startAdapter(script);
+  const { pid } = adapter.proc;
+  const left = Number(fs.readFileSync(record, "utf8"));
+  t.after(() => {
+    killIfOwn(left, dir);
+    killIfOwn(pid, dir);
+  });
+  assert.deepEqual([pid, left].map(isPidAlive), [true, true]);
+  await adapter.shutdown();
+  await waitUntil("the server and its child to end", () => ![pid, left].some(isPidAlive), 5000);
 });

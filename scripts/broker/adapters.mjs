@@ -214,6 +214,10 @@ export function killProcessTree(pid) {
   });
 }
 
+export function endChildTree(child) {
+  return killProcessTree(child?.pid);
+}
+
 const MIN_SECRET_LENGTH = 4;
 
 function secretCandidates(config) {

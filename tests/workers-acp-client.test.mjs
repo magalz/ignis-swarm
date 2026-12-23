@@ -1,15 +1,17 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AcpWorkerClient } from "../scripts/workers/acp-client.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
-import { killIfOwn } from "./helpers.mjs";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { killIfOwn, waitUntil } from "./helpers.mjs";
 
 const MOCK_ACP_SCRIPT = `
 import { spawn } from "node:child_process";
@@ -63,6 +65,16 @@ let cfg = {};
 try {
   cfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
 } catch {}
+
+if (cfg.staysWithChild) {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", process.cwd()], {
+    cwd: os.tmpdir(),
+    detached: process.platform === "win32",
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  fs.writeFileSync(process.cwd() + "/child.pid", String(child.pid));
+}
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", async (line) => {
@@ -1635,5 +1647,70 @@ describe("AcpWorkerClient usage updates", () => {
     } finally {
       await pool.shutdown();
     }
+  });
+});
+
+describe("AcpWorkerClient close()", () => {
+  before(prepareMock);
+  after(removeMock);
+
+  async function startClient(config) {
+    const cwd = makeWorkspace(config);
+    const client = new AcpWorkerClient({
+      workerId: "w-close",
+      cwd,
+      model: "deepseek-flash",
+      gatewayUrl: "http://127.0.0.1:41234/v1",
+      gatewayToken: "gw-tok-close",
+      agyCmd: mockScriptPath,
+    });
+    await client.start();
+    return { client, cwd };
+  }
+
+  it("starts no taskkill for an agy that ends when its stdin closes, and resolves soon after its exit", { skip: process.platform !== "win32" }, async (t) => {
+    const { client } = await startClient({});
+    const { mock } = t.mock.method(childProcess, "spawn");
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.restore();
+      syncBuiltinESMExports();
+    });
+    let exitedAt = null;
+    client.proc.once("exit", () => {
+      exitedAt = performance.now();
+    });
+    await client.close();
+    assert.deepEqual(mock.calls.map((call) => call.arguments[0]), []);
+    assert.ok(exitedAt !== null, "close() resolved before the exit");
+    assert.ok(performance.now() - exitedAt < 1000, "close() waited for the full grace");
+  });
+
+  it("ends an agy that ignores the closed stdin, and its child", async (t) => {
+    const { client, cwd } = await startClient({ staysWithChild: true });
+    const { pid } = client.proc;
+    const left = Number(fs.readFileSync(path.join(cwd, "child.pid"), "utf8"));
+    t.after(() => {
+      killIfOwn(left, cwd);
+      killIfOwn(pid, mockScriptPath);
+    });
+    assert.deepEqual([pid, left].map(isPidAlive), [true, true]);
+    await client.close();
+    await waitUntil("agy and its child to end", () => ![pid, left].some(isPidAlive), 5000);
+  });
+
+  it("ends nothing for an agy that a signal has ended", async (t) => {
+    const decoy = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    });
+    t.after(() => decoy.kill("SIGKILL"));
+    await once(decoy, "spawn");
+    const client = new AcpWorkerClient({ workerId: "w-signal", cwd: tmpRoot, model: "deepseek-flash" });
+    client.proc = { pid: decoy.pid, exitCode: null, signalCode: "SIGTERM", killed: false, stdin: { end() {} } };
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual([decoy.exitCode, decoy.signalCode], [null, null]);
   });
 });

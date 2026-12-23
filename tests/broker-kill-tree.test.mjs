@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { mkTemp, runNode } from "./helpers.mjs";
+import { endChildTree } from "../scripts/broker/adapters.mjs";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { killIfOwn, mk, mkTemp, runNode, waitUntil } from "./helpers.mjs";
 
 const ADAPTERS_URL = pathToFileURL(path.resolve(import.meta.dirname, "..", "scripts", "broker", "adapters.mjs")).href;
 
@@ -32,4 +37,103 @@ console.log("settled");
   assert.equal(res.timedOut, false);
   assert.equal(res.stdout.trim(), "settled", `killProcessTree never settled (exit ${res.status}): ${res.stderr}`);
   assert.equal(res.status, 0);
+});
+
+const WIN = process.platform === "win32";
+const FOREVER = "setInterval(() => {}, 1000)";
+
+/** Record the programs that this process starts, until the test ends. */
+function watchSpawn(t) {
+  const { mock } = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.restore();
+    syncBuiltinESMExports();
+  });
+  return { taskkills: () => mock.calls.filter((call) => call.arguments[0] === "taskkill").length };
+}
+
+function start(t, source, args = [], options = {}) {
+  const child = childProcess.spawn(process.execPath, ["-e", source, ...args], {
+    stdio: ["pipe", "pipe", "ignore"],
+    detached: !WIN,
+    windowsHide: true,
+    ...options,
+  });
+  t.after(() => child.kill("SIGKILL"));
+  return child;
+}
+
+/** A program that starts a child of its own, prints its number and then runs `then`. */
+async function startWithChild(t, then) {
+  const dir = mk(t, "ignis-end-tree-");
+  const child = start(
+    t,
+    `const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", process.argv[1]], { stdio: "ignore", detached: process.platform === "win32", windowsHide: true });
+    child.unref();
+    require("node:fs").writeSync(1, String(child.pid));
+    ${then}`,
+    [dir]
+  );
+  const exited = once(child, "exit");
+  const [line] = await once(child.stdout, "data");
+  const left = Number(line);
+  t.after(() => killIfOwn(left, dir));
+  return { child, left, exited };
+}
+
+test("endChildTree does nothing for a child that never started", async (t) => {
+  const child = childProcess.spawn(path.join(mk(t), "no-such-program"), { stdio: "ignore" });
+  await once(child, "error");
+  const { taskkills } = watchSpawn(t);
+  assert.equal(await endChildTree(child), undefined);
+  assert.equal(await endChildTree(null), undefined);
+  assert.equal(taskkills(), 0);
+});
+
+test("endChildTree starts no taskkill for a child that has exited", { skip: !WIN }, async (t) => {
+  const { taskkills } = watchSpawn(t);
+  const child = start(t, "");
+  await once(child, "exit");
+  await endChildTree(child);
+  await endChildTree(child, { graceMs: 5000 });
+  assert.equal(taskkills(), 0);
+});
+
+test("endChildTree starts no taskkill for a child that ends within the grace", { skip: !WIN }, async (t) => {
+  const { taskkills } = watchSpawn(t);
+  const child = start(t, 'process.stdout.write("ready"); process.stdin.resume();');
+  await once(child.stdout, "data");
+  const startedAt = performance.now();
+  child.stdin.end();
+  await endChildTree(child, { graceMs: 20_000 });
+  assert.equal(taskkills(), 0);
+  assert.equal(child.exitCode, 0);
+  assert.ok(performance.now() - startedAt < 10_000, "it waited for the full grace");
+});
+
+test("endChildTree starts no taskkill for a child whose exit is not delivered yet", { skip: !WIN }, async (t) => {
+  const { taskkills } = watchSpawn(t);
+  const child = start(t, "");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  await endChildTree(child);
+  assert.equal(taskkills(), 0);
+});
+
+for (const graceMs of [0, 300]) {
+  test(`endChildTree ends a running child and its tree with a grace of ${graceMs} ms`, async (t) => {
+    const { child, left, exited } = await startWithChild(t, FOREVER);
+    const startedAt = performance.now();
+    await endChildTree(child, { graceMs });
+    if (WIN) assert.ok(performance.now() - startedAt >= graceMs - 20, "it did not wait for the grace");
+    await exited;
+    await waitUntil("the child of the child to end", () => !isPidAlive(left), 5000);
+  });
+}
+
+test("endChildTree ends what an exited child left in its group on Linux and macOS", { skip: WIN }, async (t) => {
+  const { child, left, exited } = await startWithChild(t, "process.exit(0);");
+  await exited;
+  await endChildTree(child);
+  await waitUntil("the child of the child to end", () => !isPidAlive(left), 5000);
 });
