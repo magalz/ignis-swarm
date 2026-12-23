@@ -798,9 +798,7 @@ test("SECURITY.md documents unified board observer, worktree validation, coopera
     "branch",
     "worktree",
     ".cancel",
-    "SIGTERM",
-    "process.pid",
-    "process.ppid",
+    "cancelReviewRun",
     "redactSecretValues",
     "review-runs",
   ]) {
@@ -811,7 +809,7 @@ test("SECURITY.md documents unified board observer, worktree validation, coopera
   }
   assert.match(
     section,
-    /POSIX-only/i,
-    "SECURITY.md must specify POSIX-only SIGTERM for cooperative reviewer cancellation"
+    /sends no signal on any system/,
+    "SECURITY.md must say that cancelling a review sends no signal"
   );
 });
