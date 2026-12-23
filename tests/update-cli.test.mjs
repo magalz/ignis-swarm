@@ -843,3 +843,51 @@ for (const stays of [false, true]) {
     }
   });
 }
+
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+for (const signal of STOP_SIGNALS) {
+  test(`${signal} to the updater alone also ends agy and its child, and the updater ends by it`, { skip: process.platform === "win32" }, async (t) => {
+    const iso = isolatedEnv();
+    const { pluginRoot } = setupManagedPlugin(iso.dirs);
+    const { agyCmd } = createFakeAgy(iso.dirs.root, {});
+    const pidFile = path.join(iso.dirs.root, "agy.pids");
+    fs.writeFileSync(
+      path.join(path.dirname(agyCmd), "fake-agy.mjs"),
+      `import { spawn } from "node:child_process"; import fs from "node:fs";
+      if (process.argv[3] === "install") {
+        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(iso.dirs.root)}], { stdio: "inherit" });
+        fs.writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, process.pid + " " + child.pid);
+        fs.renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});
+      }`
+    );
+    let pids = [];
+    const updater = spawn(process.execPath, [UPDATE_CLI, "install", "--json"], {
+      env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
+      stdio: "ignore",
+    });
+    const exited = once(updater, "exit");
+    t.after(() => {
+      updater.kill("SIGKILL");
+      for (const pid of pids) killIfOwn(pid, iso.dirs.root);
+      iso.cleanup();
+    });
+    await waitUntil("agy to install", () => fs.existsSync(pidFile), 15_000);
+    pids = fs.readFileSync(pidFile, "utf8").split(" ").map(Number);
+    updater.kill(signal);
+    assert.deepEqual(await exited, [null, signal]);
+    await waitUntil("agy and its child to end", () => !pids.some(isPidAlive), 5000);
+  });
+}
+
+test("a command of the updater leaves no signal handler behind", async (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { agyCmd } = createFakeAgy(iso.dirs.root, {});
+  const handlers = () => STOP_SIGNALS.map((signal) => process.listenerCount(signal));
+  const before = handlers();
+  const call = resolveInstallTarget(agyCmd);
+  assert.deepEqual(handlers(), before.map((count) => count + (process.platform === "win32" ? 0 : 1)));
+  await call;
+  assert.deepEqual(handlers(), before);
+});
