@@ -186,12 +186,22 @@ function stopLeftoverDaemons(dirs, env) {
   }
 }
 
-/** Remove `root` recursively with retries; a folder that stays busy (EPERM on Windows) only warns, it never throws. */
+/**
+ * Remove `root` recursively, with retries for about 3 s; a folder that stays busy only warns, it never throws.
+ * The maxRetries of rmSync does not retry a folder that is the working folder of a process on Windows.
+ */
 export function removeTree(root) {
-  try {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
-  } catch (err) {
-    process.emitWarning(`could not remove ${root}: ${err.message}`);
+  for (let retriesLeft = 15; ; retriesLeft -= 1) {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (retriesLeft === 0) {
+        process.emitWarning(`could not remove ${root}: ${err.message}`);
+        return;
+      }
+    }
+    sleepSync(200);
   }
 }
 
