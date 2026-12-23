@@ -433,14 +433,16 @@ test("stop-gate compares with origin/HEAD when the lookup of the upstream times 
   assert.equal(stderr, "");
 });
 
-for (const [name, arg, hasOriginHead, message] of [
-  ["both lookups of the base time out", "merge-base", true, /^ignis-swarm stop-gate: git merge-base HEAD @\{upstream\}: .*ETIMEDOUT\n$/],
-  ["the lookup of the upstream times out and there is no origin/HEAD", "@{upstream}", false, /^ignis-swarm stop-gate: git merge-base HEAD @\{upstream\}: .*ETIMEDOUT\n$/],
-  ["there is no upstream and the lookup of origin/HEAD times out", "origin/HEAD", true, /^ignis-swarm stop-gate: git merge-base HEAD origin\/HEAD: .*ETIMEDOUT\n$/],
+for (const [name, arg, originHead, message] of [
+  ["both lookups of the base time out", "merge-base", "answers", /^ignis-swarm stop-gate: git merge-base HEAD @\{upstream\}: .*ETIMEDOUT\n$/],
+  ["the lookup of the upstream times out and there is no origin/HEAD", "@{upstream}", "missing", /^ignis-swarm stop-gate: git merge-base HEAD @\{upstream\}: .*ETIMEDOUT\n$/],
+  ["the lookup of the upstream times out and origin/HEAD shares no history", "@{upstream}", "unrelated", /^ignis-swarm stop-gate: git merge-base HEAD @\{upstream\}: .*ETIMEDOUT\n$/],
+  ["there is no upstream and the lookup of origin/HEAD times out", "origin/HEAD", "answers", /^ignis-swarm stop-gate: git merge-base HEAD origin\/HEAD: .*ETIMEDOUT\n$/],
 ]) {
   test(`stop-gate compares with HEAD and says once on stderr that git was late when ${name}`, (t) => {
     const { box, repo, git } = repoWithUnpushedShortcut(t);
-    if (!hasOriginHead) git("update-ref", "-d", "refs/remotes/origin/HEAD");
+    if (originHead === "missing") git("update-ref", "-d", "refs/remotes/origin/HEAD");
+    if (originHead === "unrelated") git("update-ref", "refs/remotes/origin/HEAD", git("commit-tree", "HEAD^{tree}", "-m", "unrelated"));
 
     const { out, stderr } = runStopGate(withLateGit(box, arg).box, repo);
     assert.deepEqual(out, {});
