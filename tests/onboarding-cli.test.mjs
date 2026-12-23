@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { resolveConfig, BROKER_VERSION } from "../scripts/broker/config.mjs";
 import {
@@ -2221,10 +2223,12 @@ test("onboarding --probe populates agy models via IGNIS_AGY_CMD and filters Hydr
       claudeModels: ["claude-opus-5-5-medium"],
       geminiNeonModels: ["gemini-4-neon-high"],
       geminiCarbonModels: ["gemini-4-carbon-high"],
+      geminiHeliumModels: ["gemini-helium-high"],
       otherModels: ["gpt-5.4"],
       allModels: ["claude-opus-5-5-medium", "gemini-4-neon-high", "gemini-4-carbon-high", "gpt-5.4"],
       error: null,
       reviewNotice: null,
+      workerNotice: null,
     });
   });
 });
@@ -2245,10 +2249,12 @@ test("onboarding --probe reports agy cliAvailable true and available false when 
       claudeModels: [],
       geminiNeonModels: [],
       geminiCarbonModels: [],
+      geminiHeliumModels: [],
       otherModels: [],
       allModels: [],
       error: "agy models exited with code 1",
       reviewNotice: null,
+      workerNotice: null,
     });
   });
 });
@@ -2267,10 +2273,12 @@ test("onboarding --probe reports agy cliAvailable false and available false when
       claudeModels: [],
       geminiNeonModels: [],
       geminiCarbonModels: [],
+      geminiHeliumModels: [],
       otherModels: [],
       allModels: [],
       error: null,
       reviewNotice: null,
+      workerNotice: null,
     });
 
     const prev = process.env.IGNIS_AGY_CMD;
@@ -2282,6 +2290,7 @@ test("onboarding --probe reports agy cliAvailable false and available false when
         claudeModels: [],
         geminiNeonModels: [],
         geminiCarbonModels: [],
+        geminiHeliumModels: [],
         otherModels: [],
         allModels: [],
         error: null,
@@ -2365,6 +2374,46 @@ for (const [label, options, expected] of [
     assert.equal(probeAgyWith(options).reviewNotice, expected);
   });
 }
+
+const NO_HELIUM_WORKER =
+  "This account lists no Gemini Helium model, so coding workers use the fallback model gemini-4-neon-medium.";
+const NEON_LINE = "gemini-4-neon-medium\tGemini Neon (Medium)";
+const HELIUM_LINE = "gemini-helium-medium\tGemini Helium (Medium)";
+
+for (const [label, options, expected] of [
+  ["a list without Helium", { lines: [NEON_LINE, "gemini-4-hydrogen-low\tGemini Hydrogen (Low)"] }, NO_HELIUM_WORKER],
+  ["a list with Helium", { lines: [NEON_LINE, HELIUM_LINE] }, null],
+  ["a list that failed with an exit code", { lines: [NEON_LINE], exitCode: 1 }, null],
+]) {
+  test(`onboarding --probe sets workerNotice for ${label}`, () => {
+    assert.equal(probeAgyWith(options).workerNotice, expected);
+  });
+}
+
+test("probeEnvironment gives no workerNotice when `agy models` times out", (t) => {
+  withIso((iso) => {
+    const shim = writeFakeAgyShim(path.join(iso.dirs.root, "agy-timeout"), { lines: [NEON_LINE] });
+    const prev = process.env.IGNIS_AGY_CMD;
+    process.env.IGNIS_AGY_CMD = shim;
+    const original = childProcess.spawnSync;
+    t.mock.method(childProcess, "spawnSync", (command, args, options) =>
+      options?.timeout === 15_000
+        ? { error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), status: null, signal: "SIGTERM", stdout: "" }
+        : original(command, args, options)
+    );
+    syncBuiltinESMExports();
+    try {
+      const { agy } = probeEnvironment(iso.dirs.brokerHome, iso.dirs.brokerData, path.join(iso.dirs.root, "none.json"), iso.dirs.codexHome);
+      assert.equal(agy.error, "agy models timed out after 15000 ms");
+      assert.equal(agy.workerNotice, null);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
+      else process.env.IGNIS_AGY_CMD = prev;
+    }
+  });
+});
 
 test("loadOnboardingWithDiagnostics degrades unknown reviewRouting.strategy fail-closed, preserves other sections, and emits structured warning", () => {
   withIso((iso) => {

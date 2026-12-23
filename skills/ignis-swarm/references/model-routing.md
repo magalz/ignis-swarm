@@ -30,12 +30,31 @@ Assign the **Standard Coding Tier** for everything else:
 - Mechanical worker gets logic `ISSUES` from `@verifier` → immediately re-run task on the Standard Coding Tier.
 - Coding worker fails the same verification gate 2x → trigger **`attack-the-premise`** via the **Cache-Preserving Escalation Subagent** (Section 3) instead of switching Coordinator effort.
 
+### Models of native `/swarm` workers
+| Worker | `model` |
+| :--- | :--- |
+| Coding | `gemini-helium-medium` |
+| Mechanical (allowlist above) | `gemini-helium-low` |
+| Per-task `@verifier`, `@doc-auditor` | `gemini-4-neon-medium`, or another family |
+| Escalation specialist (Section 3) | `gemini-4-neon-high`, or another family |
+| Coding and mechanical on an account without Helium | `gemini-4-neon-medium` |
+
+- Before the first `add` of a session, run `agy models`. When it does not list a Helium model of this table, use the last row for that kind of work. When it lists no Neon model either, use a model of another family that it lists.
+- These are defaults: any explicit model on a coding worker is respected. DeepSeek workers have their own setting, `workers.defaultModel` (Section 5).
+- Phase 4 and Phase 0 reviewers follow their configured chain (Section 4).
+
+`PreToolUse` checks `swarm` calls (ADR-043):
+- `add` without `model`, or with `inherit`, is refused, except for a worker named `monitor` or `@monitor`. With `fork`, pass the coordinator's model; add a verifier without `fork`.
+- `add` and `model` refuse, for a verifier or reviewer, Helium, Hydrogen, `pro`, `flash` and every other model that reviews refuse.
+- **The name decides.** A leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped. The worker is a verifier or reviewer when the first part of what remains is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or the last part is `verifier`, `reviewer` or `auditor`. A name that starts with `worker-` or `impl-` never is one: name coding workers that way, and verifiers `verifier-N`.
+- Phase 4 reviewer names keep their own, stricter rules (ADR-006, ADR-026).
+
 ## 3. Cache-Preserving Escalation Subagent
 Do **not** ask the user to switch Coordinator effort up for a single failure and back down afterward. We assume that changing the Coordinator's model or reasoning effort discards its prompt cache, so an escalation and return would pay for the whole orchestration history twice; this has not been measured.
 
 Instead, keep the Coordinator on its current model/effort and spawn a **fresh-context**, read-only high-reasoning specialist (never `Model: "pro"`; among Gemini only Neon or Carbon):
 - **Subagent path:** `invoke_subagent(..., Model: "inherit")`
-- **Swarm worker path:** `swarm(action: "add", model: "<high-reasoning slug>", workspace: "inherit")`
+- **Swarm worker path:** `swarm(action: "add", model: "<slug of the escalation row in Section 2>", workspace: "inherit")`
 
 **Strict rules:**
 1. **Tight failure bundle only:** Pass ONLY the frozen interface contract, the 2 failed attempts with their real command/verifier outputs, and the explicit shared premise to test.

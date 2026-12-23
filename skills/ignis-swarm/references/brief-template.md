@@ -38,7 +38,7 @@ Run `<exact test/check command>` and report back to `@verifier` and `@coordinato
 
 The planner pre-bakes one file per task. It holds **only the fields that vary per task**, never the fixed text from the template above:
 
-- Worker name
+- Worker name (it decides which models the hook accepts: see [model-routing.md](./model-routing.md))
 - Task or issue id and title
 - Objective (one or two sentences)
 - Owned files

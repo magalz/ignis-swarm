@@ -7,6 +7,12 @@ export const MAX_FALLBACK_CHAIN_LENGTH = 5;
 export const DEFAULT_CLAUDE_CLI_MODEL = "opus";
 export const DEFAULT_AGY_CLAUDE_MODEL = "claude-opus-5-5-medium";
 export const DEFAULT_AGY_GEMINI_MODEL = "gemini-4-neon-high";
+export const DEFAULT_WORKER_MODELS = Object.freeze({
+  coding: "gemini-helium-medium",
+  mechanical: "gemini-helium-low",
+  verifier: "gemini-4-neon-medium",
+  fallback: "gemini-4-neon-medium",
+});
 export const DEFAULT_PHASE4_EFFORT = "medium";
 export const DEFAULT_PHASE0_EFFORT = "medium";
 
@@ -45,6 +51,15 @@ export function isDisallowedReviewModel(model) {
 function isGeminiCarbonModel(model) {
   const tokens = modelTokens(model);
   return isGeminiName(tokens) && tokens.includes("carbon") && !isDisallowedReviewModel(model);
+}
+
+function isGeminiHeliumModel(slug, displayName) {
+  const tokens = modelTokens(slug);
+  return (
+    isGeminiName(tokens) &&
+    tokens.includes("helium") &&
+    ![...tokens, ...modelTokens(displayName)].some((token) => token !== "helium" && REFUSED_MODEL_TOKENS.has(token))
+  );
 }
 
 export function reviewModelNotice(model) {
@@ -261,10 +276,11 @@ export function parseAgyModelsOutput(stdout) {
   const claudeModels = [];
   const geminiNeonModels = [];
   const geminiCarbonModels = [];
+  const geminiHeliumModels = [];
   const otherModels = [];
   const allModels = [];
   if (typeof stdout !== "string" || stdout.trim() === "") {
-    return { claudeModels, geminiNeonModels, geminiCarbonModels, otherModels, allModels };
+    return { claudeModels, geminiNeonModels, geminiCarbonModels, geminiHeliumModels, otherModels, allModels };
   }
   const seen = new Set();
   for (const rawLine of stdout.split(/\r?\n/)) {
@@ -274,6 +290,10 @@ export function parseAgyModelsOutput(stdout) {
     const slug = rawSlug.trim();
     const displayName = rawDisplayName.trim();
     if (!MODEL_SLUG_RE.test(slug)) continue;
+    if (isGeminiHeliumModel(slug, displayName)) {
+      if (!geminiHeliumModels.includes(slug)) geminiHeliumModels.push(slug);
+      continue;
+    }
     if (isDisallowedReviewModel(slug) || (displayName && isDisallowedReviewModel(displayName))) continue;
     if (seen.has(slug)) continue;
     seen.add(slug);
@@ -288,5 +308,5 @@ export function parseAgyModelsOutput(stdout) {
       otherModels.push(slug);
     }
   }
-  return { claudeModels, geminiNeonModels, geminiCarbonModels, otherModels, allModels };
+  return { claudeModels, geminiNeonModels, geminiCarbonModels, geminiHeliumModels, otherModels, allModels };
 }

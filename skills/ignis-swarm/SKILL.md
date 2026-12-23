@@ -23,10 +23,10 @@ When `brief.location` is `"local"`, workers do not see the brief because their w
 3. Verify Wave 0 (frozen interface contracts / deletions from `subtract-before-you-add`) is complete before fanning out dependent waves.
 4. For each wave, spawn one named worker per nuclear task, briefed with the filled template (or a brief written on the spot from the template when no pre-baked file exists).
 5. Use `workspace: "share"` whenever 2+ workers might build/test concurrently or touch shared build artifacts; otherwise keep exclusive file ownership strict.
-6. Assign model tiers per [model-routing.md](./references/model-routing.md).
+6. Assign model tiers per [model-routing.md](./references/model-routing.md), and pass each worker's `model` and name in `swarm` `add` as it says.
 
 ## Phase 2: Per-Task Verification & Escalation
-1. Pair every 2–4 coding workers with a `@verifier` following `ignis-review` Level 1.
+1. Pair every 2–4 coding workers with a `@verifier` (named `verifier-N`, with its `model`) following `ignis-review` Level 1.
 2. A task is **not** done until `@verifier` posts `PASS` with real command outputs, BDD compliance, anti-mock check, zero narrative comments, and observed coverage %.
 3. **Escalation rules:**
    - A mechanical worker returns logic `ISSUES` → respawn/switch task to the standard coding tier.
@@ -39,7 +39,7 @@ At the end of **every wave**, follow [compaction-checkpoints.md](./references/co
 ## Phase 3: Auditable Documentation Gate (`@doc-auditor`)
 Once the final coding wave passes `@verifier`:
 - Run `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"` and put `trackers` and `trackerSource` in the `@doc-auditor` brief: it cannot run commands.
-- Spawn `@doc-auditor` following `ignis-audit-docs` to:
+- Spawn `@doc-auditor`, with its `model` from [model-routing.md](./references/model-routing.md), following `ignis-audit-docs` to:
   1. Write 1 file per `[ADR]` and `[BDR]` flagged in the plan/diff (`docs/adr/`, `docs/bdr/`) + update `INDEX.md`.
   2. Only when `trackers` is non-empty and `trackerSource` is not `"refused"` (strictly opt-in), mirror/link each ADR/BDR in every tracker of that list and post a concise decision audit comment on affected cards. You post the entries with `mcpServer: null`, from the text `@doc-auditor` reports.
 - After the ADR/BDR files are written, refresh the project brief (closure step 2): first read `node "<plugin-root>/scripts/ignis-project.mjs" status --json --cwd "<main-checkout>"`, and skip this step when that command fails, when `brief` is null, when `brief.location` is null, or when `brief.exists` is false. When this slice changed what the brief states, edit a copy of the file at `brief.path` and save it with `node "<plugin-root>/scripts/ignis-project.mjs" write-brief --file <edited copy> --location <brief.location> --cwd "<main-checkout>"`; otherwise, when `stale` counts any change, run `node "<plugin-root>/scripts/ignis-project.mjs" mark-fresh --cwd "<main-checkout>"`. With the shared location, commit the edited brief with the slice.

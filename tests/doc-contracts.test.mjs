@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
+import { DEFAULT_WORKER_MODELS } from "../scripts/lib/review-chain.mjs";
 import { validateManifest } from "../scripts/lib/workspace-state.mjs";
 import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
 import { extractFencedBlocks } from "./helpers.mjs";
@@ -714,6 +715,20 @@ test("skills/ignis-swarm/SKILL.md Phase 1 requires unconditional worker_board au
     /exclusively to DeepSeek/i,
     "skills/ignis-swarm/SKILL.md must state Est. USD applies exclusively to DeepSeek agents"
   );
+});
+
+test("model-routing.md names the default model of each kind of swarm worker", () => {
+  const { coding, mechanical, verifier, fallback } = DEFAULT_WORKER_MODELS;
+  const rows = readRepoFile("skills", "ignis-swarm", "references", "model-routing.md").split(/\r?\n/);
+  for (const [start, model] of [
+    ["| Coding |", coding],
+    ["| Mechanical ", mechanical],
+    ["| Per-task `@verifier`", verifier],
+    ["| Coding and mechanical on an account without Helium |", fallback],
+  ]) {
+    const row = rows.find((line) => line.startsWith(start));
+    assert.ok(row?.includes(`\`${model}\``), `${start} must name ${model}`);
+  }
 });
 
 test("model-routing.md and README.md document unified Mission Control and DeepSeek-only API cost", () => {

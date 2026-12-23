@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { evaluateSwarm } from "../hooks/subagent-gate.mjs";
 import { REVIEW_STATE_TTL_MS, recordReviewState, reviewChainHash } from "../scripts/broker/review-state.mjs";
 import { gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
+import { DEFAULT_WORKER_MODELS } from "../scripts/lib/review-chain.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -374,8 +376,6 @@ for (const action of ["status", "models", "kill", "title"]) {
 
 for (const args of [
   { action: "add", name: "worker-auth", model: "pro" },
-  { action: "add", name: "verifier", model: "pro" },
-  { action: "add", name: "doc-auditor" },
   { action: "model", model: "pro" },
   { action: "model", name: "worker-auth" },
 ]) {
@@ -806,5 +806,153 @@ for (const [toolName, args] of [
     assert.equal(out.decision, "deny");
     assert.match(out.reason, /Phase 4 review accepts Gemini Neon or Carbon, or another family/);
     assert.doesNotMatch(out.reason, /Hydrogen/i);
+  });
+}
+
+const VERIFIER_NAMES = [
+  "verifier",
+  "verifier-2",
+  "rev-1",
+  "reviewer",
+  "reviewer-t2",
+  "slice-reviewer",
+  "slice-reviewer-1",
+  "doc-auditor",
+  "infra-reviewer-2",
+  "review-hardening-slice",
+  "review-secops-1",
+  " @Verifier ",
+  "ignis-swarm:slice-reviewer",
+  "@ignis-swarm/doc_auditor.w10",
+  "slice-reviewer-t2-1",
+  "verifier-css",
+  "reviewer-css",
+  "auditor-css",
+  "css-verifier",
+];
+const OTHER_WORKER_NAMES = [
+  "impl-3",
+  "worker-t1-2",
+  "worker-w1-reviews",
+  "worker-audit-fixes",
+  "worker-css-audit",
+  "impl-review-chain",
+  "fix-adapters",
+  "blind-runner",
+  "docs-skills-worker",
+  "w3-backend-ema",
+  "w3",
+  "code-review",
+  "worker-security-auditor",
+  "worker-fix-blind-reviewer",
+  "@Worker-verifier-2",
+  "impl-form-reviewer-2",
+  "monitor",
+];
+const swarmDecision = (args) => evaluateSwarm({ toolCall: { name: "swarm", args } });
+
+function assertNamesDefaultModels(reason) {
+  const { coding, mechanical, verifier, fallback } = DEFAULT_WORKER_MODELS;
+  assert.ok(reason.includes(`"${coding}" for coding`), reason);
+  assert.ok(reason.includes(`"${mechanical}" for mechanical work`), reason);
+  assert.ok(reason.includes(`"${verifier}" to verify or review`), reason);
+  assert.ok(reason.includes(`without Helium, use "${fallback}"`), reason);
+}
+
+for (const args of [
+  { name: "impl-3" },
+  { name: "impl-3", model: "" },
+  { name: "impl-3", model: "   " },
+  { name: "impl-3", model: null },
+  { name: "impl-3", model: 7 },
+  { name: "impl-3", model: "inherit" },
+  { name: "impl-3", model: " Inherit " },
+  { name: "impl-3", fork: "" },
+  { name: "verifier" },
+  { name: "all" },
+  { name: "monitor-ui" },
+  {},
+]) {
+  test(`swarm add without a model is denied and names the default models: ${JSON.stringify(args)}`, (t) => {
+    const { out } = setup(t).swarmGate({ args: { action: "add", ...args } });
+    assert.equal(out.decision, "deny");
+    assertNamesDefaultModels(out.reason);
+    assert.doesNotMatch(out.reason, /fork/);
+  });
+}
+
+for (const fork of [true, "coordinator"]) {
+  test(`swarm add without a model and with fork=${JSON.stringify(fork)} is denied and asks for the coordinator's model`, (t) => {
+    const { out } = setup(t).swarmGate({ args: { action: "add", name: "impl-3", fork } });
+    assert.equal(out.decision, "deny");
+    assertNamesDefaultModels(out.reason);
+    assert.match(out.reason, /`fork`.*coordinator's model/);
+  });
+}
+
+for (const name of ["monitor", "@monitor", " Monitor ", "@MONITOR"]) {
+  test(`swarm add of ${JSON.stringify(name)} without a model is allowed`, (t) => {
+    assert.equal(setup(t).swarmGate({ args: { action: "add", name } }).raw, NO_OPINION_STDOUT);
+  });
+}
+
+for (const name of OTHER_WORKER_NAMES) {
+  test(`swarm respects any explicit model on the worker ${name}`, () => {
+    for (const action of ["add", "model"]) {
+      for (const model of ["gemini-helium-medium", "gemini-4-hydrogen-low", "pro", "gemini-4-neon-high"]) {
+        assert.equal(swarmDecision({ action, name, model }), null, `${action} ${model}`);
+      }
+    }
+  });
+}
+
+for (const name of VERIFIER_NAMES) {
+  for (const action of ["add", "model"]) {
+    test(`swarm ${action} of the verifier or reviewer ${JSON.stringify(name)} refuses Helium, Hydrogen and the bare aliases`, () => {
+      for (const model of ["gemini-helium-medium", "gemini-4-hydrogen-low", "pro", "flash"]) {
+        const out = swarmDecision({ action, name, model });
+        assert.equal(out?.decision, "deny", model);
+        assert.ok(out.reason.includes(`"${model}"`), out.reason);
+        assert.ok(out.reason.includes(`"${DEFAULT_WORKER_MODELS.verifier}"`), out.reason);
+      }
+      for (const model of ["gemini-4-neon-medium", "claude-opus-5-5-medium"]) {
+        assert.equal(swarmDecision({ action, name, model }), null, model);
+      }
+    });
+  }
+
+  test(`swarm model of ${JSON.stringify(name)} without a model is allowed`, () => {
+    assert.equal(swarmDecision({ action: "model", name }), null);
+  });
+}
+
+test("a verifier forked with a refused model is told to start without fork", () => {
+  const args = { action: "add", name: "verifier-1", model: "gemini-helium-medium" };
+  for (const model of [args.model, undefined]) {
+    const { reason } = swarmDecision({ ...args, model, fork: "coordinator" });
+    assert.match(reason, /Add it again without `fork`\.$/);
+    assert.doesNotMatch(reason, /coordinator's model/);
+    assert.doesNotMatch(swarmDecision({ ...args, model }).reason, /fork/);
+  }
+});
+
+test("the refusal of a verifier model says that the name decides", () => {
+  const { reason } = swarmDecision({ action: "add", name: "review-form", model: "gemini-helium-medium" });
+  assert.match(reason, /"review-form" is the name of a verifier or reviewer/);
+  assert.match(reason, /start its name with `worker-`/);
+});
+
+test("swarm add of a verifier with Helium is denied through the hook", (t) => {
+  const { out } = setup(t).swarmGate({ args: { action: "add", name: "verifier", model: "gemini-helium-medium" } });
+  assert.equal(out.decision, "deny");
+  assert.ok(out.reason.includes(DEFAULT_WORKER_MODELS.verifier), out.reason);
+});
+
+for (const action of ["status", "models", "kill", "title", "send", undefined]) {
+  test(`swarm action=${action} is never blocked on an ordinary worker or a verifier`, () => {
+    for (const name of ["impl-3", "verifier"]) {
+      assert.equal(swarmDecision({ action, name }), null);
+      assert.equal(swarmDecision({ action, name, model: "pro" }), null);
+    }
   });
 }
