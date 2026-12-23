@@ -124,6 +124,7 @@ function formatWorkerLine(worker) {
     parts.push(`tokens=${worker.usage.totalTokens}${cost}`);
   }
   if (worker.lastError) parts.push(`error=${worker.lastError}`);
+  if (worker.worktreeError) parts.push(`(worktree not removed: ${worker.worktreeError})`);
   return parts.join(" ");
 }
 

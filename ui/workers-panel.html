@@ -796,6 +796,13 @@
     word-break: break-word;
   }
 
+  .diff-removal-error {
+    font-size: 11px;
+    color: var(--state-error);
+    overflow-wrap: anywhere;
+    margin-bottom: 6px;
+  }
+
   .diff-truncated {
     font-size: 11px;
     color: var(--state-waiting);
@@ -1917,7 +1924,17 @@
     const diff = selected && selected.diff ? selected.diff : null;
     const files = diff && Array.isArray(diff.files) ? diff.files : [];
 
+    const worktreeError = worker && worker.worktreeError;
+
+    if (worktreeError) {
+      const removalError = document.createElement("div");
+      removalError.className = "diff-removal-error";
+      removalError.textContent = String(worktreeError);
+      elPaneDiff.appendChild(removalError);
+    }
+
     if (!diff || (files.length === 0 && !diff.patch && !diff.stat)) {
+      if (worktreeError) return;
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = selected ? "No file changes yet." : "Select a worker to inspect file changes.";

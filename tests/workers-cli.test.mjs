@@ -365,6 +365,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
                 turns: 1,
                 filesChanged: 2,
                 usage: { totalTokens: 1500, estimatedCostUsd: 0.0012 },
+                worktreeError: "still in use",
               },
             ],
             ...(body.includeDiff ? { diff: { stat: "1 file changed", patch: "+hello\n" } } : {}),
@@ -474,6 +475,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       assert.equal(statusHuman.code, 0, statusHuman.stderr);
       assert.match(statusHuman.stdout, /w1/);
       assert.match(statusHuman.stdout, /waiting/);
+      assert.match(statusHuman.stdout, /worktree not removed: still in use/);
       assert.deepEqual(daemon.requests.at(-1).body, {});
 
       const sendRes = await runCliSubprocess(

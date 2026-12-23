@@ -319,7 +319,9 @@ async function cmdCheck(flags) {
   if (read.invalid) return emitInvalidState(asJson, read);
 
   const result = await fetchLatestVersion({ timeoutMs: CLI_CHECK_TIMEOUT_MS });
-  const nextState = applyCheckResult(read.state, result);
+  const current = readUpdateState(dataDir);
+  if (current.invalid) return emitInvalidState(asJson, current);
+  const nextState = applyCheckResult(current.state, result);
   writeUpdateState(dataDir, nextState);
 
   const statusPayload = buildStatusPayload({ pluginRoot: resolvePluginRoot(), dataDir, state: nextState });
@@ -528,19 +530,47 @@ async function cmdInstall(flags) {
     return 1;
   }
 
-  const nowIso = new Date().toISOString();
-  const isAtLeastLatest = !state.latestVersion || compareSemver(installedVersion, state.latestVersion) >= 0;
-  const nextState = {
-    version: 1,
-    lastCheckedAt: nowIso,
-    lastErrorAt: null,
-    latestVersion: isAtLeastLatest ? installedVersion : state.latestVersion,
-    snoozeUntil: null,
-    skippedVersions: isAtLeastLatest
-      ? state.skippedVersions.filter((entry) => entry !== installedVersion)
-      : [...state.skippedVersions],
-  };
-  writeUpdateState(dataDir, nextState);
+  const current = readUpdateState(dataDir);
+  const { latestVersion, snoozeUntil, skippedVersions } = current.invalid ? state : current.state;
+  const isAtLeastLatest = !latestVersion || compareSemver(installedVersion, latestVersion) >= 0;
+
+  if (installedVersion === previousVersion) {
+    const known = isAtLeastLatest ? "no newer version is known" : `${latestVersion} is the latest`;
+    const reason = `agy reported success, but the installed version is still ${installedVersion}; ${known}`;
+    const releaseUrl = resolveReleaseUrl(latestVersion, null);
+    const payload = {
+      status: "unchanged",
+      installed: false,
+      reason,
+      previousVersion,
+      installedVersion,
+      latestVersion,
+      daemonStopped,
+      installSource,
+      installTarget,
+      manualCommand,
+      releaseUrl,
+    };
+    output(asJson, payload, [
+      reason,
+      ...(isAtLeastLatest ? [] : [`manual command: ${manualCommand}`]),
+      `release: ${releaseUrl}`,
+    ]);
+    return isAtLeastLatest ? 0 : 1;
+  }
+
+  if (!current.invalid) {
+    writeUpdateState(dataDir, {
+      version: 1,
+      lastCheckedAt: new Date().toISOString(),
+      lastErrorAt: null,
+      latestVersion: isAtLeastLatest ? installedVersion : latestVersion,
+      snoozeUntil: snoozeUntil === state.snoozeUntil ? null : snoozeUntil,
+      skippedVersions: isAtLeastLatest
+        ? skippedVersions.filter((entry) => entry !== installedVersion)
+        : [...skippedVersions],
+    });
+  }
 
   const payload = {
     status: "installed",
@@ -550,7 +580,7 @@ async function cmdInstall(flags) {
     daemonStopped,
     installSource,
     installTarget,
-    releaseUrl: resolveReleaseUrl(installedVersion, state.latestVersion),
+    releaseUrl: resolveReleaseUrl(installedVersion, latestVersion),
     nextStep: "Restart Antigravity or reload plugins to activate the updated version.",
   };
   output(asJson, payload, [

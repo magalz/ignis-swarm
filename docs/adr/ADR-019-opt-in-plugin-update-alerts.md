@@ -4,7 +4,7 @@ title: "Opt-In, Token-Minimal Plugin Update Alerts"
 status: accepted
 date: 2026-11-30
 superseded_by: null
-issues: [AGYSWM-139, AGYSWM-140, AGYSWM-141, AGYSWM-142, AGYSWM-143, AGYSWM-144, AGYSWM-145, AGYSWM-146]
+issues: [AGYSWM-139, AGYSWM-140, AGYSWM-141, AGYSWM-142, AGYSWM-143, AGYSWM-144, AGYSWM-145, AGYSWM-146, AGYSWM-194]
 scope: [scripts/lib/update-check.mjs, scripts/ignis-update.mjs, scripts/broker/onboarding.mjs, hooks/session-start.mjs, hooks/command-rules.mjs, skills/ignis-onboarding/SKILL.md, rules/AGENTS.md]
 ---
 
@@ -47,7 +47,9 @@ Enable/disable preference stays in `~/.ignis-broker/onboarding.json`; ephemeral 
 2. **CLI availability & Marketplace provenance (`resolveInstallTarget`):** Verifies `agy` on `PATH` (`manual_required` if absent) and queries `agy plugin list --json` (15s timeout, `cwd: os.tmpdir()`). If `ignis-swarm` reports a `source` other than `"antigravity"` matching `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`, it upgrades via `ignis-swarm@<source>` instead of clobbering Marketplace provenance; otherwise it falls back to `https://github.com/magalz/ignis-swarm`.
 3. **Daemon stop before install:** Calls `stopDaemon(dataDir)` first to prevent Windows file locks during plugin replacement (`daemon_stop_failed` on error, also when it cannot be confirmed that the registered process is the daemon; the message says what to do, ADR-034).
 4. **Bounded execution:** Runs `agy plugin install <target>` with `cwd: os.tmpdir()`, 120s timeout, and 64 KiB stdout/stderr capture caps.
-5. **Post-install verification:** Re-reads `<pluginRoot>/plugin.json` via `readInstalledVersion`. If missing or corrupt, exits `1` with `status: "verify_failed"` without marking success in `update-state.json`.
+5. **Post-install verification:** Re-reads `<pluginRoot>/plugin.json` via `readInstalledVersion`. If missing or corrupt, exits `1` with `status: "verify_failed"` without marking success in `update-state.json`. When the version is the same as before, for example because a Marketplace does not offer the new one yet, the result is `status: "unchanged"`, `installed: false`: exit `1` when a newer version is known, `0` otherwise. `update-state.json` stays as it is, so a snooze still holds (AGYSWM-194).
+
+`check` and `install` read `update-state.json` again after the wait for the network or for `agy`, so a snooze, or a skip of a version that was not installed just then, made meanwhile is kept. When that second read finds the state damaged, neither writes it: `check` exits `1`, and `install` still reports what `agy` did (AGYSWM-194).
 
 ### 6. `PreToolUse` `force_ask` command guard
 `hooks/command-rules.mjs` adds `installsPluginUpdate` matching `node ... ignis-update.mjs ... install` (including flags before `install` and nested shell wrappers) and returns `force_ask` with `UPDATE_INSTALL_REASON`. Non-installing subcommands (`status`, `check`, `snooze`, `skip`, `enable`, `disable`) remain unprompted. This prevents prompt injection from silently triggering a plugin download or install.
@@ -62,4 +64,4 @@ Enable/disable preference stays in `~/.ignis-broker/onboarding.json`; ephemeral 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/update-check.mjs`, `scripts/ignis-update.mjs`, `scripts/broker/onboarding.mjs`, `hooks/session-start.mjs`, `hooks/command-rules.mjs`, `skills/ignis-onboarding/SKILL.md`, `rules/AGENTS.md`, `README.md`, `SECURITY.md`
 - **Tests:** `tests/update-check.test.mjs`, `tests/update-cli.test.mjs`, `tests/onboarding-cli.test.mjs`, `tests/session-start.test.mjs`, `tests/pre-tool-use.test.mjs`, `tests/project-setup-docs.test.mjs`, `tests/doc-contracts.test.mjs`
-- **Tracker:** AGYSWM-139; subtasks AGYSWM-140, AGYSWM-141, AGYSWM-142, AGYSWM-143, AGYSWM-144, AGYSWM-145, AGYSWM-146
+- **Tracker:** AGYSWM-139; subtasks AGYSWM-140, AGYSWM-141, AGYSWM-142, AGYSWM-143, AGYSWM-144, AGYSWM-145, AGYSWM-146; follow-up AGYSWM-194

@@ -1803,3 +1803,38 @@ test("reports a ui/initialize without an answer after 30 s", async () => {
   assert.equal(banner.hidden, false);
   assert.match(banner.textContent, /^Initialize failed: .*no answer/i);
 });
+
+async function showWorktreeError(worktreeError, diff) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  snapshot.workers[0].worktreeError = worktreeError;
+  if (diff !== undefined) snapshot.selected.diff = diff;
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: snapshot },
+  });
+  return { ...panel, diffText: panel.document.getElementById("pane-diff").textContent };
+}
+
+const REMOVAL_ERROR = "The worktree at /repo/.worktrees/w-alpha could not be removed: a program may still use it";
+
+test("shows why a worktree could not be removed instead of 'No file changes yet.'", async () => {
+  assert.equal((await showWorktreeError(REMOVAL_ERROR, null)).diffText, REMOVAL_ERROR);
+  assert.equal((await showWorktreeError(null, null)).diffText, "No file changes yet.");
+});
+
+test("shows the failed removal together with the diff of the worker", async () => {
+  const { diffText, document } = await showWorktreeError(REMOVAL_ERROR);
+  assert.ok(diffText.includes(REMOVAL_ERROR), diffText);
+  assert.ok(diffText.includes("+new"), diffText);
+  assert.ok(document.querySelector("[data-diff-file='src/parser.js']"));
+});
+
+test("shows markup in the path of a failed removal as plain text", async () => {
+  const reason = "The worktree at /repo/<img src=x onerror=alert(1)><b>w</b> could not be removed";
+  const { diffText, document } = await showWorktreeError(reason, null);
+  assert.equal(diffText, reason);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.equal(document.querySelectorAll("b").length, 0);
+});
