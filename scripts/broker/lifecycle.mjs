@@ -257,7 +257,7 @@ async function killAndWait(pid) {
 
 const BROKER_COMMAND = /ignis-broker\.mjs["']?\s+daemon(?:\s|$)/;
 const DATA_DIR_FLAG = /(?:^|\s)--data-dir\s+(["']?)/g;
-const PATH_BOUNDARY = /^(?:["']|\s*$|\s+-)/;
+const PATH_BOUNDARY = /^(?:\s*$|\s+-)/;
 
 function readArguments(pid) {
   if (process.platform !== "linux") return null;
@@ -324,7 +324,7 @@ async function confirmedIdentity(pid, dataDir) {
   const identity = await pidIdentity(pid, dataDir);
   if (identity === "unknown") {
     throw new Error(
-      `cannot confirm that pid ${pid} is an ignis-broker daemon of this data dir, so it was left running: if it is one, end it yourself; if it is another program, delete ${daemonInfoPath(dataDir)}`
+      `cannot confirm that pid ${pid} is an ignis-broker daemon of this data dir, so it was left running: if it is one, end it yourself; if it is another program, delete ${path.resolve(daemonInfoPath(dataDir))}`
     );
   }
   return identity;
@@ -346,16 +346,11 @@ async function shutdownAndKill(info, dataDir) {
 async function stopRegisteredDaemon(dataDir) {
   const info = readDaemonInfo(dataDir);
   if (!info) return false;
-  if (!(await probeHealth(info))) {
-    if ((await confirmedIdentity(info.pid, dataDir)) !== "broker") {
-      removeDaemonInfoIfOwner(dataDir, info.pid);
-      return false;
-    }
-  }
+  const running = isPidAlive(info.pid);
   const outcome = await shutdownAndKill(info, dataDir);
   if (outcome === "alive") throw notExited(info.pid);
   removeDaemonInfoIfOwner(dataDir, info.pid);
-  return outcome === "stopped";
+  return running && outcome === "stopped";
 }
 
 export async function stopDaemon(dataDir) {
