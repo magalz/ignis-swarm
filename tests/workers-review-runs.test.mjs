@@ -881,6 +881,13 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
     assert.equal(process.listenerCount("SIGINT"), beforeInt);
     stop3();
+
+    const ctrl4 = new AbortController();
+    const stop4 = rec.watchCancel(ctrl4, 50);
+    ctrl4.abort();
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+    stop4();
   });
 });
 
@@ -1067,63 +1074,80 @@ describe("workers/review-runs cancels through the cancel file only", () => {
     });
   }
 
-  it("ends a real runner with a hanging CLI, its child and its temp folder, and keeps the record cancelled", async (t) => {
-    const iso = isolatedEnv();
-    const connections = [];
-    let runner = null;
-    const server = net.createServer((socket) => {
-      const connection = { socket, text: "", closed: false };
-      connections.push(connection);
-      socket.setEncoding("utf8");
-      socket.on("data", (chunk) => (connection.text += chunk));
-      socket.on("error", () => {});
-      socket.on("close", () => (connection.closed = true));
-    });
-    t.after(async () => {
-      if (runner) await endChild(runner);
-      for (const { socket } of connections) socket.destroy();
-      server.close();
-      iso.cleanup();
-    });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
+  const waysToEnd = [
+    ["a cancel", {}, ({ dataDir, runId }) => cancelReviewRun({ dataDir, runId })],
+    [
+      "a real SIGTERM",
+      { skip: process.platform === "win32" && "SIGTERM semantics are POSIX-only" },
+      ({ runner }) => runner.kill("SIGTERM"),
+    ],
+  ];
+  for (const [way, options, endRun] of waysToEnd) {
+    it(`${way} ends a real runner with a hanging CLI, its child and its temp folder, and leaves the record cancelled`, options, async (t) => {
+      const iso = isolatedEnv();
+      const connections = [];
+      let runner = null;
+      const server = net.createServer((socket) => {
+        const connection = { socket, text: "", closed: false };
+        connections.push(connection);
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk) => (connection.text += chunk));
+        socket.on("error", () => {});
+        socket.on("close", () => (connection.closed = true));
+      });
+      t.after(async () => {
+        if (runner) await endChild(runner);
+        for (const { socket } of connections) socket.destroy();
+        server.close();
+        iso.cleanup();
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
 
-    const shim = path.join(iso.dirs.root, "hanging-claude.mjs");
-    fs.writeFileSync(
-      shim,
-      `import net from "node:net";
+      const shim = path.join(iso.dirs.root, "hanging-claude.mjs");
+      fs.writeFileSync(
+        shim,
+        `import net from "node:net";
 for await (const _chunk of process.stdin) {}
 const socket = net.connect(${server.address().port}, "127.0.0.1");
 socket.on("error", () => {});
 socket.on("close", () => process.exit(1));
 socket.write(process.argv[process.argv.indexOf("--mcp-config") + 1] + "\\n");
 `,
-      "utf8",
-    );
-    const planPath = path.join(iso.dirs.root, "plan.md");
-    fs.writeFileSync(planPath, "# Plan\n", "utf8");
-    writeOnboardingState(iso.dirs.brokerData, {
-      planReview: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+        "utf8",
+      );
+      const planPath = path.join(iso.dirs.root, "plan.md");
+      fs.writeFileSync(planPath, "# Plan\n", "utf8");
+      writeOnboardingState(iso.dirs.brokerData, {
+        planReview: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+      });
+      runner = spawn(process.execPath, [PLAN_RUNNER, "--plan", planPath, "--cwd", iso.dirs.root, "--json"], {
+        env: {
+          ...iso.env,
+          TMP: iso.dirs.root,
+          TEMP: iso.dirs.root,
+          TMPDIR: iso.dirs.root,
+          IGNIS_CLAUDE_CMD: shim,
+        },
+        stdio: "ignore",
+        windowsHide: true,
+      });
+
+      await waitUntil("the stand-in CLI to report its config file", () => connections[0]?.text.endsWith("\n"));
+      const cliTempDir = path.dirname(connections[0].text.trim());
+      assert.equal(fs.existsSync(cliTempDir), true);
+      assert.equal(fs.realpathSync(path.dirname(cliTempDir)), fs.realpathSync(iso.dirs.root));
+      const runsDir = path.join(iso.dirs.brokerData, "review-runs");
+      const [runFile] = fs.readdirSync(runsDir).filter((entry) => entry.endsWith(".json"));
+
+      endRun({ runner, dataDir: iso.dirs.brokerData, runId: path.basename(runFile, ".json") });
+
+      await waitUntil("the runner to end", () => runner.exitCode !== null || runner.signalCode !== null, 10_000);
+      await waitUntil("the child of the runner to end", () => connections[0].closed, 5_000);
+      assert.equal(runner.exitCode, 0);
+      assert.equal(connections.length, 1);
+      assert.equal(fs.existsSync(cliTempDir), false);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(runsDir, runFile), "utf8")).state, "cancelled");
     });
-    runner = spawn(process.execPath, [PLAN_RUNNER, "--plan", planPath, "--cwd", iso.dirs.root, "--json"], {
-      env: { ...iso.env, IGNIS_CLAUDE_CMD: shim },
-      stdio: "ignore",
-      windowsHide: true,
-    });
-
-    await waitUntil("the stand-in CLI to report its config file", () => connections[0]?.text.endsWith("\n"));
-    const cliTempDir = path.dirname(connections[0].text.trim());
-    assert.equal(fs.existsSync(cliTempDir), true);
-    const runsDir = path.join(iso.dirs.brokerData, "review-runs");
-    const [runFile] = fs.readdirSync(runsDir).filter((entry) => entry.endsWith(".json"));
-
-    cancelReviewRun({ dataDir: iso.dirs.brokerData, runId: path.basename(runFile, ".json") });
-
-    await waitUntil("the runner to end", () => runner.exitCode !== null || runner.signalCode !== null, 10_000);
-    await waitUntil("the child of the runner to end", () => connections[0].closed, 5_000);
-    assert.equal(runner.exitCode, 0);
-    assert.equal(connections.length, 1);
-    assert.equal(fs.existsSync(cliTempDir), false);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(runsDir, runFile), "utf8")).state, "cancelled");
-  });
+  }
 });
