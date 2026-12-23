@@ -49,7 +49,7 @@ Enable/disable preference stays in `~/.ignis-broker/onboarding.json`; ephemeral 
 4. **Bounded execution:** Runs `agy plugin install <target>` with `cwd: os.tmpdir()`, 120s timeout, and 64 KiB stdout/stderr capture caps.
 5. **Post-install verification:** Re-reads `<pluginRoot>/plugin.json` via `readInstalledVersion`. If missing or corrupt, exits `1` with `status: "verify_failed"` without marking success in `update-state.json`. When the version is the same as before, for example because a Marketplace does not offer the new one yet, the result is `status: "unchanged"`, `installed: false`: exit `1` when a newer version is known, `0` otherwise. `update-state.json` stays as it is, so a snooze still holds (AGYSWM-194).
 
-`check` and `install` read `update-state.json` again after the wait for the network or for `agy`, so a skip or a snooze made meanwhile is kept (AGYSWM-194).
+`check` and `install` read `update-state.json` again after the wait for the network or for `agy`, so a snooze, or a skip of a version that was not installed just then, made meanwhile is kept. When that second read finds the state damaged, neither writes it: `check` exits `1`, and `install` still reports what `agy` did (AGYSWM-194).
 
 ### 6. `PreToolUse` `force_ask` command guard
 `hooks/command-rules.mjs` adds `installsPluginUpdate` matching `node ... ignis-update.mjs ... install` (including flags before `install` and nested shell wrappers) and returns `force_ask` with `UPDATE_INSTALL_REASON`. Non-installing subcommands (`status`, `check`, `snooze`, `skip`, `enable`, `disable`) remain unprompted. This prevents prompt injection from silently triggering a plugin download or install.

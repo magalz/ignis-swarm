@@ -535,7 +535,9 @@ async function cmdInstall(flags) {
   const isAtLeastLatest = !latestVersion || compareSemver(installedVersion, latestVersion) >= 0;
 
   if (installedVersion === previousVersion) {
-    const reason = `agy reported success, but the installed version is still ${installedVersion}`;
+    const known = isAtLeastLatest ? "no newer version is known" : `${latestVersion} is the latest`;
+    const reason = `agy reported success, but the installed version is still ${installedVersion}; ${known}`;
+    const releaseUrl = resolveReleaseUrl(latestVersion, null);
     const payload = {
       status: "unchanged",
       installed: false,
@@ -547,12 +549,12 @@ async function cmdInstall(flags) {
       installSource,
       installTarget,
       manualCommand,
-      releaseUrl: fallbackUrl,
+      releaseUrl,
     };
     output(asJson, payload, [
       reason,
-      `manual command: ${manualCommand}`,
-      `release: ${fallbackUrl}`,
+      ...(isAtLeastLatest ? [] : [`manual command: ${manualCommand}`]),
+      `release: ${releaseUrl}`,
     ]);
     return isAtLeastLatest ? 0 : 1;
   }
