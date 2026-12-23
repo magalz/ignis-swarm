@@ -2387,6 +2387,7 @@ for (const stays of [false, true]) {
     const programs = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : [];
     const endsTree = stays && process.platform === "win32";
     assert.equal(programs.includes("taskkill"), endsTree);
-    await waitUntil("memtrace to end", () => !(endsTree ? [memtrace, left] : [memtrace]).some(isPidAlive), 5000);
+    // Not asked for a memtrace that ended by itself: its number may already belong to another process.
+    if (stays) await waitUntil("memtrace to end", () => !(endsTree ? [memtrace, left] : [memtrace]).some(isPidAlive), 5000);
   });
 }
