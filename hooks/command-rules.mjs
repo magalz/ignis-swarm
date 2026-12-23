@@ -25,6 +25,7 @@ const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
 const POSIX_DELETE_OPTION = /^-(?:-.*|[dfiIpPrRvWx]*)$/s;
+const POWERSHELL_REFUSED_OPTION = /^-(?:f|(?=.*[rR])(?=.*f)[dfiIpPrRvWx]+|-recursive|-force)$/;
 const LINE_CONTINUATION = /\\\r?\n[ \t]*\S/y;
 const JOINED_LINE_END = /\\(?:[`^]\r?\n)+\r?\n/;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
@@ -124,6 +125,7 @@ function newFrame(kind, string) {
     quoted: false,
     quoteAt: null,
     continuesLine: false,
+    redirected: false,
     opened: false,
     braced: false,
     current: string ? "" : null,
@@ -206,6 +208,7 @@ function scan(script, escapes, stringMode, ticks, continuesLines) {
     frame.afterPipe = false;
     frame.git = false;
     frame.unclear = false;
+    frame.redirected = false;
     if (!keepPipe) frame.pipe = { segs: [] };
   };
   const open = (kind) => {
@@ -335,9 +338,10 @@ function scan(script, escapes, stringMode, ticks, continuesLines) {
       }
     } else if (/\s/.test(ch) || ch === ">" || ch === "<") {
       endWord();
+      frame.redirected ||= ch === ">" || ch === "<";
     } else {
       frame.unclear ||= ch === "#" && frame.current === null;
-      if (continuesLines && ch === "\\" && frame.current === null) {
+      if (continuesLines && !frame.redirected && ch === "\\" && frame.current === null) {
         LINE_CONTINUATION.lastIndex = i;
         frame.continuesLine = LINE_CONTINUATION.test(script);
       }
@@ -592,9 +596,12 @@ function powershellParameter({ text, quoted, quoteAt }) {
 }
 
 function isPosixDelete(names, args) {
+  const end = args.findIndex(({ text }) => text === "--");
+  const options = end === -1 ? args : args.slice(0, end);
   return (
     (names.includes("rm") || names.includes("rmdir")) &&
-    args.every(({ text }) => !CMD_SWITCHES.test(text) && (!text.startsWith("-") || POSIX_DELETE_OPTION.test(text)))
+    args.every(({ text }) => !CMD_SWITCHES.test(text) && (!text.startsWith("-") || POSIX_DELETE_OPTION.test(text))) &&
+    options.some(({ text, quoted }) => !quoted && POWERSHELL_REFUSED_OPTION.test(text))
   );
 }
 
