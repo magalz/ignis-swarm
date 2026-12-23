@@ -53,7 +53,7 @@ const MEMTRACE_TIMEOUT_MS = 3000;
 const BROKER_TIMEOUT_MS = 2500;
 const MAX_CHILD_OUTPUT = 1024 * 1024;
 const WINDOWS = process.platform === "win32";
-const END_GROUP_WITH_HOOK = '( ( read -r line <&3 || kill -KILL 0 ) >/dev/null 2>&1 & ); exec "$@" 3<&-';
+export const END_GROUP_WITH_HOOK = '( ( read -r line <&3 || kill -KILL 0 ) >/dev/null 2>&1 & ); exec "$@" 3<&-';
 
 const runningChildren = new Set();
 

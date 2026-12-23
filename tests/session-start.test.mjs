@@ -1,13 +1,13 @@
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
-import { buildWorkersNotice, CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
+import { buildWorkersNotice, CHECKS_DEADLINE_MS, END_GROUP_WITH_HOOK } from "../hooks/session-start.mjs";
 import { isQuotablePath } from "../scripts/lib/common.mjs";
 import {
   ensureWorkspaceStateDir,
@@ -2501,6 +2501,56 @@ for (const signal of ["SIGTERM", "SIGKILL"]) {
     hook.kill(signal);
     assert.equal(await closed, signal);
     await assertEnded(readPids(), tools);
+  });
+}
+
+function commandLinesWith(marker) {
+  const res = spawnSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(res.status, 0, res.error?.message ?? res.stderr);
+  return res.stdout.split("\n").filter((line) => line.includes(marker));
+}
+
+for (const ownGroup of [false, true]) {
+  test(`the shell line of a check ${ownGroup ? "ends the group of the check" : "ends nothing in a group that is not its own"} when its pipe closes`, { skip: process.platform === "win32" }, async (t) => {
+    const iso = isolatedEnv();
+    const root = iso.dirs.root;
+    const script = (name, text) => {
+      fs.writeFileSync(path.join(root, name), text);
+      return path.join(root, name);
+    };
+    const pidFile = path.join(root, "pids");
+    const readPids = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number) : []);
+    const sleeper = script("sleeper.cjs", "setTimeout(() => {}, 30000);");
+    const check = script(
+      "check.cjs",
+      `const child = require("node:child_process").spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore" });
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, [process.argv[2], process.pid, child.pid].join(" "));
+      setTimeout(() => {}, 30000);`
+    );
+    const hostScript = script(
+      "host.cjs",
+      `const { spawn } = require("node:child_process");
+      const bystander = spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore" });
+      const args = ["-c", ${JSON.stringify(END_GROUP_WITH_HOOK)}, "sh", process.execPath, ${JSON.stringify(check)}, String(bystander.pid)];
+      const check = spawn("/bin/sh", args, { stdio: ["ignore", "ignore", "ignore", "pipe"], detached: ${ownGroup} });
+      process.stdin.on("end", () => check.stdio[3].destroy()).resume();
+      setTimeout(() => {}, 30000);`
+    );
+    const host = spawn(process.execPath, [hostScript], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+    t.after(() => {
+      for (const pid of [...readPids(), host.pid]) killIfOwn(pid, root);
+      iso.cleanup();
+    });
+    await waitUntil("the check to start its child", () => readPids().length === 3, 10_000);
+    const [bystander, ...ofCheck] = readPids();
+    const watchers = () => commandLinesWith(root).filter((line) => line.includes("read -r line"));
+    assert.equal(watchers().length, 1);
+    host.stdin.end();
+    await waitUntil("the watcher to end", () => watchers().length === 0, 10_000);
+
+    if (ownGroup) await assertEnded(ofCheck, root);
+    const others = ownGroup ? [bystander, host.pid] : [bystander, host.pid, ...ofCheck];
+    assert.deepEqual(others.filter((pid) => !killIfOwn(pid, root)), [], "the watcher ended a process outside its own group");
   });
 }
 
