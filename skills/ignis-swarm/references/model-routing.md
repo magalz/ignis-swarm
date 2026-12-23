@@ -82,5 +82,6 @@ Tools, CLI, and cost boundaries:
 - **Timeouts:** a timeout message does not say that the turn stopped. Read `worker_status` before you send the message again.
 - **Permissions:** outside `permissionMode: "full"`, reads, searches and writes outside the worker's workspace are refused, so put the files a task needs inside it. With `sandbox: false`, every command is refused.
 - **Refused permission:** it can end a turn; when there is no other answer, the message names what was refused. The next `worker_send` continues.
+- **Removing a worktree:** apply the diff before `worker_stop` with `removeWorktree: true`. When the answer has `worktreeError`, a process still uses the folder: tell the user, and repeat the same stop once it has ended. Until then the worker gives no diff and its ID stays taken.
 - **Standalone CLI:** `scripts/ignis-workers.mjs` (`gateway`, `status`, `spawn`, `send`, `cancel`, `diff`, `stop`).
 - **DeepSeek-only API cost rule:** `Est. USD` applies exclusively to DeepSeek Direct API agents (estimates derived from published token rates, not billing invoices; added turn by turn, doubled in DeepSeek's peak hours). Native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost.
