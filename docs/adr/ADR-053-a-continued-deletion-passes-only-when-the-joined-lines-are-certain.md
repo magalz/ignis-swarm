@@ -32,5 +32,5 @@ That denial also covered for the bash reading, which joins all lines before it l
 
 ## Verification & Links
 - **Code / Contracts:** `hooks/command-rules.mjs` (`NOT_JUST_JOINED_LINES`, `deletesRoot`)
-- **Tests:** `tests/pre-tool-use.test.mjs`. Before the merge, 3,125 generated commands that the rule newly allows also ran in a real bash with a stand-in `rm`: none reached the root, and no recursive one reached the home folder.
+- **Tests:** `tests/pre-tool-use.test.mjs`. Before the merge, 4,000 generated commands that the rule newly allows, made of pieces that include CRLF, expansions and braces, also ran in a real bash with a stand-in `rm`: none reached the root, and no recursive one reached the home folder.
 - **Tracker:** AGYSWM-290
