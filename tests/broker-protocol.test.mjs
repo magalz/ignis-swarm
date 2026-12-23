@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import childProcess, { spawn } from "node:child_process";
-import { McpStdioAdapter, killProcessTree } from "../scripts/broker/adapters.mjs";
+import childProcess, { spawn, spawnSync } from "node:child_process";
+import { McpStdioAdapter, killProcessTree, resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { killIfOwn, mkTemp as makeTemp, removeTree, waitUntil } from "./helpers.mjs";
 
@@ -191,6 +191,31 @@ test("a stdin error rejects pending calls as transport and is not uncaught", asy
     await adapter.shutdown();
   }
 });
+
+const ONLY_WINDOWS = { skip: process.platform !== "win32" };
+
+/** A .cmd in `dir` that runs `script` with node and is no shim: its script gets a word of its own before the arguments. */
+function writeBatch(dir, name, script) {
+  const file = path.join(dir, `${name}.cmd`);
+  fs.writeFileSync(file, `@echo off\r\n"${process.execPath}" "${script}" batch %*\r\n`);
+  return file;
+}
+
+for (const [what, folder, sent] of [
+  ["a name between percent signs", "ignis-proto-", ["%IGNIS_PCT%", "a %IGNIS_PCT% b", "%IGNIS_PCT:~0,3%", "%cd%", "^%IGNIS_PCT^%", "x & echo %IGNIS_PCT%"]],
+  ["percent signs that name nothing, or a name only together with the next argument", "ignis-proto-", ["100%", "%", "%%", "%%IGNIS_PCT%%", "a%20b%20c", "!IGNIS_PCT!", "%IGNIS", "PCT%"]],
+  ["a trailing backslash", "ignis-proto-", ["C:\\my dir\\", "next", "C:\\dir\\", "C:\\my dir\\\\", "\\\\server\\my share\\a b", "\\", "", "%IGNIS_PCT%\\"]],
+  ["an argument when its own folder has a name between percent signs", "ignis %IGNIS_PCT% ", ["next"]],
+]) {
+  test(`a .cmd that is no shim receives unchanged ${what}`, ONLY_WINDOWS, () => {
+    const script = path.join(mkTemp("ignis-proto-"), "print.mjs");
+    fs.writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(3)));");
+    const env = { ...process.env, IGNIS_PCT: "expanded", "IGNIS PCT": "expanded", 'IGNIS" "PCT': "expanded" };
+    const { command, args, options } = resolvePlatformCommand(writeBatch(mkTemp(folder), "print", script), sent, env);
+    const res = spawnSync(command, args, { ...options, env, encoding: "utf8", timeout: 20_000, windowsHide: true });
+    assert.deepEqual(res.stdout && JSON.parse(res.stdout), sent, res.stderr);
+  });
+}
 
 test("killProcessTree is non-blocking and kills a child that ignores SIGTERM", async () => {
   const child = spawn(
