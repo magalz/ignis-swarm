@@ -1461,6 +1461,16 @@ for (const [owner, skip] of [
   });
 }
 
+/** Stop the daemon registered in `dataDir`, and kill it when stop leaves it running. */
+async function endRegistered(dataDir, root) {
+  const pid = readDaemonInfo(dataDir)?.pid;
+  try {
+    await stopDaemon(dataDir);
+  } finally {
+    killIfOwn(pid, root);
+  }
+}
+
 /** Give the folder two real paths, as a bind mount or a UNC path to a local folder does: no link is resolved in this process. */
 function keepBothPaths(t) {
   t.mock.method(fs.realpathSync, "native", (dir) => {
@@ -1480,7 +1490,7 @@ for (const [name, act] of [
     let pid;
     t.after(async () => {
       try {
-        await stopDaemon(real);
+        await endRegistered(real, iso.dirs.root);
         killIfOwn(pid, iso.dirs.root);
       } finally {
         iso.cleanup();
@@ -1507,7 +1517,7 @@ for (const [name, act] of [
       await act(iso, link);
       await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
     } finally {
-      await stopDaemon(link);
+      await endRegistered(link, iso.dirs.root);
     }
   });
 }
@@ -1529,7 +1539,7 @@ for (const [name, act] of [
       assert.equal(readDaemonInfo(dataDir)?.pid, child.pid, "daemon.json was dropped or replaced");
     } finally {
       await endChild(child);
-      await stopDaemon(dataDir);
+      await endRegistered(dataDir, iso.dirs.root);
     }
   });
 }
