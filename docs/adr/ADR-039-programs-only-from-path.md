@@ -32,8 +32,8 @@ Windows looks a program named without a folder up in the working folder first. T
   - a bare name (`x`, `x.exe`, `x.cmd`) that exists only in the server's `cwd`, also when the server itself starts it;
   - `cmd /c x.cmd` with the file in the `cwd`;
   - a `.cmd` that calls a program of its own folder by bare name.
-- These still work: absolute paths, `.\x`, `bin/x.exe`, `%~dp0x`, and everything in an absolute folder of `PATH`. The remedy is to write `.\name` or the full path.
-- A server's own `env` in `servers.json` is merged last and can set the variable otherwise.
+- These still work: absolute paths, `.\x.exe`, `.\x.cmd`, `bin/x.exe`, `%~dp0x`, and everything in an absolute folder of `PATH`. The remedy is to write `.\` and the name with its extension, or the full path. In `servers.json` each backslash is doubled: `".\\x.exe"`.
+- Setting the variable to another value in a server's `env` does not bring the old lookup back.
 - Not covered: relative folders in the user's `PATH` (AGYSWM-235).
 - Not tested: how Antigravity itself finds `node` for the hooks and the MCP server (AGYSWM-236).
 
