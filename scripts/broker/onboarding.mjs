@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import "../lib/program-lookup.mjs";
 import { resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
 import { boundedEcho, isPlainObject, parseJsonObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import {

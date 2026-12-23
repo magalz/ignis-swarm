@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
+import "../lib/program-lookup.mjs";
 import { killProcessTree } from "./adapters.mjs";
 import { BROKER_VERSION } from "./config.mjs";
 

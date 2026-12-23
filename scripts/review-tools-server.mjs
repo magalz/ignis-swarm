@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
+import "./lib/program-lookup.mjs";
 import { killProcessTree, resolvePlatformCommand } from "./broker/adapters.mjs";
 import { BROKER_VERSION } from "./broker/config.mjs";
 import { CONTROL_CHARS_RE, boundedEcho, isPlainObject } from "./lib/common.mjs";
@@ -52,7 +53,6 @@ function searchOnlyAbsoluteFolders() {
     .filter((dir) => path.isAbsolute(dir));
   if (folders.length > 0) process.env.PATH = folders.join(path.delimiter);
   else delete process.env.PATH;
-  if (WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = "1";
 }
 
 function realPathOrNull(dir) {
@@ -296,7 +296,7 @@ function checkEnv() {
     const name = key.toUpperCase();
     return CHILD_ENV_ALLOWLIST.has(name) || (WINDOWS && WINDOWS_FOLDER_ENV.has(name));
   });
-  return { ...Object.fromEntries(allowed), ...(WINDOWS ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}) };
+  return Object.fromEntries(allowed);
 }
 
 function tailCollector() {
