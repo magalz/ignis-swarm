@@ -1163,6 +1163,8 @@ spawnSync("git", ["commit", "-m", "unauthorized commit"], { cwd: process.cwd(), 
       fs.writeFileSync(path.join(sub, "loose.txt"), "loose\n", "utf8");
 
       assert.notDeepEqual(snapshotWorkingTree(repo, { env: iso.env }), before);
+      runGit(sub, ["config", "status.showUntrackedFiles", "no"], { env: iso.env });
+      assert.notDeepEqual(snapshotWorkingTree(repo, { env: iso.env }), before, "with status.showUntrackedFiles=no in the submodule");
     });
   });
 

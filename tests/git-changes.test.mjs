@@ -418,6 +418,17 @@ test("collectChanges shows a submodule change that the repository asks git to ig
     }
   });
 
+  await t.test("a commit that moves the submodule, with diff.submodule=log in the config", () => {
+    runGit(dir, ["config", "diff.submodule", "log"], { env });
+    try {
+      const result = collectChanges(dir, { env, base: "HEAD~1" });
+      assert.equal(result.error, null);
+      assert.ok(result.diff.includes(move), result.diff);
+    } finally {
+      runGit(dir, ["config", "--unset", "diff.submodule"], { env });
+    }
+  });
+
   await t.test("a changed tracked file in the submodule", () => {
     write(sub, "inner.txt", "three\n");
     try {
