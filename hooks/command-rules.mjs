@@ -651,7 +651,10 @@ function evaluateSegment(segment, depth) {
     if (doc.expand && decided(evaluateScript(doc.text, depth + 1, true))) return verdict;
   }
   const start = commandStart(words);
-  if (start >= words.length) return verdict;
+  if (start >= words.length) {
+    if (words.length > 0) pipe.segs.push(segment);
+    return verdict;
+  }
   const { names } = words[start];
   const operands = words.slice(start + 1).filter((word) => !word.partial);
   if (deletesRoot(names, operands)) return deny(DELETE_ROOT_REASON);
