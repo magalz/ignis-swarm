@@ -26,11 +26,48 @@ function ensurePrivateDir(dir) {
   } catch {}
 }
 
+function realPath(dir) {
+  if (!path.isAbsolute(dir)) return null;
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return null;
+  }
+}
+
+function normalizePath(value) {
+  return process.platform === "win32" ? value.replace(/\\/g, "/").toLowerCase() : value;
+}
+
+function folderId(dir) {
+  if (!path.isAbsolute(dir)) return null;
+  try {
+    const { dev, ino } = fs.statSync(dir, { bigint: true });
+    return ino === 0n ? null : `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function isSameFolder(a, b) {
+  if (normalizePath(realPath(a) ?? a) === normalizePath(realPath(b) ?? b)) return true;
+  const id = folderId(a);
+  return id !== null && id === folderId(b);
+}
+
+function recordsFolder(info) {
+  return typeof info.dataDir === "string" && info.dataDir !== "";
+}
+
+function namesOtherFolder(info, dataDir) {
+  return recordsFolder(info) && !isSameFolder(info.dataDir, path.resolve(dataDir));
+}
+
 export function writeDaemonInfoAtomic(dataDir, info) {
   ensurePrivateDir(dataDir);
   const target = daemonInfoPath(dataDir);
   const tmp = path.join(dataDir, `daemon.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, JSON.stringify(info, null, 2), { encoding: "utf8", mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ ...info, dataDir: realPath(dataDir) ?? path.resolve(dataDir) }, null, 2), { encoding: "utf8", mode: 0o600 });
   try {
     fs.renameSync(tmp, target);
   } catch {
@@ -109,10 +146,11 @@ const TERM_GRACE_MS = 1500;
 const KILL_WAIT_MS = 1500;
 const SPAWN_WAIT_MS = 6000;
 const TREE_KILL_MS = 4000;
+const STATE_QUERY_MS = 1000;
 const IDENTITY_QUERY_MS = process.platform === "win32" ? 15_000 : 5000;
 const LOCK_MAX_HOLD_MS =
   HEALTH_PROBE_MS +
-  IDENTITY_QUERY_MS +
+  2 * IDENTITY_QUERY_MS +
   SHUTDOWN_REQUEST_MS +
   SHUTDOWN_WAIT_MS +
   TERM_GRACE_MS +
@@ -231,10 +269,39 @@ export async function acquireLock(lockPath, timeoutMs = LOCK_WAIT_MS) {
   throw new Error("timed out acquiring ignis-broker daemon lock");
 }
 
+function runQuery(command, args, timeout, env = process.env) {
+  return new Promise((resolve) => {
+    execFile(command, args, { env, timeout, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
+      resolve(err ? null : stdout.trim() || null);
+    });
+  });
+}
+
+function readProcessState(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2);
+  } catch {
+    return null;
+  }
+}
+
+async function isZombie(pid) {
+  if (process.platform === "win32") return false;
+  const state = process.platform === "linux" ? readProcessState(pid) : await runQuery("ps", ["-o", "state=", "-p", String(pid)], STATE_QUERY_MS);
+  return /^[ZX]/.test(state ?? "");
+}
+
+async function hasEnded(pid) {
+  return !isPidAlive(pid) || (await isZombie(pid));
+}
+
 async function waitUntilGone(pid, ms) {
   const deadline = Date.now() + ms;
   while (isPidAlive(pid)) {
-    if (Date.now() >= deadline) return false;
+    const late = Date.now() >= deadline;
+    if ((late || process.platform === "linux") && (await isZombie(pid))) return true;
+    if (late) return false;
     await sleep(40);
   }
   return true;
@@ -257,7 +324,7 @@ async function killAndWait(pid) {
 
 const BROKER_COMMAND = /ignis-broker\.mjs["']?\s+daemon(?:\s|$)/;
 const DATA_DIR_FLAG = /(?:^|\s)--data-dir\s+(["']?)/g;
-const PATH_BOUNDARY = /^(?:\s*$|\s+-)/;
+const PATH_END = /\s+-|$/g;
 
 function readArguments(pid) {
   try {
@@ -267,12 +334,10 @@ function readArguments(pid) {
   }
 }
 
-function argumentsIdentity(args, dataDir) {
+function foldersInArguments(args) {
   const command = args.findIndex((arg, i) => arg.endsWith("ignis-broker.mjs") && args[i + 1] === "daemon");
-  if (command === -1) return "other";
-  const rest = args.slice(command + 2);
-  if (rest.some((arg, i) => arg === "--data-dir" && rest[i + 1] === dataDir)) return "broker";
-  return rest.includes("--data-dir") ? "other" : "unknown";
+  if (command === -1) return null;
+  return args.slice(command + 2).filter((arg, i, rest) => rest[i - 1] === "--data-dir");
 }
 
 function queryCommandLine(pid) {
@@ -281,44 +346,41 @@ function queryCommandLine(pid) {
       ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
       : ["ps", ["-ww", "-o", "command=", "-p", String(pid)]];
   const env = process.platform === "darwin" ? { ...process.env, LC_ALL: "en_US.UTF-8" } : process.env;
-  return new Promise((resolve) => {
-    execFile(command, args, { env, timeout: IDENTITY_QUERY_MS, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
-      resolve(err ? null : stdout.trim() || null);
-    });
+  return runQuery(command, args, IDENTITY_QUERY_MS, env);
+}
+
+function foldersInCommandLine(line) {
+  const command = BROKER_COMMAND.exec(line);
+  if (!command) return null;
+  const rest = line.slice(command.index + command[0].length);
+  return [...rest.matchAll(DATA_DIR_FLAG)].flatMap((flag) => {
+    const after = rest.slice(flag.index + flag[0].length);
+    if (flag[1]) return after.split(flag[1], 1);
+    return [...after.matchAll(PATH_END)].map((end) => after.slice(0, end.index)).reverse();
   });
 }
 
-function normalizePath(value) {
-  return process.platform === "win32" ? value.replace(/\\/g, "/").toLowerCase() : value;
-}
-
-function commandLineIdentity(line, dataDir) {
-  const command = BROKER_COMMAND.exec(line);
-  if (!command) return "other";
-  const rest = normalizePath(line.slice(command.index + command[0].length));
-  const target = normalizePath(dataDir);
-  let flagged = false;
-  for (const flag of rest.matchAll(DATA_DIR_FLAG)) {
-    flagged = true;
-    const after = rest.slice(flag.index + flag[0].length);
-    const end = after.slice(target.length);
-    if (after.startsWith(target) && (flag[1] ? end.startsWith(flag[1]) : PATH_BOUNDARY.test(end))) return "broker";
-  }
-  return flagged ? "other" : "unknown";
+function folderIdentity(folders, dataDir) {
+  if (folders === null) return "other";
+  if (folders.length === 0) return "unknown";
+  const existing = folders.find((folder) => realPath(folder) !== null);
+  if (existing !== undefined) return isSameFolder(existing, dataDir) ? "broker" : "elsewhere";
+  return folders.some((folder) => isSameFolder(folder, dataDir)) ? "broker" : "gone";
 }
 
 async function pidIdentity(pid, dataDir) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "other";
-  if (!isPidAlive(pid)) return "dead";
+  if (await hasEnded(pid)) return "dead";
   const linux = process.platform === "linux";
   const command = linux ? readArguments(pid) : await queryCommandLine(pid);
-  if (command === null) return isPidAlive(pid) ? "unknown" : "dead";
-  return (linux ? argumentsIdentity : commandLineIdentity)(command, path.resolve(dataDir));
+  if (command === null) return (await hasEnded(pid)) ? "dead" : "unknown";
+  return folderIdentity((linux ? foldersInArguments : foldersInCommandLine)(command), path.resolve(dataDir));
 }
 
-async function confirmedIdentity(pid, dataDir) {
+async function confirmedIdentity(info, dataDir) {
+  const { pid } = info;
   const identity = await pidIdentity(pid, dataDir);
-  if (identity === "unknown") {
+  if (identity === "unknown" || (identity === "gone" && recordsFolder(info))) {
     throw new Error(
       `cannot confirm that pid ${pid} is an ignis-broker daemon of this data dir, so it was left running: if it is one, end it yourself; if it is another program, delete ${path.resolve(daemonInfoPath(dataDir))}`
     );
@@ -331,18 +393,20 @@ function notExited(pid) {
 }
 
 async function shutdownAndKill(info, dataDir) {
+  if (namesOtherFolder(info, dataDir)) return "other";
+  if (!recordsFolder(info) && (await pidIdentity(info.pid, dataDir)) === "elsewhere") return "other";
   await requestShutdown(info);
   if (await waitUntilGone(info.pid, SHUTDOWN_WAIT_MS)) return "stopped";
-  const identity = await confirmedIdentity(info.pid, dataDir);
+  const identity = await confirmedIdentity(info, dataDir);
   if (identity === "dead") return "stopped";
-  if (identity === "other") return "other";
+  if (identity !== "broker") return "other";
   return (await killAndWait(info.pid)) ? "stopped" : "alive";
 }
 
 async function stopRegisteredDaemon(dataDir) {
   const info = readDaemonInfo(dataDir);
   if (!info) return false;
-  const running = isPidAlive(info.pid);
+  const running = !(await hasEnded(info.pid));
   const outcome = await shutdownAndKill(info, dataDir);
   if (outcome === "alive") throw notExited(info.pid);
   removeDaemonInfoIfOwner(dataDir, info.pid);
@@ -390,31 +454,35 @@ function isReusable(info, health) {
   return false;
 }
 
+async function findReusable(dataDir) {
+  const info = readDaemonInfo(dataDir);
+  if (!info || namesOtherFolder(info, dataDir)) return null;
+  return isReusable(info, await probeHealth(info)) ? info : null;
+}
+
 export async function ensureDaemon(home, dataDir, entryScript) {
   home = path.resolve(home);
   dataDir = path.resolve(dataDir);
-  const existing = readDaemonInfo(dataDir);
-  if (existing) {
-    if (isReusable(existing, await probeHealth(existing))) return existing;
-  }
+  const existing = await findReusable(dataDir);
+  if (existing) return existing;
 
   ensurePrivateDir(dataDir);
   const release = await acquireLock(daemonLockPath(dataDir));
 
   try {
     const recheck = readDaemonInfo(dataDir);
-    if (recheck) {
+    if (recheck && !namesOtherFolder(recheck, dataDir)) {
       const h = await probeHealth(recheck);
       if (isReusable(recheck, h)) return recheck;
       if (h) {
         if ((await shutdownAndKill(recheck, dataDir)) === "alive") {
           throw new Error(`could not stop the outdated ignis-broker daemon pid ${recheck.pid}`);
         }
-      } else if ((await confirmedIdentity(recheck.pid, dataDir)) === "broker" && !(await killAndWait(recheck.pid))) {
+      } else if ((await confirmedIdentity(recheck, dataDir)) === "broker" && !(await killAndWait(recheck.pid))) {
         throw notExited(recheck.pid);
       }
-      removeDaemonInfoIfOwner(dataDir, recheck.pid);
     }
+    if (recheck) removeDaemonInfoIfOwner(dataDir, recheck.pid);
 
     const child = spawn(process.execPath, [entryScript, "daemon", "--data-dir", dataDir], {
       cwd: dataDir,
@@ -431,10 +499,8 @@ export async function ensureDaemon(home, dataDir, entryScript) {
 
     const deadline = Date.now() + SPAWN_WAIT_MS;
     while (Date.now() < deadline) {
-      const info = readDaemonInfo(dataDir);
-      if (info) {
-        if (isReusable(info, await probeHealth(info))) return info;
-      }
+      const info = await findReusable(dataDir);
+      if (info) return info;
       await sleep(35);
     }
 
