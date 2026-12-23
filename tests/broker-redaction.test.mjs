@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { McpStdioAdapter } from "../scripts/broker/adapters.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
 import { describeRun, isolatedEnv, killIfOwn, mkTemp, runNode, writeMockStdioServer } from "./helpers.mjs";
 
@@ -525,8 +527,33 @@ function crashSetup(t) {
   };
 }
 
-/** Run a daemon that ends with an uncaught error and return its log. `message` and `before` are code that can use `info`, the content of daemon.json. */
-function crashDaemon({ iso, logFile }, message, { env = {}, before = "" } = {}) {
+/** Write a trusted local config with `servers` in a new repository; returns the repository and the file. */
+function trustedRepo({ iso }, servers) {
+  const repo = path.join(iso.dirs.root, "repo");
+  const file = path.join(repo, ".agents", "ignis-broker.json");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify({ version: 1, servers }));
+  trustLocalConfig(iso.dirs.brokerData, file);
+  return { repo, file };
+}
+
+/** Code for `before`: ask the daemon for the tools of a server, which connects it. */
+const listTools = (body) => `{
+  const res = await fetch("http://127.0.0.1:" + info.port + "/v1/list", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + info.token },
+    body: ${JSON.stringify(JSON.stringify(body))},
+  });
+  if (!res.ok) throw new Error("list failed: " + (await res.text()));
+}
+`;
+
+/**
+ * Run a daemon that ends with an uncaught error and return its log. `message`, `before` and `end` are code that can use
+ * `info`, the content of daemon.json; `end` replaces the throw of an error with `message`.
+ */
+function crashDaemon({ iso, logFile }, message, { env = {}, before = "", end = `setTimeout(() => { throw new Error(${message}); }, 0);` } = {}) {
   const harness = path.join(iso.dirs.root, "crash.mjs");
   fs.writeFileSync(
     harness,
@@ -537,7 +564,7 @@ const [home, dataDir] = process.argv.slice(2);
 await runDaemon(home, dataDir, 0);
 const info = JSON.parse(fs.readFileSync(path.join(dataDir, "daemon.json"), "utf8"));
 ${before}
-setTimeout(() => { throw new Error(${message}); }, 0);
+${end}
 `
   );
   const res = runNode(harness, [iso.dirs.brokerHome, iso.dirs.brokerData], { env: { ...iso.env, ...env }, timeoutMs: 30_000 });
@@ -557,19 +584,14 @@ function assertMasked(log, secrets) {
 
 test("the crash log masks every secret the daemon knows and keeps the rest of the error", (t) => {
   const run = crashSetup(t);
-  const { iso, writeEnv, writeServers } = run;
-  const repo = path.join(iso.dirs.root, "repo");
-  const localConfig = path.join(repo, ".agents", "ignis-broker.json");
-  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
-  fs.mkdirSync(path.dirname(localConfig));
+  const { writeEnv, writeServers } = run;
   const secrets = Object.fromEntries(
-    ["dotenv", "literalEnv", "inherited", "header", "bearer", "urlUser", "urlQuery", "localEnv", "localHeader", "provider"].map(
+    ["dotenv", "literalEnv", "inherited", "header", "bearer", "urlUser", "urlQuery", "provider"].map(
       (label) => [label, mkSecret(label)]
     )
   );
   secrets.longer = `${secrets.literalEnv}-and-more`;
   secrets.urlPassword = `p@${mkSecret("pw")}`;
-  secrets.localNumber = "918273645546";
   writeEnv(`TOKEN=${secrets.dotenv}`);
   writeServers({
     stdio: { transport: "stdio", command: "none", env: { A: secrets.literalEnv, B: "${FROM_ENV}" } },
@@ -579,10 +601,6 @@ test("the crash log masks every secret the daemon knows and keeps the rest of th
       headers: { "X-Key": secrets.header, Authorization: `Bearer ${secrets.bearer}`, "X-Long": secrets.longer },
     },
   });
-  const mine = { command: "none", env: { A: secrets.localEnv, N: Number(secrets.localNumber) }, headers: { "X-Key": secrets.localHeader } };
-  fs.writeFileSync(localConfig, JSON.stringify({ version: 1, servers: { mine } }));
-  trustLocalConfig(iso.dirs.brokerData, localConfig);
-
   const log = crashDaemon(run, `${crashText(secrets)} + " token=" + info.token + ";"`, {
     env: { DEEPSEEK_API_KEY: secrets.provider, FROM_ENV: secrets.inherited },
   });
@@ -592,26 +610,64 @@ test("the crash log masks every secret the daemon knows and keeps the rest of th
   assert.match(log, /crash\.mjs:\d+/);
 });
 
-test("the crash log masks the other secrets when servers.json is broken, those of a connected server too", (t) => {
+test("the crash log masks the other secrets when servers.json is broken, those of the connected global and local servers too", (t) => {
   const run = crashSetup(t);
-  const { iso, writeEnv, writeServers } = run;
-  const secrets = { dotenv: mkSecret("dotenv"), connected: mkSecret("connected") };
-  writeEnv(`TOKEN=${secrets.dotenv}`);
-  writeServers({
-    demo: { transport: "stdio", command: process.execPath, args: [writeMockStdioServer(iso.dirs.root)], env: { A: secrets.connected } },
-  });
+  const secrets = { dotenv: mkSecret("dotenv"), connected: mkSecret("connected"), local: mkSecret("local"), localNumber: "918273645546" };
+  const mock = { transport: "stdio", command: process.execPath, args: [writeMockStdioServer(run.iso.dirs.root)] };
+  run.writeEnv(`TOKEN=${secrets.dotenv}`);
+  run.writeServers({ demo: { ...mock, env: { A: secrets.connected } } });
+  const { repo } = trustedRepo(run, { mine: { ...mock, env: { A: secrets.local, N: Number(secrets.localNumber) } } });
   const log = crashDaemon(run, crashText(secrets), {
-    before: `
-const res = await fetch("http://127.0.0.1:" + info.port + "/v1/list", {
-  method: "POST",
-  headers: { Authorization: "Bearer " + info.token },
-  body: JSON.stringify({ server: "demo" }),
-});
-if (!res.ok) throw new Error("list failed: " + (await res.text()));
-fs.writeFileSync(path.join(home, "servers.json"), "{ broken");
-`,
+    before: `${listTools({ server: "demo" })}${listTools({ server: "mine", cwd: repo })}fs.writeFileSync(path.join(home, "servers.json"), "{ broken");`,
   });
   assertMasked(log, secrets);
+});
+
+test("the crash log masks the secrets of a server that is still connecting", (t) => {
+  const run = crashSetup(t);
+  const secrets = { connecting: mkSecret("connecting") };
+  const log = crashDaemon(run, crashText(secrets), {
+    before: `
+const { Supervisor } = await import(${JSON.stringify(new URL("../scripts/broker/supervisor.mjs", import.meta.url).href)});
+Supervisor.prototype.list = async function () {
+  this.pendingConnects.set("without", { promise: null });
+  this.pendingConnects.set("with", { redact: { env: { A: ${JSON.stringify(secrets.connecting)} } } });
+  return {};
+};
+${listTools({})}`,
+  });
+  assertMasked(log, secrets);
+});
+
+test("a trusted local config that never answers does not hold up the crash", POSIX_ONLY, (t) => {
+  const run = crashSetup(t);
+  const { file } = trustedRepo(run, {});
+  fs.rmSync(file);
+  assert.equal(spawnSync("mkfifo", [file]).status, 0);
+  assert.match(crashDaemon(run, '"crash-boom"'), /crash-boom/);
+});
+
+const UNREADABLE = /^\S+ the text of the error could not be read or cleaned\n$/;
+
+for (const [name, value] of [
+  ["without a text", "Object.create(null)"],
+  ["whose text throws", '{ toString() { throw new Error("raw-text"); } }'],
+]) {
+  test(`an unhandled rejection of a value ${name} leaves one log line and ends the servers`, (t) => {
+    const run = crashSetup(t);
+    const logPidFile = path.join(run.iso.dirs.root, "server.pid");
+    const script = writeMockStdioServer(run.iso.dirs.root, { logPidFile });
+    run.writeServers({ demo: { transport: "stdio", command: process.execPath, args: [script] } });
+    const log = crashDaemon(run, "", { before: listTools({ server: "demo" }), end: `Promise.reject(${value});` });
+    assert.match(log, UNREADABLE);
+    assert.equal(isPidAlive(Number(fs.readFileSync(logPidFile, "utf8"))), false, "the server survived the crash");
+    assert.equal(fs.existsSync(path.join(run.iso.dirs.brokerData, "daemon.json")), false);
+  });
+}
+
+test("an error whose text cannot be cleaned is logged without its text", (t) => {
+  const log = crashDaemon(crashSetup(t), '"raw-text"', { before: 'Array.prototype.sort = () => { throw new Error("no sort"); };' });
+  assert.match(log, UNREADABLE);
 });
 
 test("the crash log masks the secrets of the servers when .env cannot be read", (t) => {
@@ -642,6 +698,22 @@ for (const [name, size, kept] of [
     assert.equal(fs.statSync(run.logFile).mode & 0o777, 0o600);
   });
 }
+
+test("a daemon.log that disappears while it is cut in half is written again as 0600", POSIX_ONLY, (t) => {
+  const run = crashSetup(t);
+  fs.writeFileSync(run.logFile, "x".repeat(300 * 1024));
+  crashDaemon(run, '"crash-boom"', {
+    before: `
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...rest) => {
+  const content = read(file, ...rest);
+  if (String(file).endsWith("daemon.log")) fs.rmSync(file);
+  return content;
+};`,
+  });
+  assert.ok(fs.statSync(run.logFile).size > 100 * 1024);
+  assert.equal(fs.statSync(run.logFile).mode & 0o777, 0o600);
+});
 
 test("the crash is logged when the mode of daemon.log cannot be set", POSIX_ONLY, (t) => {
   const run = crashSetup(t);
