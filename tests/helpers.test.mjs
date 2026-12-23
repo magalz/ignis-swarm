@@ -16,6 +16,7 @@ import {
   killIfOwn,
   mk,
   mkTemp,
+  removeTree,
   runGit,
   runNode,
   waitUntil,
@@ -42,7 +43,7 @@ function withProcessEnv(patch, fn) {
 }
 
 function rmTemp(...dirs) {
-  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs) removeTree(dir);
 }
 
 // A global git config that would break an unisolated commit: it signs every
@@ -97,6 +98,35 @@ test("mk creates a temp directory with the given prefix and removes it after the
     fs.writeFileSync(path.join(createdDir, "nested.txt"), "data");
   });
   assert.equal(fs.existsSync(createdDir), false);
+});
+
+test("removeTree removes a tree that is the working folder of a process for a short time, without a warning", async (t) => {
+  const root = mkTemp();
+  const signal = path.join(mk(t), "leave");
+  const held = path.join(root, "held");
+  fs.mkdirSync(held);
+  const code = `const wait = setInterval(() => {
+    if (!require("node:fs").existsSync(process.argv[1])) return;
+    clearInterval(wait);
+    setTimeout(() => process.exit(0), 700);
+  }, 20);
+  console.log("ready");`;
+  const holder = spawn(process.execPath, ["-e", code, signal], { cwd: held, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const exited = new Promise((resolve) => holder.once("exit", resolve));
+  t.after(async () => {
+    holder.kill("SIGKILL");
+    await exited;
+    removeTree(root);
+  });
+  await new Promise((resolve, reject) => holder.stdout.once("data", resolve).once("end", () => reject(new Error("the holder did not start"))));
+  if (process.platform === "win32") assert.throws(() => fs.rmdirSync(held), { code: "EBUSY" });
+  const { mock } = t.mock.method(process, "emitWarning", () => {});
+
+  fs.writeFileSync(signal, "");
+  removeTree(root);
+
+  assert.equal(fs.existsSync(root), false);
+  assert.deepEqual(mock.calls.map((call) => call.arguments[0]), []);
 });
 
 test("isolatedEnv strips IGNIS_* variables and isolates the git config and home", () => {
