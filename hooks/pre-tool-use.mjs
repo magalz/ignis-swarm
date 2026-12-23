@@ -2,7 +2,7 @@ import { evaluateCommand } from "./command-rules.mjs";
 import { readStdin } from "./lib.mjs";
 
 const REVIEWER_NAME_RE =
-  /(?:^|[/:])(?:blind-edge-hunter|blind-reviewer|acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
+  /(?:^@?|[/:])(?:blind-edge-hunter|blind-reviewer|acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
 const GATE_FAILED = {
   decision: "deny",
   reason:

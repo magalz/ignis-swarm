@@ -412,6 +412,7 @@ describe("buildWorkerChildEnv", () => {
         ANTHROPIC_API_KEY: "sk-ant",
         IGNIS_BROKER_TOKEN: "brk-secret",
         IGNIS_BROKER_URL: "http://127.0.0.1:9999",
+        IGNIS_SWARM_WORKER: "0",
         RANDOM_CUSTOM_VAR: "nope",
       },
       gatewayUrl: "http://127.0.0.1:41234/v1",
@@ -425,6 +426,7 @@ describe("buildWorkerChildEnv", () => {
       AGY_LLM_GATEWAY_URL: "http://127.0.0.1:41234/v1",
       AGY_LLM_GATEWAY_API_KEY: "gw-token-123",
       AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+      IGNIS_SWARM_WORKER: "1",
     });
   });
 
@@ -440,6 +442,7 @@ describe("buildWorkerChildEnv", () => {
         no_proxy: "localhost,127.0.0.1",
         deepseek_api_key: "sk-lowercase-secret",
         gh_token: "ghp_lowercase_secret",
+        ignis_swarm_worker: "0",
       },
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-token-456",
@@ -456,6 +459,7 @@ describe("buildWorkerChildEnv", () => {
       AGY_LLM_GATEWAY_URL: "http://127.0.0.1:41234/v1",
       AGY_LLM_GATEWAY_API_KEY: "gw-token-456",
       AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+      IGNIS_SWARM_WORKER: "1",
     });
   });
 });

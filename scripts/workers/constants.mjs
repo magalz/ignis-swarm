@@ -299,6 +299,7 @@ export function buildWorkerChildEnv({ baseEnv = process.env, gatewayUrl, gateway
     out.AGY_LLM_GATEWAY_API_KEY = String(gatewayToken);
   }
   out.AGY_LLM_GATEWAY_WIRE_PROTOCOL = "openai";
+  out.IGNIS_SWARM_WORKER = "1";
   return out;
 }
 
