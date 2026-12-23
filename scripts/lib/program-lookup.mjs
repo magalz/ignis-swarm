@@ -8,13 +8,13 @@ export function entryFolder(entry) {
   return WINDOWS ? entry.trim().replace(/^"(.*)"$/, "$1") : entry;
 }
 
-function splitSearchPath(searchPath) {
+export function splitSearchPath(searchPath) {
   return WINDOWS ? (searchPath.match(/"[^"]*"[^;]*|[^;]+/g) ?? []) : searchPath.split(path.delimiter);
 }
 
 function isFixedFolder(entry) {
   const dir = entryFolder(entry);
-  return path.isAbsolute(dir) && (!WINDOWS || path.parse(dir).root.length > 1);
+  return path.isAbsolute(dir) && (!WINDOWS || (path.parse(dir).root.length > 1 && !/^\s+[\\/]{2}/.test(entry)));
 }
 
 function searchOnlyFixedFolders() {
