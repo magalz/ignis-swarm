@@ -588,6 +588,8 @@ const ROWS = [
   ["git commit -m (Get-Content x) -n", "deny", NO_VERIFY],
   ["git commit -m (Get-Content x) -an", "deny", NO_VERIFY],
   ["git commit -m(Get-Content x) -n", "deny", NO_VERIFY],
+  ["git commit -m (Get-Content x)--no-verify", "deny", NO_VERIFY],
+  ["git commit -m (Get-Content x)-n", "deny", NO_VERIFY],
   ["git commit -m @(Get-Content x) --no-verify", "deny", NO_VERIFY],
   ["git commit -m ((Get-Content x) + (Get-Date).Year) -n", "deny", NO_VERIFY],
   ["git commit -m (Get-Content x).Replace('a', 'b') -n", "deny", NO_VERIFY],
@@ -637,6 +639,9 @@ const ROWS = [
   ["git commit -Skeyn -m x", null],
   ["git commit -S -n", "deny", NO_VERIFY],
   ["git commit -nSkey", "deny", NO_VERIFY],
+  ["git commit -U5 -m x", null],
+  ["git commit -U5 -n", "deny", NO_VERIFY],
+  ["git commit -nU5", "deny", NO_VERIFY],
 
   ["(cd x && git commit -m y)", null],
   ["(cd x && git commit -m y) && echo --no-verify", null],
@@ -657,6 +662,9 @@ const ROWS = [
   ['git commit -m "say `"x`" (y) --no-verify"', null],
   ['git commit -m "say `"use (x) --no-verify`" here"', null],
   ["git commit -F - <<'EOF'\nsee (x) --no-verify\nEOF", null],
+  ["git commit -m $'don\\'t (yet) use --no-verify'", null],
+  ['git commit -m "use \\`x\\`" -m "now (PowerShell) options such as -n are read"', null],
+  ["git commit -m @'\nfix: we don't skip hooks (see ADR) with --no-verify\n'@", null],
   ["git commit -m x # see (y) --no-verify", null],
   ["git commit -m x #(y) --no-verify", null],
   ["git commit -m x # see (y\ngit reset --hard", "deny", RESET_HARD],
@@ -872,6 +880,10 @@ for (const [label, command] of [
   ["nested unclosed parentheses", "git commit -m (".repeat(20_000)],
   ["bare unclosed parentheses", `git commit -m ${"(".repeat(300_000)}`],
   ["many closed parentheses", `git commit ${"-m (x) ".repeat(40_000)}`],
+  ["text glued to parentheses", `git commit -m ${"a(b)c".repeat(150_000)}`],
+  ["braces glued to parentheses", `git commit -m ${"a${x}(b)".repeat(65_000)}`],
+  ["unclosed variable braces", `git commit -m ${"a${x".repeat(130_000)}`],
+  ["closed variable braces", `git commit -m ${"${x}".repeat(130_000)}`],
 ]) {
   test(`evaluateCommand is quick on ${label}`, () => {
     const started = performance.now();
