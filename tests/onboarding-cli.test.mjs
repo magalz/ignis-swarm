@@ -285,7 +285,6 @@ test("onboarding --get on a fresh install returns the defaults", () => {
       enabled: false,
       provider: "deepseek",
       defaultModel: "deepseek-flash",
-      reasoningModel: "deepseek-flash",
       maxWorkers: 4,
       sandbox: true,
     });
@@ -533,9 +532,7 @@ const REJECTED = [
   ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
   ["workers.provider not deepseek", { workers: { provider: "openai" } }, /workers\.provider.*deepseek/],
   ["workers.defaultModel not a valid worker model", { workers: { defaultModel: "gpt-4" } }, /workers\.defaultModel.*one of/],
-  ["workers.reasoningModel not a valid worker model", { workers: { reasoningModel: "o3" } }, /workers\.reasoningModel.*one of/],
   ["workers.defaultModel a retired model", { workers: { defaultModel: "deepseek-chat" } }, /workers\.defaultModel.*one of: deepseek-flash, deepseek-v4-pro/],
-  ["workers.reasoningModel a retired model", { workers: { reasoningModel: "deepseek-reasoner" } }, /workers\.reasoningModel.*one of: deepseek-flash, deepseek-v4-pro/],
   ["workers.maxWorkers above limit", { workers: { maxWorkers: 9 } }, /workers\.maxWorkers/],
   ["workers.maxWorkers below 1", { workers: { maxWorkers: 0 } }, /workers\.maxWorkers/],
   ["workers.maxWorkers non-integer", { workers: { maxWorkers: 2.5 } }, /workers\.maxWorkers/],
@@ -1315,7 +1312,6 @@ test("legacy onboarding.json without workers loads and validates with default wo
       enabled: false,
       provider: "deepseek",
       defaultModel: "deepseek-flash",
-      reasoningModel: "deepseek-flash",
       maxWorkers: 4,
       sandbox: true,
     });
@@ -1330,7 +1326,6 @@ test("parseOnboardingInput and saveOnboardingInput persist workers config and pr
           enabled: true,
           provider: "deepseek",
           defaultModel: "deepseek-flash",
-          reasoningModel: "deepseek-v4-pro",
           maxWorkers: 6,
           sandbox: false,
         },
@@ -1341,7 +1336,6 @@ test("parseOnboardingInput and saveOnboardingInput persist workers config and pr
       enabled: true,
       provider: "deepseek",
       defaultModel: "deepseek-flash",
-      reasoningModel: "deepseek-v4-pro",
       maxWorkers: 6,
       sandbox: false,
     });
@@ -1354,7 +1348,6 @@ test("parseOnboardingInput and saveOnboardingInput persist workers config and pr
       enabled: true,
       provider: "deepseek",
       defaultModel: "deepseek-flash",
-      reasoningModel: "deepseek-v4-pro",
       maxWorkers: 2,
       sandbox: false,
     });
@@ -1391,7 +1384,6 @@ test("loadOnboardingState normalizes invalid stored workers fields back to defau
           enabled: "yes",
           provider: "openai",
           defaultModel: "gpt-4",
-          reasoningModel: "o3",
           maxWorkers: 9,
           sandbox: "nope",
           extraKey: 123,
@@ -1403,7 +1395,6 @@ test("loadOnboardingState normalizes invalid stored workers fields back to defau
       enabled: false,
       provider: "deepseek",
       defaultModel: "deepseek-flash",
-      reasoningModel: "deepseek-flash",
       maxWorkers: 4,
       sandbox: true,
     });
@@ -1421,7 +1412,6 @@ test("stored retired worker models load as deepseek-flash without a diagnostic a
           enabled: true,
           provider: "deepseek",
           defaultModel: "deepseek-chat",
-          reasoningModel: "deepseek-reasoner",
           maxWorkers: 6,
           sandbox: false,
         },
@@ -1431,7 +1421,6 @@ test("stored retired worker models load as deepseek-flash without a diagnostic a
       enabled: true,
       provider: "deepseek",
       defaultModel: "deepseek-flash",
-      reasoningModel: "deepseek-flash",
       maxWorkers: 6,
       sandbox: false,
     };
@@ -1444,20 +1433,79 @@ test("stored retired worker models load as deepseek-flash without a diagnostic a
   });
 });
 
-test("a stored retired worker model maps to deepseek-flash in either field and deepseek-v4-pro stays", () => {
-  for (const [stored, expected] of [
-    [["deepseek-reasoner", "deepseek-chat"], ["deepseek-flash", "deepseek-flash"]],
-    [["deepseek-v4-pro", "deepseek-v4-pro"], ["deepseek-v4-pro", "deepseek-v4-pro"]],
-    [["constructor", "constructor"], ["deepseek-flash", "deepseek-flash"]],
+test("a stored retired worker model maps to deepseek-flash and deepseek-v4-pro stays", () => {
+  for (const [defaultModel, expected] of [
+    ["deepseek-reasoner", "deepseek-flash"],
+    ["deepseek-chat", "deepseek-flash"],
+    ["deepseek-v4-pro", "deepseek-v4-pro"],
+    ["constructor", "deepseek-flash"],
   ]) {
     withIso((iso) => {
       fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
-      const [defaultModel, reasoningModel] = stored;
-      fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, workers: { defaultModel, reasoningModel } }));
-      const { workers } = loadOnboardingState(iso.dirs.brokerData);
-      assert.deepEqual([workers.defaultModel, workers.reasoningModel], expected);
+      fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, workers: { defaultModel } }));
+      assert.equal(loadOnboardingState(iso.dirs.brokerData).workers.defaultModel, expected);
     });
   }
+});
+
+const KEPT_WORKERS = { enabled: true, provider: "deepseek", defaultModel: "deepseek-v4-pro", maxWorkers: 6, sandbox: false };
+
+for (const [label, reasoningModel] of [
+  ["a valid model", "deepseek-v4-pro"],
+  ["a retired model", "deepseek-reasoner"],
+  ["an unknown model", "o3"],
+  ["a number", 7],
+  ["null", null],
+  ["an object", { model: "deepseek-flash" }],
+]) {
+  const workers = { ...KEPT_WORKERS, reasoningModel };
+
+  test(`a stored workers.reasoningModel with ${label} loads without a warning and keeps every other setting`, () => {
+    withIso((iso) => {
+      const file = writeOnboardingState(iso.dirs.brokerData, { ...SAMPLE_STATE, workers: KEPT_WORKERS });
+      const expected = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
+      assert.deepEqual(expected.state.workers, KEPT_WORKERS);
+      assert.deepEqual(expected.warnings, []);
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), workers }));
+      assert.deepEqual(loadOnboardingWithDiagnostics(iso.dirs.brokerData), expected);
+    });
+  });
+
+  test(`the next save drops a stored workers.reasoningModel with ${label}`, () => {
+    withIso((iso) => {
+      const file = writeOnboardingState(iso.dirs.brokerData, { workers });
+      saveOnboardingInput(iso.dirs.brokerData, parseOnboardingInput(JSON.stringify({ memtrace: { enabled: true } })));
+      const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+      assert.deepEqual(stored.memtrace, { enabled: true });
+      assert.deepEqual(stored.workers, KEPT_WORKERS);
+    });
+  });
+
+  test(`onboarding --save accepts workers.reasoningModel with ${label} and does not save it`, () => {
+    withIso((iso) => {
+      const saved = onbJson(iso, ["--save", JSON.stringify({ workers })]);
+      assert.deepEqual(saved.workers, KEPT_WORKERS);
+      assert.deepEqual(JSON.parse(fs.readFileSync(stateFile(iso), "utf8")).workers, KEPT_WORKERS);
+    });
+  });
+}
+
+test("an input with workers.reasoningModel is still refused for another unknown workers key", () => {
+  assert.throws(
+    () => parseOnboardingInput(JSON.stringify({ workers: { reasoningModel: "deepseek-flash", extra: 1 } })),
+    (err) => /unknown key workers\.extra/.test(err.message) && !err.message.includes("reasoningModel")
+  );
+});
+
+test("only the onboarding input reader mentions reasoningModel in scripts, hooks and skills", () => {
+  const root = path.resolve(import.meta.dirname, "..");
+  const mentions = ["scripts", "hooks", "skills"]
+    .flatMap((dir) => fs.readdirSync(path.join(root, dir), { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .filter((file) => fs.readFileSync(file, "utf8").includes("reasoningModel"))
+    .map((file) => path.relative(root, file).replaceAll("\\", "/"));
+  assert.deepEqual(mentions, ["scripts/broker/onboarding.mjs"]);
 });
 
 test("onboarding --probe reports clis.agy and workers.deepseekKeySet false when unset", () => {

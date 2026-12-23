@@ -110,7 +110,6 @@ export function defaultOnboardingState() {
       enabled: false,
       provider: "deepseek",
       defaultModel: DEFAULT_WORKER_MODEL,
-      reasoningModel: DEFAULT_WORKER_MODEL,
       maxWorkers: DEFAULT_MAX_WORKERS,
       sandbox: true,
     },
@@ -438,7 +437,6 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
           ? raw.workers.provider
           : base.workers.provider,
       defaultModel: normalizeWorkerModel(raw.workers?.defaultModel),
-      reasoningModel: normalizeWorkerModel(raw.workers?.reasoningModel),
       maxWorkers:
         Number.isInteger(raw.workers?.maxWorkers) &&
         raw.workers.maxWorkers >= 1 &&
@@ -747,7 +745,6 @@ function firstInputError(input) {
         ["enabled", isBoolean, "a boolean"],
         ["provider", (v) => VALID_WORKER_PROVIDERS.has(v), oneOf(VALID_WORKER_PROVIDERS)],
         ["defaultModel", (v) => VALID_WORKER_MODELS.has(v), oneOf(VALID_WORKER_MODELS)],
-        ["reasoningModel", (v) => VALID_WORKER_MODELS.has(v), oneOf(VALID_WORKER_MODELS)],
         [
           "maxWorkers",
           (v) => Number.isInteger(v) && v >= 1 && v <= MAX_WORKERS_LIMIT,
@@ -762,6 +759,7 @@ function firstInputError(input) {
 
 export function parseOnboardingInput(text) {
   const input = parseJsonObject(text, "onboarding input");
+  if (isPlainObject(input.workers)) delete input.workers.reasoningModel;
   const problem = firstInputError(input);
   if (problem) throw new Error(`invalid onboarding state: ${problem}`);
   return input;
