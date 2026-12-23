@@ -2554,6 +2554,26 @@ for (const ownGroup of [false, true]) {
   });
 }
 
+test("session-start ends a memtrace that ignores SIGTERM also when it got no group of its own", { skip: process.platform === "win32" }, async (t) => {
+  const { iso, dir, tools, readPids, env } = memtraceWithChild(t, { stays: true });
+  fs.appendFileSync(path.join(tools, "shim-memtrace.impl.mjs"), '\nprocess.on("SIGTERM", () => {});\n');
+  const preload = path.join(tools, "no-own-group.mjs");
+  fs.writeFileSync(
+    preload,
+    `import childProcess from "node:child_process"; import { syncBuiltinESMExports } from "node:module";
+    const { spawn } = childProcess;
+    childProcess.spawn = (command, args, options) => spawn(command, args, { ...options, detached: false });
+    syncBuiltinESMExports();`
+  );
+  env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
+  const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"], detached: true });
+  const closed = new Promise((resolve) => hook.on("close", resolve));
+  hook.stdin.end(JSON.stringify({ cwd: dir, lastUserInput: "hi" }));
+  assert.equal(await closed, 0);
+  assert.equal(readPids().length, 2);
+  await assertEnded(readPids().slice(0, 1), tools);
+});
+
 test("session-start leaves alone what a memtrace check that ended in time left running", { skip: process.platform === "win32" }, async (t) => {
   const { iso, dir, readPids, env } = memtraceWithChild(t, { stays: false, childOutput: "ignore" });
   const out = runHook(iso, { cwd: dir, lastUserInput: "hi" }, env);
