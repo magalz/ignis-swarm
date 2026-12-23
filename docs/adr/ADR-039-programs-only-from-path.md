@@ -21,9 +21,9 @@ Windows looks a program named without a folder up in the working folder first. T
 3. **The variable in our own process, and passed on to children (chosen).**
 
 ## Decision
-- Every `.mjs` file in `hooks/` and `scripts/` that starts programs imports `scripts/lib/program-lookup.mjs`. On Windows the module sets `NoDefaultCurrentDirectoryInExePath` in our own process.
+- Every `.mjs` file in `hooks/` and `scripts/` that uses `node:child_process` imports `scripts/lib/program-lookup.mjs`. On Windows the module sets `NoDefaultCurrentDirectoryInExePath` in our own process.
 - Node's lookup reads the variable from the parent process. `cmd` reads it from its own environment, so it is also in `CHILD_ENV_ALLOWLIST`, which workers and checks receive.
-- A test fails when a file that starts programs lacks the import.
+- A test fails when such a file lacks the import.
 - A name with an extension (`tool.cmd`) that `PATH` does not have is not opened from the working folder either, and is not reported as an installed CLI.
 - Linux and macOS are unchanged.
 
@@ -32,8 +32,8 @@ Windows looks a program named without a folder up in the working folder first. T
   - a bare name (`x`, `x.exe`, `x.cmd`) that exists only in the server's `cwd`, also when the server itself starts it;
   - `cmd /c x.cmd` with the file in the `cwd`;
   - a `.cmd` that calls a program of its own folder by bare name.
-- These still work: absolute paths, `.\x`, `bin/x.exe`, `%~dp0x`, and everything in an absolute folder of `PATH`. The remedy is to write `.\name` or the full path.
-- A server's own `env` in `servers.json` is merged last and can set the variable otherwise.
+- These still work: absolute paths, `.\x.exe`, `.\x.cmd`, `bin/x.exe`, `%~dp0x`, and everything in an absolute folder of `PATH`. The remedy is to write `.\` and the name with its extension, or the full path. In `servers.json` each backslash is doubled: `".\\x.exe"`.
+- Setting the variable to another value in a server's `env` does not bring the old lookup back.
 - Not covered: relative folders in the user's `PATH` (AGYSWM-235).
 - Not tested: how Antigravity itself finds `node` for the hooks and the MCP server (AGYSWM-236).
 

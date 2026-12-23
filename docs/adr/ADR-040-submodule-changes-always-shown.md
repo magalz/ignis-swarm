@@ -24,7 +24,9 @@ scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-a
 
 ## Consequences
 - With `ignore = all`, git now looks into each submodule. With 40 submodules a collection took 1.0 s instead of 0.17 s (git 2.54, Windows).
-- A submodule whose git folder is missing gives an explicit error instead of an empty diff.
+- When git fails in one submodule, for example because its git folder is missing, or when it takes longer than its time limit, no diff is collected at all. Repositories with `ignore = all` did not reach these cases before.
+  - The reviewers report the error.
+  - The stop gate writes it to stderr and lets the turn end without a scan (ADR-006). It gives git 2.5 s: 120 small submodules passed and 160 did not (git 2.54, Windows). Whether the gate should block instead is open (AGYSWM-108).
 - A changed submodule shows as `-dirty`, without its lines (AGYSWM-237).
 - A submodule inside a submodule can still hide a change (AGYSWM-237).
 - The snapshot does not notice a second change in a submodule that was already dirty (AGYSWM-237).
