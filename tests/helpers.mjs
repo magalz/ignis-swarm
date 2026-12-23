@@ -187,8 +187,9 @@ function stopLeftoverDaemons(dirs, env) {
 }
 
 /**
- * Remove `root` recursively, with retries for about 3 s; a folder that stays busy only warns, it never throws.
- * The maxRetries of rmSync does not retry a folder that is the working folder of a process on Windows.
+ * Remove `root` recursively, with retries for 3 to 5 s; a folder that stays busy only warns, it never throws.
+ * On Windows the maxRetries of rmSync does not retry every folder in use: Node 22 and 26 give up at once on the
+ * working folder of a process.
  */
 export function removeTree(root) {
   for (let retriesLeft = 15; ; retriesLeft -= 1) {
