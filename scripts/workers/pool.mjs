@@ -118,6 +118,7 @@ export class WorkerPool {
   #usedApiKeys = new Set();
   #workers = new Map();
   #pendingSpawns = new Set();
+  #runningStops = new Set();
 
   constructor({
     home,
@@ -701,7 +702,17 @@ export class WorkerPool {
     return result;
   }
 
-  async stop({ id, removeWorktree: shouldRemove = false } = {}) {
+  async stop(options) {
+    const stopping = this.#stopWorker(options);
+    this.#runningStops.add(stopping);
+    try {
+      return await stopping;
+    } finally {
+      this.#runningStops.delete(stopping);
+    }
+  }
+
+  async #stopWorker({ id, removeWorktree: shouldRemove = false } = {}) {
     const worker = this.#requireWorker(id);
     worker.state = "stopped";
     worker.updatedAt = new Date().toISOString();
@@ -782,7 +793,7 @@ export class WorkerPool {
   }
 
   async shutdown() {
-    const closeTasks = [];
+    const closeTasks = [...this.#runningStops];
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) {
         worker.state = "stopped";
