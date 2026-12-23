@@ -28,5 +28,6 @@ export function readLines(stream, onLine, onEnd) {
 
 /** One message as a line that `readLines` and `readline` both read whole. */
 export function jsonLine(message) {
-  return `${JSON.stringify(message)}\n`;
+  const text = JSON.stringify(message).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  return `${text}\n`;
 }
