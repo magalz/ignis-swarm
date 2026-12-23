@@ -148,12 +148,6 @@ function parseCallArgs(flags) {
 
 async function cmdDaemon({ home, dataDir, flags }) {
   const port = typeof flags.port === "string" ? Number(flags.port) : 0;
-  const chosen = flags["data-dir"];
-  if (chosen !== undefined) {
-    if (typeof chosen !== "string" || !chosen.trim()) throw new Error("--data-dir needs a folder: ignis-broker daemon --data-dir <dir>");
-    dataDir = path.resolve(chosen);
-    process.env.IGNIS_BROKER_DATA = dataDir;
-  }
   await runDaemon(home, dataDir, Number.isFinite(port) ? port : 0);
 }
 
@@ -446,6 +440,13 @@ async function main() {
   const [cmd, ...rest] = argv;
   const { positional, flags } = parseFlags(rest);
   const home = brokerHome();
+  const chosen = flags["data-dir"];
+  if (chosen !== undefined) {
+    if (typeof chosen !== "string" || !path.isAbsolute(chosen)) {
+      throw new Error("--data-dir needs an absolute folder, as in --data-dir <absolute path>");
+    }
+    process.env.IGNIS_BROKER_DATA = path.resolve(chosen);
+  }
   const dataDir = brokerDataDir(home);
   const cwd = typeof flags.cwd === "string" ? flags.cwd : process.cwd();
   const asJson = Boolean(flags.json);

@@ -323,7 +323,8 @@ async function killAndWait(pid) {
 }
 
 const BROKER_COMMAND = /ignis-broker\.mjs["']?\s+daemon(?:\s|$)/;
-const DATA_DIR_FLAG = /(?:^|\s)--data-dir\s+(["']?)/g;
+const DATA_DIR_FLAG = /(?:^|\s)(?:--data-dir\s+(["']?)|("?)--data-dir=(["']?))/g;
+const DATA_DIR_PREFIX = "--data-dir=";
 const PATH_END = /\s+-|$/g;
 
 function readArguments(pid) {
@@ -337,7 +338,10 @@ function readArguments(pid) {
 function foldersInArguments(args) {
   const command = args.findIndex((arg, i) => arg.endsWith("ignis-broker.mjs") && args[i + 1] === "daemon");
   if (command === -1) return null;
-  return args.slice(command + 2).filter((arg, i, rest) => rest[i - 1] === "--data-dir");
+  return args.slice(command + 2).flatMap((arg, i, rest) => {
+    if (rest[i - 1] === "--data-dir") return [arg];
+    return arg.startsWith(DATA_DIR_PREFIX) ? [arg.slice(DATA_DIR_PREFIX.length)] : [];
+  });
 }
 
 function queryCommandLine(pid) {
@@ -355,7 +359,8 @@ function foldersInCommandLine(line) {
   const rest = line.slice(command.index + command[0].length);
   return [...rest.matchAll(DATA_DIR_FLAG)].flatMap((flag) => {
     const after = rest.slice(flag.index + flag[0].length);
-    if (flag[1]) return after.split(flag[1], 1);
+    const quote = flag[1] || flag[2] || flag[3];
+    if (quote) return after.split(quote, 1);
     return [...after.matchAll(PATH_END)].map((end) => after.slice(0, end.index)).reverse();
   });
 }

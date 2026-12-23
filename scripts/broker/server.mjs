@@ -11,7 +11,6 @@ import {
   writeDaemonInfoAtomic,
 } from "./lifecycle.mjs";
 import { Supervisor } from "./supervisor.mjs";
-import { listTrustedLocalConfigs, readTrustedLocalConfig } from "./trust.mjs";
 import { BoardAggregator } from "../workers/board-aggregator.mjs";
 import { WORKERS_UI_MIME, WORKERS_UI_URI, WorkerError, collectBrokerSecrets } from "../workers/constants.mjs";
 import { DeepSeekGateway } from "../workers/deepseek-gateway.mjs";
@@ -56,17 +55,11 @@ function urlSecrets(raw) {
   return [...values, ...url.searchParams.values(), ...values.flatMap((value) => listOrEmpty(() => [decodeURIComponent(value)]))];
 }
 
-function valuesOf(record) {
-  return Object.values(record ?? {}).filter((value) => value !== null).map(String);
-}
-
 function knownServerConfigs({ home, dataDir, supervisor }) {
+  const held = [...supervisor.pool.values(), ...supervisor.retiredEntries, ...supervisor.pendingConnects.values()];
   return [
     ...listOrEmpty(() => [...resolveConfig(home, null, dataDir).candidates.values()].flat().map(({ config }) => config)),
-    ...listOrEmpty(() => listTrustedLocalConfigs(dataDir)).flatMap((entry) =>
-      listOrEmpty(() => Object.values(readTrustedLocalConfig(dataDir, entry.path).parsed.servers))
-    ),
-    ...[...supervisor.pool.values(), ...supervisor.retiredEntries].map((entry) => entry.redact),
+    ...held.map(({ redact }) => redact),
   ];
 }
 
@@ -80,16 +73,23 @@ function redactKnownSecrets(text, { token, ...sources }) {
       ...collect((config) => config.secretValues),
       ...collect((config) => urlSecrets(config.url)),
     ],
-    env: collect((config) => valuesOf(config.env)),
-    headers: collect((config) => valuesOf(config.headers)),
+    env: collect((config) => Object.values(config.env)),
+    headers: collect((config) => Object.values(config.headers)),
   });
+}
+
+function crashText(err, known) {
+  try {
+    return redactKnownSecrets(err instanceof Error ? err.stack || err.message : String(err), known);
+  } catch {
+    return "the text of the error could not be read or cleaned";
+  }
 }
 
 function appendDaemonLog(err, known) {
   const { dataDir } = known;
   const file = path.join(dataDir, "daemon.log");
-  const detail = redactKnownSecrets(err instanceof Error ? err.stack || err.message : String(err), known);
-  const line = `${new Date().toISOString()} ${detail}\n`;
+  const line = `${new Date().toISOString()} ${crashText(err, known)}\n`;
   if (process.platform !== "win32") {
     try {
       fs.chmodSync(file, 0o600);
@@ -98,7 +98,7 @@ function appendDaemonLog(err, known) {
   try {
     if (fs.statSync(file).size > DAEMON_LOG_MAX_BYTES) {
       const buf = fs.readFileSync(file);
-      fs.writeFileSync(file, buf.subarray(buf.length >> 1));
+      fs.writeFileSync(file, buf.subarray(buf.length >> 1), { mode: 0o600 });
     }
   } catch {}
   try {
