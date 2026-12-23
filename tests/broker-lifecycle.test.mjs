@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
-import { acquireLock, ensureDaemon, isPidAlive, readDaemonInfo, stopDaemon } from "../scripts/broker/lifecycle.mjs";
+import { acquireLock, ensureDaemon, isPidAlive, probeHealth, readDaemonInfo, stopDaemon } from "../scripts/broker/lifecycle.mjs";
 import { truncateContentBlocks } from "../scripts/broker/spill.mjs";
 import { isolatedEnv, killIfOwn, mkTemp, runNode } from "./helpers.mjs";
 
@@ -1276,3 +1276,119 @@ test("ensureDaemon starts a daemon when daemon.json names a pid that may not be 
   assert.notEqual(info.pid, DEAD_PID);
   assert.equal(isPidAlive(info.pid), true);
 });
+
+const ZOMBIE_PARENT = `
+import { spawn } from "node:child_process";
+spawn(process.execPath, process.argv.slice(2), { stdio: "ignore" });
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+`;
+
+/** Start a daemon whose parent never collects it: once it has ended it stays as a zombie. */
+async function startUncollectedDaemon(t, source) {
+  const iso = isolatedEnv();
+  const dataDir = iso.dirs.brokerData;
+  const script = path.join(iso.dirs.root, "daemon.mjs");
+  const parentScript = path.join(iso.dirs.root, "parent.mjs");
+  fs.writeFileSync(script, source);
+  fs.writeFileSync(parentScript, ZOMBIE_PARENT);
+  const parent = spawn(process.execPath, [parentScript, script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore" });
+  let info;
+  t.after(async () => {
+    killIfOwn(info?.pid, dataDir);
+    await endChild(parent);
+    iso.cleanup();
+  });
+  info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "daemon.json");
+  return { dataDir, info };
+}
+
+const ZOMBIES = { skip: !POSIX && "Windows has no zombies" };
+
+for (const [name, source] of [
+  ["that stop has to kill", MUTE_DAEMON],
+  ["that obeys the shutdown request", OBEDIENT_MUTE_DAEMON],
+]) {
+  test(`a daemon ${name} and that stays as a zombie counts as stopped`, ZOMBIES, async (t) => {
+    const { dataDir, info } = await startUncollectedDaemon(t, source);
+    assert.equal(await stopDaemon(dataDir), true);
+    assert.equal(isPidAlive(info.pid), true, "the daemon was collected, so this test proves nothing");
+    assert.equal(readDaemonInfo(dataDir), null, "daemon.json was kept");
+  });
+}
+
+test("a daemon that was a zombie before the stop counts as not running", ZOMBIES, async (t) => {
+  const { dataDir, info } = await startUncollectedDaemon(t, OBEDIENT_MUTE_DAEMON);
+  await fetch(`http://127.0.0.1:${info.port}/admin/shutdown`, { method: "POST" }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(isPidAlive(info.pid), true, "the daemon was collected, so this test proves nothing");
+  assert.equal(await stopDaemon(dataDir), false);
+  assert.equal(readDaemonInfo(dataDir), null, "daemon.json was kept");
+});
+
+/** Start a real daemon in its own folder and copy that folder while it runs. */
+function startCopiedDaemon(t) {
+  const iso = isolatedEnv();
+  const original = iso.dirs.brokerData;
+  const copy = path.join(iso.dirs.root, "copy");
+  t.after(() => {
+    for (const dir of [copy, original]) killIfOwn(readDaemonInfo(dir)?.pid, iso.dirs.root);
+    iso.cleanup();
+  });
+  const started = runNode(BIN, ["status"], { env: iso.env, timeoutMs: 30_000 });
+  assert.equal(started.status, 0, started.stderr);
+  const info = readDaemonInfo(original);
+  fs.cpSync(original, copy, { recursive: true });
+  assert.deepEqual(readDaemonInfo(copy), info);
+  const assertOriginalAnswers = async () => {
+    assert.equal((await probeHealth(info))?.pid, info.pid, "the daemon of the original folder no longer answers");
+    assert.deepEqual(readDaemonInfo(original), info);
+  };
+  return { iso, original, copy, info, assertOriginalAnswers };
+}
+
+test("stop in a copied data folder leaves the daemon of the original alone and clears the way for a new one", async (t) => {
+  const { iso, original, copy, info, assertOriginalAnswers } = startCopiedDaemon(t);
+  const env = { ...iso.env, IGNIS_BROKER_DATA: copy };
+  const res = await runAsync([BIN, "stop"], { env });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /was not running/);
+  assert.equal(readDaemonInfo(copy), null, "the stale daemon.json of the copy was kept");
+  await assertOriginalAnswers();
+
+  const started = await runAsync([BIN, "status"], { env });
+  assert.equal(started.status, 0, started.stderr);
+  assert.notEqual(readDaemonInfo(copy).pid, info.pid);
+  assert.equal(await stopDaemon(copy), true);
+  await assertOriginalAnswers();
+  assert.equal(await stopDaemon(original), true);
+});
+
+test("ensureDaemon in a copied data folder starts its own daemon and leaves the one of the original alone", async (t) => {
+  const { iso, copy, info, assertOriginalAnswers } = startCopiedDaemon(t);
+  const fresh = await ensureDaemon(iso.dirs.brokerHome, copy, BIN);
+  assert.notEqual(fresh.pid, info.pid);
+  await assertOriginalAnswers();
+  assert.equal(await stopDaemon(copy), true);
+  await assertOriginalAnswers();
+});
+
+const OBEDIENT_OLD_DAEMON = FAKE_DAEMON.replace("(req, res) => {", '(req, res) => {\n  if (req.url === "/admin/shutdown") process.exit(0);').replace(
+  "const [dataDir, version] = process.argv.slice(2);",
+  'const [dataDir, version] = [process.argv[2], "0.0.1"];'
+);
+
+for (const [name, act] of [
+  ["stopDaemon", async (iso, copy) => assert.equal(await stopDaemon(copy), false)],
+  ["ensureDaemon", (iso, copy) => ensureDaemon(iso.dirs.brokerHome, copy, BIN)],
+]) {
+  test(`${name} in a copied data folder does not end a daemon of an old version that runs in the original`, async (t) => {
+    const { iso, dataDir, child } = await startMuteDaemonIn(t, "broker-data", { source: OBEDIENT_OLD_DAEMON });
+    const copy = path.join(iso.dirs.root, "copy");
+    t.after(() => killIfOwn(readDaemonInfo(copy)?.pid, copy));
+    fs.cpSync(dataDir, copy, { recursive: true });
+    await act(iso, copy);
+    assert.equal(isRunning(child), true, "the daemon of the original folder was ended");
+    assert.notEqual(readDaemonInfo(copy)?.pid, child.pid, "the stale daemon.json of the copy was kept");
+    await stopDaemon(copy);
+  });
+}
