@@ -109,6 +109,7 @@ const TERM_GRACE_MS = 1500;
 const KILL_WAIT_MS = 1500;
 const SPAWN_WAIT_MS = 6000;
 const TREE_KILL_MS = 4000;
+const STATE_QUERY_MS = 1000;
 const IDENTITY_QUERY_MS = process.platform === "win32" ? 15_000 : 5000;
 const LOCK_MAX_HOLD_MS =
   HEALTH_PROBE_MS +
@@ -231,10 +232,39 @@ export async function acquireLock(lockPath, timeoutMs = LOCK_WAIT_MS) {
   throw new Error("timed out acquiring ignis-broker daemon lock");
 }
 
+function runQuery(command, args, timeout, env = process.env) {
+  return new Promise((resolve) => {
+    execFile(command, args, { env, timeout, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
+      resolve(err ? null : stdout.trim() || null);
+    });
+  });
+}
+
+function readProcessState(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2);
+  } catch {
+    return null;
+  }
+}
+
+async function isZombie(pid) {
+  if (process.platform === "win32") return false;
+  const state = process.platform === "linux" ? readProcessState(pid) : await runQuery("ps", ["-o", "state=", "-p", String(pid)], STATE_QUERY_MS);
+  return /^[ZX]/.test(state ?? "");
+}
+
+async function hasEnded(pid) {
+  return !isPidAlive(pid) || (await isZombie(pid));
+}
+
 async function waitUntilGone(pid, ms) {
   const deadline = Date.now() + ms;
   while (isPidAlive(pid)) {
-    if (Date.now() >= deadline) return false;
+    const late = Date.now() >= deadline;
+    if ((late || process.platform === "linux") && (await isZombie(pid))) return true;
+    if (late) return false;
     await sleep(40);
   }
   return true;
@@ -281,11 +311,7 @@ function queryCommandLine(pid) {
       ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
       : ["ps", ["-ww", "-o", "command=", "-p", String(pid)]];
   const env = process.platform === "darwin" ? { ...process.env, LC_ALL: "en_US.UTF-8" } : process.env;
-  return new Promise((resolve) => {
-    execFile(command, args, { env, timeout: IDENTITY_QUERY_MS, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
-      resolve(err ? null : stdout.trim() || null);
-    });
-  });
+  return runQuery(command, args, IDENTITY_QUERY_MS, env);
 }
 
 function normalizePath(value) {
@@ -309,10 +335,10 @@ function commandLineIdentity(line, dataDir) {
 
 async function pidIdentity(pid, dataDir) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "other";
-  if (!isPidAlive(pid)) return "dead";
+  if (await hasEnded(pid)) return "dead";
   const linux = process.platform === "linux";
   const command = linux ? readArguments(pid) : await queryCommandLine(pid);
-  if (command === null) return isPidAlive(pid) ? "unknown" : "dead";
+  if (command === null) return (await hasEnded(pid)) ? "dead" : "unknown";
   return (linux ? argumentsIdentity : commandLineIdentity)(command, path.resolve(dataDir));
 }
 
@@ -342,7 +368,7 @@ async function shutdownAndKill(info, dataDir) {
 async function stopRegisteredDaemon(dataDir) {
   const info = readDaemonInfo(dataDir);
   if (!info) return false;
-  const running = isPidAlive(info.pid);
+  const running = !(await hasEnded(info.pid));
   const outcome = await shutdownAndKill(info, dataDir);
   if (outcome === "alive") throw notExited(info.pid);
   removeDaemonInfoIfOwner(dataDir, info.pid);
