@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import "../scripts/lib/program-lookup.mjs";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
-import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
+import { brokerDataDir, brokerHome, discoverLocalConfig, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import {
   loadOnboardingWithDiagnostics,
@@ -86,9 +86,10 @@ function findActivePlanHint(cwd) {
 }
 
 function findDecisionIndexHint(cwd) {
-  const found = [];
-  if (fs.existsSync(path.join(cwd, "docs", "adr", "INDEX.md"))) found.push("docs/adr/INDEX.md");
-  if (fs.existsSync(path.join(cwd, "docs", "bdr", "INDEX.md"))) found.push("docs/bdr/INDEX.md");
+  const toRoot = path.relative(cwd, resolveWorkspaceRoot(cwd)).replaceAll(path.sep, "/");
+  const found = [...new Set([toRoot && `${toRoot}/`, ""])]
+    .flatMap((prefix) => [`${prefix}docs/adr/INDEX.md`, `${prefix}docs/bdr/INDEX.md`])
+    .filter((index) => fs.existsSync(`${cwd}/${index}`));
   if (found.length === 0) return null;
   return `[ignis-swarm] Decision indexes detected (${found.join(", ")}). Check relevant ADRs/BDRs before planning or modifying architecture.`;
 }
@@ -245,7 +246,8 @@ function runCommand(resolved, cwd, timeoutMs) {
 async function checkBrokerWarning(cwd, home, dataDir) {
   const explicitCmd = (process.env.IGNIS_BROKER_CMD || "").trim();
   const hasGlobalConfig = fs.existsSync(path.join(home, "servers.json"));
-  const hasLocalConfig = fs.existsSync(path.join(cwd, ".agents", "ignis-broker.json"));
+  const hasLocalConfig =
+    fs.existsSync(path.join(cwd, ".agents", "ignis-broker.json")) || discoverLocalConfig(cwd) !== null;
 
   if (!explicitCmd && !hasGlobalConfig && !hasLocalConfig) {
     return null;
