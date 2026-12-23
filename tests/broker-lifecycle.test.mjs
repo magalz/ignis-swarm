@@ -152,7 +152,7 @@ release();
 async function waitFor(check, timeoutMs, what) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const value = check();
+    const value = await check();
     if (value) return value;
     await new Promise((r) => setTimeout(r, 25));
   }
@@ -1342,7 +1342,8 @@ function startCopiedDaemon(t) {
   fs.cpSync(original, copy, { recursive: true });
   assert.deepEqual(readDaemonInfo(copy), info);
   const assertOriginalAnswers = async () => {
-    assert.equal((await probeHealth(info))?.pid, info.pid, "the daemon of the original folder no longer answers");
+    const health = await waitFor(() => probeHealth(info), 5000, "the answer of the daemon of the original folder");
+    assert.equal(health.pid, info.pid);
     assert.deepEqual(readDaemonInfo(original), info);
   };
   return { iso, original, copy, info, assertOriginalAnswers };
@@ -1541,6 +1542,30 @@ for (const [name, act] of [
       await endChild(child);
       await endRegistered(dataDir, iso.dirs.root);
     }
+  });
+}
+
+for (const [name, act] of [
+  ["stopDaemon stops", async (iso, dir) => assert.equal(await stopDaemon(dir), true)],
+  ["ensureDaemon reuses", async (iso, dir, pid) => assert.equal((await ensureDaemon(iso.dirs.brokerHome, dir, BIN)).pid, pid)],
+]) {
+  test(`${name} a healthy daemon registered for a folder that does not exist here`, async (t) => {
+    const iso = isolatedEnv();
+    const dataDir = iso.dirs.brokerData;
+    let pid;
+    t.after(async () => {
+      try {
+        await endRegistered(dataDir, iso.dirs.root);
+        killIfOwn(pid, iso.dirs.root);
+      } finally {
+        iso.cleanup();
+      }
+    });
+    const started = await runAsync([BIN, "status"], { env: iso.env });
+    assert.equal(started.status, 0, started.stderr);
+    pid = readDaemonInfo(dataDir).pid;
+    recordFolder(dataDir, path.join(iso.dirs.root, "path-in-another-system"));
+    await act(iso, dataDir, pid);
   });
 }
 

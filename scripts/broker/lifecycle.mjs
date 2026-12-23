@@ -60,7 +60,7 @@ function recordsFolder(info) {
 }
 
 function namesOtherFolder(info, dataDir) {
-  return recordsFolder(info) && !isSameFolder(info.dataDir, path.resolve(dataDir));
+  return recordsFolder(info) && realPath(info.dataDir) !== null && !isSameFolder(info.dataDir, path.resolve(dataDir));
 }
 
 export function writeDaemonInfoAtomic(dataDir, info) {
