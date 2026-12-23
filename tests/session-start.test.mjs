@@ -2152,7 +2152,6 @@ test("session-start emits Workers discovery notice with deepseekKey=set without 
         enabled: true,
         provider: "deepseek",
         defaultModel: "deepseek-v4-pro",
-        reasoningModel: "deepseek-v4-pro",
         maxWorkers: 6,
         sandbox: true,
       },
@@ -2174,7 +2173,7 @@ test("session-start Workers notice shows deepseek-flash when onboarding.json sto
   withIso((iso) => {
     const dir = projectDir(iso, { markers: [".git"] });
     writeOnboardingState(iso.dirs.brokerData, {
-      workers: { enabled: true, defaultModel: "deepseek-chat", reasoningModel: "deepseek-reasoner" },
+      workers: { enabled: true, defaultModel: "deepseek-chat" },
     });
     const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, envWithoutDeepSeekKey(iso.env));
     assert.equal(
