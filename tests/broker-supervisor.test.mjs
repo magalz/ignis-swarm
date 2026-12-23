@@ -59,20 +59,20 @@ function stop(sup) {
   return within(sup.shutdown(), "the supervisor to shut down");
 }
 
-test("supervisor retries after crash and fails over local to global with metadata", async (t) => {
+test("supervisor fails over local to global with metadata when the local program does not start", async (t) => {
   const home = mk(t, "ignis-sup-home-");
   const repo = mk(t, "ignis-sup-repo-");
   fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
   fs.mkdirSync(path.join(repo, ".agents"), { recursive: true });
 
-  const flaky = writeMockStdioServer(home, { label: "global-ok", crashOnFirstCallMarker: path.join(home, "flaky.crashed") });
+  const script = writeMockStdioServer(home, { label: "global-ok" });
 
   fs.writeFileSync(
     path.join(home, "servers.json"),
     JSON.stringify({
       version: 1,
       servers: {
-        demo: { transport: "stdio", command: process.execPath, args: [flaky] },
+        demo: { transport: "stdio", command: process.execPath, args: [script] },
       },
     })
   );
@@ -95,7 +95,7 @@ test("supervisor retries after crash and fails over local to global with metadat
     assert.equal(res.meta.source, "global");
     assert.equal(res.meta.fallbackFrom, "local");
     assert.ok(res.meta.localError);
-    assert.equal(res.meta.retried, true);
+    assert.equal(res.meta.retried, false);
     assert.ok(res.content[0].text.startsWith("global-ok:"));
 
     const st = await within(sup.status({ cwd: repo }), "supervisor status");
@@ -690,7 +690,7 @@ function stallInBody(res) {
 
 async function startHttpMcp(t, label, answer = () => false) {
   const counts = {};
-  const { port } = await listen(t, (req, res) => {
+  const { server, port } = await listen(t, (req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
@@ -711,7 +711,7 @@ async function startHttpMcp(t, label, answer = () => false) {
       res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: results[msg.method] }));
     });
   });
-  return { counts, url: `http://127.0.0.1:${port}/mcp` };
+  return { counts, server, url: `http://127.0.0.1:${port}/mcp` };
 }
 
 function answerOnly(method, respond) {
@@ -722,13 +722,13 @@ function answerOnly(method, respond) {
   };
 }
 
-function httpSupervisor(t, { local, global }) {
+function httpSupervisor(t, { local, global, defaults }) {
   const home = mk(t, "ignis-body-home-");
   const repo = mk(t, "ignis-body-repo-");
   fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
   fs.mkdirSync(path.join(repo, ".agents"), { recursive: true });
   const entry = (config) => ({ transport: "http", startupTimeoutMs: 10_000, requestTimeoutMs: 10_000, ...config });
-  fs.writeFileSync(path.join(home, "servers.json"), JSON.stringify({ version: 1, servers: { demo: entry(global) } }));
+  fs.writeFileSync(path.join(home, "servers.json"), JSON.stringify({ version: 1, defaults, servers: { demo: entry(global) } }));
   if (local) {
     const localPath = path.join(repo, ".agents", "ignis-broker.json");
     fs.writeFileSync(localPath, JSON.stringify({ version: 1, servers: { demo: entry(local) } }));
@@ -749,7 +749,7 @@ test("an http tool call that stalls in the body times out once and never reaches
       () => within(sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }), "the stalled call"),
       (err) => {
         assert.equal(err.kind, "timeout");
-        assert.equal(err.message, "timeout after 300ms");
+        assert.equal(err.message, "timeout after 300ms; the server may have run the tool, so the call was not repeated");
         return true;
       }
     );
@@ -1034,4 +1034,209 @@ for (const action of ["shutdown", "restart"]) {
       await stop(sup);
     }
   });
+}
+
+const MAY_HAVE_RUN = /the server may have run the tool, so the call was not repeated$/;
+const FIND = { server: "demo", tool: "find_symbol", arguments: { query: "X" } };
+
+/** A stdio server that writes its pid to a log for each tool call and runs the code `first` on the first one. */
+function writeLossyStdioServer(dir, first) {
+  const script = path.join(dir, "lossy.mjs");
+  const log = path.join(dir, "lossy.log");
+  fs.writeFileSync(
+    script,
+    `import { spawn } from "node:child_process";
+import fs from "node:fs";
+import readline from "node:readline";
+const log = ${JSON.stringify(log)};
+const send = (id, result) => fs.writeSync(1, JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send(msg.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} } });
+  if (msg.method !== "tools/call") return;
+  const isFirst = !fs.existsSync(log);
+  fs.appendFileSync(log, process.pid + "\\n");
+  if (isFirst) { ${first} }
+  send(msg.id, { content: [{ type: "text", text: "local" }], isError: false });
+});
+`
+  );
+  const runs = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(Number) : []);
+  return { config: { transport: "stdio", command: process.execPath, args: [script] }, runs };
+}
+
+const LOST_HTTP_CALLS = {
+  "closes the connection before the headers": (res) => res.socket.destroy(),
+  "answers HTTP 500": (res) => res.writeHead(500).end("boom"),
+  "answers HTTP 503": (res) => res.writeHead(503).end("busy"),
+  "answers HTTP 404 without a session": (res) => res.writeHead(404).end("nothing here"),
+};
+
+const LOST_STDIO_CALLS = {
+  exits: "process.exit(1);",
+  "exits while its child holds stderr open": `
+    spawn(process.execPath, ["-e", "setTimeout(() => {}, 2000)"], { stdio: ["ignore", "ignore", "inherit"], detached: true, windowsHide: true }).unref();
+    process.exit(1);`,
+  "closes its output": "fs.closeSync(1); return;",
+};
+
+async function assertRunsOnce(t, local, runs) {
+  const global = await startHttpMcp(t, "global");
+  const { sup, home, repo } = httpSupervisor(t, { local, global: { url: global.url, cliFallback: "memtrace" } });
+  setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(home));
+  const call = () => within(sup.call({ ...FIND, cwd: repo }), "the call");
+  try {
+    await assert.rejects(call, (err) => {
+      assert.equal(err.kind, "transport");
+      assert.match(err.message, MAY_HAVE_RUN);
+      return true;
+    });
+    assert.equal(runs(), 1);
+    assert.deepEqual(global.counts, {});
+    assert.deepEqual(sup.recentFallbacks, []);
+    assert.equal(sup.pool.size, 0);
+
+    const next = await call();
+    assert.equal(next.content[0].text, "local");
+    assert.equal(next.meta.retried, false);
+    assert.equal(runs(), 2);
+  } finally {
+    await stop(sup);
+  }
+}
+
+for (const [label, respond] of Object.entries(LOST_HTTP_CALLS)) {
+  test(`a call to an http server that ${label} runs once, and the next call reconnects`, async (t) => {
+    let broken = false;
+    const local = await startHttpMcp(t, "local", (res, msg) => {
+      if (msg.method !== "tools/call" || broken) return false;
+      broken = true;
+      respond(res);
+      return true;
+    });
+    await assertRunsOnce(t, { url: local.url }, () => local.counts["tools/call"]);
+    assert.equal(local.counts.initialize, 2);
+  });
+}
+
+for (const [label, first] of Object.entries(LOST_STDIO_CALLS)) {
+  // Node cannot close its own stdout pipe on Windows.
+  const skip = label === "closes its output" && process.platform === "win32";
+  test(`a call to a stdio server that ${label} runs once, and the next call reconnects`, { skip }, async (t) => {
+    const local = writeLossyStdioServer(mk(t, "ignis-lossy-"), first);
+    await assertRunsOnce(t, local.config, () => local.runs().length);
+    assert.equal(new Set(local.runs()).size, 2);
+  });
+}
+
+test("a call whose http session has expired is repeated on a new session", async (t) => {
+  let expired = false;
+  const local = await startHttpMcp(t, "local", (res, msg) => {
+    if (msg.method === "initialize") res.setHeader("Mcp-Session-Id", "s");
+    if (msg.method !== "tools/call" || expired) return false;
+    expired = true;
+    res.writeHead(404).end("expired");
+    return true;
+  });
+  const global = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, { local: { url: local.url }, global: { url: global.url } });
+  try {
+    const res = await within(sup.call({ ...FIND, cwd: repo }), "the call");
+    assert.equal(res.content[0].text, "local");
+    assert.equal(res.meta.retried, true);
+    assert.equal(local.counts.initialize, 2);
+    assert.equal(local.counts["tools/call"], 2);
+    assert.deepEqual(global.counts, {});
+  } finally {
+    await stop(sup);
+  }
+});
+
+for (const retryOnTransportError of [true, false]) {
+  test(`a call that an http server refuses goes to the next server with retryOnTransportError ${retryOnTransportError}`, async (t) => {
+    const local = await startHttpMcp(t, "local", (res) => {
+      res.setHeader("Connection", "close");
+      return false;
+    });
+    const global = await startHttpMcp(t, "global");
+    const { sup, repo } = httpSupervisor(t, {
+      local: { url: local.url },
+      global: { url: global.url },
+      defaults: { retryOnTransportError },
+    });
+    const call = () => within(sup.call({ ...FIND, cwd: repo }), "the call");
+    try {
+      assert.equal((await call()).content[0].text, "local");
+      await within(new Promise((resolve) => local.server.close(resolve)), "the server to close");
+      const res = await call();
+      assert.equal(res.content[0].text, "global");
+      assert.equal(res.meta.fallbackFrom, "local");
+      assert.equal(local.counts["tools/call"], 1);
+      assert.equal(global.counts["tools/call"], 1);
+    } finally {
+      await stop(sup);
+    }
+  });
+}
+
+for (const [label, noticed] of [
+  ["ended just before the write", false],
+  ["is known to have ended before the write", true],
+]) {
+  test(`a call to a stdio server that ${label} is repeated on a new one`, async (t) => {
+    const local = writeLossyStdioServer(mk(t, "ignis-gone-"), "");
+    const global = await startHttpMcp(t, "global");
+    const { sup, repo } = httpSupervisor(t, { local: local.config, global: { url: global.url } });
+    const call = () => within(sup.call({ ...FIND, cwd: repo }), "the call");
+    try {
+      await call();
+      const [{ adapter }] = [...sup.pool.values()];
+      process.kill(adapter.proc.pid, "SIGKILL");
+      if (noticed) {
+        await waitUntil("the end of the server", () => !adapter.alive);
+        adapter.isAlive = async () => true;
+      } else {
+        // Blocks the event loop, so the broker cannot learn of the end before it writes.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+      }
+      const res = await call();
+      assert.equal(res.content[0].text, "local");
+      assert.equal(res.meta.retried, true);
+      assert.equal(local.runs().length, 2);
+      assert.deepEqual(global.counts, {});
+    } finally {
+      await stop(sup);
+    }
+  });
+}
+
+for (const retryOnTransportError of [true, false]) {
+  for (const mayHaveRun of [true, false]) {
+    test(`a call that ${mayHaveRun ? "may have run" : "did not run"} and fails during a stop starts no other server or program, with retryOnTransportError ${retryOnTransportError}`, async (t) => {
+      let release = null;
+      const held = await startHttpMcp(t, "held", (res, msg) => {
+        if (msg.method === "initialize") res.setHeader("Mcp-Session-Id", "s");
+        if (msg.method !== "tools/call") return false;
+        release = () => res.writeHead(404).end("expired");
+        return true;
+      });
+      const stdio = writeLossyStdioServer(mk(t, "ignis-stop-"), "return;");
+      const { sup, home, repo } = httpSupervisor(t, {
+        global: { ...(mayHaveRun ? stdio.config : { url: held.url }), cliFallback: "memtrace" },
+        defaults: { retryOnTransportError },
+      });
+      setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(home));
+      const outcome = sup.call({ ...FIND, cwd: repo }).then(
+        (res) => res,
+        (err) => err
+      );
+      await waitUntil("the call", () => release || stdio.runs().length === 1);
+      await stop(sup);
+      release?.();
+      const err = await within(outcome, "the caller");
+      assert.ok(err instanceof Error, JSON.stringify(err));
+      assert.equal(MAY_HAVE_RUN.test(err.message), mayHaveRun, err.message);
+      assert.deepEqual(sup.recentFallbacks, []);
+    });
+  }
 }
