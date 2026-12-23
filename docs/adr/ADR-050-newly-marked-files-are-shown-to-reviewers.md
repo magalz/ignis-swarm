@@ -1,0 +1,41 @@
+---
+id: ADR-050
+title: "A Change Cannot Keep Its Own Lines Out of the Review"
+status: accepted
+date: 2026-12-23
+superseded_by: null
+issues: [AGYSWM-241]
+scope: [scripts/lib/git-changes.mjs, scripts/run-blind-review.mjs, scripts/run-acceptance-review.mjs]
+---
+
+# ADR-050: A Change Cannot Keep Its Own Lines Out of the Review
+
+**Refines ADR-005, ADR-040 and ADR-047.**
+
+## Context
+The change under review writes `.gitattributes`. A line such as `*.js -diff` made git print `Binary files ... differ` in place of the changed lines, so both reviewers and the stop gate passed code they had not seen. A new folder that is a git repository of its own was left out without a word.
+
+## Options Considered
+1. **`--text` for the whole diff (rejected):** the bytes of real binary files fill the diff.
+2. **Ignore all attributes (rejected):** a project marks lock files and generated files on purpose, and those marks were reviewed when they were added.
+3. **Override only the marks that the base does not have (chosen).**
+
+## Decision
+- **The base decides.** `collectChanges` lets git classify the files twice, with the current attributes and with those of the base (`--attr-source`). A file that is binary only with the current ones is newly marked, and its lines are shown.
+- **The current name counts.** A file that is renamed from a marked name to an unmarked one is shown.
+- **`--text` is used only for the newly marked files.** When one of them is renamed, the whole diff is read once with `--text`, so that git pairs the renames as in the first diff. A text replaces only the entry that names the same files with the same mode, rename and index lines. When git gives no text for such a file, the diff counts as not collected and the error names the file.
+- **The usual case costs nothing.** The extra git calls run only when the diff has a `Binary files` entry. When one of them fails or is late, the diff counts as not collected, as with any other git call: the reviewers report it, and the stop gate lets the turn end and says so.
+- **An old git shows more.** Git before 2.41 cannot read the attributes of the base. Then the lines of every marked file are shown, unless the file has binary content.
+- **New repository folders are named beside the diff.** The external reviewers read their names before the diff, and the result of the runner lists them in `nestedRepos`, unless the run ends before its input is ready. Alone they start no review: the result stays `blocked` with "no changes", because a wrong `--base` must stay visible, and the reason names them.
+
+## Consequences
+- A change with a real binary file costs two more git calls. A very large one next to a newly marked rename can make the diff too large, which the reviewers report.
+- In a swarm handoff the caller has to pass the names on to the worker (`skills/ignis-review`).
+- Still hidden, though the diff names the file: a UTF-16 file that the change gives both `working-tree-encoding` and a mark, a marked file whose name is not valid UTF-8, and a file renamed from one that is binary at the base, when a NUL byte is in or next to a changed part (AGYSWM-275). With git before 2.41 the last limit holds for every newly marked file.
+- `git_show` of the review tools and the diff of a worker still follow the marks (AGYSWM-275).
+- The flags `assume-unchanged` and `skip-worktree`, and submodules that are not initialized, can hide a change. They are local to one clone and cannot arrive with a commit.
+
+## Verification & Links
+- **Code / Contracts:** `scripts/lib/git-changes.mjs` (`collectChanges`, `showNewlyMarked`, `nestedReposNote`), `scripts/run-blind-review.mjs`, `scripts/run-acceptance-review.mjs`
+- **Tests:** `tests/git-changes.test.mjs`, `tests/blind-review-runner.test.mjs`, `tests/acceptance-review-runner.test.mjs`
+- **Tracker:** AGYSWM-241; follow-up AGYSWM-275
