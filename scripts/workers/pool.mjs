@@ -635,9 +635,10 @@ export class WorkerPool {
         `Worker "${id}" is still starting and has no turn to cancel; stop it to end it`,
       );
     }
-    if (worker.client && worker.state === "working") {
-      await worker.client.cancel();
+    if (worker.state !== "working") {
+      throw new WorkerError("conflict", `Worker "${id}" has no turn to cancel in state "${worker.state}"`);
     }
+    await worker.client.cancel();
     this.#pushEvent(worker, "info", { event: "cancel_requested" });
     return this.#workerSummary(worker);
   }

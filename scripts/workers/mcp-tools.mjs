@@ -309,7 +309,7 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_cancel",
-      description: "Cancel the currently running turn on an active DeepSeek ACP worker.",
+      description: "Cancel the currently running turn on an active DeepSeek ACP worker. Fails when no turn is running.",
       inputSchema: {
         type: "object",
         properties: {

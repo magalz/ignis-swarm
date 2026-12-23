@@ -1286,7 +1286,7 @@
         openFiles: false,
       };
     }
-    return { send: true, cancel: true, stop: true, applyDiff: false, openFiles: true };
+    return { send: true, cancel: worker.state === "working", stop: true, applyDiff: false, openFiles: true };
   }
 
   function getAllWorkers() {
