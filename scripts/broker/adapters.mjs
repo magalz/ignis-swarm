@@ -192,7 +192,6 @@ function signalTree(pid, signal) {
   }
 }
 
-/** Ends the process `pid` and its tree. Resolves to false when that failed; a process that does not exist is no failure. */
 export function killProcessTree(pid) {
   if (!pid) return Promise.resolve(true);
   if (process.platform === "win32") {
