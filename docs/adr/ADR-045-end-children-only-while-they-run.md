@@ -4,7 +4,7 @@ title: "On Windows a Child Is Ended Only While It Still Runs"
 status: accepted
 date: 2026-12-23
 superseded_by: null
-issues: [AGYSWM-252, AGYSWM-196]
+issues: [AGYSWM-252, AGYSWM-196, AGYSWM-190]
 scope: [scripts/broker/adapters.mjs, scripts/broker/supervisor.mjs, scripts/broker/server.mjs, scripts/workers/acp-client.mjs, scripts/workers/pool.mjs, scripts/lib/headless-cli.mjs, scripts/ignis-update.mjs, scripts/review-tools-server.mjs, hooks/session-start.mjs]
 ---
 
@@ -23,7 +23,8 @@ While Node has not reported the exit of a child, it holds a handle to it, and Wi
 - **MCP server on Windows:** its input is closed, and it has 1.5 s to end by itself. Only then its tree is ended.
 - **Worker on Windows:** its tree is ended first and its input is closed afterwards. A closed worker is thrown away, so it needs no clean end, and its children are reached while its number is still its own.
 - **Crash of the daemon:** the servers are ended like a worker, without the 1.5 s, and the daemon waits at most 5 s for them. A server that a normal shutdown is already stopping keeps its 1.5 s.
-- **Shutdown:** the servers are ended at the same time, not one after the other. `restart` still takes one after the other (AGYSWM-256).
+- **Shutdown:** the servers are ended at the same time, not one after the other. `restart` does the same.
+- **A server that is still being opened** is ended too, by `shutdown` and by `restart` (AGYSWM-190). After a restart the callers that waited for it connect again. During a shutdown they get an error of the kind `stopping`, and so does every new call: it leads to no other server, no fallback and no retry.
 - **Linux and macOS** keep the signals to the process group and their order.
 
 ## Rejected
@@ -40,4 +41,4 @@ While Node has not reported the exit of a child, it holds a handle to it, and Wi
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/adapters.mjs` (`endChildTree`, `STDIN_CLOSE_GRACE_MS`, `McpStdioAdapter.shutdown`), `scripts/broker/server.mjs` (`CRASH_SHUTDOWN_MS`), `scripts/broker/supervisor.mjs` (`shutdown`), `scripts/workers/acp-client.mjs` (`close`), `scripts/workers/pool.mjs` (`onExit`)
 - **Tests:** `tests/broker-kill-tree.test.mjs`, `tests/broker-supervisor.test.mjs`, `tests/broker-idle.test.mjs`, `tests/broker-pool.test.mjs`, `tests/broker-protocol.test.mjs`, `tests/headless-cli.test.mjs`, `tests/review-tools-server.test.mjs`, `tests/session-start.test.mjs`, `tests/update-cli.test.mjs`, `tests/workers-acp-client.test.mjs`, `tests/workers-pool.test.mjs`
-- **Tracker:** AGYSWM-252, AGYSWM-196; follow-ups AGYSWM-254, AGYSWM-256
+- **Tracker:** AGYSWM-252, AGYSWM-196, AGYSWM-190; follow-up AGYSWM-254
