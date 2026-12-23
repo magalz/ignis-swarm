@@ -2433,29 +2433,40 @@ test("session-start and buildWorkersNotice resolve DEEPSEEK_API_KEY from .ignis-
   });
 });
 
+function memtraceWithChild(t, { stays, childOutput = "inherit" }) {
+  const iso = isolatedEnv();
+  const dir = projectDir(iso);
+  writeOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } });
+  const tools = path.join(iso.dirs.root, "tools");
+  fs.mkdirSync(tools);
+  const pidFile = path.join(tools, "pids");
+  const readPids = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").split(" ").map(Number) : []);
+  t.after(() => {
+    for (const pid of readPids()) killIfOwn(pid, tools);
+    iso.cleanup();
+  });
+  const shim = writeNodeShim(tools, "shim-memtrace", { sleepMs: 0, stdoutText: "", marker: "" });
+  fs.writeFileSync(
+    path.join(tools, "shim-memtrace.impl.mjs"),
+    `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(tools)}], {
+      cwd: os.tmpdir(), stdio: ["ignore", "${childOutput}", "${childOutput}"], windowsHide: true, detached: process.platform === "win32",
+    });
+    fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + " " + child.pid);
+    ${stays ? "" : "process.exit(0);"}`
+  );
+  return { iso, dir, tools, readPids, env: { IGNIS_MEMTRACE_CMD: shim } };
+}
+
+async function assertEnded(pids, tools) {
+  await waitUntil("memtrace to end", () => !pids.some(isPidAlive), 2000).catch(() => {});
+  // A number that is alive again may belong to another process by now: only our own count.
+  assert.deepEqual(pids.filter((pid) => killIfOwn(pid, tools)), [], "memtrace or its child survived");
+}
+
 for (const stays of [false, true]) {
   test(`session-start reports the memtrace timeout on time when memtrace ${stays ? "still runs" : "has exited and its child holds the output"}`, async (t) => {
-    const iso = isolatedEnv();
-    const dir = projectDir(iso);
-    writeOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } });
-    const tools = path.join(iso.dirs.root, "tools");
-    fs.mkdirSync(tools);
-    const pidFile = path.join(tools, "pids");
-    const readPids = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").split(" ").map(Number) : []);
-    t.after(() => {
-      for (const pid of readPids()) killIfOwn(pid, tools);
-      iso.cleanup();
-    });
-    const shim = writeNodeShim(tools, "shim-memtrace", { sleepMs: 0, stdoutText: "", marker: "" });
-    fs.writeFileSync(
-      path.join(tools, "shim-memtrace.impl.mjs"),
-      `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
-      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(tools)}], {
-        cwd: os.tmpdir(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true, detached: process.platform === "win32",
-      });
-      fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + " " + child.pid);
-      ${stays ? "" : "process.exit(0);"}`
-    );
+    const { iso, dir, tools, readPids, env } = memtraceWithChild(t, { stays });
     const log = path.join(tools, "programs.log");
     const preload = path.join(tools, "log-programs.mjs");
     fs.writeFileSync(
@@ -2468,18 +2479,35 @@ for (const stays of [false, true]) {
       };
       syncBuiltinESMExports();`
     );
-    const env = { IGNIS_MEMTRACE_CMD: shim, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` };
+    env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
     const { out, elapsedMs } = runHookTimed(iso, { cwd: dir, lastUserInput: "hi" }, env, 20_000);
     const [memtrace, left] = readPids();
 
     assert.equal(nonRoutingText(out), MEMTRACE_TIMEOUT_NOTICE);
     assert.ok(elapsedMs < CHECKS_DEADLINE_MS + DEADLINE_MARGIN_MS, `the hook took ${Math.round(elapsedMs)} ms`);
     const programs = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : [];
-    const endsTree = stays && process.platform === "win32";
-    assert.equal(programs.includes("taskkill"), endsTree);
-    const ended = endsTree ? [memtrace, left] : [memtrace];
-    await waitUntil("memtrace to end", () => !ended.some(isPidAlive), 2000).catch(() => {});
-    // A number that is alive again may belong to another process by now: only our own count.
-    assert.deepEqual(ended.filter((pid) => killIfOwn(pid, tools)), [], "memtrace or its child survived");
+    assert.equal(programs.includes("taskkill"), stays && process.platform === "win32");
+    await assertEnded(stays ? [memtrace, left] : [memtrace], tools);
   });
 }
+
+for (const signal of ["SIGTERM", "SIGKILL"]) {
+  test(`a hung memtrace and its child end when the host ends session-start with ${signal}`, { skip: process.platform === "win32" }, async (t) => {
+    const { iso, dir, tools, readPids, env } = memtraceWithChild(t, { stays: true });
+    const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"] });
+    const closed = new Promise((resolve) => hook.on("close", (code, by) => resolve(by)));
+    hook.stdin.end(JSON.stringify({ cwd: dir, lastUserInput: "hi" }));
+    await waitUntil("memtrace to start its child", () => readPids().length === 2, 10_000);
+    hook.kill(signal);
+    assert.equal(await closed, signal);
+    await assertEnded(readPids(), tools);
+  });
+}
+
+test("session-start leaves alone what a memtrace check that ended in time left running", { skip: process.platform === "win32" }, async (t) => {
+  const { iso, dir, readPids, env } = memtraceWithChild(t, { stays: false, childOutput: "ignore" });
+  const out = runHook(iso, { cwd: dir, lastUserInput: "hi" }, env);
+  assert.equal(nonRoutingText(out), "[ignis-swarm][Memtrace] Active (healthy).");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(isPidAlive(readPids()[1]), true);
+});
