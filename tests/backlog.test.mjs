@@ -330,7 +330,7 @@ test("readBacklog reads a file with a BOM and addBacklogItem writes none", (t) =
   t.after(() => removeTree(dir));
   fs.mkdirSync(stateDirFor(dir));
   const file = backlogPathFor(dir);
-  fs.writeFileSync(file, `﻿${JSON.stringify(sampleBacklog())}`);
+  fs.writeFileSync(file, `\uFEFF${JSON.stringify(sampleBacklog())}`);
 
   assert.deepEqual(readBacklog(dir).backlog, sampleBacklog());
   assert.equal(addBacklogItem(dir, { title: "Next", source: "plan" }).id, "B-2");

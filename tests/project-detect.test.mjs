@@ -109,7 +109,7 @@ test("detectProject reports stack facts for a committed repository", (t) => {
 });
 
 test("detectProject lists the scripts of a package.json with a BOM", (t) => {
-  const root = makeRoot(t, { "package.json": `﻿${JSON.stringify({ scripts: { test: "node --test" } })}` });
+  const root = makeRoot(t, { "package.json": `\uFEFF${JSON.stringify({ scripts: { test: "node --test" } })}` });
   assert.deepEqual(detectProject(root).packageScripts, ["test"]);
 });
 

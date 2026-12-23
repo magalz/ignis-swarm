@@ -235,6 +235,21 @@ test("session-start alerts in a subfolder about the untrusted broker config of t
   });
 });
 
+test("session-start says nothing about an untrusted broker config above the repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { markers: [".git"] });
+    const nested = path.join(dir, "packages");
+    fs.mkdirSync(nested);
+    const file = path.join(iso.dirs.root, ".agents", "ignis-broker.json");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, servers: {} }));
+    for (const cwd of [dir, nested]) {
+      assert.equal(nonRoutingText(runHook(iso, { cwd, lastUserInput: "hello" })), "", cwd);
+    }
+  });
+});
+
 test("session-start alerts about a broken local broker config reported by the broker CLI", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
@@ -2572,6 +2587,20 @@ test("session-start ends a memtrace that ignores SIGTERM also when it got no gro
   assert.equal(await closed, 0);
   assert.equal(readPids().length, 2);
   await assertEnded(readPids().slice(0, 1), tools);
+});
+
+test("session-start alerts about a missing memtrace and says nothing about a missing broker program", async (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const dir = projectDir(iso);
+  writeOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } });
+  const missing = path.join(iso.dirs.root, "missing");
+  const env = { IGNIS_MEMTRACE_CMD: path.join(missing, "memtrace"), IGNIS_BROKER_CMD: path.join(missing, "broker") };
+  const out = runHook(iso, { cwd: dir, lastUserInput: "hi" }, env);
+  assert.match(nonRoutingText(out), /^\[ignis-swarm\]\[Memtrace Alert\] memtrace status failed \((?!timed out).+\)\.$/);
+  if (process.platform !== "win32") {
+    await waitUntil("the watchers to end", () => commandLinesWith(missing).length === 0, 2000);
+  }
 });
 
 test("session-start leaves alone what a memtrace check that ended in time left running", { skip: process.platform === "win32" }, async (t) => {

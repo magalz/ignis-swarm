@@ -664,6 +664,20 @@ for (const [label, text] of [
   });
 }
 
+test("status answers refused for a malformed project.json when git fails", () => {
+  withIso((iso) => {
+    const repo = path.join(iso.dirs.root, "git-failed");
+    fs.mkdirSync(path.dirname(statePath(repo)), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git"), "gitdir: missing-gitdir\n");
+    fs.writeFileSync(statePath(repo), "{ broken");
+    const status = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(status.trackerSource, "refused");
+    assert.equal(status.setup, "pending");
+    assert.equal(status.brief, null);
+    assert.equal(status.backlog.open, null);
+  });
+});
+
 test("status fails on a malformed project.json that git does not track", () => {
   withIso((iso) => {
     const repo = makeRepo(iso, "repo", { "package.json": "{}" });

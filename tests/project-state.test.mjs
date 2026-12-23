@@ -270,7 +270,7 @@ test("readProjectState reads a file with a BOM and writeProjectState writes none
   t.after(() => removeTree(dir));
   fs.mkdirSync(path.join(dir, WORKSPACE_STATE_DIR));
   const file = projectStatePath(dir);
-  fs.writeFileSync(file, `﻿${JSON.stringify(sampleState())}`);
+  fs.writeFileSync(file, `\uFEFF${JSON.stringify(sampleState())}`);
 
   assert.deepEqual(readProjectState(dir).state, sampleState());
   writeProjectState(dir, { setup: "skipped" });
