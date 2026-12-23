@@ -167,7 +167,7 @@ export class BrokerError extends Error {
 
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
-export const STDIN_CLOSE_GRACE_MS = 1500;
+const STDIN_CLOSE_GRACE_MS = 1500;
 
 function signalTree(pid, signal) {
   try {
@@ -523,7 +523,7 @@ export class McpStdioAdapter extends McpAdapterBase {
     return Boolean(this.alive && this.proc && this.proc.exitCode === null && !this.proc.killed);
   }
 
-  async shutdown() {
+  async shutdown({ atOnce = false } = {}) {
     this.alive = false;
     if (this.eofTimer) {
       clearTimeout(this.eofTimer);
@@ -531,11 +531,13 @@ export class McpStdioAdapter extends McpAdapterBase {
     }
     const proc = this.proc;
     const alreadyExited = !proc || proc.exitCode !== null || proc.signalCode !== null;
+    const treeFirst = atOnce && process.platform === "win32";
+    this.proc = null;
+    if (treeFirst && !alreadyExited) await endChildTree(proc);
     try {
       proc?.stdin?.end();
     } catch {}
-    this.proc = null;
-    if (!alreadyExited) await endChildTree(proc, { graceMs: STDIN_CLOSE_GRACE_MS });
+    if (!treeFirst && !alreadyExited) await endChildTree(proc, { graceMs: STDIN_CLOSE_GRACE_MS });
   }
 }
 

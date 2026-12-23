@@ -176,13 +176,13 @@ export class Supervisor {
     this.retiredEntries.add(entry);
   }
 
-  _drain(entry, force = false) {
+  _drain(entry, force = false, options) {
     if (entry.closed) return Promise.resolve();
     if (entry.draining) return entry.draining;
     if (entry.inFlight > 0 && !force) return Promise.resolve();
     entry.draining = (async () => {
       try {
-        await entry.adapter.shutdown();
+        await entry.adapter.shutdown(options);
         entry.closed = true;
         this.retiredEntries.delete(entry);
       } finally {
@@ -636,15 +636,17 @@ export class Supervisor {
     }
   }
 
-  async shutdown() {
+  async shutdown(options) {
     const entries = [...this.pool.values(), ...this.retiredEntries];
     for (const entry of entries) this._retire(entry);
-    for (const entry of entries) {
-      try {
-        await this._drain(entry, true);
-      } catch (err) {
-        this._recordSweepError(err, [entry.redact], entry);
-      }
-    }
+    await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          await this._drain(entry, true, options);
+        } catch (err) {
+          this._recordSweepError(err, [entry.redact], entry);
+        }
+      })
+    );
   }
 }

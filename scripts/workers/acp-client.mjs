@@ -12,7 +12,7 @@ import {
   VALID_PERMISSION_MODES,
 } from "./constants.mjs";
 import { BROKER_VERSION } from "../broker/config.mjs";
-import { endChildTree, resolvePlatformCommand, STDIN_CLOSE_GRACE_MS } from "../broker/adapters.mjs";
+import { endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
 import { detectCli } from "../broker/onboarding.mjs";
 
 const ACP_PROTOCOL_VERSION = 1;
@@ -722,12 +722,12 @@ export class AcpWorkerClient {
     this._stopStdout = null;
     this._errRl = null;
 
+    const treeFirst = process.platform === "win32";
+    const stillRuns = proc?.exitCode === null && !proc.killed;
+    if (treeFirst && stillRuns) await endChildTree(proc);
     try {
       proc?.stdin?.end();
     } catch {}
-
-    if (proc?.exitCode === null && proc.signalCode === null && !proc.killed) {
-      await endChildTree(proc, { graceMs: STDIN_CLOSE_GRACE_MS });
-    }
+    if (!treeFirst && stillRuns) await endChildTree(proc);
   }
 }
