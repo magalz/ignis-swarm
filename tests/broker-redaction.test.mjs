@@ -6,7 +6,7 @@ import path from "node:path";
 import { McpStdioAdapter } from "../scripts/broker/adapters.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
-import { killIfOwn, mkTemp, writeMockStdioServer } from "./helpers.mjs";
+import { describeRun, isolatedEnv, killIfOwn, mkTemp, runNode, writeMockStdioServer } from "./helpers.mjs";
 
 const rand = () => String(Math.floor(Math.random() * 1e9)).padStart(9, "0");
 const mkSecret = (label) => "sec" + "ret-" + label + "-" + rand();
@@ -508,4 +508,146 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   } finally {
     if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), pidFile);
   }
+});
+
+const SERVER_URL = new URL("../scripts/broker/server.mjs", import.meta.url).href;
+const POSIX_ONLY = { skip: process.platform === "win32" && "POSIX modes only" };
+
+function crashSetup(t) {
+  const iso = isolatedEnv();
+  t.after(iso.cleanup);
+  const { brokerHome, brokerData } = iso.dirs;
+  return {
+    iso,
+    logFile: path.join(brokerData, "daemon.log"),
+    writeServers: (servers) => fs.writeFileSync(path.join(brokerHome, "servers.json"), JSON.stringify({ version: 1, servers })),
+    writeEnv: (line) => fs.writeFileSync(path.join(brokerHome, ".env"), `${line}\n`),
+  };
+}
+
+/** Run a daemon that ends with an uncaught error and return its log. `message` and `before` are code that can use `info`, the content of daemon.json. */
+function crashDaemon({ iso, logFile }, message, { env = {}, before = "" } = {}) {
+  const harness = path.join(iso.dirs.root, "crash.mjs");
+  fs.writeFileSync(
+    harness,
+    `import fs from "node:fs";
+import path from "node:path";
+import { runDaemon } from ${JSON.stringify(SERVER_URL)};
+const [home, dataDir] = process.argv.slice(2);
+await runDaemon(home, dataDir, 0);
+const info = JSON.parse(fs.readFileSync(path.join(dataDir, "daemon.json"), "utf8"));
+${before}
+setTimeout(() => { throw new Error(${message}); }, 0);
+`
+  );
+  const res = runNode(harness, [iso.dirs.brokerHome, iso.dirs.brokerData], { env: { ...iso.env, ...env }, timeoutMs: 30_000 });
+  assert.equal(res.status, 1, describeRun(res));
+  return fs.readFileSync(logFile, "utf8");
+}
+
+const crashText = (secrets) =>
+  JSON.stringify(`crash-boom ${Object.entries(secrets).map(([label, value]) => `${label}=${value};`).join(" ")}`);
+
+function assertMasked(log, secrets) {
+  for (const [label, value] of Object.entries(secrets)) {
+    assert.ok(!log.includes(value), `${label} is in the log: ${log}`);
+    assert.ok(log.includes(`${label}=***;`), `${label} is not masked as a whole: ${log}`);
+  }
+}
+
+test("the crash log masks every secret the daemon knows and keeps the rest of the error", (t) => {
+  const run = crashSetup(t);
+  const { iso, writeEnv, writeServers } = run;
+  const repo = path.join(iso.dirs.root, "repo");
+  const localConfig = path.join(repo, ".agents", "ignis-broker.json");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.mkdirSync(path.dirname(localConfig));
+  const secrets = Object.fromEntries(
+    ["dotenv", "literalEnv", "inherited", "header", "bearer", "urlUser", "urlQuery", "localEnv", "localHeader", "provider"].map(
+      (label) => [label, mkSecret(label)]
+    )
+  );
+  secrets.longer = `${secrets.literalEnv}-and-more`;
+  secrets.urlPassword = `p@${mkSecret("pw")}`;
+  secrets.localNumber = "918273645546";
+  writeEnv(`TOKEN=${secrets.dotenv}`);
+  writeServers({
+    stdio: { transport: "stdio", command: "none", env: { A: secrets.literalEnv, B: "${FROM_ENV}" } },
+    http: {
+      transport: "http",
+      url: `http://${secrets.urlUser}:${encodeURIComponent(secrets.urlPassword)}@127.0.0.1:1/mcp?k=${secrets.urlQuery}`,
+      headers: { "X-Key": secrets.header, Authorization: `Bearer ${secrets.bearer}`, "X-Long": secrets.longer },
+    },
+  });
+  const mine = { command: "none", env: { A: secrets.localEnv, N: Number(secrets.localNumber) }, headers: { "X-Key": secrets.localHeader } };
+  fs.writeFileSync(localConfig, JSON.stringify({ version: 1, servers: { mine } }));
+  trustLocalConfig(iso.dirs.brokerData, localConfig);
+
+  const log = crashDaemon(run, `${crashText(secrets)} + " token=" + info.token + ";"`, {
+    env: { DEEPSEEK_API_KEY: secrets.provider, FROM_ENV: secrets.inherited },
+  });
+  assertMasked(log, secrets);
+  assert.match(log, /token=\*\*\*;/);
+  assert.match(log, /Error: crash-boom /);
+  assert.match(log, /crash\.mjs:\d+/);
+});
+
+test("the crash log masks the other secrets when servers.json is broken, those of a connected server too", (t) => {
+  const run = crashSetup(t);
+  const { iso, writeEnv, writeServers } = run;
+  const secrets = { dotenv: mkSecret("dotenv"), connected: mkSecret("connected") };
+  writeEnv(`TOKEN=${secrets.dotenv}`);
+  writeServers({
+    demo: { transport: "stdio", command: process.execPath, args: [writeMockStdioServer(iso.dirs.root)], env: { A: secrets.connected } },
+  });
+  const log = crashDaemon(run, crashText(secrets), {
+    before: `
+const res = await fetch("http://127.0.0.1:" + info.port + "/v1/list", {
+  method: "POST",
+  headers: { Authorization: "Bearer " + info.token },
+  body: JSON.stringify({ server: "demo" }),
+});
+if (!res.ok) throw new Error("list failed: " + (await res.text()));
+fs.writeFileSync(path.join(home, "servers.json"), "{ broken");
+`,
+  });
+  assertMasked(log, secrets);
+});
+
+test("the crash log masks the secrets of the servers when .env cannot be read", (t) => {
+  const run = crashSetup(t);
+  const secrets = { literalEnv: mkSecret("literal") };
+  fs.mkdirSync(path.join(run.iso.dirs.brokerHome, ".env"));
+  run.writeServers({ demo: { transport: "stdio", command: "none", env: { A: secrets.literalEnv } } });
+  assertMasked(crashDaemon(run, crashText(secrets)), secrets);
+});
+
+test("a new daemon.log is 0600", POSIX_ONLY, (t) => {
+  const run = crashSetup(t);
+  crashDaemon(run, '"crash-boom"');
+  assert.equal(fs.statSync(run.logFile).mode & 0o777, 0o600);
+});
+
+for (const [name, size, kept] of [
+  ["an existing daemon.log", 10, 10],
+  ["a daemon.log that is cut in half", 300 * 1024, 150 * 1024],
+]) {
+  test(`${name} with a wider mode becomes 0600`, POSIX_ONLY, (t) => {
+    const run = crashSetup(t);
+    fs.writeFileSync(run.logFile, "x".repeat(size));
+    fs.chmodSync(run.logFile, 0o644);
+    const log = crashDaemon(run, '"crash-boom"');
+    assert.match(log, /crash-boom/);
+    assert.equal(/^x*/.exec(log)[0].length, kept);
+    assert.equal(fs.statSync(run.logFile).mode & 0o777, 0o600);
+  });
+}
+
+test("the crash is logged when the mode of daemon.log cannot be set", POSIX_ONLY, (t) => {
+  const run = crashSetup(t);
+  fs.writeFileSync(run.logFile, "old\n");
+  const log = crashDaemon(run, '"crash-boom"', {
+    before: 'fs.chmodSync = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };',
+  });
+  assert.match(log, /^old\n.*crash-boom/);
 });

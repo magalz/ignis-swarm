@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { acquireLock, ensureDaemon, isPidAlive, probeHealth, readDaemonInfo, stopDaemon } from "../scripts/broker/lifecycle.mjs";
 import { truncateContentBlocks } from "../scripts/broker/spill.mjs";
-import { isolatedEnv, killIfOwn, mkTemp, runNode } from "./helpers.mjs";
+import { describeRun, isolatedEnv, killIfOwn, mkTemp, runNode } from "./helpers.mjs";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "ignis-broker.mjs");
 const POSIX = process.platform !== "win32";
@@ -1578,3 +1578,65 @@ test("an empty folder name in daemon.json counts as none", async (t) => {
   assert.equal(await stopDaemon(dataDir), true);
   await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
 });
+
+const CRASH_ON_TRIGGER = `
+import fs from "node:fs";
+setInterval(() => {
+  if (fs.existsSync(process.env.CRASH_TRIGGER)) throw new Error("crash-boom data=" + process.env.IGNIS_BROKER_DATA + ";");
+}, 50).unref();
+`;
+
+for (const [name, chosen] of [
+  ["an absolute", (dir) => dir],
+  ["a relative", (dir) => path.basename(dir)],
+]) {
+  test(`daemon --data-dir with ${name} folder keeps its files there and leaves the folder of the environment alone`, async (t) => {
+    const iso = isolatedEnv();
+    const root = fs.realpathSync.native(iso.dirs.root);
+    const dataDir = path.join(root, "chosen data");
+    const trigger = path.join(root, "go");
+    const child = spawn(process.execPath, [BIN, "daemon", "--data-dir", chosen(dataDir)], {
+      cwd: root,
+      env: { ...iso.env, CRASH_TRIGGER: trigger, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(CRASH_ON_TRIGGER)}` },
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    t.after(async () => {
+      await endChild(child);
+      iso.cleanup();
+    });
+    const { brokerHome, brokerData } = iso.dirs;
+    await waitFor(() => readDaemonInfo(dataDir) ?? readDaemonInfo(brokerData), 15_000, "daemon.json");
+    assert.equal(readDaemonInfo(dataDir)?.pid, child.pid, "daemon.json is not in the folder of --data-dir");
+    fs.writeFileSync(trigger, "1");
+    await waitFor(() => !isRunning(child), 15_000, "the crash of the daemon");
+    const log = fs.readFileSync(path.join(dataDir, "daemon.log"), "utf8");
+    assert.ok(log.includes(`crash-boom data=${dataDir};`), log);
+    assert.deepEqual([...fs.readdirSync(brokerHome), ...fs.readdirSync(brokerData)], []);
+  });
+}
+
+test("ignis-broker stop ends a daemon that was started by hand with --data-dir", async (t) => {
+  const iso = isolatedEnv();
+  const dataDir = path.join(iso.dirs.root, "chosen");
+  const child = spawn(process.execPath, [BIN, "daemon", "--data-dir", dataDir], { env: iso.env, stdio: "ignore", windowsHide: true });
+  t.after(async () => {
+    await endChild(child);
+    iso.cleanup();
+  });
+  await waitFor(() => readDaemonInfo(dataDir) ?? readDaemonInfo(iso.dirs.brokerData), 15_000, "daemon.json");
+  const res = await runAsync([BIN, "stop"], { env: { ...iso.env, IGNIS_BROKER_DATA: dataDir } });
+  assert.match(res.stdout, /daemon stopped/, res.stderr);
+  await waitFor(() => !isRunning(child), 5000, "the end of the daemon");
+});
+
+for (const args of [["--data-dir"], ["--data-dir", ""], ["--data-dir", " "], ["--data-dir="], ["--data-dir", "--port", "0"]]) {
+  test(`daemon ${JSON.stringify(args)} is refused and starts nothing`, (t) => {
+    const iso = isolatedEnv();
+    t.after(iso.cleanup);
+    const res = runNode(BIN, ["daemon", ...args], { env: iso.env, cwd: iso.dirs.root, timeoutMs: 5000 });
+    assert.equal(res.status, 1, describeRun(res));
+    assert.match(res.stderr, /--data-dir needs a folder/);
+    assert.deepEqual([...fs.readdirSync(iso.dirs.brokerHome), ...fs.readdirSync(iso.dirs.brokerData)], []);
+  });
+}
