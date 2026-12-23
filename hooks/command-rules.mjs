@@ -24,7 +24,7 @@ const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
-const JOINED_LINE_END = /\\(?:[`^]\r?\n)+\r?\n/;
+const NOT_JUST_JOINED_LINES = /["'`#^<]|\\(?!\r?\n)/;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
 const POWERSHELL_VALUE_PARAMETERS = [
   ["-path", 2, true],
@@ -699,7 +699,7 @@ function evaluateScript(script, depth, stringMode = false) {
     [script.replace(/`\r?\n/g, ""), false, TICK_ESCAPE],
     [script.replace(/\^\r?\n/g, ""), false, TICK_LITERAL],
   ];
-  const continuesLines = process.platform !== "win32" && !JOINED_LINE_END.test(script);
+  const continuesLines = process.platform !== "win32" && !NOT_JUST_JOINED_LINES.test(script);
   let verdict = null;
   for (const [joined, escapes, ticks] of dialects) {
     work += joined.length;
