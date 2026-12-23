@@ -954,3 +954,45 @@ for (const stays of [false, true]) {
     }
   });
 }
+
+test("a stop during an http connect answers the caller at once and never reaches the next server", async (t) => {
+  const local = await startHttpMcp(t, "local", answerOnly("initialize", stallInBody));
+  const global = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, { local: { url: local.url }, global: { url: global.url } });
+  const call = assert.rejects(
+    sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo }),
+    /broker is stopping/
+  );
+  call.catch(() => {});
+  await waitUntil("the connect", () => local.counts.initialize === 1);
+  const startedAt = performance.now();
+  await stop(sup);
+  await within(call, "the caller");
+  assert.ok(performance.now() - startedAt < 5000, "the stop waited for the connect");
+  assert.deepEqual(global.counts, {});
+  assert.deepEqual(sup.recentFallbacks, []);
+});
+
+test("a restart during an http connect gives the caller a new connection", async (t) => {
+  let stalled = false;
+  const local = await startHttpMcp(t, "local", (res, msg) => {
+    if (msg.method !== "initialize" || stalled) return false;
+    stalled = true;
+    stallInBody(res);
+    return true;
+  });
+  const global = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, { local: { url: local.url }, global: { url: global.url } });
+  try {
+    const call = sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo });
+    call.catch(() => {});
+    await waitUntil("the connect", () => stalled);
+    await within(sup.restart({ server: "demo" }), "the restart");
+    const res = await within(call, "the call");
+    assert.equal(res.content[0].text, "local");
+    assert.equal(local.counts.initialize, 2);
+    assert.deepEqual(global.counts, {});
+  } finally {
+    await stop(sup);
+  }
+});
