@@ -39,12 +39,28 @@ function normalizePath(value) {
   return process.platform === "win32" ? value.replace(/\\/g, "/").toLowerCase() : value;
 }
 
+function folderId(dir) {
+  if (!path.isAbsolute(dir)) return null;
+  try {
+    const { dev, ino } = fs.statSync(dir, { bigint: true });
+    return ino === 0n ? null : `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
+}
+
 function isSameFolder(a, b) {
-  return normalizePath(realPath(a) ?? a) === normalizePath(realPath(b) ?? b);
+  if (normalizePath(realPath(a) ?? a) === normalizePath(realPath(b) ?? b)) return true;
+  const id = folderId(a);
+  return id !== null && id === folderId(b);
+}
+
+function recordsFolder(info) {
+  return typeof info.dataDir === "string" && info.dataDir !== "";
 }
 
 function namesOtherFolder(info, dataDir) {
-  return typeof info.dataDir === "string" && !isSameFolder(info.dataDir, path.resolve(dataDir));
+  return recordsFolder(info) && !isSameFolder(info.dataDir, path.resolve(dataDir));
 }
 
 export function writeDaemonInfoAtomic(dataDir, info) {
@@ -349,7 +365,7 @@ function folderIdentity(folders, dataDir) {
   if (folders.length === 0) return "unknown";
   const existing = folders.find((folder) => realPath(folder) !== null);
   if (existing !== undefined) return isSameFolder(existing, dataDir) ? "broker" : "elsewhere";
-  return folders.some((folder) => isSameFolder(folder, dataDir)) ? "broker" : "other";
+  return folders.some((folder) => isSameFolder(folder, dataDir)) ? "broker" : "gone";
 }
 
 async function pidIdentity(pid, dataDir) {
@@ -361,9 +377,10 @@ async function pidIdentity(pid, dataDir) {
   return folderIdentity((linux ? foldersInArguments : foldersInCommandLine)(command), path.resolve(dataDir));
 }
 
-async function confirmedIdentity(pid, dataDir) {
+async function confirmedIdentity(info, dataDir) {
+  const { pid } = info;
   const identity = await pidIdentity(pid, dataDir);
-  if (identity === "unknown") {
+  if (identity === "unknown" || (identity === "gone" && recordsFolder(info))) {
     throw new Error(
       `cannot confirm that pid ${pid} is an ignis-broker daemon of this data dir, so it was left running: if it is one, end it yourself; if it is another program, delete ${path.resolve(daemonInfoPath(dataDir))}`
     );
@@ -377,10 +394,10 @@ function notExited(pid) {
 
 async function shutdownAndKill(info, dataDir) {
   if (namesOtherFolder(info, dataDir)) return "other";
-  if (typeof info.dataDir !== "string" && (await pidIdentity(info.pid, dataDir)) === "elsewhere") return "other";
+  if (!recordsFolder(info) && (await pidIdentity(info.pid, dataDir)) === "elsewhere") return "other";
   await requestShutdown(info);
   if (await waitUntilGone(info.pid, SHUTDOWN_WAIT_MS)) return "stopped";
-  const identity = await confirmedIdentity(info.pid, dataDir);
+  const identity = await confirmedIdentity(info, dataDir);
   if (identity === "dead") return "stopped";
   if (identity !== "broker") return "other";
   return (await killAndWait(info.pid)) ? "stopped" : "alive";
@@ -461,7 +478,7 @@ export async function ensureDaemon(home, dataDir, entryScript) {
         if ((await shutdownAndKill(recheck, dataDir)) === "alive") {
           throw new Error(`could not stop the outdated ignis-broker daemon pid ${recheck.pid}`);
         }
-      } else if ((await confirmedIdentity(recheck.pid, dataDir)) === "broker" && !(await killAndWait(recheck.pid))) {
+      } else if ((await confirmedIdentity(recheck, dataDir)) === "broker" && !(await killAndWait(recheck.pid))) {
         throw notExited(recheck.pid);
       }
     }
