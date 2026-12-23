@@ -221,7 +221,14 @@ for (const [label, git, commandLines] of [
 }
 
 for (const [label, reviewRouting, checks] of [
-  ["with a claude step", CHAIN_CLAUDE_THEN_AGY, " --checks <checks-file>"],
+  [
+    "with a claude step",
+    {
+      ...CHAIN_CLAUDE_THEN_AGY,
+      fallbackChain: [{ provider: "codex", model: null, effort: null }, ...CHAIN_CLAUDE_THEN_AGY.fallbackChain],
+    },
+    " --checks <checks-file>",
+  ],
   [
     "without a claude step",
     {
