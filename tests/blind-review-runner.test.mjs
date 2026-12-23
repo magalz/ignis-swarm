@@ -11,7 +11,7 @@ import {
   reviewStatePath,
 } from "../scripts/broker/review-state.mjs";
 import { buildClaudeArgs, buildCodexArgs } from "../scripts/run-blind-review.mjs";
-import { countGit, initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
+import { addNestedRepo, countGit, initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
@@ -1713,9 +1713,6 @@ describe("blind-review runner: started through a link", () => {
 });
 
 describe("blind-review runner: a new folder that is a repository of its own", () => {
-  const addNested = ({ repo, iso }) =>
-    initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
-
   it("is named to the reviewer and in the result", async () => {
     await withFixture(async (fixture) => {
       const { repo, shimDir, run } = fixture;
@@ -1723,7 +1720,7 @@ describe("blind-review runner: a new folder that is a repository of its own", ()
       const before = review();
       assert.equal(Object.hasOwn(before, "nestedRepos"), false);
       assert.doesNotMatch(captured(before.output).stdin, /git repositories or worktrees of their own/);
-      addNested(fixture);
+      addNestedRepo(fixture);
       const after = review();
       assert.deepEqual(after.nestedRepos, ["vendored"]);
       assert.equal(after.diffBytes, before.diffBytes);
@@ -1738,7 +1735,7 @@ describe("blind-review runner: a new folder that is a repository of its own", ()
   it("alone starts no reviewer and is named in the reason", async () => {
     await withFixture(async (fixture) => {
       const { repo, run, assertState } = fixture;
-      addNested(fixture);
+      addNestedRepo(fixture);
       const out = parseOut(run(jsonArgs(repo, { base: "HEAD" }), { IGNIS_CLAUDE_CMD: MISSING_BINARY }));
       assert.equal(out.blocked, true);
       assert.deepEqual(out.attempts, []);
@@ -1751,7 +1748,7 @@ describe("blind-review runner: a new folder that is a repository of its own", ()
   it("is in the result of a swarm handoff", async () => {
     await withFixture(
       async (fixture) => {
-        addNested(fixture);
+        addNestedRepo(fixture);
         const out = parseOut(fixture.run(jsonArgs(fixture.repo, { extra: ["--execution-context", "swarm"] })));
         assert.equal(out.swarmHandoff, true);
         assert.deepEqual(out.nestedRepos, ["vendored"]);
