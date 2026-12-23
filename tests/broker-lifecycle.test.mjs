@@ -714,6 +714,9 @@ test("a data dir with spaces is matched", async (t) => {
   assert.equal(isPidAlive(info.pid), false, "a daemon of a data dir with spaces was not recognised");
 });
 
+// ps gives characters outside ASCII only in a UTF-8 locale (AGYSWM-261), so this file does not depend on the one of the machine.
+if (process.platform !== "win32") process.env.LC_ALL = process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
+
 /** Start a daemon that never answers in the new folder `name`; its command line names the folder `ownerName`. */
 async function startMuteDaemonIn(t, name, ownerName = name) {
   const iso = isolatedEnv();
