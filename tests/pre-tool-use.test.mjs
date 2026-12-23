@@ -893,6 +893,19 @@ for (const [command, decision] of HOME_SPELLING_ROWS) {
   });
 }
 
+for (const command of [
+  "ssh host <<EOF | bash\ngit reset --hard\nEOF",
+  "flock x <<< 'git reset --hard' | bash",
+  "ssh 'git reset --hard' | bash",
+  "echo 'git reset --hard' | ssh host | bash",
+]) {
+  test(`evaluateCommand still reads what a prefix without a command pipes into a shell ${JSON.stringify(command)}`, () => {
+    const result = evaluateCommand(command);
+    assert.equal(result?.decision, "deny");
+    assert.ok(result.reason.includes(RESET_HARD));
+  });
+}
+
 test("evaluateCommand keeps the folder above a home outside the usual places an ordinary path", () => {
   const home = WINDOWS ? "C:\\work\\run\\home" : "/work/run/home";
   assert.equal(withFakeHome(home, () => evaluateCommand(`rm -rf ${path.dirname(home)}`)), null);
