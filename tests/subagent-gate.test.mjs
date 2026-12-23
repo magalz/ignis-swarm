@@ -825,6 +825,10 @@ const VERIFIER_NAMES = [
   "ignis-swarm:slice-reviewer",
   "@ignis-swarm/doc_auditor.w10",
   "slice-reviewer-t2-1",
+  "verifier-css",
+  "reviewer-css",
+  "auditor-css",
+  "css-verifier",
 ];
 const OTHER_WORKER_NAMES = [
   "impl-3",
@@ -838,6 +842,7 @@ const OTHER_WORKER_NAMES = [
   "docs-skills-worker",
   "w3-backend-ema",
   "w3",
+  "code-review",
   "monitor",
 ];
 const swarmDecision = (args) => evaluateSwarm({ toolCall: { name: "swarm", args } });
@@ -856,6 +861,8 @@ for (const args of [
   { name: "impl-3", model: "   " },
   { name: "impl-3", model: null },
   { name: "impl-3", model: 7 },
+  { name: "impl-3", model: "inherit" },
+  { name: "impl-3", model: " Inherit " },
   { name: "impl-3", fork: "" },
   { name: "verifier" },
   { name: "all" },
@@ -914,6 +921,12 @@ for (const name of VERIFIER_NAMES) {
     assert.equal(swarmDecision({ action: "model", name }), null);
   });
 }
+
+test("a verifier forked with a refused model is told to start without fork", () => {
+  const args = { action: "add", name: "verifier-1", model: "gemini-helium-medium" };
+  assert.match(swarmDecision({ ...args, fork: "coordinator" }).reason, /Add it again without `fork`\.$/);
+  assert.doesNotMatch(swarmDecision(args).reason, /fork/);
+});
 
 test("swarm add of a verifier with Helium is denied through the hook", (t) => {
   const { out } = setup(t).swarmGate({ args: { action: "add", name: "verifier", model: "gemini-helium-medium" } });
