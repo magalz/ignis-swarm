@@ -665,6 +665,7 @@ const ROWS = [
   ["git commit -m $'don\\'t (yet) use --no-verify'", null],
   ['git commit -m "use \\`x\\`" -m "now (PowerShell) options such as -n are read"', null],
   ["git commit -m @'\nfix: we don't skip hooks (see ADR) with --no-verify\n'@", null],
+  ['git commit -m "in C:\\"" (see ADR) --no-verify"', null],
   ["git commit -m x # see (y) --no-verify", null],
   ["git commit -m x #(y) --no-verify", null],
   ["git commit -m x # see (y\ngit reset --hard", "deny", RESET_HARD],
