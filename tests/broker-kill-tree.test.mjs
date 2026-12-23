@@ -53,12 +53,11 @@ function watchSpawn(t) {
   return { taskkills: () => mock.calls.filter((call) => call.arguments[0] === "taskkill").length };
 }
 
-function start(t, source, args = [], options = {}) {
+function start(t, source, args = []) {
   const child = childProcess.spawn(process.execPath, ["-e", source, ...args], {
     stdio: ["pipe", "pipe", "ignore"],
     detached: !WIN,
     windowsHide: true,
-    ...options,
   });
   t.after(() => child.kill("SIGKILL"));
   return child;
