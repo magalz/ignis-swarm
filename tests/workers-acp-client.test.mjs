@@ -12,7 +12,7 @@ import { WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { killIfOwn, waitUntil } from "./helpers.mjs";
+import { initGitRepo, killIfOwn, waitUntil } from "./helpers.mjs";
 
 const MOCK_ACP_SCRIPT = `
 import { spawn } from "node:child_process";
@@ -1737,15 +1737,6 @@ describe("AcpWorkerClient while agy leaves the start without an answer", () => {
   const isStoppedWhileStarting = (err) =>
     err instanceof WorkerError && err.kind === "conflict" && /stopped while it was starting/.test(err.message);
 
-  function makeRepo(config) {
-    const repo = makeWorkspace(config);
-    const git = (...args) => execFileSync("git", args, { cwd: repo, windowsHide: true });
-    git("init", "--quiet");
-    git("add", ".");
-    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "initial");
-    return repo;
-  }
-
   function makePool(clientOptions = {}) {
     const home = fs.mkdtempSync(path.join(tmpRoot, "home-"));
     fs.writeFileSync(path.join(home, "onboarding.json"), JSON.stringify({ workers: { enabled: true } }), "utf8");
@@ -1779,7 +1770,7 @@ describe("AcpWorkerClient while agy leaves the start without an answer", () => {
 
   for (const hangsAt of ["initialize", "session/set_mode"]) {
     it(`stops a worker that waits for ${hangsAt}, leaves nothing behind and gives its ID free`, async () => {
-      const repo = makeRepo({ hangsAt });
+      const repo = initGitRepo(makeWorkspace({ hangsAt }));
       const { pool, spawnUntilHang } = makePool();
       try {
         const first = await spawnUntilHang(repo);
