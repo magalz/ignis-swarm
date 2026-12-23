@@ -1711,3 +1711,52 @@ describe("blind-review runner: started through a link", () => {
     });
   });
 });
+
+describe("blind-review runner: a new folder that is a repository of its own", () => {
+  const addNested = ({ repo, iso }) =>
+    initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
+
+  it("is named to the reviewer and in the result", async () => {
+    await withFixture(async (fixture) => {
+      const { repo, shimDir, run } = fixture;
+      const review = () => parseOut(run(jsonArgs(repo), { IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-echo") }));
+      const before = review();
+      assert.equal(Object.hasOwn(before, "nestedRepos"), false);
+      assert.doesNotMatch(captured(before.output).stdin, /git repositories of their own/);
+      addNested(fixture);
+      const after = review();
+      assert.deepEqual(after.nestedRepos, ["vendored"]);
+      assert.equal(after.diffBytes, before.diffBytes);
+      const { argv, stdin } = captured(after.output);
+      assert.match(stdin, /not in the diff[^\n]*"vendored"/);
+      assert.match(stdin, /^\+export const value = 2;$/m);
+      assert.doesNotMatch(stdin, /inner|Say in your answer/);
+      assert.match(argv[1], /say in your answer that it was not reviewed/);
+    });
+  });
+
+  it("alone starts no reviewer and is named in the reason", async () => {
+    await withFixture(async (fixture) => {
+      const { repo, run, assertState } = fixture;
+      addNested(fixture);
+      const out = parseOut(run(jsonArgs(repo, { base: "HEAD" }), { IGNIS_CLAUDE_CMD: MISSING_BINARY }));
+      assert.equal(out.blocked, true);
+      assert.deepEqual(out.attempts, []);
+      assert.deepEqual(out.nestedRepos, ["vendored"]);
+      assert.match(out.reason, /^no changes between HEAD and the working tree, so no reviewer ran; check --base\. .*"vendored"/);
+      assertState("empty");
+    });
+  });
+
+  it("is in the result of a swarm handoff", async () => {
+    await withFixture(
+      async (fixture) => {
+        addNested(fixture);
+        const out = parseOut(fixture.run(jsonArgs(fixture.repo, { extra: ["--execution-context", "swarm"] })));
+        assert.equal(out.swarmHandoff, true);
+        assert.deepEqual(out.nestedRepos, ["vendored"]);
+      },
+      { routing: chainRouting([{ provider: "agy", model: "gemini-4-neon-high", effort: null }]) }
+    );
+  });
+});
