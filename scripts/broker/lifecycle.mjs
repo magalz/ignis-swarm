@@ -262,7 +262,7 @@ const PATH_BOUNDARY = /^(?:["']|\s*$|\s+-)/;
 function queryCommandLine(pid) {
   const [command, args] =
     process.platform === "win32"
-      ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
+      ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
       : ["ps", ["-ww", "-o", "command=", "-p", String(pid)]];
   return new Promise((resolve) => {
     execFile(command, args, { timeout: IDENTITY_QUERY_MS, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
