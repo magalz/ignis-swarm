@@ -334,7 +334,7 @@ const USAGE_TEXT = [
   "  status  [--id <id>] [--diff] [--json]",
   "  spawn   --id <id> --task <text> [--model <model>] [--cwd <dir>] [--isolation worktree|shared] [--permission-mode accept-edits|sandbox|full] [--no-sandbox] [--wait] [--json]",
   "  send    --id <id> --message <text> [--wait] [--json]",
-  "  cancel  --id <id> [--json]",
+  "  cancel  --id <id> [--json]   (fails when no turn is running)",
   "  diff    --id <id> [--mode diff|check|apply] [--json]",
   "  stop    --id <id> [--remove-worktree] [--json]",
 ].join("\n");
@@ -368,6 +368,6 @@ export async function runCli(argv = process.argv.slice(2)) {
 if (isMainModule(import.meta.url)) {
   runCli(process.argv.slice(2)).catch((err) => {
     console.error(`error: ${err?.message || String(err)}`);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
