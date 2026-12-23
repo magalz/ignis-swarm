@@ -822,7 +822,7 @@ for (const [gitName, withGit] of EACH_GIT) {
   });
 
   test(`a rename between real binary and text puts no NUL byte in the diff with ${gitName}`, () => {
-    const text = numbered(400, "a line of plain text").join("");
+    const text = numbered(1000, "a line of plain text").join("");
     const renames = [
       ["removed", "BYTES\0\n" + text, text],
       ["moved down", "BYTES\0\n" + text, numbered(300, "inserted before the bytes, text only").join("") + "BYTES\0\n" + text],

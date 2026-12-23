@@ -21,6 +21,7 @@ import {
   gitToplevel,
   gitToplevelAndHead,
   headSha,
+  nestedReposField,
   nestedReposNote,
 } from "./lib/git-changes.mjs";
 import {
@@ -56,6 +57,7 @@ function acceptancePrompt(toolRules) {
     "Verify the delivered changes against the provided plan (if present), acceptance criteria, BDD scenarios, cross-task integration seams, and ADR/BDR records in docs/adr/ and docs/bdr/.",
     `HARD CONSTRAINT: Never modify, create, delete, stage, or commit any repository files; ${toolRules}`,
     "Every criterion requires concrete proof with file:line references or command output; report missing criteria, seam failures, or missing ADR/BDR records.",
+    "When a line before the diff says that some content is not in the diff, say in your answer that it was not reviewed.",
     "End your answer with exactly one final line, either Status: PASS or Status: ISSUES.",
     "Use Status: PASS when all acceptance criteria, seams, and ADR/BDR checks are satisfied, otherwise use Status: ISSUES.",
   ].join(" ");
@@ -289,7 +291,7 @@ function extractGitDiff(base, cwd, env) {
       changes.error.code === "too_large" ? `diff is larger than ${limit} bytes` : changes.error.message;
     return { failure: `${changes.error.code}: ${detail}`, snapshot };
   }
-  return { diff: changes.diff, bytes: changes.bytes, note: nestedReposNote(changes.nestedRepos), snapshot };
+  return { diff: changes.diff, bytes: changes.bytes, nestedRepos: changes.nestedRepos, snapshot };
 }
 
 function readInputFile(filePath, limit, label) {
@@ -587,8 +589,9 @@ function buildReviewPayload({ base, planPath, planText, note, diff, diffBytes })
   if (planText !== null) {
     parts.push(`--- BEGIN PLAN ---\n${planText}\n--- END PLAN ---`);
   }
+  if (note) parts.push(note);
   parts.push(
-    `${note}--- BEGIN UNIFIED DIFF (${diffBytes} bytes) ---\n${diffBytes > 0 ? diff : "(empty diff)"}\n--- END UNIFIED DIFF ---`
+    `--- BEGIN UNIFIED DIFF (${diffBytes} bytes) ---\n${diffBytes > 0 ? diff : "(empty diff)"}\n--- END UNIFIED DIFF ---`
   );
   return parts.join("\n\n");
 }
@@ -892,7 +895,7 @@ async function runAcceptanceStepAsync(
   return parseAcceptanceStepResult(step, spec.model, spec.effort, res);
 }
 
-function formatAcceptanceChainResult(chainResult, opts, plan, diffBytes) {
+function formatAcceptanceChainResult(chainResult, opts, plan, extracted) {
   return {
     completed: chainResult.completed,
     blocked: chainResult.blocked,
@@ -906,7 +909,8 @@ function formatAcceptanceChainResult(chainResult, opts, plan, diffBytes) {
     mutatedPaths: Array.isArray(chainResult.mutatedPaths) ? chainResult.mutatedPaths : [],
     base: opts.base,
     planPath: plan.planPath,
-    diffBytes,
+    diffBytes: extracted.bytes,
+    ...nestedReposField(extracted),
     attempts: chainResult.attempts,
     ...(chainResult.completed
       ? {
@@ -930,12 +934,11 @@ function finalizeAcceptanceReview(
   configuredSteps,
   shouldPersist,
   resumeAllowed,
-  snapshot,
+  extracted,
   plan,
-  diffBytes,
   chainResult
 ) {
-  const finalResult = formatAcceptanceChainResult(chainResult, opts, plan, diffBytes);
+  const finalResult = formatAcceptanceChainResult(chainResult, opts, plan, extracted);
   if (
     shouldPersist &&
     finalResult.swarmHandoff &&
@@ -949,7 +952,7 @@ function finalizeAcceptanceReview(
     return { ...finalResult, stateError: SWARM_HANDOFF_REFUSED };
   }
 
-  return withState(snapshot, finalResult, shouldPersist, {
+  return withState(extracted.snapshot, finalResult, shouldPersist, {
     startIndex: opts.startIndex,
     chainHash: reviewChainHash(configuredSteps),
   });
@@ -1103,7 +1106,8 @@ function resolveAcceptanceExecution(rawOpts) {
     };
   }
 
-  if (extracted.bytes === 0 && !extracted.note && plan.planPath === null) {
+  const note = nestedReposNote(extracted.nestedRepos);
+  if (extracted.bytes === 0 && plan.planPath === null) {
     return {
       earlyResult: withState(
         extracted.snapshot,
@@ -1121,7 +1125,8 @@ function resolveAcceptanceExecution(rawOpts) {
           planPath: null,
           diffBytes: 0,
           attempts: [],
-          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
+          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base${note && `. ${note}`}`,
+          ...nestedReposField(extracted),
         },
         shouldPersist,
         null,
@@ -1141,7 +1146,7 @@ function resolveAcceptanceExecution(rawOpts) {
     base: opts.base,
     planPath: plan.planPath,
     planText: plan.planText,
-    note: extracted.note,
+    note,
     diff: extracted.diff,
     diffBytes: extracted.bytes,
   });
@@ -1196,9 +1201,8 @@ export function runAcceptanceReview(rawOpts) {
     configuredSteps,
     shouldPersist,
     resumeAllowed,
-    extracted.snapshot,
+    extracted,
     plan,
-    extracted.bytes,
     chainResult
   );
 }
@@ -1327,9 +1331,8 @@ export async function runAcceptanceReviewAsync(rawOpts) {
     configuredSteps,
     shouldPersist,
     resumeAllowed,
-    extracted.snapshot,
+    extracted,
     plan,
-    extracted.bytes,
     chainResult
   );
 }

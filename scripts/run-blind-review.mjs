@@ -14,7 +14,14 @@ import {
   reviewStatePath,
 } from "./broker/review-state.mjs";
 import { isMainModule } from "./lib/common.mjs";
-import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead, nestedReposNote } from "./lib/git-changes.mjs";
+import {
+  collectChanges,
+  gitEnv,
+  gitToplevel,
+  gitToplevelAndHead,
+  nestedReposField,
+  nestedReposNote,
+} from "./lib/git-changes.mjs";
 import {
   DEFAULT_SMOKE_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
@@ -53,6 +60,7 @@ const BLIND_REVIEW_PROMPT = [
   "Identify correctness bugs, edge cases, security vulnerabilities, race conditions, and contract violations.",
   "Do not assume external context or invent requirements not visible in the diff.",
   "Report concrete findings with file paths and line references, or state clearly if no issues are found.",
+  "When a line before the diff says that some content is not in the diff, say in your answer that it was not reviewed.",
   "End your answer with exactly one final line, either Status: PASS or Status: ISSUES.",
   "Use Status: PASS when you found no HIGH or MEDIUM issues, otherwise use Status: ISSUES.",
 ].join(" ");
@@ -224,7 +232,7 @@ function extractGitDiff(base, cwd) {
       changes.error.code === "too_large" ? `diff is larger than ${limit} bytes` : changes.error.message;
     return { failure: `${changes.error.code}: ${detail}`, snapshot };
   }
-  return { diff: changes.diff, bytes: changes.bytes, note: nestedReposNote(changes.nestedRepos), snapshot };
+  return { diff: changes.diff, bytes: changes.bytes, nestedRepos: changes.nestedRepos, snapshot };
 }
 
 function reviewStatus(result) {
@@ -520,7 +528,7 @@ async function invokeBlindStepAsync(step, diff, opts, { signal, onSpawn, onChunk
   return parseBlindStepResult(step, spec.model, spec.effort, res);
 }
 
-function formatBlindChainResult(chainResult, base, diffBytes) {
+function formatBlindChainResult(chainResult, base, extracted) {
   const { cancelled, ...rest } = chainResult;
   return {
     ...rest,
@@ -528,7 +536,8 @@ function formatBlindChainResult(chainResult, base, diffBytes) {
     useNative: false,
     fallbackToNative: false,
     base,
-    diffBytes,
+    diffBytes: extracted.bytes,
+    ...nestedReposField(extracted),
   };
 }
 
@@ -537,11 +546,10 @@ function finalizeBlindReview(
   configuredSteps,
   shouldPersist,
   resumeAllowed,
-  snapshot,
-  chainResult,
-  diffBytes
+  extracted,
+  chainResult
 ) {
-  const finalResult = formatBlindChainResult(chainResult, opts.base, diffBytes);
+  const finalResult = formatBlindChainResult(chainResult, opts.base, extracted);
   if (
     shouldPersist &&
     finalResult.swarmHandoff &&
@@ -555,7 +563,7 @@ function finalizeBlindReview(
     return { ...finalResult, stateError: SWARM_HANDOFF_REFUSED };
   }
 
-  return withState(snapshot, finalResult, shouldPersist, {
+  return withState(extracted.snapshot, finalResult, shouldPersist, {
     startIndex: opts.startIndex,
     chainHash: reviewChainHash(configuredSteps),
   });
@@ -660,7 +668,8 @@ function resolveBlindExecution(rawOpts) {
     };
   }
 
-  if (extracted.bytes === 0 && !extracted.note) {
+  const note = nestedReposNote(extracted.nestedRepos);
+  if (extracted.bytes === 0) {
     return {
       earlyResult: withState(
         extracted.snapshot,
@@ -673,9 +682,10 @@ function resolveBlindExecution(rawOpts) {
           swarmSteps: [],
           nextResumeIndex: null,
           attempts: [],
-          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base`,
+          reason: `no changes between ${opts.base} and the working tree, so no reviewer ran; check --base${note && `. ${note}`}`,
           base: opts.base,
           diffBytes: 0,
+          ...nestedReposField(extracted),
         },
         shouldPersist,
         null,
@@ -691,7 +701,7 @@ function resolveBlindExecution(rawOpts) {
     startIndex: opts.startIndex,
   });
 
-  const reviewInput = extracted.note + extracted.diff;
+  const reviewInput = note ? `${note}\n\n${extracted.diff}` : extracted.diff;
   return { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted, reviewInput };
 }
 
@@ -712,9 +722,8 @@ export function runBlindReview(rawOpts) {
     configuredSteps,
     shouldPersist,
     resumeAllowed,
-    extracted.snapshot,
-    chainResult,
-    extracted.bytes
+    extracted,
+    chainResult
   );
 }
 
@@ -825,9 +834,8 @@ export async function runBlindReviewAsync(rawOpts) {
     configuredSteps,
     shouldPersist,
     resumeAllowed,
-    extracted.snapshot,
-    chainResult,
-    extracted.bytes
+    extracted,
+    chainResult
   );
 }
 

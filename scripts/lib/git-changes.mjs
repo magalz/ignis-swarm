@@ -11,6 +11,8 @@ const SLASH = 0x2f;
 const BINARY_ENTRY = "\nBinary files ";
 const BINARY_PROBE_BYTES = 8000;
 const MAX_PATH_CHARS = 24_000;
+const MAX_NAMED_REPOS = 20;
+const QUOTED_CHARS = { "\x07": "a", "\b": "b", "\t": "t", "\n": "n", "\v": "v", "\f": "f", "\r": "r", '"': '"', "\\": "\\" };
 const GIT_TARGET_ENV = /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/;
 const GIT_TARGET_ENV_CI = /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/i;
 export const DIFF_FLAGS = [
@@ -143,21 +145,38 @@ function pathBatches(files) {
 }
 
 function splitFiles(diff) {
-  return diff.split(/(?<=\n)(?=diff --git )/);
+  return diff.toString("latin1").split(/(?<=\n)(?=diff --git )/);
 }
 
-function replaceBinaryEntries(diff, shownFiles) {
-  const headerOf = (file) => file.slice(0, file.indexOf("\n"));
-  const shown = new Map();
-  for (const file of shownFiles) {
-    const header = headerOf(file);
-    shown.set(header, [...(shown.get(header) ?? []), file]);
-  }
-  const files = splitFiles(diff).map((file) => {
-    const text = shown.get(headerOf(file))?.shift();
-    return text && file.includes(BINARY_ENTRY) ? text : file;
-  });
-  return [...files, ...[...shown.values()].flat()].join("");
+function diffLabel(prefix, name) {
+  const quoted = name.replace(
+    /["\\\x00-\x1f\x7f]/g,
+    (char) => `\\${QUOTED_CHARS[char] ?? char.charCodeAt(0).toString(8).padStart(3, "0")}`
+  );
+  const label = quoted === name ? prefix + name : `"${prefix}${quoted}"`;
+  return Buffer.from(label).toString("latin1");
+}
+
+function binaryLine(from, to) {
+  return `Binary files ${from} and ${to} differ\n`;
+}
+
+function binaryLines(paths) {
+  const from = diffLabel("a/", paths[0]);
+  const to = diffLabel("b/", paths.at(-1));
+  return [binaryLine(from, to), binaryLine(from, "/dev/null"), binaryLine("/dev/null", to)];
+}
+
+function binaryEntry(file) {
+  const at = file.indexOf(BINARY_ENTRY);
+  if (at === -1) return null;
+  const end = file.indexOf("\n", at + 1) + 1;
+  return { key: file.slice(0, end), line: file.slice(at + 1, end) };
+}
+
+function binaryEntryOfText(file) {
+  const found = /^([^]*?\n)--- ([^\n]*?)\t?\n\+\+\+ ([^\n]*?)\t?\n/.exec(file);
+  return found && found[1] + binaryLine(found[2], found[3]);
 }
 
 function showNewlyMarked(root, output, baseRev, diffOptions, runDiff) {
@@ -165,27 +184,67 @@ function showNewlyMarked(root, output, baseRev, diffOptions, runDiff) {
   const now = runDiff(numstat, { maxBuffer: DEFAULT_MAX_BYTES });
   const nowFailure = failure(now, "diff --numstat");
   if (nowFailure) return { error: nowFailure };
-  const atBase = runDiff(numstat, { maxBuffer: DEFAULT_MAX_BYTES, gitOptions: [`--attr-source=${baseRev}`] });
+  const atBase = runDiff([...numstat, "--no-renames"], {
+    maxBuffer: DEFAULT_MAX_BYTES,
+    gitOptions: [`--attr-source=${baseRev}`],
+  });
   if (atBase.error) return { error: failure(atBase, "diff --numstat with the attributes of the base") };
   const readsBase = atBase.status === 0;
   const binaryAtBase = new Set(readsBase ? binaryPaths(atBase.stdout).map((paths) => paths.at(-1)) : []);
   const staysBinary = (name) => (readsBase ? binaryAtBase.has(name) : startsBinary(path.join(root, name)));
-  const marked = binaryPaths(now.stdout).filter((paths) => !staysBinary(paths.at(-1)));
-  let shown = [];
-  for (const paths of pathBatches(marked)) {
-    const res = runDiff(["--text", ...diffOptions], { paths });
-    const textFailure = failure(res, "diff --text");
-    if (textFailure) return { error: textFailure };
-    if (res.stdout.length > 0) shown = shown.concat(splitFiles(res.stdout.toString("latin1")));
-  }
-  const readable = readsBase ? shown : shown.filter((file) => !/\n-[^\n]*\0/.test(file));
-  if (readable.length === 0) return { output };
-  return { output: Buffer.from(replaceBinaryEntries(output.toString("latin1"), readable), "latin1") };
+
+  const files = splitFiles(output);
+  const entries = new Map(files.map(binaryEntry).filter(Boolean).map(({ key, line }) => [line, key]));
+  const marked = binaryPaths(now.stdout).filter(
+    (paths) => !staysBinary(paths.at(-1)) && binaryLines(paths).some((line) => entries.has(line))
+  );
+  const markedLines = new Set(marked.flatMap(binaryLines));
+  const texts = new Map();
+  const collectTexts = (batches, options) => {
+    for (const paths of batches) {
+      const res = runDiff(["--text", ...options, ...diffOptions], { paths });
+      const textFailure = failure(res, "diff --text");
+      if (textFailure) return textFailure;
+      for (const file of splitFiles(res.stdout)) {
+        const key = binaryEntryOfText(file);
+        if (key) texts.set(key, file);
+      }
+    }
+    return null;
+  };
+  const renamed = marked.filter((paths) => paths.length > 1);
+  const isMissing = (paths) => !texts.has(entries.get(binaryLines(paths)[0]));
+  const error =
+    collectTexts(pathBatches(marked.filter((paths) => paths.length === 1)), ["--no-renames"]) ??
+    collectTexts(pathBatches(renamed), []) ??
+    collectTexts(renamed.filter(isMissing).flatMap((paths) => pathBatches([paths])), []);
+  if (error) return { error };
+
+  const shown = files.map((file) => {
+    const entry = binaryEntry(file);
+    const text = entry && markedLines.has(entry.line) ? texts.get(entry.key) : undefined;
+    if (text === undefined) return file;
+    const oldSideMayBeBinary = !readsBase || entry.key.includes("\nsimilarity index ");
+    return oldSideMayBeBinary && /\n[ -][^\n]*\0/.test(text) ? file : text;
+  });
+  return { output: Buffer.from(shown.join(""), "latin1") };
+}
+
+function printableName(name) {
+  return JSON.stringify(name).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
+    char.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")
+  );
 }
 
 export function nestedReposNote(names) {
   if (names.length === 0) return "";
-  return `Some content is not in the diff: these new folders are git repositories of their own and were not read: ${names.map((name) => JSON.stringify(name)).join(", ")}. Say in your answer that it was not reviewed.\n\n`;
+  const rest = names.length - MAX_NAMED_REPOS;
+  const named = names.slice(0, MAX_NAMED_REPOS).map(printableName).join(", ");
+  return `Some content is not in the diff, because these new folders are git repositories of their own: ${named}${rest > 0 ? ` and ${rest} more` : ""}.`;
+}
+
+export function nestedReposField({ nestedRepos }) {
+  return nestedRepos.length > 0 ? { nestedRepos } : {};
 }
 
 export function gitEnv(env = process.env) {
