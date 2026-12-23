@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isPlainObject, writePrivateFileAtomic } from "../lib/common.mjs";
-import { gitToplevel, headSha } from "../lib/git-changes.mjs";
+import { gitToplevelAndHead } from "../lib/git-changes.mjs";
 import { MODEL_SLUG_RE, isDisallowedReviewModel } from "../lib/review-chain.mjs";
 
 export const REVIEW_STATE_TTL_MS = 10 * 60 * 1000;
@@ -249,24 +249,17 @@ export function reviewGateDecision(
   const missing = [];
   const roots = new Map();
   for (const dir of supplied) {
-    const top = gitToplevel(dir, { env });
+    const top = gitToplevelAndHead(dir, { env });
     if (top.notGit) continue;
     if (top.error) {
       errors.push({ dir, message: top.error.message });
       continue;
     }
     const key = normalizeWorkspaceKey(top.root);
-    if (!roots.has(key)) roots.set(key, top.root);
+    if (!roots.has(key)) roots.set(key, top);
   }
   const handoffModelLists = [];
-  for (const root of roots.values()) {
-    let current;
-    try {
-      current = headSha(root, { env });
-    } catch (err) {
-      errors.push({ dir: root, message: err.message });
-      continue;
-    }
+  for (const { root, headSha: current } of roots.values()) {
     const record = readReviewState(dataDir, root, role);
     if (!satisfies(record, current, nowMs, expectedChainHash)) {
       if (record && record.status === "blocked" && record.headSha === current && isFresh(record, nowMs)) {
@@ -289,7 +282,7 @@ export function reviewGateDecision(
     allow: errors.length === 0 && missing.length === 0 && allowedModels.length > 0 && modelAllowed,
     missing,
     errors,
-    roots: [...roots.values()],
+    roots: [...roots.values()].map(({ root }) => root),
     allowedModels,
   };
 }
