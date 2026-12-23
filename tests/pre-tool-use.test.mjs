@@ -650,7 +650,7 @@ const ROWS = [
   ['git commit -m "see (x) --no-verify"', null],
   ["git commit -m 'see (x) --no-verify'", null],
   ['git commit -m "say \\"use (x) --no-verify\\" here"', null],
-  ["git commit -m 'it'\''s (x) --no-verify'", null],
+  ["git commit -m 'it'\\''s (x) --no-verify'", null],
   ['git commit -m "say `"x`" (y) --no-verify"', null],
   ['git commit -m "say `"use (x) --no-verify`" here"', null],
   ["git commit -F - <<'EOF'\nsee (x) --no-verify\nEOF", null],

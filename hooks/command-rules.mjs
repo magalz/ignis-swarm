@@ -38,7 +38,7 @@ const PROTECTED_BRANCHES = new Set(["main", "master"]);
 const GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
 const NO_VALUE_LETTERS = /(?!)/;
 const VALUE_LETTERS = new Map([
-  ["commit", /[mFCct]/],
+  ["commit", /[mFCctu]/],
   ["clean", /e/],
   ["push", /o/],
 ]);
@@ -79,6 +79,7 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const HEREDOC_OPERATOR = /-?[ \t]*(?:'([A-Za-z_][\w.-]*)'|"([A-Za-z_][\w.-]*)"|([A-Za-z_][\w.-]*))/y;
 const DELIMITER_LINE = /^\t*[A-Za-z_][\w.-]*$/;
 const ESCAPABLE = "\"'\\;()`";
+const ESCAPE_MARKS = new Set(["\\", "`"]);
 const BRACE_NEIGHBOUR = /[\s;|&()<>]/;
 const RANK = { deny: 2, force_ask: 1 };
 const TICK_SUBSTITUTE = "substitute";
@@ -118,6 +119,8 @@ function newFrame(kind, string) {
     pipe: { segs: [] },
     pending: [],
     parens: 0,
+    git: false,
+    unclear: false,
   };
 }
 
@@ -161,9 +164,11 @@ function scan(script, escapes, stringMode, ticks) {
   let frame = newFrame("top", stringMode);
   let lines = null;
 
+  const startsComment = () => !frame.quoted && frame.current?.startsWith("#") === true;
   const endWord = (cut = false) => {
     if (frame.current !== null) {
       const word = makeWord(frame.current, frame.quoted, cut || frame.opened);
+      frame.unclear ||= startsComment();
       if (frame.hereString) frame.strings.push(word);
       else frame.words.push(word);
       frame.hereString = false;
@@ -182,6 +187,8 @@ function scan(script, escapes, stringMode, ticks) {
     frame.docs = [];
     frame.strings = [];
     frame.afterPipe = false;
+    frame.git = false;
+    frame.unclear = false;
     if (!keepPipe) frame.pipe = { segs: [] };
   };
   const open = (kind) => {
@@ -193,6 +200,11 @@ function scan(script, escapes, stringMode, ticks) {
   const close = () => {
     endSegment(false);
     frame = stack.pop();
+  };
+  const opensGitArgument = () => {
+    if (frame.unclear || startsComment()) return false;
+    frame.git ||= frame.words[commandStart(frame.words)]?.names.includes("git") === true;
+    return frame.git;
   };
   const skipHeredocs = (position) => {
     lines ??= indexLines(script);
@@ -234,6 +246,7 @@ function scan(script, escapes, stringMode, ticks) {
         i += 1;
       } else if (ch === '"' && !frame.string) {
         frame.quote = null;
+        frame.unclear ||= ESCAPE_MARKS.has(script[i - 1]);
       } else {
         frame.current += ch;
       }
@@ -242,6 +255,7 @@ function scan(script, escapes, stringMode, ticks) {
       i += 1;
     } else if (ch === "'" || ch === '"') {
       frame.quote = ch;
+      frame.unclear ||= ESCAPE_MARKS.has(script[i - 1]);
       frame.quoted = true;
       frame.current ??= "";
     } else if (ch === "\n") {
@@ -254,6 +268,10 @@ function scan(script, escapes, stringMode, ticks) {
       endSegment(!doubled);
       frame.afterPipe = !doubled;
       if (doubled || next === "&") i += 1;
+    } else if (ch === "(" && opensGitArgument()) {
+      const { pipe } = frame;
+      open("dollar");
+      frame.pipe = pipe;
     } else if (ch === "(") {
       frame.parens += 1;
       endSegment(true);
