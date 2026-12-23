@@ -128,17 +128,17 @@ function startsBinary(file) {
   }
 }
 
-function pathBatches(files) {
+function pathBatches(names) {
   const batches = [];
   let room = 0;
-  for (const paths of files) {
-    const specs = paths.map((name) => `:(top,literal)${name}`);
-    const chars = specs.join("   ").length + 3;
+  for (const name of names) {
+    const spec = `:(top,literal)${name}`;
+    const chars = spec.length + 3;
     if (batches.length === 0 || chars > room) {
       batches.push([]);
       room = MAX_PATH_CHARS;
     }
-    batches.at(-1).push(...specs);
+    batches.at(-1).push(spec);
     room -= chars;
   }
   return batches;
@@ -193,40 +193,32 @@ function showNewlyMarked(root, output, baseRev, diffOptions, runDiff) {
   const binaryAtBase = new Set(readsBase ? binaryPaths(atBase.stdout).map((paths) => paths.at(-1)) : []);
   const staysBinary = (name) => (readsBase ? binaryAtBase.has(name) : startsBinary(path.join(root, name)));
 
-  const files = splitFiles(output);
-  const entries = new Map(files.map(binaryEntry).filter(Boolean).map(({ key, line }) => [line, key]));
+  const files = splitFiles(output).map((file) => ({ file, entry: binaryEntry(file) }));
+  const entryLines = new Set(files.map(({ entry }) => entry?.line));
   const marked = binaryPaths(now.stdout).filter(
-    (paths) => !staysBinary(paths.at(-1)) && binaryLines(paths).some((line) => entries.has(line))
+    (paths) => !staysBinary(paths.at(-1)) && binaryLines(paths).some((line) => entryLines.has(line))
   );
-  const markedLines = new Set(marked.flatMap(binaryLines));
+  const reads = pathBatches(marked.filter((paths) => paths.length === 1).flat()).map((paths) => ({ paths, options: ["--no-renames"] }));
+  if (marked.some((paths) => paths.length > 1)) reads.push({ paths: [], options: [] });
   const texts = new Map();
-  const collectTexts = (batches, options) => {
-    for (const paths of batches) {
-      const res = runDiff(["--text", ...options, ...diffOptions], { paths });
-      const textFailure = failure(res, "diff --text");
-      if (textFailure) return textFailure;
-      for (const file of splitFiles(res.stdout)) {
-        const key = binaryEntryOfText(file);
-        if (key) texts.set(key, file);
-      }
-    }
-    return null;
-  };
-  const renamed = marked.filter((paths) => paths.length > 1);
-  const isMissing = (paths) => !texts.has(entries.get(binaryLines(paths)[0]));
-  const error =
-    collectTexts(pathBatches(marked.filter((paths) => paths.length === 1)), ["--no-renames"]) ??
-    collectTexts(pathBatches(renamed), []) ??
-    collectTexts(renamed.filter(isMissing).flatMap((paths) => pathBatches([paths])), []);
-  if (error) return { error };
+  for (const { paths, options } of reads) {
+    const res = runDiff(["--text", ...options, ...diffOptions], { paths });
+    const textFailure = failure(res, "diff --text");
+    if (textFailure) return { error: textFailure };
+    for (const file of splitFiles(res.stdout)) texts.set(binaryEntryOfText(file), file);
+  }
 
-  const shown = files.map((file) => {
-    const entry = binaryEntry(file);
-    const text = entry && markedLines.has(entry.line) ? texts.get(entry.key) : undefined;
-    if (text === undefined) return file;
-    const oldSideMayBeBinary = !readsBase || entry.key.includes("\nsimilarity index ");
-    return oldSideMayBeBinary && /\n[ -][^\n]*\0/.test(text) ? file : text;
-  });
+  const pathsOfLine = new Map(marked.flatMap((paths) => binaryLines(paths).map((line) => [line, paths])));
+  const shown = [];
+  for (const { file, entry } of files) {
+    const paths = pathsOfLine.get(entry?.line);
+    const text = paths ? texts.get(entry.key) : file;
+    if (text === undefined) {
+      return { error: { code: "git_failed", message: `git diff --text gave no lines for ${printableName(paths.at(-1))}` } };
+    }
+    const oldSideMayBeBinary = paths && (!readsBase || binaryAtBase.has(paths[0]));
+    shown.push(oldSideMayBeBinary && /\n[ -][^\n]*\0/.test(text) ? file : text);
+  }
   return { output: Buffer.from(shown.join(""), "latin1") };
 }
 
