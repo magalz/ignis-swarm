@@ -300,8 +300,8 @@ function startDaemon(t, iso) {
   assert.equal(res.status, 0, describeRun(res));
   const { pid } = JSON.parse(fs.readFileSync(path.join(iso.dirs.brokerData, "daemon.json"), "utf8"));
   t.after(() => {
-    killIfOwn(pid, iso.dirs.brokerData);
     iso.cleanup();
+    killIfOwn(pid, iso.dirs.brokerData);
   });
   return pid;
 }
@@ -562,6 +562,14 @@ test("a commit, a hook and a setting in one repository of initGitRepo do not cha
     assert.equal(runGit(repo, ["status", "--porcelain"]), "");
     assert.equal(fs.existsSync(path.join(repo, ".git", "hooks", "pre-commit")), false);
   }
+});
+
+test("initGitRepo refuses a folder that is already a repository and leaves it as it was", (t) => {
+  const repo = initGitRepo(path.join(mk(t), "repo"), { files: { "a.txt": "one\n" } });
+  const before = runGit(repo, ["rev-parse", "HEAD"]);
+  assert.throws(() => initGitRepo(repo), { code: "EEXIST" });
+  assert.equal(runGit(repo, ["rev-parse", "HEAD"]), before);
+  assert.equal(runGit(repo, ["status", "--porcelain"]), "");
 });
 
 test("initGitRepo commits the files that are already in the folder", (t) => {
