@@ -1704,26 +1704,66 @@ describe("acceptance-review runner: --checks", () => {
 });
 
 describe("acceptance-review runner: a new folder that is a repository of its own", () => {
-  it("is named to the reviewer, also when nothing else changed", async () => {
+  const addNested = ({ repo, iso }) =>
+    initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
+  const routing = chainRouting([CLAUDE_STEP]);
+
+  it("is named to the reviewer and in the result, and leaves the diff hash alone", async () => {
     await withFixture(
-      async ({ iso, repo, shimDir, run }) => {
+      async (fixture) => {
+        const { iso, repo, shimDir, run } = fixture;
         const shim = createClaudeEchoShim(shimDir, "claude-echo");
-        const stdinOf = (base) =>
-          JSON.parse(parseOut(run(["--base", base, "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: shim })).output.split("\n")[0]).stdin;
-        fs.mkdirSync(path.join(repo, "folder"));
-        fs.writeFileSync(path.join(repo, "folder", "plain.txt"), "plain\n");
-        assert.doesNotMatch(stdinOf("base-ref"), /not in the diff/);
+        const review = () => parseOut(run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: shim }));
+        const before = review();
+        assert.equal(Object.hasOwn(before, "nestedRepos"), false);
+        assert.doesNotMatch(JSON.parse(before.output.split("\n")[0]).stdin, /git repositories of their own/);
         const { diffHash } = snapshotWorkingTree(repo, { env: iso.env });
-        initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
+        addNested(fixture);
         assert.equal(snapshotWorkingTree(repo, { env: iso.env }).diffHash, diffHash);
-        const seen = stdinOf("base-ref");
-        assert.match(seen, /not in the diff[^\n]*"vendored"/);
-        assert.match(seen, /^\+export const value = 2;$/m);
-        assert.doesNotMatch(seen, /inner/);
-        fs.rmSync(path.join(repo, "folder"), { recursive: true });
-        assert.match(stdinOf("HEAD"), /not in the diff[^\n]*"vendored"/);
+        const after = review();
+        assert.deepEqual(after.nestedRepos, ["vendored"]);
+        assert.equal(after.diffBytes, before.diffBytes);
+        const { argv, stdin } = JSON.parse(after.output.split("\n")[0]);
+        assert.match(stdin, /not in the diff[^\n]*"vendored"/);
+        assert.match(stdin, /^\+export const value = 2;$/m);
+        assert.doesNotMatch(stdin, /inner|Say in your answer/);
+        assert.match(argv[argv.indexOf("-p") + 1], /say in your answer that it was not reviewed/);
       },
-      { routing: chainRouting([CLAUDE_STEP]) }
+      { routing }
+    );
+  });
+
+  it("alone starts no reviewer and is named in the reason", async () => {
+    await withFixture(
+      async (fixture) => {
+        const { repo, shimDir, run, assertState } = fixture;
+        addNested(fixture);
+        const marker = path.join(shimDir, "started.txt");
+        const out = parseOut(
+          run(["--base", "HEAD", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: createMarkerShim(shimDir, "started", marker) })
+        );
+        assert.equal(fs.existsSync(marker), false);
+        assert.equal(out.blocked, true);
+        assert.deepEqual(out.attempts, []);
+        assert.deepEqual(out.nestedRepos, ["vendored"]);
+        assert.match(out.reason, /^no changes between HEAD and the working tree, so no reviewer ran; check --base\. .*"vendored"/);
+        assertState("empty");
+      },
+      { routing }
+    );
+  });
+
+  it("is in the result of a swarm handoff", async () => {
+    await withFixture(
+      async (fixture) => {
+        addNested(fixture);
+        const out = parseOut(
+          fixture.run(["--base", "base-ref", "--cwd", fixture.repo, "--json", "--execution-context", "swarm"])
+        );
+        assert.equal(out.swarmHandoff, true);
+        assert.deepEqual(out.nestedRepos, ["vendored"]);
+      },
+      { routing: chainRouting([{ provider: "agy", model: "gemini-4-neon-high", effort: null }]) }
     );
   });
 });
