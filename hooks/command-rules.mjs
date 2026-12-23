@@ -38,7 +38,7 @@ const PROTECTED_BRANCHES = new Set(["main", "master"]);
 const GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
 const NO_VALUE_LETTERS = /(?!)/;
 const VALUE_LETTERS = new Map([
-  ["commit", /[mFCctu]/],
+  ["commit", /[mFCctuS]/],
   ["clean", /e/],
   ["push", /o/],
 ]);
