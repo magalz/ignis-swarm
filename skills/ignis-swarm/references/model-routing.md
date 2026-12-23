@@ -77,7 +77,7 @@ The `ignis-swarm_broker` tool `worker_board` opens the unified Ignis Workers Mis
 - **Level 2 external/chain reviewers (`claude`, `codex`, `agy`):** Live streaming telemetry, fallback-chain progress, and cooperative cancel for active plan, blind, and acceptance review runs.
 
 Tools, CLI, and cost boundaries:
-- **Broker MCP tools:** `worker_board` (renders the unified Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`. `worker_cancel` ends a running turn; a worker that is still starting has none, so use `worker_stop`.
+- **Broker MCP tools:** `worker_board` (renders the unified Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`. `worker_cancel` ends a running turn; it fails when no turn is running. To end the worker itself, use `worker_stop`.
 - **Saved settings:** each spawn reads `/ignis-onboarding`. Without `workers.enabled: true` it is refused. A spawn without `model` or `sandbox` uses the saved ones, and `workers.maxWorkers` limits how many are open at once; a worker that waits for a message counts until `worker_stop`.
 - **Timeouts:** a timeout message does not say that the turn stopped. Read `worker_status` before you send the message again.
 - **Permissions:** outside `permissionMode: "full"`, reads, searches and writes outside the worker's workspace are refused, so put the files a task needs inside it. With `sandbox: false`, every command is refused.
