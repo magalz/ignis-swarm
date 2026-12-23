@@ -562,7 +562,7 @@ test("a second initGitRepo with the same files starts no git process and equals 
   const view = viewOf(second);
   assert.deepEqual(view, viewOf(first));
   assert.equal(view.tree.split("\n").length, 4);
-  assert.deepEqual(view.changes, { diff: "", bytes: 0, error: null });
+  assert.deepEqual(view.changes, { diff: "", bytes: 0, nestedRepos: [], error: null });
   for (const key of ["modified", "cached", "diffHead", "diff", "status"]) assert.equal(view[key], "", key);
   for (const [name, text] of Object.entries(SAME_FILES)) assert.equal(fs.readFileSync(path.join(second, name), "utf8"), text);
   runGit(second, ["fsck", "--strict"]);
