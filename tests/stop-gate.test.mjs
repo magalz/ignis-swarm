@@ -38,6 +38,17 @@ function repoIn({ root, env }, files = { "src/lib.js": LIB }, name = "repo") {
   return initGitRepo(path.join(root, name), { env, files });
 }
 
+// Git writes one trace file per process it starts, its own child processes included.
+function countGit(env, fn) {
+  const trace = mkTemp("ignis-git-trace-");
+  try {
+    const result = fn({ ...env, GIT_TRACE2_EVENT: trace });
+    return { result, count: fs.readdirSync(trace).length };
+  } finally {
+    fs.rmSync(trace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
 function append(repo, relPath, text) {
   fs.appendFileSync(path.join(repo, relPath), text);
 }
@@ -324,4 +335,36 @@ test("stop-gate still blocks when the user input only contains the headless-revi
   const { out } = runStopGate(box, repo, { lastUserInput: `Explain ${HEADLESS_REVIEW_MARKER}` });
   assert.equal(out.decision, "continue");
   assert.match(out.reason, /src\/lib\.js: detected focused test/);
+});
+
+test("stop-gate starts at most 7 git processes, and 6 on a branch with an upstream", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  fs.writeFileSync(path.join(repo, "a.test.js"), `it${ONLY}('focused', () => {});\n`);
+  const check = () => {
+    const { result, count } = countGit(box.env, (env) => runStopGate({ ...box, env }, repo));
+    assert.match(result.out.reason, /a\.test\.js: detected focused test/);
+    return count;
+  };
+  const alone = check();
+  runGit(repo, ["branch", "other"], { env: box.env });
+  runGit(repo, ["branch", "--set-upstream-to=other"], { env: box.env });
+  const tracking = check();
+  assert.ok(alone > 0 && alone <= 7, `${alone} git processes without an upstream, ${tracking} with one`);
+  assert.ok(tracking > 0 && tracking <= 6, `${tracking} git processes with an upstream`);
+});
+
+test("stop-gate compares with HEAD when the upstream shares no history, also when origin/HEAD does", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  const git = (...args) => runGit(repo, args, { env: box.env });
+  git("update-ref", "refs/remotes/origin/HEAD", "HEAD");
+  fs.writeFileSync(path.join(repo, "z.test.js"), `it${ONLY}('committed', () => {});\n`);
+  git("add", "-A");
+  git("commit", "-m", "committed shortcut");
+  git("branch", "unrelated", git("commit-tree", "-m", "unrelated", "HEAD^{tree}"));
+  git("branch", "--set-upstream-to=unrelated");
+  assert.deepEqual(runStopGate(box, repo).out, {});
+  git("branch", "--unset-upstream");
+  assert.match(runStopGate(box, repo).out.reason, /z\.test\.js: detected focused test/);
 });

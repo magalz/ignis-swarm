@@ -105,6 +105,10 @@ export function gitToplevel(cwd, { env, timeoutMs = 10_000 } = {}) {
   return { root: path.resolve(top) };
 }
 
+export function gitToplevelAndHead() {
+  return {};
+}
+
 export function headSha(root, { env } = {}) {
   const head = readHead(root, env, 10_000);
   if (head.error) throw new Error(head.error.message);
