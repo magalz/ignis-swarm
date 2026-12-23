@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACTIVE_DIR, MANIFEST_FILE, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
-import { describeRun, initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
+import { countGit, describeRun, initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
 
 const CLI_ENTRY = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -15,17 +15,6 @@ const CLI_ENTRY = path.resolve(
 
 function runCli(args, { cwd, input, env } = {}) {
   return runNode(CLI_ENTRY, args, { cwd, input, env });
-}
-
-// Git writes one trace file per process it starts, its own child processes included.
-function countGit(env, fn) {
-  const trace = mkTemp("ignis-git-trace-");
-  try {
-    const result = fn({ ...env, GIT_TRACE2_EVENT: trace });
-    return { result, count: fs.readdirSync(trace).length };
-  } finally {
-    fs.rmSync(trace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
 }
 
 function sampleManifest(overrides = {}) {

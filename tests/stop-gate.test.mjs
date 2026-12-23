@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
-import { initGitRepo, isolatedEnv, mkTemp, runGit, runNode } from "./helpers.mjs";
+import { countGit, initGitRepo, isolatedEnv, mkTemp, runGit, runNode } from "./helpers.mjs";
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "stop-gate.mjs");
 const LIB = "export function add(a, b) { return a + b; }\n";
@@ -36,17 +36,6 @@ function runStopGate({ root, env }, cwd, extra = {}) {
 
 function repoIn({ root, env }, files = { "src/lib.js": LIB }, name = "repo") {
   return initGitRepo(path.join(root, name), { env, files });
-}
-
-// Git writes one trace file per process it starts, its own child processes included.
-function countGit(env, fn) {
-  const trace = mkTemp("ignis-git-trace-");
-  try {
-    const result = fn({ ...env, GIT_TRACE2_EVENT: trace });
-    return { result, count: fs.readdirSync(trace).length };
-  } finally {
-    fs.rmSync(trace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
 }
 
 function append(repo, relPath, text) {

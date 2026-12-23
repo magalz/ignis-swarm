@@ -19,7 +19,7 @@ import {
 } from "../scripts/run-acceptance-review.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { initGitRepo, isolatedEnv, killIfOwn, mkTemp, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { countGit, initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-acceptance-review.mjs");
@@ -47,17 +47,6 @@ function chainRouting(fallbackChain, overrides = {}) {
     effort: "medium",
     ...overrides,
   };
-}
-
-// Git writes one trace file per process it starts, its own child processes included.
-function countGit(env, fn) {
-  const trace = mkTemp("ignis-git-trace-");
-  try {
-    const result = fn({ ...env, GIT_TRACE2_EVENT: trace });
-    return { result, count: fs.readdirSync(trace).length };
-  } finally {
-    fs.rmSync(trace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
 }
 
 function createFeatureRepo(

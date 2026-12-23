@@ -263,6 +263,17 @@ function copyTree(from, to) {
   fs.cpSync(from, to, { recursive: true, filter: () => true });
 }
 
+/** Call `fn` with `env` plus a git trace folder; returns its result and the number of git processes, those that git starts itself included. */
+export function countGit(env, fn) {
+  const trace = mkTemp("ignis-git-trace-");
+  try {
+    const result = fn({ ...env, GIT_TRACE2_EVENT: trace });
+    return { result, count: fs.readdirSync(trace).length };
+  } finally {
+    removeTree(trace);
+  }
+}
+
 let templates;
 
 /** The .git folders that initGitRepo copies: one without a commit, and in `committed` one per templateKey. They are removed when the process ends. */

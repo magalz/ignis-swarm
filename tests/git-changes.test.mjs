@@ -5,7 +5,7 @@ import path from "node:path";
 import childProcess, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead, headSha } from "../scripts/lib/git-changes.mjs";
-import { initGitRepo, isolatedEnv, mkTemp, runGit } from "./helpers.mjs";
+import { countGit, initGitRepo, isolatedEnv, mkTemp, runGit } from "./helpers.mjs";
 
 const ESC = String.fromCharCode(27);
 
@@ -23,17 +23,6 @@ function withRepo(options, fn) {
   } finally {
     iso.cleanup();
     rmTemp(dir);
-  }
-}
-
-// Git writes one trace file per process it starts, its own child processes included.
-function countGit(env, fn) {
-  const trace = mkTemp("ignis-git-trace-");
-  try {
-    const result = fn({ ...env, GIT_TRACE2_EVENT: trace });
-    return { result, count: fs.readdirSync(trace).length };
-  } finally {
-    fs.rmSync(trace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
