@@ -16,7 +16,11 @@ const TRUST_REASON = "ignis-swarm requires explicit user confirmation before tru
 const UPDATE_INSTALL_REASON = "ignis-swarm requires explicit user confirmation before installing a plugin update.";
 
 const ROOT_TARGET = /^(?:[A-Za-z]:[\\/]*(?:\*(?:\.\*)?)?|[\\/]+\*?)$/;
-const HOME_TARGET = /^(?:~|\$HOME|\$\{HOME\}|\$env:(?:USERPROFILE|HOME))(?:[\\/]+\*?)?$/i;
+const HOME_NAME = /^(?:~(?!\*)|\$(?:env:)?(?:HOME|USERPROFILE)|\$\{(?:HOME|USERPROFILE)(?::?[?-][^}]*)?\})/i;
+const CMD_HOME_NAME = /^%USERPROFILE%/i;
+const HOME_ENDING = /^(?:[\\/]+(?:\.|\.?\*)?|\*)?$/;
+const HOMES_TARGET = /^(?:\/home|\/Users|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss])(?:[\\/]+\*?)?$/;
+const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
@@ -56,6 +60,12 @@ const PREFIX_WORDS = new Map([
   ["exec", null],
   ["nohup", null],
   ["time", null],
+  ["setsid", null],
+  ["ionice", /^(?:-[cnpPu]|--class|--classdata|--pid|--pgid|--uid)$/],
+  ["strace", /^(?:-[abeEIoOpPsSuUX]|--output|--attach|--string-limit|--user)$/],
+  ["flock", /^(?:-[wE]|--timeout|--wait|--conflict-exit-code)$/],
+  ["chroot", null],
+  ["ssh", /^-[BbcDEeFIiJLlmOopPQRSWw]$/],
   ["if", null],
   ["then", null],
   ["elif", null],
@@ -65,7 +75,7 @@ const PREFIX_WORDS = new Map([
   ["do", null],
   ["!", null],
 ]);
-const PREFIX_POSITIONALS = new Map([["timeout", 1]]);
+const PREFIX_POSITIONALS = new Map([["timeout", 1], ["flock", 1], ["chroot", 1], ["ssh", 1]]);
 const SH_FAMILY = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const POWERSHELL = new Set(["pwsh", "powershell"]);
 const POWERSHELL_REMOVE = new Set(["remove-item", "ri", "rm", "del", "erase", "rmdir", "rd"]);
@@ -96,10 +106,10 @@ function strongest(current, candidate) {
   return (RANK[candidate?.decision] ?? 0) > (RANK[current?.decision] ?? 0) ? candidate : current;
 }
 
-function makeWord(text, quoted, partial) {
+function makeWord(text, quoted, partial, quoteAt) {
   const cmp = text.replace(/\\/g, "");
   const names = [text, cmp].map((value) => value.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, ""));
-  return { text, cmp, names, quoted, partial };
+  return { text, cmp, names, quoted, partial, quoteAt };
 }
 
 function newFrame(kind, string) {
@@ -109,6 +119,7 @@ function newFrame(kind, string) {
     arith: false,
     quote: string ? '"' : null,
     quoted: false,
+    quoteAt: null,
     opened: false,
     braced: false,
     current: string ? "" : null,
@@ -167,13 +178,14 @@ function scan(script, escapes, stringMode, ticks) {
 
   const endWord = (cut = false) => {
     if (frame.current !== null) {
-      const word = makeWord(frame.current, frame.quoted, cut || frame.opened);
+      const word = makeWord(frame.current, frame.quoted, cut || frame.opened, frame.quoteAt);
       if (frame.hereString) frame.strings.push(word);
       else frame.words.push(word);
       frame.hereString = false;
     }
     frame.current = null;
     frame.quoted = false;
+    frame.quoteAt = null;
     frame.opened = false;
     frame.braced = false;
   };
@@ -260,6 +272,7 @@ function scan(script, escapes, stringMode, ticks) {
       frame.quote = ch;
       frame.unclear ||= QUOTE_MARKS.has(script[i - 1]);
       frame.quoted = true;
+      frame.quoteAt ??= frame.current?.length ?? 0;
       frame.current ??= "";
     } else if (ch === "\n") {
       endSegment(frame.afterPipe && frame.words.length === 0);
@@ -523,13 +536,12 @@ function evaluateGit(args, depth) {
 }
 
 function comparablePath(path) {
-  const trimmed = path.replace(/[\\/]+\*$/, "").replace(/[\\/]+$/, "");
-  return process.platform === "win32" ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+  return process.platform === "win32" ? path.replace(/\//g, "\\").toLowerCase() : path;
 }
 
 function currentHome() {
   try {
-    return comparablePath(os.homedir());
+    return comparablePath(gitBashPath(os.homedir())).replace(/[\\/]+$/, "");
   } catch {
     return "";
   }
@@ -537,18 +549,37 @@ function currentHome() {
 
 function isHomeDirectory(target) {
   const home = currentHome();
-  return home !== "" && !ROOT_TARGET.test(home) && comparablePath(target) === home;
+  if (home === "" || ROOT_TARGET.test(home)) return false;
+  const path = comparablePath(target);
+  return path.startsWith(home) && HOME_ENDING.test(path.slice(home.length));
+}
+
+function deletesHome(target, homeName) {
+  const name = homeName.exec(target);
+  return (name !== null && HOME_ENDING.test(target.slice(name[0].length))) || HOMES_TARGET.test(target) || isHomeDirectory(target);
 }
 
 function deletesTarget(target, recursive) {
-  return ROOT_TARGET.test(target) || (recursive && (target === "*" || HOME_TARGET.test(target) || isHomeDirectory(target)));
+  return ROOT_TARGET.test(target) || (recursive && (target === "*" || deletesHome(target, HOME_NAME)));
+}
+
+function gitBashPath(path) {
+  return process.platform === "win32" ? path.replace(GIT_BASH_DRIVE, "$1:") : path;
 }
 
 function posixRm(args) {
   const { longs, clusters, positionals } = parseOptions(args, NO_VALUE_LETTERS);
   const recursive =
     hasLongOption(longs, "--recursive", 3) || clusters.some((cluster) => RM_CLUSTER.test(cluster) && /[rR]/.test(cluster));
-  return recursive && (positionals.some((target) => deletesTarget(target, true)) || args.some(({ text }) => isHomeDirectory(text)));
+  return recursive && (
+    positionals.some((target) => deletesTarget(gitBashPath(target), true)) ||
+    args.some(({ text }) => deletesHome(gitBashPath(text), HOME_NAME))
+  );
+}
+
+function powershellParameter({ text, quoted, quoteAt }) {
+  const match = POWERSHELL_PARAMETER.exec(text);
+  return match !== null && (!quoted || quoteAt >= match[1].length + 2) ? match : null;
 }
 
 function powershellRemove(args) {
@@ -559,7 +590,7 @@ function powershellRemove(args) {
   let recursive = false;
   for (let i = 0; i < args.length; i += 1) {
     const { text, quoted } = args[i];
-    const flag = quoted ? null : POWERSHELL_PARAMETER.exec(text);
+    const flag = powershellParameter(args[i]);
     if (flag === null) {
       addTargets(text);
       continue;
@@ -572,9 +603,9 @@ function powershellRemove(args) {
     const parameter = POWERSHELL_VALUE_PARAMETERS.find(([full, minLength]) => name.length >= minLength && full.startsWith(name));
     if (parameter === undefined) continue;
     let value = flag[2];
-    if (!value) {
+    if (!value && !quoted) {
       const next = args[i + 1];
-      if (next === undefined || (!next.quoted && POWERSHELL_PARAMETER.test(next.text))) continue;
+      if (next === undefined || powershellParameter(next) !== null) continue;
       value = next.text;
       i += 1;
     }
@@ -586,7 +617,7 @@ function powershellRemove(args) {
 function cmdDelete(args) {
   const isSwitch = ({ text }) => CMD_SWITCHES.test(text);
   const recursive = args.some((word) => isSwitch(word) && /\/s/i.test(word.text));
-  return recursive && args.some((word) => !isSwitch(word) && (CMD_TARGET.test(word.text) || isHomeDirectory(word.text)));
+  return recursive && args.some((word) => !isSwitch(word) && (CMD_TARGET.test(word.text) || deletesHome(word.text, CMD_HOME_NAME)));
 }
 
 function deletesRoot(names, args) {
@@ -620,13 +651,19 @@ function evaluateSegment(segment, depth) {
     if (doc.expand && decided(evaluateScript(doc.text, depth + 1, true))) return verdict;
   }
   const start = commandStart(words);
-  if (start >= words.length) return verdict;
+  if (start >= words.length) {
+    if (words.length > 0) pipe.segs.push(segment);
+    return verdict;
+  }
   const { names } = words[start];
   const operands = words.slice(start + 1).filter((word) => !word.partial);
   if (deletesRoot(names, operands)) return deny(DELETE_ROOT_REASON);
   if (names.includes("node") && trustsBrokerConfig(words.slice(start + 1))) decided(forceAsk(TRUST_REASON));
   if (names.includes("node") && installsPluginUpdate(words.slice(start + 1))) decided(forceAsk(UPDATE_INSTALL_REASON));
-  if (names.includes("git")) return strongest(verdict, evaluateGit(words.slice(start + 1), depth));
+  if (names.includes("git")) {
+    pipe.segs.push(segment);
+    return strongest(verdict, evaluateGit(words.slice(start + 1), depth));
+  }
   if (names.includes("find") && decidedAll(findScripts(words.slice(start + 1)))) return verdict;
   if (names.some((name) => EXPRESSION_COMMANDS.has(name))) {
     const args = words.slice(start + 1).filter((word) => word.quoted || !word.cmp.startsWith("-"));
@@ -645,9 +682,8 @@ function evaluateSegment(segment, depth) {
     inputScripts({ docs, strings }, scripts);
     pipe.segs.length = 0;
     decidedAll(scripts);
-  } else {
-    pipe.segs.push(segment);
   }
+  pipe.segs.push(segment);
   return verdict;
 }
 

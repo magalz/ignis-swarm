@@ -764,6 +764,205 @@ for (const [command, decision] of ABSOLUTE_HOME_ROWS) {
   });
 }
 
+const DENY_ON_WINDOWS = WINDOWS ? "deny" : null;
+const HOME_ENDINGS = ["", "/", "/*", "/.", "/.*", "\\.", "\\.*", "*"];
+const endingsOf = (home) => (home === "~" ? HOME_ENDINGS.filter((ending) => ending !== "*") : HOME_ENDINGS);
+const SHELL_HOMES = [
+  "~",
+  "$HOME",
+  "$USERPROFILE",
+  "${HOME}",
+  "${USERPROFILE}",
+  "${HOME:?}",
+  "${HOME:?message}",
+  "${HOME?}",
+  "${HOME:-/x}",
+  "${USERPROFILE:?}",
+  "${USERPROFILE:?message}",
+  "${USERPROFILE?}",
+  "${USERPROFILE:-/x}",
+  FAKE_HOME,
+];
+const HOME_FOLDERS = ["/home", "/Users", "C:\\Users", "C:/Users", "d:\\users"];
+
+const HOME_SPELLING_ROWS = [
+  ...SHELL_HOMES.flatMap((home) => endingsOf(home).flatMap((ending) => [
+    [`rm -rf ${home}${ending}`, "deny"],
+    [`rm -rf "${home}"${ending}`, "deny"],
+  ])),
+  ...["~", "$HOME", "$env:USERPROFILE", FAKE_HOME].flatMap((home) => endingsOf(home).map((ending) => [`Remove-Item -Recurse -Force ${home}${ending}`, "deny"])),
+  ...["%USERPROFILE%", FAKE_HOME].flatMap((home) => HOME_ENDINGS.map((ending) => [`rd /s /q ${home}${ending}`, "deny"])),
+  ...HOME_FOLDERS.flatMap((folder) => ["", "/", "/*", "\\*"].flatMap((ending) => [
+    [`rm -rf ${folder}${ending}`, "deny"],
+    [`Remove-Item -Recurse -Force ${folder}${ending}`, "deny"],
+    [`rd /s /q ${folder}${ending}`, "deny"],
+  ])),
+  ...["/c/Users/fakeuser", "/C/Users/fakeuser", "/c/users/FAKEUSER", "/c/Users", "/C/Users", "/c", "/C", "/d"].flatMap((folder) =>
+    ["", "/", "/*"].map((ending) => [`rm -rf ${folder}${ending}`, DENY_ON_WINDOWS])),
+  ["rm -rf /c/Users/fakeuser/.*", DENY_ON_WINDOWS],
+  ["rm -rf /c/Users/fakeuser/.", DENY_ON_WINDOWS],
+  ["rm -rf /c/Users/fakeuser*", DENY_ON_WINDOWS],
+  ['rm -rf "/c/Users/fakeuser"', DENY_ON_WINDOWS],
+  ['rm -rf "${HOME:?not set}"/*', "deny"],
+  ['bash -c "rm -rf ${HOME:?}/*"', "deny"],
+
+  ...[
+    "setsid",
+    "setsid -w",
+    "ionice",
+    "ionice -c 3",
+    "ionice -c2 -n 7",
+    "strace",
+    "strace -f -e trace=file -o out.txt",
+    "strace -s 200",
+    "flock /tmp/lock",
+    "flock -n -w 5 /tmp/lock",
+    "chroot /mnt",
+    "chroot --userspec=a:b /mnt",
+    "ssh host",
+    "ssh -t -p 22 -i key -o BatchMode=yes user@host",
+    "sudo setsid",
+  ].map((prefix) => [`${prefix} rm -rf /`, "deny"]),
+
+  ['Remove-Item -Recurse -Force -Path:"C:\\"', "deny"],
+  ["Remove-Item -Recurse -Force -Path:'C:\\'", "deny"],
+  ['Remove-Item -Recurse -Force -LiteralPath:"$HOME"', "deny"],
+  ['Remove-Item -LiteralPath:"$HOME\\*" -Recurse', "deny"],
+  ['Remove-Item -Recurse -Path:"build","C:\\"', "deny"],
+  ['Remove-Item -Recurse -Force "-Path:C:\\"', null],
+  ["Remove-Item -Recurse -Force '-Path:C:\\'", null],
+  ['Remove-Item -Recurse -Force -Path:"C:\\work\\x"', null],
+  ['Remove-Item -Recurse -Force -Filter:"*" .\\dist', null],
+  ['Remove-Item -Force -Path:"$HOME"', null],
+
+  ['Remove-Item -Recurse -Exclude:"a,C:\\" .\\dist', null],
+
+  ["rm -rf ~*", null],
+  ["Remove-Item -Recurse -Force ~*", null],
+  ["rm -rf ~\\*", "deny"],
+  ["Remove-Item -Recurse -Force ~\\*", "deny"],
+  ["rm -rf ~/.cache/x", null],
+  ["rm -rf ~/.config", null],
+  ["rm -rf ~\\.config", null],
+  ["rm -rf $HOME/project/*", null],
+  ["rm -rf $USERPROFILE/project/*", null],
+  ["rm -rf ${HOME:?}/project/tmp", null],
+  ['rm -rf "${USERPROFILE:?}/project/tmp"', null],
+  ["rm -rf $HOMEBREW", null],
+  ["rm -rf ${HOMEBREW:?}", null],
+  ["rm -rf /home/fakeuser/project", null],
+  ["rm -rf /Users/fakeuser/project", null],
+  ["rm -rf C:\\Users\\fakeuser\\AppData\\Local\\Temp\\x", null],
+  ["Remove-Item -Recurse -Force C:\\Users\\fakeuser\\AppData\\Local\\Temp\\x", null],
+  ["rd /s /q C:\\Users\\fakeuser\\AppData\\Local\\Temp\\x", null],
+  ["rd /s /q %USERPROFILE%\\.config", null],
+  ["rm -rf /c/Users/fakeuser/project/node_modules", null],
+  ["rm -rf /c/Users/fakeuser-backup", null],
+  ["rm -rf /c/work/x", null],
+  ["rm -rf /cache", null],
+  [`rm -rf ${FAKE_HOME}-backup`, null],
+  [`rm -rf ${FAKE_HOME}x/y`, null],
+  [`rm -rf ${FAKE_HOME}/.config`, null],
+  ["rm -rf /homes", null],
+  ["rm -rf /Users2", null],
+  ["rm -rf C:\\Users2", null],
+  ["rm ~/.*", null],
+  ["rm -f $USERPROFILE/*", null],
+  ["rm /home", null],
+  ["rm /c/Users/fakeuser", null],
+  ["rm /c", null],
+  ["Remove-Item -Force C:\\Users", null],
+  ["rd C:\\Users", null],
+  ["setsid npm test", null],
+  ["ionice -c 3 npm test", null],
+  ["strace -e trace=file ls /", null],
+  ["ssh host ls /", null],
+  ["ssh host", null],
+  ["ssh", null],
+  ["flock x git status", null],
+  ["flock x", null],
+  ["chroot /mnt ls /", null],
+  ["echo rm -rf /c/Users/fakeuser", null],
+  ['echo "rm -rf /home"', null],
+  ['git commit -m "stop rm -rf ${HOME:?}/* and /c/Users"', null],
+];
+
+for (const [command, decision] of HOME_SPELLING_ROWS) {
+  test(`evaluateCommand on a home or root spelling ${JSON.stringify(command)} is ${decision}`, () => {
+    const result = withFakeHome(FAKE_HOME, () => evaluateCommand(command));
+    if (decision === null) {
+      assert.equal(result, null);
+      return;
+    }
+    assert.ok(result, `expected ${decision}, got null`);
+    assert.equal(result.decision, decision);
+    assert.ok(result.reason.includes(DELETE_ROOT));
+  });
+}
+
+for (const command of [
+  "ssh host <<EOF | bash\ngit reset --hard\nEOF",
+  "flock x <<< 'git reset --hard' | bash",
+  "ssh 'git reset --hard' | bash",
+  "echo 'git reset --hard' | ssh host | bash",
+  "ssh host git show 'git reset --hard' | bash",
+  "flock x git show 'git reset --hard' | sh",
+  "ssh host git show <<EOF | sh\ngit reset --hard\nEOF",
+  "flock x git show <<'EOF' | bash\ngit reset --hard\nEOF",
+  "ssh host bash gen.sh 'git reset --hard' | bash",
+  "flock x sh gen.sh 'git reset --hard' | sh",
+  "ssh host bash gen.sh <<'EOF' | sh\ngit reset --hard\nEOF",
+  "setsid sh gen.sh <<EOF | bash\ngit reset --hard\nEOF",
+]) {
+  test(`evaluateCommand still reads what a prefixed segment pipes into a shell ${JSON.stringify(command)}`, () => {
+    const result = evaluateCommand(command);
+    assert.equal(result?.decision, "deny");
+    assert.ok(result.reason.includes(RESET_HARD));
+  });
+}
+
+for (const command of [
+  "git log | cat",
+  "git show HEAD:x.sh | bash",
+  "ssh host git status | grep x",
+  "ssh host git show HEAD:x.sh | bash",
+  "flock x bash gen.sh | sh",
+]) {
+  test(`evaluateCommand allows the harmless pipe ${JSON.stringify(command)}`, () => {
+    assert.equal(evaluateCommand(command), null);
+  });
+}
+
+test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
+  for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
+    assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);
+  }
+});
+
+test("evaluateCommand keeps the folder above a home outside the usual places an ordinary path", () => {
+  const home = WINDOWS ? "C:\\work\\run\\home" : "/work/run/home";
+  assert.equal(withFakeHome(home, () => evaluateCommand(`rm -rf ${path.dirname(home)}`)), null);
+});
+
+for (const [label, target] of [
+  ["separators after the home", `${FAKE_HOME}${"/".repeat(100_000)}x`],
+  ["separators after a home variable", `$HOME${"/".repeat(100_000)}x`],
+  ["separators after a folder of homes", `/home${"/".repeat(100_000)}x`],
+  ["separators after a drive", `/c${"/".repeat(100_000)}x`],
+  ["separators only", `x${"/".repeat(100_000)}x`],
+  ["an unclosed home variable", `"\${HOME:?${"a".repeat(100_000)}"`],
+]) {
+  test(`evaluateCommand is quick on a long argument with ${label}`, () => {
+    let elapsed = 100;
+    for (let attempt = 0; attempt < 5 && elapsed >= 100 && elapsed < 1000; attempt += 1) {
+      const started = performance.now();
+      assert.equal(withFakeHome(FAKE_HOME, () => evaluateCommand(`rm -rf ${target}`)), null);
+      elapsed = performance.now() - started;
+    }
+    assert.ok(elapsed < 100, `took ${elapsed} ms`);
+  });
+}
+
 test("evaluateCommand does not treat an empty home as a deletion target", () => {
   assert.equal(withFakeHome("", () => evaluateCommand("rm -rf build")), null);
 });
