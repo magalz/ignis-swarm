@@ -646,6 +646,7 @@ describe("WorkerPool", () => {
             client.start = async () => {
               throw new Error("boom with sk-secret-xyz");
             };
+            client.close = async () => client.triggerExit({ code: 1, signal: null });
           }
           return client;
         },
