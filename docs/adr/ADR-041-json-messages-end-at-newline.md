@@ -22,7 +22,7 @@ Node 24 and 26 end a `readline` line also at U+2028 and U+2029, which JSON allow
 - A stream that closes without an end counts as ended, so a pending call fails after the short fallback time instead of its full timeout.
 
 ## Consequences
-- Our side still writes the two characters unescaped (AGYSWM-239).
+- Our side writes messages with `jsonLine` of the same module, which escapes U+2028 and U+2029, so a program that reads with `readline` gets them whole (AGYSWM-239).
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/json-lines.mjs` (`readLines`), `scripts/broker/bridge.mjs`, `scripts/broker/adapters.mjs` (`McpStdioAdapter`), `scripts/workers/acp-client.mjs`, `scripts/review-tools-server.mjs`

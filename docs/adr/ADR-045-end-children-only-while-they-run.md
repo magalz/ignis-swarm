@@ -26,6 +26,9 @@ While Node has not reported the exit of a child, it holds a handle to it, and Wi
 - **Shutdown:** the servers are ended at the same time, not one after the other. `restart` does the same.
 - **A server that is still being opened** is ended too, by `shutdown` and by `restart` (AGYSWM-190). After a restart the callers that waited for it connect again. During a shutdown they get an error of the kind `stopping`, and so does every new call: it leads to no other server, no fallback and no retry.
 - **Linux and macOS** keep the signals to the process group and their order. The checks of `hooks/session-start.mjs` run in their own group too (AGYSWM-195). At the time limit the group gets SIGKILL at once, only while the check has not ended. A small watcher in the group ends it when the hook itself ends early; it names the group by number, so it never reaches the group of the hook.
+- **A failed `taskkill` is reported** (AGYSWM-254): `killProcessTree` resolves to false when `taskkill` is missing, fails or runs out of time; "no such process" is no failure. `ignis-broker stop` and an update then end with an error, also when the daemon itself is gone, because a server that it started may still run. A new daemon is started when the old one is gone, and refused only while it still runs.
+- **A command that timed out** is ended and our side of its pipes is closed, so a child that holds its output keeps neither `ignis-update` nor a pipe of the daemon open (AGYSWM-254).
+- **`ignis-update` on Linux and macOS** starts `agy` in its own process group and ends the group. SIGINT, SIGTERM and SIGHUP to the updater are passed to that group. `agy` therefore has no terminal during an installation, so a password prompt of git or ssh fails.
 
 ## Rejected
 - No grace for MCP servers: a server may have to save its state.
