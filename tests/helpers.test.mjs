@@ -505,7 +505,7 @@ test("a second initGitRepo without files starts no git process and gives everyth
   for (const repo of [born, unborn]) {
     assert.equal(runGit(repo, ["symbolic-ref", "HEAD"]), "refs/heads/main");
     const settings = runGit(repo, ["config", "--local", "--list"]).split("\n");
-    for (const line of ["user.name=Ignis Test", "user.email=ignis-test@example.invalid", "commit.gpgsign=false", "maintenance.auto=false", "gc.auto=0"]) {
+    for (const line of ["user.name=Ignis Test", "user.email=ignis-test@example.invalid", "commit.gpgsign=false", "maintenance.auto=false", "gc.auto=0", "core.fsmonitor=false"]) {
       assert.ok(settings.includes(line), `${line} is in the repository's own config`);
     }
     runGit(repo, ["fsck", "--strict"]);
