@@ -1,13 +1,13 @@
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
-import { buildWorkersNotice, CHECKS_DEADLINE_MS } from "../hooks/session-start.mjs";
+import { buildWorkersNotice, CHECKS_DEADLINE_MS, END_GROUP_WITH_HOOK } from "../hooks/session-start.mjs";
 import { isQuotablePath } from "../scripts/lib/common.mjs";
 import {
   ensureWorkspaceStateDir,
@@ -175,6 +175,78 @@ test("session-start hints the ADR index of a project that has one", () => {
     writeOnboardingState(iso.dirs.brokerData);
     const dir = projectDir(iso, { adr: true });
     assert.equal(nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hello" })), ADR_HINT);
+  });
+});
+
+function indexHint(...indexes) {
+  return ADR_HINT.replace("docs/adr/INDEX.md", indexes.join(", "));
+}
+
+function writeIndex(dir, kind) {
+  fs.mkdirSync(path.join(dir, "docs", kind), { recursive: true });
+  fs.writeFileSync(path.join(dir, "docs", kind, "INDEX.md"), "");
+}
+
+test("session-start names the decision indexes of the repository in a subfolder, as seen from there", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { markers: [".git"], adr: true });
+    writeIndex(dir, "bdr");
+    const nested = path.join(dir, "packages", "core");
+    fs.mkdirSync(nested, { recursive: true });
+    const hint = () => nonRoutingText(runHook(iso, { cwd: nested, lastUserInput: "hello" }));
+
+    const ofRoot = ["../../docs/adr/INDEX.md", "../../docs/bdr/INDEX.md"];
+    assert.equal(hint(), indexHint(...ofRoot));
+    for (const index of ofRoot) assert.equal(fs.existsSync(path.join(nested, index)), true, index);
+
+    writeIndex(nested, "adr");
+    assert.equal(hint(), indexHint(...ofRoot, "docs/adr/INDEX.md"));
+  });
+});
+
+test("session-start names no index of a parent folder outside a repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { adr: true });
+    const nested = path.join(dir, "packages");
+    fs.mkdirSync(nested);
+    fs.writeFileSync(path.join(nested, "package.json"), "{}");
+    writeProjectState(nested, { setup: "done" });
+    assert.equal(nonRoutingText(runHook(iso, { cwd: nested, lastUserInput: "hello" })), "");
+  });
+});
+
+test("session-start alerts in a subfolder about the untrusted broker config of the repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { markers: [".git"] });
+    const file = path.join(dir, ".agents", "ignis-broker.json");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, servers: {} }));
+    const nested = path.join(dir, "packages", "core");
+    fs.mkdirSync(nested, { recursive: true });
+    const alert = (cwd) => nonRoutingText(runHook(iso, { cwd, lastUserInput: "hello" }));
+    assert.equal(
+      alert(nested),
+      `[ignis-broker Alert] Local config error detected (untrusted local config ${file}: not trusted yet; review it, then run: ignis-broker trust --cwd "${dir}"). Global fallback config is active.`
+    );
+    assert.equal(alert(nested), alert(dir));
+  });
+});
+
+test("session-start says nothing about an untrusted broker config above the repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { markers: [".git"] });
+    const nested = path.join(dir, "packages");
+    fs.mkdirSync(nested);
+    const file = path.join(iso.dirs.root, ".agents", "ignis-broker.json");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, servers: {} }));
+    for (const cwd of [dir, nested]) {
+      assert.equal(nonRoutingText(runHook(iso, { cwd, lastUserInput: "hello" })), "", cwd);
+    }
   });
 });
 
@@ -2376,29 +2448,40 @@ test("session-start and buildWorkersNotice resolve DEEPSEEK_API_KEY from .ignis-
   });
 });
 
+function memtraceWithChild(t, { stays, childOutput = "inherit" }) {
+  const iso = isolatedEnv();
+  const dir = projectDir(iso);
+  writeOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } });
+  const tools = path.join(iso.dirs.root, "tools");
+  fs.mkdirSync(tools);
+  const pidFile = path.join(tools, "pids");
+  const readPids = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").split(" ").map(Number) : []);
+  t.after(() => {
+    for (const pid of readPids()) killIfOwn(pid, tools);
+    iso.cleanup();
+  });
+  const shim = writeNodeShim(tools, "shim-memtrace", { sleepMs: 0, stdoutText: "", marker: "" });
+  fs.writeFileSync(
+    path.join(tools, "shim-memtrace.impl.mjs"),
+    `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(tools)}], {
+      cwd: os.tmpdir(), stdio: ["ignore", "${childOutput}", "${childOutput}"], windowsHide: true, detached: process.platform === "win32",
+    });
+    fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + " " + child.pid);
+    ${stays ? "" : "process.exit(0);"}`
+  );
+  return { iso, dir, tools, readPids, env: { IGNIS_MEMTRACE_CMD: shim } };
+}
+
+async function assertEnded(pids, tools) {
+  await waitUntil("memtrace to end", () => !pids.some(isPidAlive), 2000).catch(() => {});
+  // A number that is alive again may belong to another process by now: only our own count.
+  assert.deepEqual(pids.filter((pid) => killIfOwn(pid, tools)), [], "memtrace or its child survived");
+}
+
 for (const stays of [false, true]) {
   test(`session-start reports the memtrace timeout on time when memtrace ${stays ? "still runs" : "has exited and its child holds the output"}`, async (t) => {
-    const iso = isolatedEnv();
-    const dir = projectDir(iso);
-    writeOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } });
-    const tools = path.join(iso.dirs.root, "tools");
-    fs.mkdirSync(tools);
-    const pidFile = path.join(tools, "pids");
-    const readPids = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").split(" ").map(Number) : []);
-    t.after(() => {
-      for (const pid of readPids()) killIfOwn(pid, tools);
-      iso.cleanup();
-    });
-    const shim = writeNodeShim(tools, "shim-memtrace", { sleepMs: 0, stdoutText: "", marker: "" });
-    fs.writeFileSync(
-      path.join(tools, "shim-memtrace.impl.mjs"),
-      `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
-      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(tools)}], {
-        cwd: os.tmpdir(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true, detached: process.platform === "win32",
-      });
-      fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + " " + child.pid);
-      ${stays ? "" : "process.exit(0);"}`
-    );
+    const { iso, dir, tools, readPids, env } = memtraceWithChild(t, { stays });
     const log = path.join(tools, "programs.log");
     const preload = path.join(tools, "log-programs.mjs");
     fs.writeFileSync(
@@ -2411,18 +2494,119 @@ for (const stays of [false, true]) {
       };
       syncBuiltinESMExports();`
     );
-    const env = { IGNIS_MEMTRACE_CMD: shim, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` };
+    env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
     const { out, elapsedMs } = runHookTimed(iso, { cwd: dir, lastUserInput: "hi" }, env, 20_000);
     const [memtrace, left] = readPids();
 
     assert.equal(nonRoutingText(out), MEMTRACE_TIMEOUT_NOTICE);
     assert.ok(elapsedMs < CHECKS_DEADLINE_MS + DEADLINE_MARGIN_MS, `the hook took ${Math.round(elapsedMs)} ms`);
     const programs = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : [];
-    const endsTree = stays && process.platform === "win32";
-    assert.equal(programs.includes("taskkill"), endsTree);
-    const ended = endsTree ? [memtrace, left] : [memtrace];
-    await waitUntil("memtrace to end", () => !ended.some(isPidAlive), 2000).catch(() => {});
-    // A number that is alive again may belong to another process by now: only our own count.
-    assert.deepEqual(ended.filter((pid) => killIfOwn(pid, tools)), [], "memtrace or its child survived");
+    assert.equal(programs.includes("taskkill"), stays && process.platform === "win32");
+    await assertEnded(stays ? [memtrace, left] : [memtrace], tools);
   });
 }
+
+for (const signal of ["SIGTERM", "SIGKILL"]) {
+  test(`a hung memtrace and its child end when the host ends session-start with ${signal}`, { skip: process.platform === "win32" }, async (t) => {
+    const { iso, dir, tools, readPids, env } = memtraceWithChild(t, { stays: true });
+    const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"] });
+    const closed = new Promise((resolve) => hook.on("close", (code, by) => resolve(by)));
+    hook.stdin.end(JSON.stringify({ cwd: dir, lastUserInput: "hi" }));
+    await waitUntil("memtrace to start its child", () => readPids().length === 2, 10_000);
+    hook.kill(signal);
+    assert.equal(await closed, signal);
+    await assertEnded(readPids(), tools);
+  });
+}
+
+function commandLinesWith(marker) {
+  const res = spawnSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(res.status, 0, res.error?.message ?? res.stderr);
+  return res.stdout.split("\n").filter((line) => line.includes(marker));
+}
+
+for (const ownGroup of [false, true]) {
+  test(`the shell line of a check ${ownGroup ? "ends the group of the check" : "ends nothing in a group that is not its own"} when its pipe closes`, { skip: process.platform === "win32" }, async (t) => {
+    const iso = isolatedEnv();
+    const root = iso.dirs.root;
+    const script = (name, text) => {
+      fs.writeFileSync(path.join(root, name), text);
+      return path.join(root, name);
+    };
+    const pidFile = path.join(root, "pids");
+    const readPids = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number) : []);
+    const sleeper = script("sleeper.cjs", "setTimeout(() => {}, 30000);");
+    const check = script(
+      "check.cjs",
+      `const child = require("node:child_process").spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore" });
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, [process.argv[2], process.pid, child.pid].join(" "));
+      setTimeout(() => {}, 30000);`
+    );
+    const hostScript = script(
+      "host.cjs",
+      `const { spawn } = require("node:child_process");
+      const bystander = spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore" });
+      const args = ["-c", ${JSON.stringify(END_GROUP_WITH_HOOK)}, "sh", process.execPath, ${JSON.stringify(check)}, String(bystander.pid)];
+      const check = spawn("/bin/sh", args, { stdio: ["ignore", "ignore", "ignore", "pipe"], detached: ${ownGroup} });
+      process.stdin.on("end", () => check.stdio[3].destroy()).resume();
+      setTimeout(() => {}, 30000);`
+    );
+    const host = spawn(process.execPath, [hostScript], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+    t.after(() => {
+      for (const pid of [...readPids(), host.pid]) killIfOwn(pid, root);
+      iso.cleanup();
+    });
+    await waitUntil("the check to start its child", () => readPids().length === 3, 10_000);
+    const [bystander, ...ofCheck] = readPids();
+    const watchers = () => commandLinesWith(root).filter((line) => line.includes("read -r line"));
+    assert.equal(watchers().length, 1);
+    host.stdin.end();
+    await waitUntil("the watcher to end", () => watchers().length === 0, 10_000);
+
+    if (ownGroup) await assertEnded(ofCheck, root);
+    const others = ownGroup ? [bystander, host.pid] : [bystander, host.pid, ...ofCheck];
+    assert.deepEqual(others.filter((pid) => !killIfOwn(pid, root)), [], "the watcher ended a process outside its own group");
+  });
+}
+
+test("session-start ends a memtrace that ignores SIGTERM also when it got no group of its own", { skip: process.platform === "win32" }, async (t) => {
+  const { iso, dir, tools, readPids, env } = memtraceWithChild(t, { stays: true });
+  fs.appendFileSync(path.join(tools, "shim-memtrace.impl.mjs"), '\nprocess.on("SIGTERM", () => {});\n');
+  const preload = path.join(tools, "no-own-group.mjs");
+  fs.writeFileSync(
+    preload,
+    `import childProcess from "node:child_process"; import { syncBuiltinESMExports } from "node:module";
+    const { spawn } = childProcess;
+    childProcess.spawn = (command, args, options) => spawn(command, args, { ...options, detached: false });
+    syncBuiltinESMExports();`
+  );
+  env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
+  const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"], detached: true });
+  const closed = new Promise((resolve) => hook.on("close", resolve));
+  hook.stdin.end(JSON.stringify({ cwd: dir, lastUserInput: "hi" }));
+  assert.equal(await closed, 0);
+  assert.equal(readPids().length, 2);
+  await assertEnded(readPids().slice(0, 1), tools);
+});
+
+test("session-start alerts about a missing memtrace and says nothing about a missing broker program", async (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const dir = projectDir(iso);
+  writeOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } });
+  const missing = path.join(iso.dirs.root, "missing");
+  const env = { IGNIS_MEMTRACE_CMD: path.join(missing, "memtrace"), IGNIS_BROKER_CMD: path.join(missing, "broker") };
+  const out = runHook(iso, { cwd: dir, lastUserInput: "hi" }, env);
+  assert.match(nonRoutingText(out), /^\[ignis-swarm\]\[Memtrace Alert\] memtrace status failed \((?!timed out).+\)\.$/);
+  if (process.platform !== "win32") {
+    await waitUntil("the watchers to end", () => commandLinesWith(missing).length === 0, 2000);
+  }
+});
+
+test("session-start leaves alone what a memtrace check that ended in time left running", { skip: process.platform === "win32" }, async (t) => {
+  const { iso, dir, readPids, env } = memtraceWithChild(t, { stays: false, childOutput: "ignore" });
+  const out = runHook(iso, { cwd: dir, lastUserInput: "hi" }, env);
+  assert.equal(nonRoutingText(out), "[ignis-swarm][Memtrace] Active (healthy).");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(isPidAlive(readPids()[1]), true);
+});

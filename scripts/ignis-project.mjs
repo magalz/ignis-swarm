@@ -318,32 +318,30 @@ function cmdMarkFresh(flags) {
 
 function cmdStatus(flags) {
   const cwd = resolveCwd(flags);
-  const current = readProjectState(cwd);
-  const resolved = resolveProjectTrackers({
-    state: current.state,
-    globalTrackers: readGlobalTrackers(),
-    trackedFiles: listTrackedStateFiles(current.root),
-  });
+  const root = resolveWorkspaceRoot(cwd);
+  const trackedFiles = listTrackedStateFiles(root);
+  const state = trackedFiles?.length === 0 ? readProjectState(cwd).state : null;
+  const resolved = resolveProjectTrackers({ state, globalTrackers: readGlobalTrackers(), trackedFiles });
 
   let brief = null;
   let stale = null;
   if (resolved.trackerSource !== "refused") {
-    const location = current.state?.brief?.location ?? null;
+    const location = state?.brief?.location ?? null;
     const relPath = location === null ? SHARED_BRIEF_PATH : briefPathFor(location);
     brief = {
       location,
       path: relPath,
-      exists: briefExists(current.root, relPath),
-      tracked: isBriefTracked(current.root, relPath),
+      exists: briefExists(root, relPath),
+      tracked: isBriefTracked(root, relPath),
     };
-    if (current.state?.fingerprint) {
-      stale = compareFingerprint(current.root, current.state.fingerprint.files);
+    if (state?.fingerprint) {
+      stale = compareFingerprint(root, state.fingerprint.files);
     }
   }
 
   const open = resolved.trackerSource === "refused" ? null : countOpenBacklogItems(cwd);
   const payload = {
-    root: current.root,
+    root,
     setup: resolved.setup,
     brief,
     stale,

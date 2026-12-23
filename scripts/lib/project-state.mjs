@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import "./program-lookup.mjs";
-import { boundedEcho, isIsoTimestamp, isPlainObject, writePrivateFileAtomic } from "./common.mjs";
+import { boundedEcho, isIsoTimestamp, isPlainObject, stripBom, writePrivateFileAtomic } from "./common.mjs";
 import { gitEnv } from "./git-changes.mjs";
 import {
   WORKSPACE_STATE_DIR,
@@ -128,7 +128,7 @@ export function readProjectState(cwd) {
     const text = fs.readFileSync(statePath, "utf8");
     let raw;
     try {
-      raw = JSON.parse(text);
+      raw = JSON.parse(stripBom(text));
     } catch {
       throw new Error("invalid JSON");
     }
