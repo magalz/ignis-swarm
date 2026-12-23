@@ -109,6 +109,8 @@ function descendantsOf(pid) {
   return found;
 }
 
+export function killIfOwn() {}
+
 function killTree(pid) {
   if (process.platform === "win32") {
     spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { timeout: 20_000, windowsHide: true });
@@ -323,6 +325,10 @@ export function runNode(scriptPath, args = [], { input, env, cwd, timeoutMs = 15
   const timedOut = res.error?.code === "ETIMEDOUT";
   if (res.error && !timedOut) throw res.error;
   return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut };
+}
+
+export function describeRun() {
+  return "";
 }
 
 /** Write `<dataDir>/onboarding.json` as a completed onboarding, with `state` merged over the defaults. Returns the file path. */

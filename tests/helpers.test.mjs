@@ -8,8 +8,10 @@ import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
 import {
   BROKER_ENTRY,
+  describeRun,
   initGitRepo,
   isolatedEnv,
+  killIfOwn,
   mk,
   mkTemp,
   runGit,
@@ -220,6 +222,98 @@ test("isolatedEnv cleanup leaves alone a daemon recorded in its folder that runs
     await exited;
     fs.rmSync(elsewhere, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
+});
+
+/** A process that waits, with `args` on its command line. It ends with the test. */
+async function startSleeper(t, ...args) {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", ...args], { cwd: os.tmpdir(), stdio: "ignore", windowsHide: true });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  t.after(() => {
+    child.kill("SIGKILL");
+    return exited;
+  });
+  await new Promise((resolve, reject) => child.once("spawn", resolve).once("error", reject));
+  return child;
+}
+
+test("isolatedEnv cleanup leaves alone a daemon of this checkout that has another data folder", async (t) => {
+  const iso = isolatedEnv();
+  const other = await startSleeper(t, BROKER_ENTRY, "daemon", "--data-dir", mk(t));
+  fs.writeFileSync(path.join(iso.dirs.brokerData, "daemon.json"), JSON.stringify({ pid: other.pid }));
+
+  iso.cleanup();
+
+  assert.equal(isPidAlive(other.pid), true, "the daemon of another test must survive cleanup");
+});
+
+test("killIfOwn ends a live process whose command line holds the marker, given as text or as a path in another form", async (t) => {
+  const dir = mk(t);
+  const link = path.join(mk(t), "link");
+  fs.symlinkSync(realPath(dir), link, "junction");
+  for (const [arg, marker] of [
+    [path.join(dir, "own.mjs"), path.join(dir, "own.mjs")],
+    [dir.replaceAll("\\", "/"), dir],
+    [realPath(dir), link],
+  ]) {
+    const child = await startSleeper(t, arg);
+    assert.equal(killIfOwn(child.pid, marker), true, `${marker} is on the command line as ${arg}`);
+    await waitUntil("the process to end", () => !isPidAlive(child.pid), 10_000);
+  }
+});
+
+test("killIfOwn leaves a live process without the marker alone and says so", async (t) => {
+  const child = await startSleeper(t, "another-test");
+  for (const marker of [mk(t), "", undefined]) {
+    assert.equal(killIfOwn(child.pid, marker), false);
+    assert.equal(isPidAlive(child.pid), true);
+  }
+});
+
+/** Run `fn` where neither powershell nor ps can be found, and return its result and the warnings it gave. */
+function withoutQuery(t, fn) {
+  const { mock } = t.mock.method(process, "emitWarning", () => {});
+  const result = withProcessEnv({ PATH: mk(t) }, fn);
+  return { result, warnings: mock.calls.map((call) => call.arguments[0]) };
+}
+
+test("killIfOwn does nothing for a process that is gone, and asks nothing", (t) => {
+  const { pid } = spawnSync(process.execPath, ["-e", ""], { windowsHide: true });
+  assert.deepEqual(withoutQuery(t, () => [pid, undefined, NaN, 0, -1].map((gone) => killIfOwn(gone, "marker"))), {
+    result: [false, false, false, false, false],
+    warnings: [],
+  });
+});
+
+test("killIfOwn kills nothing and warns when the command line cannot be read", async (t) => {
+  const child = await startSleeper(t, "own-marker");
+  const { result, warnings } = withoutQuery(t, () => killIfOwn(child.pid, "own-marker"));
+  assert.equal(result, false);
+  assert.equal(isPidAlive(child.pid), true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], new RegExp(`command line of pid ${child.pid}\\b`));
+});
+
+test("describeRun shows the status, the signal, stdout and stderr of a failed child", (t) => {
+  const script = path.join(mk(t), "fail.mjs");
+  fs.writeFileSync(script, 'process.stdout.write("some output"); process.stderr.write("some error"); process.exitCode = 3;');
+  assert.equal(describeRun(runNode(script)), "status 3, signal null\nstdout: some output\nstderr: some error");
+  fs.writeFileSync(script, "setInterval(() => {}, 1000);");
+  assert.equal(describeRun(runNode(script, [], { timeoutMs: 300 })), "status null, signal SIGTERM\nstdout: \nstderr: ");
+});
+
+const MAY_KILL_BY_PID = {
+  "helpers.mjs": "killIfOwn and killTree, which ask first whose process it is",
+};
+
+test("no test file kills by process number outside helpers.mjs", () => {
+  const offenders = fs
+    .readdirSync(import.meta.dirname)
+    .filter((name) => name.endsWith(".mjs") && !Object.hasOwn(MAY_KILL_BY_PID, name))
+    .filter((name) => {
+      const source = fs.readFileSync(path.join(import.meta.dirname, name), "utf8");
+      return /process\.kill\((?![^,()]+, 0\))/.test(source) || /taskkill[^;]{0,80}[/]PID/i.test(source);
+    });
+  assert.deepEqual(offenders, [], "use killIfOwn, or kill() of the ChildProcess");
 });
 
 test("initGitRepo commits even when the real global config signs commits with a broken gpg", () => {
