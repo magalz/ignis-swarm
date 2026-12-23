@@ -256,16 +256,34 @@ async function killAndWait(pid) {
 }
 
 const BROKER_COMMAND = /ignis-broker\.mjs["']?\s+daemon(?:\s|$)/;
-const DATA_DIR_FLAG = /(?:^|\s)--data-dir\s+["']?/g;
+const DATA_DIR_FLAG = /(?:^|\s)--data-dir\s+(["']?)/g;
 const PATH_BOUNDARY = /^(?:["']|\s*$|\s+-)/;
+
+function readArguments(pid) {
+  if (process.platform !== "linux") return null;
+  try {
+    return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+  } catch {
+    return null;
+  }
+}
+
+function argumentsIdentity(args, dataDir) {
+  const command = args.findIndex((arg, i) => arg.endsWith("ignis-broker.mjs") && args[i + 1] === "daemon");
+  if (command === -1) return "other";
+  const rest = args.slice(command + 2);
+  if (rest.some((arg, i) => arg === "--data-dir" && rest[i + 1] === dataDir)) return "broker";
+  return rest.includes("--data-dir") ? "other" : "unknown";
+}
 
 function queryCommandLine(pid) {
   const [command, args] =
     process.platform === "win32"
       ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
       : ["ps", ["-ww", "-o", "command=", "-p", String(pid)]];
+  const env = process.platform === "darwin" ? { ...process.env, LC_ALL: "en_US.UTF-8" } : process.env;
   return new Promise((resolve) => {
-    execFile(command, args, { timeout: IDENTITY_QUERY_MS, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
+    execFile(command, args, { env, timeout: IDENTITY_QUERY_MS, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
       resolve(err ? null : stdout.trim() || null);
     });
   });
@@ -285,7 +303,8 @@ function commandLineIdentity(line, dataDir) {
   for (const flag of rest.matchAll(DATA_DIR_FLAG)) {
     flagged = true;
     const after = rest.slice(flag.index + flag[0].length);
-    if (after.startsWith(target) && PATH_BOUNDARY.test(after.slice(target.length))) return "broker";
+    const end = after.slice(target.length);
+    if (after.startsWith(target) && (flag[1] ? end.startsWith(flag[1]) : PATH_BOUNDARY.test(end))) return "broker";
   }
   return flagged ? "other" : "unknown";
 }
@@ -293,9 +312,12 @@ function commandLineIdentity(line, dataDir) {
 async function pidIdentity(pid, dataDir) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "other";
   if (!isPidAlive(pid)) return "dead";
+  const target = path.resolve(dataDir);
+  const args = readArguments(pid);
+  if (args) return argumentsIdentity(args, target);
   const line = await queryCommandLine(pid);
   if (line === null) return isPidAlive(pid) ? "unknown" : "dead";
-  return commandLineIdentity(line, path.resolve(dataDir));
+  return commandLineIdentity(line, target);
 }
 
 async function confirmedIdentity(pid, dataDir) {
