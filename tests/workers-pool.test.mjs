@@ -6,8 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
+import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { removeWorktree } from "../scripts/workers/worktree.mjs";
 
@@ -1114,7 +1116,7 @@ describe("WorkerPool worktree removal", () => {
         await occupant.release();
         const removed = await pool.stop({ id: "w1", removeWorktree: true });
         assert.equal(removed.worktreeRemoved, true);
-        assert.equal("worktreeError" in removed, false);
+        assert.equal(removed.worktreeError, null);
         assert.equal(fs.existsSync(worktreePath), false);
       } finally {
         await occupant?.release();
@@ -1148,20 +1150,72 @@ describe("WorkerPool worktree removal", () => {
     },
   ));
 
-  it("gives a worktreeError only for a removal that was asked and failed", withDir(makeEnabledDir, async (tmp) => {
+  it("shows the reason of a failed removal in every view of the worker until a later stop removes the folder", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const boardAggregator = new BoardAggregator({
+        workerPool: h.pool,
+        home: tmp,
+        dataDir: tmp,
+        brainDir: path.join(tmp, "brain"),
+        env: {},
+      });
+      const call = async (name, args) => {
+        const res = await handleWorkerToolCall(h.pool, name, args, { boardAggregator, dataDir: tmp });
+        return res.structuredContent ?? JSON.parse(res.content[0].text);
+      };
+      const errorOf = ({ workers }) => workers.find((w) => w.id === "w1").worktreeError;
+      const views = async () => ({
+        status: (await call("worker_status", { id: "w1" })).worktreeError,
+        statusOfAll: errorOf(await call("worker_status", {})),
+        poolSnapshot: errorOf(await h.pool.snapshot()),
+        board: errorOf(await call("worker_board", {})),
+        uiSnapshot: errorOf(await call("worker_ui_snapshot", { selectedId: "w1" })),
+        uiSelected: (await call("worker_ui_snapshot", { selectedId: "w1" })).selected.worker.worktreeError,
+      });
+      const everywhere = (value) => ({
+        status: value,
+        statusOfAll: value,
+        poolSnapshot: value,
+        board: value,
+        uiSnapshot: value,
+        uiSelected: value,
+      });
+      const stop = { id: "w1", removeWorktree: true };
+
+      const { cwd: worktreePath } = await h.spawn("w1", { isolation: "worktree" });
+      assert.deepEqual(await views(), everywhere(null));
+
+      h.worktrees.inUse = true;
+      const { worktreeError } = await call("worker_stop", stop);
+      assert.ok(worktreeError.includes(worktreePath), worktreeError);
+      assert.deepEqual(await views(), everywhere(worktreeError));
+      assert.equal(errorOf(await call("worker_ui_action", { action: "stop", ...stop })), worktreeError);
+
+      h.worktrees.inUse = false;
+      assert.equal(errorOf(await call("worker_ui_action", { action: "stop", ...stop })), null);
+      assert.deepEqual(await views(), everywhere(null));
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("gives a worktreeError only after a removal that was asked and failed", withDir(makeEnabledDir, async (tmp) => {
     const h = makePoolHarness(tmp);
     await h.spawn("shared");
     await h.spawn("w1", { isolation: "worktree" });
     h.worktrees.inUse = true;
 
     const shared = await h.pool.stop({ id: "shared", removeWorktree: true });
-    assert.deepEqual([shared.worktreeRemoved, "worktreeError" in shared], [false, false]);
+    assert.deepEqual([shared.worktreeRemoved, shared.worktreeError], [false, null]);
     const kept = await h.pool.stop({ id: "w1" });
-    assert.deepEqual([kept.worktreeRemoved, "worktreeError" in kept], [false, false]);
+    assert.deepEqual([kept.worktreeRemoved, kept.worktreeError], [false, null]);
     assert.equal((await h.pool.diff({ id: "w1" })).ok, true);
 
-    assert.equal((await h.pool.stop({ id: "w1", removeWorktree: true })).worktreeRemoved, false);
-    assert.equal("worktreeError" in (await h.pool.stop({ id: "w1" })), false);
+    const failed = await h.pool.stop({ id: "w1", removeWorktree: true });
+    assert.equal(failed.worktreeRemoved, false);
+    assert.match(failed.worktreeError, /could not be removed/);
+    assert.equal((await h.pool.stop({ id: "w1" })).worktreeError, failed.worktreeError);
     await h.pool.shutdown();
   }));
 });
