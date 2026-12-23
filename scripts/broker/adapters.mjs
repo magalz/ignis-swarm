@@ -69,7 +69,7 @@ function quoteWindowsCmdArg(arg) {
   const s = String(arg);
   if (s.length === 0) return '""';
   if (!/[\s&|<>^()%!,;]/.test(s)) return s;
-  return `"${s}"`;
+  return `"${s.replace(/\\+$/, "$&$&").replaceAll("%", "%%cd:~,%")}"`;
 }
 
 export function unwrapNodeCmdShim(cmdPath) {
@@ -130,7 +130,7 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
     const cmdLine = `"${[quoteWindowsCmdArg(resolved), ...safeArgs.map(quoteWindowsCmdArg)].join(" ")}"`;
     return {
       command: comspec,
-      args: ["/d", "/s", "/c", cmdLine],
+      args: ["/d", "/e:on", "/v:off", "/s", "/c", cmdLine],
       options: { shell: false, windowsVerbatimArguments: true },
     };
   }
