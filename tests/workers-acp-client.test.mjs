@@ -822,6 +822,30 @@ describe("AcpWorkerClient", () => {
     assert.deepEqual(events.filter((ev) => ev.type === "message").map((ev) => ev.data.text), [text]);
   });
 
+  it("sends a prompt with U+2028 and U+2029 whole to a program that reads with readline", async () => {
+    const events = [];
+    const client = new AcpWorkerClient({
+      workerId: "w-separators",
+      cwd: makeWorkspace(),
+      model: "deepseek-flash",
+      gatewayUrl: "http://127.0.0.1:41234/v1",
+      gatewayToken: "gw-tok-separators",
+      agyCmd: mockScriptPath,
+      onEvent: (ev) => events.push(ev),
+    });
+    try {
+      await client.start();
+      let timer;
+      const late = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("the prompt got no answer")), 5000);
+      });
+      await Promise.race([client.prompt("a\u2028b\u2029c"), late]).finally(() => clearTimeout(timer));
+      assert.equal(events[0].data.text, "Thinking about a\u2028b\u2029c");
+    } finally {
+      await client.close();
+    }
+  });
+
   it("emits no event after close(), even when more updates have already arrived", async () => {
     const updates = Array.from({ length: 100 }, (_, i) => ({
       sessionUpdate: "agent_message_chunk",

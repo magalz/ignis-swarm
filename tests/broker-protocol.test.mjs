@@ -50,7 +50,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (msg.method === "tools/call") {
     callId = msg.id;
     if (mode === "hang") return;
-    if (mode === "separators") send({ id: callId, result: { content: [{ type: "text", text: "a\\u2028b\\u2029c" }] } });
+    if (mode === "raw") send({ id: callId, result: { content: [{ type: "text", text: line }] } });
+    else if (mode === "separators") send({ id: callId, result: { content: [{ type: "text", text: "a\\u2028b\\u2029c" }] } });
     else if (mode === "ping") send({ id: callId, method: "ping" });
     else if (mode === "sampling") send({ id: 900, method: "sampling/createMessage", params: {} });
     else if (mode === "notify") send({ method: "notifications/message", params: {} });
@@ -148,6 +149,17 @@ test("an answer with unescaped U+2028 and U+2029 resolves the call with the whol
   try {
     const res = await adapter.callTool("t", {});
     assert.equal(res.content[0]?.text, "a\u2028b\u2029c");
+  } finally {
+    await adapter.shutdown();
+  }
+});
+
+test("a call with U+2028 and U+2029 reaches a server that reads with readline, escaped", async () => {
+  const { script } = writeServer(mkTemp("ignis-proto-"), "raw", "raw");
+  const adapter = await startAdapter(script);
+  try {
+    const res = await adapter.callTool("t", { text: "a\u2028b\u2029c" });
+    assert.match(res.content[0].text, /a\\u2028b\\u2029c/);
   } finally {
     await adapter.shutdown();
   }

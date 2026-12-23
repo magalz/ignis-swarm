@@ -25,3 +25,8 @@ export function readLines(stream, onLine, onEnd) {
     stream.pause();
   };
 }
+
+/** One message as a line that `readLines` and `readline` both read whole. */
+export function jsonLine(message) {
+  return `${JSON.stringify(message)}\n`;
+}
