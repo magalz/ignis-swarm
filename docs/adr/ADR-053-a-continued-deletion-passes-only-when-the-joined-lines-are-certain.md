@@ -20,7 +20,7 @@ That denial also covered for the bash reading, which joins all lines before it l
 ## Decision
 - **On Windows nothing changes.** A lone `\` is the root there for `Remove-Item`, and for the `rm.exe` of Git too. Neither the options nor the name of the command can tell a continuation from a target.
 - **On Linux and macOS a lone `\` at a line end is not a target of `rm` and `rmdir`**, because there it is never the root for them.
-- **This holds only for a command without quotes, `#`, `<`, `^`, `$`, backticks, carriage returns and any other backslash.** bash does not continue a line that ends in CRLF: it ends the command there. An expansion can be empty and leave only the root. In a command without all of these the joined lines are exactly what the shell runs, so the bash reading sees every target. The payload of `bash -c` is a command of its own and is judged in the same way.
+- **This holds only for a command without quotes, `#`, `<`, `^`, `$`, braces, backticks, carriage returns and any other backslash.** bash does not continue a line that ends in CRLF: it ends the command there. An expansion can be empty and leave only the root. A lone brace is an argument for bash, and the guard reads it as the start or end of a block. In a command without all of these the joined lines are exactly what the shell runs, so the bash reading sees every target. The payload of `bash -c` is a command of its own and is judged in the same way.
 
 ## Rejected
 - Deciding by the options that PowerShell refuses, such as `-rf`: cmd and PowerShell can start a native `rm` that accepts them.
