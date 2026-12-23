@@ -31,9 +31,9 @@ scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-a
 - A submodule inside a submodule can still hide a change (AGYSWM-237).
 - The snapshot does not notice a second change in a submodule that was already dirty (AGYSWM-237).
 - A worker's apply does not move a submodule (AGYSWM-238).
-- Other ways to keep lines out of a diff are open (AGYSWM-241).
+- Other ways to keep lines out of a diff are the subject of ADR-050.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/git-changes.mjs` (`DIFF_FLAGS`, `collectChanges`), `scripts/workers/worktree.mjs`, `scripts/run-acceptance-review.mjs` (`snapshotWorkingTree`)
 - **Tests:** `tests/git-changes.test.mjs`, `tests/workers-worktree.test.mjs`, `tests/acceptance-review-runner.test.mjs`
-- **Tracker:** AGYSWM-227; follow-ups AGYSWM-237, AGYSWM-238, AGYSWM-241
+- **Tracker:** AGYSWM-227; follow-ups AGYSWM-237, AGYSWM-238
