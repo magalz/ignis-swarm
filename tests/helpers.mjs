@@ -72,7 +72,7 @@ function waitForExit(pid, timeoutMs) {
 function commandLineOf(pid) {
   const query =
     process.platform === "win32"
-      ? spawnSync("powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: "utf8", timeout: 20_000, windowsHide: true })
+      ? spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: "utf8", timeout: 20_000, windowsHide: true })
       : spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
   const text = comparablePath(query.stdout ?? "").trim();
   if (!text) process.emitWarning(`could not read the command line of pid ${pid}, so it is left running`);
