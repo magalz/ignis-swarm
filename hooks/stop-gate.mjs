@@ -61,7 +61,7 @@ function resolveBase(root, env) {
     const options = { cwd: root, env, encoding: "utf8", timeout: 1000, windowsHide: true };
     const res = spawnSync("git", ["merge-base", "HEAD", target], options);
     if (!res.error && res.status === 0) return res.stdout.trim() || "HEAD";
-    if (res.error || res.status !== UNKNOWN_REVISION) return "HEAD";
+    if (!res.error && res.status !== UNKNOWN_REVISION) return "HEAD";
   }
   return "HEAD";
 }

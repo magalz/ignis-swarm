@@ -43,10 +43,6 @@ function failure(res, action) {
   return null;
 }
 
-function firstLine(res) {
-  return res.stdout.toString("utf8").replace(/\r?\n[\s\S]*$/, "");
-}
-
 function outputText(res) {
   return res.stdout.toString("utf8").replace(/\r?\n$/, "");
 }
@@ -126,7 +122,7 @@ export function headSha(root, { env } = {}) {
   if (!res.error && res.status === 1) return "unborn";
   const error = failure(res, "rev-parse --verify HEAD");
   if (error) throw new Error(error.message);
-  return firstLine(res);
+  return outputText(res);
 }
 
 export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAULT_MAX_BYTES, env, timeoutMs = 30_000 } = {}) {
@@ -160,7 +156,7 @@ export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAUL
         result.error = treeFailure;
         return result;
       }
-      baseRev = firstLine(tree);
+      baseRev = outputText(tree);
     }
 
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-git-index-"));
