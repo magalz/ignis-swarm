@@ -450,10 +450,11 @@ test("a server that answers while it is being ended is not pooled, and a second 
 test("Supervisor.shutdown waits for a server whose connect has just failed", async (t) => {
   const { sup, repo, call, started, hold } = setup(t, { servers: { a: { ...STUBBORN, startupTimeoutMs: 1500 } } });
   hold();
-  const startedAt = performance.now();
   const waiting = assert.rejects(call("a", repo()), isStopping);
   waiting.catch(() => {});
-  await waitUntil("the connect to time out", () => performance.now() - startedAt > 1800);
+  await waitUntil("the server to start", () => started().length === 1);
+  const [{ adapter }] = [...sup.pendingConnects.values()];
+  await waitUntil("the failed connect to end its server", () => adapter.proc === null);
   assert.equal(isPidAlive(started()[0]), true);
 
   await sup.shutdown();
