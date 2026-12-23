@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -422,6 +423,58 @@ describe("applyWorktreeDiff", () => {
       fx.cleanup();
     }
   });
+});
+
+describe("removeWorktree result", () => {
+  it("returns true when the folder is gone, also for a worktree that git no longer knows", () => {
+    const fx = makeTempFixture();
+    try {
+      const { worktreePath } = createWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, workerId: "worker-gone" });
+      const remove = () => removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath });
+      fs.rmSync(path.join(worktreePath, ".git"));
+      git(fx.repoRoot, ["worktree", "prune"]);
+
+      assert.equal(remove(), true);
+      assert.equal(fs.existsSync(worktreePath), false);
+      assert.equal(remove(), true);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it(
+    "returns false while a process works in the folder and true once it has ended",
+    { skip: process.platform !== "win32" && "a folder in use can be removed on POSIX" },
+    async () => {
+      const fx = makeTempFixture();
+      let release = async () => {};
+      try {
+        const { worktreePath } = createWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, workerId: "worker-busy" });
+        const remove = () => removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath });
+        const user = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+          cwd: worktreePath,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        const ended = once(user, "exit");
+        release = async () => {
+          user.kill();
+          await ended;
+        };
+        await once(user, "spawn");
+
+        assert.equal(remove(), false);
+        assert.equal(fs.existsSync(worktreePath), true);
+
+        await release();
+        assert.equal(remove(), true);
+        assert.equal(fs.existsSync(worktreePath), false);
+      } finally {
+        await release();
+        fx.cleanup();
+      }
+    },
+  );
 });
 
 describe("removeWorktree path-traversal protection", () => {
