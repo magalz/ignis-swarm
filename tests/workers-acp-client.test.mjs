@@ -1,7 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -66,6 +66,8 @@ let cfg = {};
 try {
   cfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
 } catch {}
+
+if (cfg.ignoresSigterm) process.on("SIGTERM", () => {});
 
 if (cfg.staysWithChild) {
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", process.cwd()], {
@@ -1946,6 +1948,38 @@ describe("AcpWorkerClient close()", () => {
     assert.deepEqual([pid, left].map(isPidAlive), [true, true]);
     await client.close();
     await waitUntil("agy and its child to end", () => ![pid, left].some(isPidAlive), 5000);
+  });
+
+  it("answers only when agy has ended, also when agy outlives the call that ends it", async (t) => {
+    const { client, cwd } = await startClient({ ignoresSigterm: true });
+    const { proc } = client;
+    t.after(() => killIfOwn(proc.pid, mockScriptPath));
+    if (process.platform === "win32") {
+      const spawnNow = childProcess.spawn;
+      const { mock } = t.mock.method(childProcess, "spawn", (command, args, options) => {
+        setTimeout(() => spawnNow(command, args, options), 300);
+        const early = new EventEmitter();
+        setImmediate(() => early.emit("exit", 0));
+        return early;
+      });
+      syncBuiltinESMExports();
+      t.after(() => {
+        mock.restore();
+        syncBuiltinESMExports();
+      });
+    }
+    await client.close();
+    assert.notDeepEqual([proc.exitCode, proc.signalCode], [null, null]);
+    fs.rmSync(cwd, { recursive: true });
+  });
+
+  it("answers after a short limit when agy does not end", async () => {
+    const client = new AcpWorkerClient({ workerId: "w-stuck", cwd: tmpRoot, model: "deepseek-flash" });
+    client.proc = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, killed: false });
+    const started = performance.now();
+    await client.close();
+    const tookMs = performance.now() - started;
+    assert.ok(tookMs > 500 && tookMs < 5000, `close() took ${tookMs} ms`);
   });
 
   it("ends what an agy that a signal has ended left in its group, and nothing on Windows", async (t) => {

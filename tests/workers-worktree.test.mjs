@@ -597,6 +597,31 @@ describe("removeWorktree result", () => {
   });
 
   it(
+    "removes a folder that a process holds for a moment",
+    { skip: process.platform !== "win32" && "a folder in use can be removed on POSIX" },
+    async () => {
+      const fx = makeTempFixture();
+      let ended;
+      try {
+        const { worktreePath } = createWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, workerId: "worker-brief" });
+        const user = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setTimeout(() => {}, 600)"], {
+          cwd: worktreePath,
+          stdio: ["ignore", "pipe", "ignore"],
+          windowsHide: true,
+        });
+        ended = once(user, "exit");
+        await once(user.stdout, "data");
+
+        assert.equal(removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath }), true);
+        assert.equal(fs.existsSync(worktreePath), false);
+      } finally {
+        await ended;
+        fx.cleanup();
+      }
+    },
+  );
+
+  it(
     "returns false while a process works in the folder and true once it has ended",
     { skip: process.platform !== "win32" && "a folder in use can be removed on POSIX" },
     async () => {

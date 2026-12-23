@@ -73,6 +73,41 @@ function withProcessEnv(patch, fn) {
   }
 }
 
+// Run fn while the first `failures` removals of a scratch folder fail as they do on a folder in use.
+function withBusyScratch(failures, fn) {
+  const native = fs.rmSync;
+  const scratches = new Set();
+  let failuresLeft = failures;
+  fs.rmSync = (target, options) => {
+    if (path.basename(target).startsWith("ignis-git-index-")) {
+      scratches.add(target);
+      if (failuresLeft-- > 0) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+    }
+    return native(target, options);
+  };
+  try {
+    const result = fn();
+    return { result, left: [...scratches].filter((dir) => fs.existsSync(dir)) };
+  } finally {
+    fs.rmSync = native;
+    for (const dir of scratches) native(dir, { recursive: true, force: true });
+  }
+}
+
+for (const [name, failures, leftCount] of [["for a moment is removed", 3, 0], ["for good does not fail the diff", Infinity, 1]]) {
+  test(`collectChanges: a scratch folder that is in use ${name}`, () => {
+    withRepo({ files: { "a.txt": "one\n" } }, ({ dir, env }) => {
+      write(dir, "a.txt", "two\n");
+      const started = performance.now();
+      const { result, left } = withBusyScratch(failures, () => collectChanges(dir, { env }));
+      assert.equal(result.error, null);
+      assert.match(result.diff, /^\+two$/m);
+      assert.equal(left.length, leftCount);
+      assert.ok(performance.now() - started < 10_000);
+    });
+  });
+}
+
 test("collectChanges: a modified tracked file and a new untracked file both appear; the real index is untouched", () => {
   withRepo({ files: { "tracked.txt": "one\n" } }, ({ dir, env }) => {
     write(dir, "tracked.txt", "two\n");
