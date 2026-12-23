@@ -959,6 +959,18 @@ const CONTINUED_DELETIONS = [
     ]),
   ),
   ["rm -r \\\n-f /", "deny", "deny"],
+  ...["rm -rf", "rmdir", "rmdir -p", "sudo rm -rf"].flatMap((head) =>
+    ["echo \\\\\n", "# \\\n", "echo # \\\n", 'echo "\\\\\n"\n', "cat <<'EOF'\nx\\\nEOF\n"].map((before) => [
+      `${before}${head} \\\n  /\ncat <<'EOF'\nok\nEOF`,
+      "deny",
+      "deny",
+    ]),
+  ),
+  ["echo \\\\\nrm -rf \\\n  /", "deny", "deny"],
+  ["# \\\nrm -rf \\\n  ~", "deny", "deny"],
+  ["bash -c 'echo \\\\\nrm -rf \\\n  /'", "deny", "deny"],
+  ["echo \\' && rm -rf \\\\\n\n", "deny", "deny"],
+  ['Write-Host `"x; rm -rf \\\r`\n\n  x', "deny", "deny"],
   ["bash -c 'rm -rf \\\n  /'", "deny", "deny"],
 
   ["rm -rf \\", "deny", "deny"],
@@ -973,7 +985,7 @@ const CONTINUED_DELETIONS = [
   ["rm -rf C:\\\n  x", "deny", "deny"],
   ["rm -rf \\`\n\n  x", "deny", "deny"],
   ["rm -rf \\^\n\n  x", "deny", "deny"],
-  ...["Remove-Item -Recurse", "ri -r", "del /s", "rd /s"].flatMap((head) =>
+  ...["Remove-Item -Recurse", "ri -r", "del /s", "erase /s", "rd /s"].flatMap((head) =>
     ["", "\n  x", "\r\n  x"].map((next) => [`${head} \\${next}`, "deny", "deny"]),
   ),
 ];
