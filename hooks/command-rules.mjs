@@ -24,7 +24,7 @@ const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
-const NOT_JUST_JOINED_LINES = /["'`#^<]|\\(?!\r?\n)/;
+const NOT_PLAIN_WORDS = /[^\w \t\n.,:;=@%+/&()\\-]|\\(?!\n)|\.\./;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
 const POWERSHELL_VALUE_PARAMETERS = [
   ["-path", 2, true],
@@ -335,7 +335,7 @@ function scan(script, escapes, stringMode, ticks, continuesLines) {
       endWord();
     } else {
       frame.unclear ||= ch === "#" && frame.current === null;
-      frame.continuesLine ||= continuesLines && ch === "\\" && frame.current === null && /^\r?\n/.test(script.slice(i + 1, i + 3));
+      frame.continuesLine ||= continuesLines && ch === "\\" && frame.current === null && script[i + 1] === "\n";
       frame.current = (frame.current ?? "") + ch;
     }
   }
@@ -699,7 +699,7 @@ function evaluateScript(script, depth, stringMode = false) {
     [script.replace(/`\r?\n/g, ""), false, TICK_ESCAPE],
     [script.replace(/\^\r?\n/g, ""), false, TICK_LITERAL],
   ];
-  const continuesLines = process.platform !== "win32" && !NOT_JUST_JOINED_LINES.test(script);
+  const continuesLines = process.platform !== "win32" && !NOT_PLAIN_WORDS.test(script);
   let verdict = null;
   for (const [joined, escapes, ticks] of dialects) {
     work += joined.length;

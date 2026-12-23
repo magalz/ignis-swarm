@@ -279,8 +279,9 @@ function cmdWriteBrief(flags) {
     throw new Error("write-brief --location must be shared or local");
   }
   const text = readBoundedFile(path.resolve(flags.file), MAX_BRIEF_BYTES, "brief file");
-  const { root } = readProjectState(cwd);
+  const root = resolveWorkspaceRoot(cwd);
   assertStateWritable(root);
+  readProjectState(cwd);
   const files = computeFingerprint(root);
   const written = writeBrief(cwd, text, { location: flags.location });
   const state = writeProjectState(cwd, {
@@ -300,11 +301,11 @@ function cmdWriteBrief(flags) {
 
 function cmdMarkFresh(flags) {
   const cwd = resolveCwd(flags);
+  assertStateWritable(resolveWorkspaceRoot(cwd));
   const current = readProjectState(cwd);
   if (current.state === null) {
     throw new Error("project setup has not run here; use write-brief first");
   }
-  assertStateWritable(current.root);
   const state = writeProjectState(cwd, {
     fingerprint: { recordedAt: new Date().toISOString(), files: computeFingerprint(current.root) },
   });

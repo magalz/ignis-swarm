@@ -123,6 +123,14 @@ test("compaction-watch skips subagents even above the threshold", (t) => {
   assert.deepEqual(runHook({ conversationId: "conv-sub", transcriptPath, isSubagent: true }, iso), {});
 });
 
+test("compaction-watch stays silent in the session of a broker worker", (t) => {
+  const { iso, transcriptPath } = setup(t);
+  fs.writeFileSync(transcriptPath, userInput() + pad(1, 110 * KB));
+  const payload = { conversationId: "conv-worker", transcriptPath, lastUserInput: "Do the task." };
+  assert.deepEqual(runHook(payload, { ...iso, env: { ...iso.env, IGNIS_SWARM_WORKER: "1" } }), {});
+  assert.match(messageOf(runHook(payload, { ...iso, env: { ...iso.env, IGNIS_SWARM_WORKER: "0" } })), PROMPT_TAG);
+});
+
 test("compaction-watch emits a Preserve block that points to the slash menu", (t) => {
   const { iso, transcriptPath } = setup(t);
   fs.writeFileSync(transcriptPath, pad(0, 110 * KB));

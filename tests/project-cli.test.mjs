@@ -632,6 +632,14 @@ test("project state writers refuse a repository that tracks state or where git f
     assert.deepEqual(fs.readFileSync(statePath(repo)), before);
     assert.equal(fs.existsSync(path.join(repo, ".agents")), false);
 
+    fs.writeFileSync(statePath(repo), "{ not json");
+    for (const args of [["mark-fresh"], ["write-brief", "--file", briefFile, "--location", "shared"]]) {
+      const malformed = cli(iso, [...args, "--cwd", repo]);
+      assert.equal(malformed.status, 1, malformed.stderr);
+      assert.match(malformed.stderr, trackedPattern, args[0]);
+    }
+    fs.writeFileSync(statePath(repo), before);
+
     const gitFailed = path.join(iso.dirs.root, "git-failed");
     fs.mkdirSync(gitFailed, { recursive: true });
     const missingGitDir = path.join(iso.dirs.root, "missing-gitdir").replaceAll("\\", "/");
