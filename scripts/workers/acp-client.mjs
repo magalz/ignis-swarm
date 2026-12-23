@@ -51,12 +51,16 @@ function extractText(content) {
   return "";
 }
 
+function toCount(value) {
+  return typeof value === "object" ? 0 : Number(value) || 0;
+}
+
 function normalizeUsage(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const inputTokens = Number(raw.inputTokens ?? raw.input_tokens ?? 0) || 0;
-  const outputTokens = Number(raw.outputTokens ?? raw.output_tokens ?? 0) || 0;
-  const cachedReadTokens = Number(raw.cachedReadTokens ?? raw.cached_read_tokens ?? 0) || 0;
-  const totalTokens = Number(raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens) || 0;
+  const inputTokens = toCount(raw.inputTokens ?? raw.input_tokens);
+  const outputTokens = toCount(raw.outputTokens ?? raw.output_tokens);
+  const cachedReadTokens = toCount(raw.cachedReadTokens ?? raw.cached_read_tokens);
+  const totalTokens = toCount(raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens);
   return {
     inputTokens,
     outputTokens,
@@ -94,9 +98,14 @@ function resolveCanonicalPath(targetPath) {
   }
 }
 
+function climbsInUrl(url) {
+  return process.platform !== "win32" && /[:\\/](\.|%2e){2}([\\/?#]|$)/i.test(url.replace(/[\t\r\n]/g, ""));
+}
+
 function toFileSystemPath(targetPath) {
   if (targetPath.startsWith("~")) return null;
   if (/^file:/i.test(targetPath)) {
+    if (climbsInUrl(targetPath)) return null;
     try {
       return fileURLToPath(targetPath);
     } catch {
@@ -108,10 +117,15 @@ function toFileSystemPath(targetPath) {
   return targetPath;
 }
 
+function shareRoot(value) {
+  const resolved = path.resolve(value);
+  const longRoot = /^\\\\[?.]\\UNC(\\[^\\]*){0,2}/i.exec(resolved)?.[0];
+  return (longRoot ?? path.parse(resolved).root).toLowerCase();
+}
+
 function isOnAnotherShare(ownPaths, resolvedTarget) {
   if (process.platform !== "win32" || !resolvedTarget.startsWith("\\\\")) return false;
-  const rootOf = (value) => path.parse(path.resolve(value)).root.toLowerCase();
-  return !ownPaths.some((own) => rootOf(own) === rootOf(resolvedTarget));
+  return !ownPaths.some((own) => shareRoot(own) === shareRoot(resolvedTarget));
 }
 
 function isSpelledDifferently(resolvedTarget) {
@@ -138,13 +152,15 @@ function isPathInsideCwd(cwd, targetPath) {
   if (!fsPath) return false;
   const canonicalCwd = resolveCanonicalPath(cwd);
   if (!canonicalCwd) return false;
-  const resolvedTarget = path.resolve(canonicalCwd, fsPath);
-  if (isOnAnotherShare([cwd, canonicalCwd], resolvedTarget)) return false;
-  if (isSpelledDifferently(resolvedTarget) || climbsFromLink(canonicalCwd, fsPath)) return false;
-  const canonicalTarget = resolveCanonicalPath(resolvedTarget);
-  if (!canonicalTarget) return false;
+  const ownPaths = [canonicalCwd, cwd];
+  const resolvedTargets = [...new Set(ownPaths.map((base) => path.resolve(base, fsPath)))];
+  if (resolvedTargets.some((target) => isOnAnotherShare(ownPaths, target))) return false;
+  if (isSpelledDifferently(resolvedTargets[0]) || climbsFromLink(canonicalCwd, fsPath)) return false;
   const cwdPrefix = canonicalCwd.endsWith(path.sep) ? canonicalCwd : canonicalCwd + path.sep;
-  return canonicalTarget === canonicalCwd || canonicalTarget.startsWith(cwdPrefix);
+  return resolvedTargets.every((target) => {
+    const canonicalTarget = resolveCanonicalPath(target);
+    return canonicalTarget !== null && (canonicalTarget === canonicalCwd || canonicalTarget.startsWith(cwdPrefix));
+  });
 }
 
 function collectPermissionPaths(params) {
@@ -178,7 +194,8 @@ function collectPermissionPaths(params) {
 }
 
 function evaluatePermissionDecision({ permissionMode, sandbox, cwd, params }) {
-  const rawKind = String(params?.toolCall?.kind ?? params?.kind ?? "").trim().toLowerCase();
+  const requestedKind = params?.toolCall?.kind ?? params?.kind;
+  const rawKind = typeof requestedKind === "string" ? requestedKind.trim().toLowerCase() : "";
 
   if (permissionMode === "full") {
     return { allow: true, kind: rawKind || "any", reason: "full permission mode" };
@@ -411,7 +428,7 @@ export class AcpWorkerClient {
 
   _handleSessionUpdate(params) {
     const update = params?.update && typeof params.update === "object" ? params.update : params || {};
-    const kind = String(update.sessionUpdate ?? update.type ?? "");
+    const kind = update.sessionUpdate ?? update.type;
 
     if (kind === "agent_thought_chunk") {
       this._emit("thought", { text: extractText(update.content ?? update) });
@@ -464,7 +481,7 @@ export class AcpWorkerClient {
 
     if (kind === "error") {
       this._emit("error", {
-        message: this._redact(update.message ?? (extractText(update.content) || "ACP error")),
+        message: this._redact(extractText(update.message) || extractText(update.content) || "ACP error"),
       });
       return;
     }
@@ -507,7 +524,7 @@ export class AcpWorkerClient {
     this._write({
       jsonrpc: "2.0",
       id: msg.id,
-      error: { code: -32601, message: `Method not found: ${msg.method}` },
+      error: { code: -32601, message: `Method not found: ${extractText(msg.method)}` },
     });
   }
 
@@ -537,7 +554,7 @@ export class AcpWorkerClient {
       this._pending.delete(msg.id);
       if (entry.timer) clearTimeout(entry.timer);
       if (msg.error) {
-        entry.reject(new Error(this._redact(msg.error.message || "ACP JSON-RPC error")));
+        entry.reject(new Error(this._redact(extractText(msg.error.message) || "ACP JSON-RPC error")));
       } else {
         entry.resolve(msg.result ?? null);
       }
