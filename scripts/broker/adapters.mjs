@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { readLines } from "../lib/json-lines.mjs";
 import "../lib/program-lookup.mjs";
 import { BROKER_VERSION, safeUrl } from "./config.mjs";
 
@@ -389,8 +390,7 @@ export class McpStdioAdapter extends McpAdapterBase {
     }
 
     if (this.proc.stdout) {
-      const outRl = readline.createInterface({ input: this.proc.stdout });
-      outRl.on("line", (line) => {
+      const receive = (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
         let msg;
@@ -422,8 +422,8 @@ export class McpStdioAdapter extends McpAdapterBase {
             entry.resolve(msg.result ?? null);
           }
         }
-      });
-      outRl.on("close", () => {
+      };
+      readLines(this.proc.stdout, receive, () => {
         stdoutClosed = true;
         this.alive = false;
         armFallbackTimer();

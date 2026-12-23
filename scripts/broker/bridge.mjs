@@ -1,4 +1,4 @@
-import readline from "node:readline";
+import { readLines } from "../lib/json-lines.mjs";
 import { ensureDaemon } from "./lifecycle.mjs";
 
 function injectDefaultCwd(msg, defaultCwd) {
@@ -75,22 +75,21 @@ async function handle(home, dataDir, entryScript, msg, isNotification) {
 }
 
 export async function runMcpBridge(home, dataDir, entryScript, defaultCwd) {
-  const rl = readline.createInterface({ input: process.stdin });
   const inFlight = new Set();
 
-  for await (const line of rl) {
+  const receive = (line) => {
     const trimmed = line.trim();
-    if (!trimmed) continue;
+    if (!trimmed) return;
 
     let msg;
     try {
       msg = JSON.parse(trimmed);
     } catch {
-      continue;
+      return;
     }
 
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
-      continue;
+      return;
     }
 
     const isNotification =
@@ -104,7 +103,11 @@ export async function runMcpBridge(home, dataDir, entryScript, defaultCwd) {
       inFlight.delete(task)
     );
     inFlight.add(task);
-  }
+  };
 
+  await new Promise((resolve, reject) => {
+    process.stdin.on("error", reject);
+    readLines(process.stdin, receive, resolve);
+  });
   await Promise.allSettled([...inFlight]);
 }
