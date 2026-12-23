@@ -9,6 +9,7 @@ import {
   DEFAULT_AGY_GEMINI_MODEL,
   DEFAULT_PHASE0_EFFORT,
   DEFAULT_PHASE4_EFFORT,
+  DEFAULT_WORKER_MODELS,
   MODEL_SLUG_RE,
   VALID_REVIEW_EFFORTS,
   isDisallowedReviewModel,
@@ -938,6 +939,11 @@ function agyReviewNotice(agy) {
   return `This account lists no Gemini reviewer (Neon or Carbon), so the default review chain (agy/${DEFAULT_AGY_GEMINI_MODEL}) cannot run on it. The review needs a Claude or Codex step.`;
 }
 
+function agyWorkerNotice(agy) {
+  if (!agy.available || agy.geminiHeliumModels.length > 0) return null;
+  return `This account lists no Gemini Helium model, so coding workers use the fallback model ${DEFAULT_WORKER_MODELS.fallback}.`;
+}
+
 export function defaultMcpSourcePath(fromFlag) {
   return typeof fromFlag === "string"
     ? fromFlag
@@ -973,7 +979,7 @@ export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
     onboarding,
     ...probeMcpsAndClis(home, fromMcpPath),
     codex: probeCodexModels(codexHome),
-    agy: { ...agy, reviewNotice: agyReviewNotice(agy) },
+    agy: { ...agy, reviewNotice: agyReviewNotice(agy), workerNotice: agyWorkerNotice(agy) },
     localBrokerConfig: probeLocalBrokerConfig(dataDir, cwd),
     workers: {
       deepseekKeySet: Boolean(resolveDeepSeekApiKey(home)),
