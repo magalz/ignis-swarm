@@ -14,11 +14,20 @@ const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "sc
 const POSIX = process.platform !== "win32";
 const brokerArgs = (dataDir) => [BIN, "daemon", "--data-dir", path.resolve(dataDir)];
 
-// An env where `ps` and `powershell` cannot be found, so the identity query fails.
+const NO_PROC = `
+import fs from "node:fs";
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...rest) => {
+  if (String(file).startsWith("/proc/")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+  return read(file, ...rest);
+};
+`;
+
+// An env where `ps` and `powershell` cannot be found and /proc cannot be read, so the identity query fails.
 // Windows env names are case-insensitive: drop every PATH variant, or `Path` wins.
 function envWithoutTools(env, emptyBin) {
   const kept = Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== "PATH"));
-  return { ...kept, PATH: emptyBin };
+  return { ...kept, PATH: emptyBin, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(NO_PROC)}` };
 }
 
 function stopDaemonFor({ env, dataDir }) {
@@ -718,8 +727,8 @@ test("a data dir with spaces is matched", async (t) => {
   assert.equal(isPidAlive(info.pid), false, "a daemon of a data dir with spaces was not recognised");
 });
 
-// ps gives characters outside ASCII only in a UTF-8 locale (AGYSWM-261), so this file does not depend on the one of the machine.
-if (process.platform !== "win32") process.env.LC_ALL = process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
+// Without a UTF-8 locale ps replaces characters outside ASCII: the daemon must be recognized all the same (AGYSWM-261).
+if (POSIX) process.env.LC_ALL = "C";
 
 /** Start a daemon that never answers in the new folder `name`; its command line names the folder `ownerName`. */
 async function startMuteDaemonIn(t, name, ownerName = name) {
@@ -774,6 +783,51 @@ test("a daemon whose folder differs only in a character outside ASCII counts as 
   assert.equal(await stopDaemon(dataDir), false);
   assert.equal(isRunning(child), true, "the daemon of another folder was ended");
   assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
+});
+
+test("a daemon whose folder continues this name with a space and a dash counts as another daemon", { skip: process.platform === "darwin" && "ps does not separate the arguments" }, async (t) => {
+  const { dataDir, child } = await startMuteDaemonIn(t, "data", "data -x");
+  assert.equal(await stopDaemon(dataDir), false);
+  assert.equal(isRunning(child), true, "the daemon of another folder was ended");
+  assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
+});
+
+const LINUX_ONLY = { skip: process.platform !== "linux" && "only Linux has /proc/<pid>/cmdline" };
+
+function mockCommandLineFile(t, pid, answer) {
+  const readFileSync = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (file, ...rest) => (file === `/proc/${pid}/cmdline` ? answer() : readFileSync(file, ...rest)));
+  return () => mock.mock.calls.some((call) => call.arguments[0] === `/proc/${pid}/cmdline`);
+}
+
+function denyRead(code) {
+  throw Object.assign(new Error(code), { code });
+}
+
+test("stopDaemon asks ps when /proc cannot be read", LINUX_ONLY, async (t) => {
+  const { dataDir, child } = await startMuteDaemonIn(t, "data dir");
+  const wasRead = mockCommandLineFile(t, child.pid, () => denyRead("EACCES"));
+  assert.equal(await stopDaemon(dataDir), true);
+  assert.equal(wasRead(), true, "/proc was not asked first");
+  await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
+});
+
+test("a daemon that ends while its command line is read counts as not running", LINUX_ONLY, async (t) => {
+  const { dataDir, child } = await startMuteDaemonIn(t, "data");
+  mockCommandLineFile(t, child.pid, () => {
+    child.kill("SIGKILL");
+    denyRead("ENOENT");
+  });
+  assert.equal(await stopDaemon(dataDir), false);
+  assert.equal(readDaemonInfo(dataDir), null);
+});
+
+test("a process with an empty command line counts as another program", LINUX_ONLY, async (t) => {
+  const { dataDir, child } = await startMuteDaemonIn(t, "data");
+  mockCommandLineFile(t, child.pid, () => "");
+  assert.equal(await stopDaemon(dataDir), false);
+  assert.equal(isRunning(child), true);
+  assert.equal(readDaemonInfo(dataDir), null);
 });
 
 test("ignis-broker stop fails and names the pid when it cannot read what the hung process is", async (t) => {
