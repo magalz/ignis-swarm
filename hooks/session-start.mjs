@@ -52,6 +52,8 @@ export const CHECKS_DEADLINE_MS = 3500;
 const MEMTRACE_TIMEOUT_MS = 3000;
 const BROKER_TIMEOUT_MS = 2500;
 const MAX_CHILD_OUTPUT = 1024 * 1024;
+const WINDOWS = process.platform === "win32";
+const END_GROUP_WITH_HOOK = '( ( read -r line <&3 || kill -KILL 0 ) >/dev/null 2>&1 & ); exec "$@" 3<&-';
 
 const runningChildren = new Set();
 
@@ -181,12 +183,17 @@ function buildProjectNotices(cwd, onboardingDone) {
 }
 
 function killChild(child) {
-  if (process.platform === "win32" && child.pid && child.exitCode === null && child.signalCode === null) {
+  const running = child.pid && child.exitCode === null && child.signalCode === null;
+  if (running && WINDOWS) {
     spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
       stdio: "ignore",
       timeout: 1000,
       windowsHide: true,
     });
+  } else if (running) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {}
   }
   child.kill();
   child.stdout?.destroy();
@@ -203,10 +210,14 @@ function runCommand(resolved, cwd, timeoutMs) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(resolved.command, resolved.args, {
+      const [command, args] = WINDOWS
+        ? [resolved.command, resolved.args]
+        : ["/bin/sh", ["-c", END_GROUP_WITH_HOOK, "sh", resolved.command, ...resolved.args]];
+      child = spawn(command, args, {
         cwd,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe", ...(WINDOWS ? [] : ["pipe"])],
         windowsHide: true,
+        detached: !WINDOWS,
         ...resolved.options,
       });
     } catch (error) {
@@ -238,6 +249,8 @@ function runCommand(resolved, cwd, timeoutMs) {
     child.stderr.on("data", (chunk) => {
       if (stderr.length < MAX_CHILD_OUTPUT) stderr += chunk;
     });
+    child.stdio[3]?.on("error", () => {});
+    child.on("exit", () => child.stdio[3]?.end("ended\n"));
     child.on("error", (error) => finish(error, null));
     child.on("close", (status) => finish(null, status));
   });
