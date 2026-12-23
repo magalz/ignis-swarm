@@ -68,6 +68,7 @@ export const WORKERS_UI_MIME = "text/html;profile=mcp-app";
 export const CHILD_ENV_ALLOWLIST = new Set([
   "PATH",
   "PATHEXT",
+  "NODEFAULTCURRENTDIRECTORYINEXEPATH",
   "HOME",
   "USERPROFILE",
   "HOMEDRIVE",

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
+import "../scripts/lib/program-lookup.mjs";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
@@ -363,6 +364,7 @@ function buildReviewRoutingNotice(routing, legacyStrategy = null) {
   const resolved = resolveEffectiveChain(routing, { phase: "phase4" });
   const blindRunner = pluginScript("run-blind-review.mjs");
   const acceptanceRunner = pluginScript("run-acceptance-review.mjs");
+  const checksOption = resolved.steps.some((step) => step.provider === "claude") ? " --checks <checks-file>" : "";
   const lines = [];
   if (resolved.mode === "unconfigured") {
     lines.push(
@@ -371,7 +373,7 @@ function buildReviewRoutingNotice(routing, legacyStrategy = null) {
   } else {
     lines.push(
       `[ignis-swarm][Phase 4 Review Routing] chain=[${formatChainSummary(resolved.steps)}]. ` +
-        `Runners: blind=\`node "${blindRunner}" --base <base-sha>\`, acceptance=\`node "${acceptanceRunner}" --plan <plan-path> --base <base-sha>\` ` +
+        `Runners: blind=\`node "${blindRunner}" --base <base-sha>\`, acceptance=\`node "${acceptanceRunner}" --plan <plan-path> --base <base-sha>${checksOption}\` ` +
         `(add \`--execution-context swarm\` in /swarm). ${REVIEWER_POLICY}`,
     );
   }

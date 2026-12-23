@@ -379,6 +379,75 @@ test("collectChanges keeps git's racy-clean protection: a same-size edit in a ra
   });
 });
 
+test("collectChanges shows a submodule change that the repository asks git to ignore", async (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { env } = iso;
+  const dir = path.join(iso.dirs.root, "repo");
+  const sub = path.join(dir, "sub");
+  const modules = '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n';
+  const ignoring = `${modules}\tignore = all\n`;
+  initGitRepo(dir, { env, commit: false, files: { ".gitmodules": ignoring } });
+  initGitRepo(sub, { env, files: { "inner.txt": "one\n" } });
+  const hashes = [];
+  for (const content of ["one\n", "two\n"]) {
+    write(sub, "inner.txt", content);
+    if (hashes.length > 0) runGit(sub, ["commit", "-am", "change inner"], { env });
+    hashes.push(runGit(sub, ["rev-parse", "HEAD"], { env }));
+    runGit(dir, ["add", "--force", ".gitmodules", "sub"], { env });
+    runGit(dir, ["commit", "-m", "record sub"], { env });
+  }
+  const move = `-Subproject commit ${hashes[0]}\n+Subproject commit ${hashes[1]}\n`;
+
+  await t.test("a commit that moves the submodule, with ignore = all in .gitmodules", () => {
+    const result = collectChanges(dir, { env, base: "HEAD~1" });
+    assert.equal(result.error, null);
+    assert.ok(result.diff.includes(move), result.diff);
+  });
+
+  await t.test("a commit that moves the submodule, with diff.ignoreSubmodules=all in the config", () => {
+    write(dir, ".gitmodules", modules);
+    runGit(dir, ["config", "diff.ignoreSubmodules", "all"], { env });
+    try {
+      const result = collectChanges(dir, { env, base: "HEAD~1" });
+      assert.equal(result.error, null);
+      assert.ok(result.diff.includes(move), result.diff);
+    } finally {
+      runGit(dir, ["config", "--unset", "diff.ignoreSubmodules"], { env });
+      write(dir, ".gitmodules", ignoring);
+    }
+  });
+
+  await t.test("a commit that moves the submodule, with diff.submodule=log in the config", () => {
+    runGit(dir, ["config", "diff.submodule", "log"], { env });
+    try {
+      const result = collectChanges(dir, { env, base: "HEAD~1" });
+      assert.equal(result.error, null);
+      assert.ok(result.diff.includes(move), result.diff);
+    } finally {
+      runGit(dir, ["config", "--unset", "diff.submodule"], { env });
+    }
+  });
+
+  await t.test("a changed tracked file in the submodule", () => {
+    write(sub, "inner.txt", "three\n");
+    try {
+      const result = collectChanges(dir, { env });
+      assert.equal(result.error, null);
+      assert.ok(result.diff.includes(`+Subproject commit ${hashes[1]}-dirty\n`), result.diff);
+    } finally {
+      write(sub, "inner.txt", "two\n");
+    }
+  });
+
+  await t.test("a file that is only untracked in the submodule is not a change", () => {
+    write(sub, "loose.txt", "loose\n");
+    const result = collectChanges(dir, { env });
+    assert.equal(result.error, null);
+    assert.equal(result.diff, "");
+  });
+});
+
 test("gitEnv drops GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE and keeps the rest", () => {
   const out = gitEnv({ GIT_DIR: "a", GIT_WORK_TREE: "b", GIT_INDEX_FILE: "c", GIT_CONFIG_GLOBAL: "d", PATH: "p" });
   assert.deepEqual(out, { GIT_CONFIG_GLOBAL: "d", PATH: "p" });

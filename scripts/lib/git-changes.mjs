@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import "./program-lookup.mjs";
 
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const BUFFER_SLACK = 1024;
@@ -9,7 +10,15 @@ const NUL = Buffer.from([0]);
 const SLASH = 0x2f;
 const GIT_TARGET_ENV = /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/;
 const GIT_TARGET_ENV_CI = /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/i;
-const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+export const DIFF_FLAGS = [
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--submodule=short",
+  "--ignore-submodules=untracked",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+];
 
 function git(cwd, args, { env, timeoutMs, input, maxBuffer, extraEnv } = {}) {
   return spawnSync("git", ["-c", "core.quotePath=false", ...args], {

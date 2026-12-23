@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import "../lib/program-lookup.mjs";
 import {
   VALID_DIFF_MODES,
   MAX_DIFF_PREVIEW_BYTES,
@@ -10,13 +11,12 @@ import {
   truncateUtf8Buffer,
   validateWorkerId,
 } from "./constants.mjs";
-import { gitEnv, gitToplevel, headSha } from "../lib/git-changes.mjs";
+import { DIFF_FLAGS, gitEnv, gitToplevel, headSha } from "../lib/git-changes.mjs";
 
 const FULL_PATCH_MAX_BUFFER = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const NUL = Buffer.from([0]);
 const SLASH = 0x2f;
-const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 
 function runGit(cwd, args, { env, input, timeoutMs = DEFAULT_TIMEOUT_MS, maxBuffer = FULL_PATCH_MAX_BUFFER, extraEnv } = {}) {
   return spawnSync("git", ["-c", "core.quotePath=false", ...args], {
@@ -145,7 +145,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
 
     const nameStatusRes = runGit(
       worktreePath,
-      ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--name-status", "-z", baseRef, "--"],
+      ["diff", ...DIFF_FLAGS, "--name-status", "-z", baseRef, "--"],
       { env, extraEnv: indexEnv },
     );
     const nameStatusErr = gitError(nameStatusRes, "diff --name-status");
@@ -154,7 +154,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
 
     const statRes = runGit(
       worktreePath,
-      ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", baseRef, "--"],
+      ["diff", ...DIFF_FLAGS, "--stat", baseRef, "--"],
       { env, extraEnv: indexEnv },
     );
     const statErr = gitError(statRes, "diff --stat");

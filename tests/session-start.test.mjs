@@ -110,10 +110,12 @@ function nonRoutingText(out) {
     .join("\n");
 }
 
-function chainRoutingNotice(chainSummary) {
+const CHECKS_OPTION = " --checks <checks-file>";
+
+function chainRoutingNotice(chainSummary, checksOption = "") {
   return (
     `[ignis-swarm][Phase 4 Review Routing] chain=[${chainSummary}]. ` +
-    `Runners: blind=\`node "${RUNNER}" --base <base-sha>\`, acceptance=\`node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha>\` ` +
+    `Runners: blind=\`node "${RUNNER}" --base <base-sha>\`, acceptance=\`node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha>${checksOption}\` ` +
     `(add \`--execution-context swarm\` in /swarm). ${REVIEWER_POLICY}`
   );
 }
@@ -149,11 +151,11 @@ function routingState(strategy) {
 }
 
 function headlessAlwaysNotice() {
-  return [chainRoutingNotice("claude(high) -> agy/gemini-4-neon-high"), legacyMigrationNotice("headless_always")].join("\n");
+  return [chainRoutingNotice("claude(high) -> agy/gemini-4-neon-high", CHECKS_OPTION), legacyMigrationNotice("headless_always")].join("\n");
 }
 
 function antigravityFirstNotice() {
-  return [chainRoutingNotice("agy/gemini-4-neon-high -> claude(high)"), legacyMigrationNotice("antigravity_first")].join("\n");
+  return [chainRoutingNotice("agy/gemini-4-neon-high -> claude(high)", CHECKS_OPTION), legacyMigrationNotice("antigravity_first")].join("\n");
 }
 
 test("session-start emits nothing outside a project directory", () => {
@@ -442,7 +444,7 @@ test("session-start injects chain routing notice and migration notice for legacy
   });
 });
 
-test("session-start injects chain routing notice without migration notice for strategy=chain", () => {
+test("session-start names --checks only in the acceptance command for a strategy=chain with a claude step", () => {
   withIso((iso) => {
     const out = routingMessage(iso, {
       reviewRouting: {
@@ -456,8 +458,23 @@ test("session-start injects chain routing notice without migration notice for st
     });
     assert.equal(
       sessionMessage(out),
-      chainRoutingNotice("claude/opus(medium) -> agy/claude-opus-5-5-medium -> agy/gemini-4-neon-high"),
+      chainRoutingNotice("claude/opus(medium) -> agy/claude-opus-5-5-medium -> agy/gemini-4-neon-high", CHECKS_OPTION),
     );
+  });
+});
+
+test("session-start names no --checks for a chain without a claude step", () => {
+  withIso((iso) => {
+    const out = routingMessage(iso, {
+      reviewRouting: {
+        strategy: "chain",
+        fallbackChain: [
+          { provider: "codex", model: null, effort: null },
+          { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+        ],
+      },
+    });
+    assert.equal(sessionMessage(out), chainRoutingNotice("codex -> agy/claude-opus-5-5-medium"));
   });
 });
 

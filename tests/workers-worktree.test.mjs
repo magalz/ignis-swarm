@@ -213,6 +213,38 @@ describe("diffWorktree", () => {
     }
   });
 
+  it("has a moved submodule in the patch, the file list and the summary when .gitmodules says ignore = all", () => {
+    const fx = makeTempFixture();
+    try {
+      const [before, after] = ["a".repeat(40), "b".repeat(40)];
+      const recordSub = (cwd, hash) => {
+        git(cwd, ["update-index", "--add", "--cacheinfo", `160000,${hash},sub`]);
+        git(cwd, ["commit", "-m", "record sub"]);
+      };
+      fs.writeFileSync(
+        path.join(fx.repoRoot, ".gitmodules"),
+        '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n',
+      );
+      git(fx.repoRoot, ["add", ".gitmodules"]);
+      recordSub(fx.repoRoot, before);
+      const wt = createWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, workerId: "sub-worker" });
+      recordSub(wt.worktreePath, after);
+
+      const diff = diffWorktree({ worktreePath: wt.worktreePath, baseSha: wt.baseSha });
+
+      assert.deepEqual(
+        {
+          files: diff.files,
+          summary: /^ sub \| 2 \+-$/m.test(diff.stat),
+          patch: diff.patch.includes(`-Subproject commit ${before}\n+Subproject commit ${after}\n`),
+        },
+        { files: [{ path: "sub", status: "M" }], summary: true, patch: true },
+      );
+    } finally {
+      fx.cleanup();
+    }
+  });
+
   it("truncates multi-byte UTF-8 diffs without producing U+FFFD replacement characters", () => {
     const fx = makeTempFixture();
     try {

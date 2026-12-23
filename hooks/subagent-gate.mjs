@@ -66,10 +66,11 @@ function folderHint(dirs) {
   return dirs.some((dir) => typeof dir === "string" && !isQuotablePath(dir.trim())) ? [RUN_FROM_FOLDER] : [];
 }
 
-function runnerCommand(role, cwd, { executionContext = null } = {}) {
+function runnerCommand(role, steps, cwd, { executionContext = null } = {}) {
   const parts = [`node "${runnerPathForRole(role)}"`];
   if (role === "acceptance") {
     parts.push("--plan <plan-path>", "--base <base-sha>");
+    if (steps.some((step) => step.provider === "claude")) parts.push("--checks <checks-file>");
   } else {
     parts.push("--base <base-sha>");
   }
@@ -120,7 +121,7 @@ export function evaluateSubagent(payload) {
   }
 
   const chainSummary = formatChainSummary(resolved.steps);
-  const cmd = runnerCommand(role, payload?.cwd);
+  const cmd = runnerCommand(role, resolved.steps, payload?.cwd);
   return deny(
     [
       `Blocked by ignis-swarm: un-routed invoke_subagent for Phase 4 reviewer \`${roleLabel(role)}\` is disallowed (chain=[${chainSummary}]).`,
@@ -213,7 +214,7 @@ export function evaluateSwarm(payload) {
   if (decision.missing.length > 0) {
     lines.push("Run the Phase 4 runner first for each workspace root:");
     lines.push(
-      ...decision.missing.map((root) => `- ${runnerCommand(role, root, { executionContext: "swarm" })}`),
+      ...decision.missing.map((root) => `- ${runnerCommand(role, steps, root, { executionContext: "swarm" })}`),
       ...folderHint(decision.missing),
     );
   }
@@ -227,12 +228,12 @@ export function evaluateSwarm(payload) {
     } else if (decision.roots.length > 0) {
       lines.push("No fresh swarm_handoff authorizes this model at the current HEAD. Run:");
       lines.push(
-        ...decision.roots.map((root) => `- ${runnerCommand(role, root, { executionContext: "swarm" })}`),
+        ...decision.roots.map((root) => `- ${runnerCommand(role, steps, root, { executionContext: "swarm" })}`),
         ...folderHint(decision.roots),
       );
     } else {
       lines.push(
-        `No fresh swarm_handoff authorizes this model. Run: ${runnerCommand(role, payload?.cwd, { executionContext: "swarm" })}`,
+        `No fresh swarm_handoff authorizes this model. Run: ${runnerCommand(role, steps, payload?.cwd, { executionContext: "swarm" })}`,
         ...folderHint([payload?.cwd]),
       );
     }

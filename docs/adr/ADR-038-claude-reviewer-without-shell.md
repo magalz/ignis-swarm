@@ -43,6 +43,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - The caller of the runner writes the file and chooses its path. The reviewer can only name a check.
 - The runner refuses a file that git tracks in the repository under review, because the change could then set the commands. The comparison ignores case. If git cannot answer, the file is refused.
 - A failed check is reported in `checks` and does not change the verdict by itself.
+- When the chain has a `claude` step, the gate denials and the session notice print the acceptance command with `--checks <checks-file>` (AGYSWM-229); the blind command never has it.
 
 **Time limit**
 - A check has 120 s unless it sets `timeoutMs` (at most 1,800,000). Git commands have 30 s.
@@ -55,7 +56,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - The server reports each check when it starts and again when it ends. A check without the second event is in `checks` with `exitCode: null`, `timedOut: false` and `durationMs: null`: it did not finish. The server writes nothing while it stops, because the runner reads the report and removes its folder as soon as `claude` ends.
 
 **Git and program lookup**
-- The server searches only absolute `PATH` folders. On Windows it also sets `NoDefaultCurrentDirectoryInExePath`, so a program in the working folder is not started.
+- The server searches only absolute `PATH` folders. On Windows, `scripts/lib/program-lookup.mjs` sets `NoDefaultCurrentDirectoryInExePath`, so a program in the working folder is not started (ADR-039).
 - Git is looked up only in folders whose real path is outside the repository.
 - Git runs with settings against external diff and text conversion programs, pagers, signature programs, `core.fsmonitor`, lazy fetch and every transport.
 
@@ -74,7 +75,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - `HTTP_PROXY` and `HTTPS_PROXY` reach the checks, with any password they contain.
 - On POSIX the process group is stopped after every check; a process that moved to another group survives. On Windows, a background child of a check that ended normally survives.
 - If something outside the review kills the server by force, a running check is not stopped by it. The report still names it as a check that did not finish.
-- Related open cards: AGYSWM-226 (a planted `git.exe` in other scripts), AGYSWM-227 (`.gitmodules` hides a submodule change from the diff the reviewers receive), AGYSWM-228 (the bridge and U+2028).
+- AGYSWM-226 (program lookup) is closed by ADR-039, AGYSWM-227 (submodule changes) by ADR-040, and AGYSWM-228 (U+2028) by ADR-041.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/review-tools-server.mjs`, `scripts/lib/review-tools.mjs` (`parseChecks`, `writeReviewToolsFiles`, `readReviewToolsReport`), `scripts/lib/headless-cli.mjs` (`buildClaudeAcceptanceArgs`, `withReviewTools`), `scripts/run-acceptance-review.mjs` (`loadChecksFile`, `claudeAcceptancePrompt`, `parseAcceptanceStepResult`)

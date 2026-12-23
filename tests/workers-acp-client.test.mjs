@@ -764,6 +764,49 @@ describe("AcpWorkerClient", () => {
     }
   });
 
+  it("handles a session/update with unescaped U+2028 and U+2029 whole", async () => {
+    const text = "a\u2028b\u2029c";
+    const { results, events } = await runTurns({ cwd: makeWorkspace(), turns: [{ text }] });
+    assert.equal(results[0].text, text);
+    assert.deepEqual(events.filter((ev) => ev.type === "message").map((ev) => ev.data.text), [text]);
+  });
+
+  it("emits no event after close(), even when more updates have already arrived", async () => {
+    const updates = Array.from({ length: 100 }, (_, i) => ({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `part ${i}` },
+    }));
+    const events = [];
+    let closing;
+    let notifyExit;
+    const exited = new Promise((resolve) => {
+      notifyExit = resolve;
+    });
+    const client = new AcpWorkerClient({
+      workerId: "w-close",
+      cwd: makeWorkspace({ turns: [{ updates }] }),
+      model: "deepseek-flash",
+      gatewayUrl: "http://127.0.0.1:41234/v1",
+      gatewayToken: "gw-tok-close",
+      agyCmd: mockScriptPath,
+      onEvent: (ev) => {
+        events.push(ev.data.text);
+        closing ??= client.close();
+      },
+      onExit: notifyExit,
+    });
+
+    try {
+      await client.start();
+      await assert.rejects(client.prompt("__TURN__"), /client closed/);
+      await closing;
+      await exited;
+      assert.deepEqual(events, ["part 0"]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("sends session/cancel on cancel() and resolves active prompt as cancelled", async () => {
     const cwd = makeWorkspace();
     let sawThought = false;

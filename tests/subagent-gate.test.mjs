@@ -167,7 +167,7 @@ for (const [name, safe] of [
       gate({ cwd, args: { TypeName: "acceptance-auditor" } }).reason,
       [
         `Blocked by ignis-swarm: un-routed invoke_subagent for Phase 4 reviewer \`acceptance-auditor\` is disallowed (chain=[${CHAIN_SUMMARY}]).`,
-        `Run the Phase 4 reviewer runner instead: node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha>${suffix(cwd)}`,
+        `Run the Phase 4 reviewer runner instead: node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha> --checks <checks-file>${suffix(cwd)}`,
         ...hint,
       ].join("\n"),
     );
@@ -218,6 +218,57 @@ for (const [label, git, commandLines] of [
       ].join("\n"),
     );
   });
+}
+
+for (const [label, reviewRouting, checks] of [
+  [
+    "with a claude step",
+    {
+      ...CHAIN_CLAUDE_THEN_AGY,
+      fallbackChain: [{ provider: "codex", model: null, effort: null }, ...CHAIN_CLAUDE_THEN_AGY.fallbackChain],
+    },
+    " --checks <checks-file>",
+  ],
+  [
+    "without a claude step",
+    {
+      strategy: "chain",
+      fallbackChain: [
+        { provider: "codex", model: null, effort: null },
+        { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
+      ],
+    },
+    "",
+  ],
+]) {
+  for (const [role, name, command] of [
+    ["acceptance", "acceptance-auditor", `node "${ACCEPTANCE_RUNNER}" --plan <plan-path> --base <base-sha>${checks}`],
+    ["blind", "blind-edge-hunter", `node "${BLIND_RUNNER}" --base <base-sha>`],
+  ]) {
+    const args = { action: "add", name, model: "claude-opus-5-5-medium" };
+
+    test(`the ${role} denials print the right command for a chain ${label}`, (t) => {
+      const { gate, swarmGate, mark, repo, plain, rootOf } = setup(t, { git: true });
+      const afterFirstLine = ({ reason }) => reason.slice(reason.indexOf("\n") + 1);
+      const swarmDenial = (cwd) => afterFirstLine(swarmGate({ args, cwd, reviewRouting }).out);
+      const swarmLine = `- ${command} --execution-context swarm --cwd "${rootOf(repo)}"`;
+
+      assert.equal(
+        afterFirstLine(gate({ args: { TypeName: name }, reviewRouting })),
+        `Run the Phase 4 reviewer runner instead: ${command} --cwd "${repo}"`,
+      );
+      assert.equal(swarmDenial(repo), `Run the Phase 4 runner first for each workspace root:\n${swarmLine}`);
+      assert.equal(
+        swarmDenial(plain),
+        `No fresh swarm_handoff authorizes this model. Run: ${command} --execution-context swarm --cwd "${plain}"`,
+      );
+      mark(repo, "reviewed", { role });
+      assert.equal(
+        swarmDenial(repo),
+        `No fresh swarm_handoff authorizes this model at the current HEAD. Run:\n${swarmLine}`,
+      );
+    });
+  }
 }
 
 test("the reviewer denial prints <plugin-root> when the plugin path is not safe between quotes", (t) => {

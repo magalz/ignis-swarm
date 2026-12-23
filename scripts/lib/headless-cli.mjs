@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import "./program-lookup.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../../hooks/lib.mjs";
 import { killProcessTree, resolvePlatformCommand } from "../broker/adapters.mjs";
 import { detectCli } from "../broker/onboarding.mjs";

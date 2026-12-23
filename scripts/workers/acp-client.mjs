@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { readLines } from "../lib/json-lines.mjs";
+import "../lib/program-lookup.mjs";
 import {
   buildWorkerChildEnv,
   redactSecretValues,
@@ -314,7 +316,7 @@ export class AcpWorkerClient {
 
     this.sessionId = null;
     this.proc = null;
-    this._outRl = null;
+    this._stopStdout = null;
     this._errRl = null;
     this._nextId = 1;
     this._seq = 0;
@@ -588,8 +590,7 @@ export class AcpWorkerClient {
     }
 
     if (this.proc.stdout) {
-      this._outRl = readline.createInterface({ input: this.proc.stdout });
-      this._outRl.on("line", (line) => this._handleStdoutLine(line));
+      this._stopStdout = readLines(this.proc.stdout, (line) => this._handleStdoutLine(line));
     }
 
     this.proc.on("close", (code, signal) => {
@@ -704,13 +705,11 @@ export class AcpWorkerClient {
     const pid = proc?.pid;
     this.proc = null;
 
-    try {
-      this._outRl?.close();
-    } catch {}
+    this._stopStdout?.();
     try {
       this._errRl?.close();
     } catch {}
-    this._outRl = null;
+    this._stopStdout = null;
     this._errRl = null;
 
     try {

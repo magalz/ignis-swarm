@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import "./lib/program-lookup.mjs";
 import { assertAllowedFlags, output, parseFlags } from "./lib/cli-args.mjs";
 import { isMainModule, lstatOrNull } from "./lib/common.mjs";
 import {

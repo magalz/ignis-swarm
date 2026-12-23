@@ -1,0 +1,39 @@
+---
+id: ADR-040
+title: "Submodule Changes Are Always Shown to Reviewers"
+status: accepted
+date: 2026-12-22
+superseded_by: null
+issues: [AGYSWM-227]
+scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-acceptance-review.mjs]
+---
+
+# ADR-040: Submodule Changes Are Always Shown
+
+**Refines ADR-005, ADR-020 and ADR-021.**
+
+## Context
+`ignore` in `.gitmodules`, `submodule.<name>.ignore` and `diff.ignoreSubmodules` could remove a submodule change from what a review sees. The repository under review writes `.gitmodules`.
+
+## Decision
+- The flag on the command line wins over those settings, so they no longer decide what a review sees. `ignore = none` is overridden too.
+- Diffs use `--ignore-submodules=untracked`: a moved submodule and a changed tracked file show. A file that is only untracked inside a submodule does not, or build output would count as a change.
+  - This covers `collectChanges` (stop gate, blind and acceptance review), the worker diff with its file list and summary, and the acceptance runner's list of changed paths.
+- Diffs use `--submodule=short`, so their form does not depend on the user's config.
+- The status that compares the working tree before and after a review uses `--ignore-submodules=none` and `status.showUntrackedFiles=all`: it must notice an untracked file in a submodule.
+
+## Consequences
+- With `ignore = all`, git now looks into each submodule. With 40 submodules a collection took 1.0 s instead of 0.17 s (git 2.54, Windows).
+- When git fails in one submodule, for example because its git folder is missing, or when it takes longer than its time limit, no diff is collected at all. Repositories with `ignore = all` did not reach these cases before.
+  - The reviewers report the error.
+  - The stop gate writes it to stderr and lets the turn end without a scan (ADR-006). It gives git 2.5 s: 120 small submodules passed and 160 did not (git 2.54, Windows). Whether the gate should block instead is open (AGYSWM-108).
+- A changed submodule shows as `-dirty`, without its lines (AGYSWM-237).
+- A submodule inside a submodule can still hide a change (AGYSWM-237).
+- The snapshot does not notice a second change in a submodule that was already dirty (AGYSWM-237).
+- A worker's apply does not move a submodule (AGYSWM-238).
+- Other ways to keep lines out of a diff are open (AGYSWM-241).
+
+## Verification & Links
+- **Code / Contracts:** `scripts/lib/git-changes.mjs` (`DIFF_FLAGS`, `collectChanges`), `scripts/workers/worktree.mjs`, `scripts/run-acceptance-review.mjs` (`snapshotWorkingTree`)
+- **Tests:** `tests/git-changes.test.mjs`, `tests/workers-worktree.test.mjs`, `tests/acceptance-review-runner.test.mjs`
+- **Tracker:** AGYSWM-227; follow-ups AGYSWM-237, AGYSWM-238, AGYSWM-241

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import "./lib/program-lookup.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { loadOnboardingState } from "./broker/onboarding.mjs";
 import {
@@ -420,7 +421,16 @@ export function snapshotWorkingTree(root, { env, maxBytes } = {}) {
   const sha = headSha(root, { env: resolvedEnv });
   const statusRes = spawnSync(
     "git",
-    ["-c", "core.quotePath=false", "status", "--porcelain=v1", "-uall"],
+    [
+      "-c",
+      "core.quotePath=false",
+      "-c",
+      "status.showUntrackedFiles=all",
+      "status",
+      "--porcelain=v1",
+      "-uall",
+      "--ignore-submodules=none",
+    ],
     {
       cwd: root,
       env: { ...resolvedEnv, LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" },
@@ -485,7 +495,15 @@ function diffPorcelainPaths(before, after, root, env) {
   ) {
     const res = spawnSync(
       "git",
-      ["-c", "core.quotePath=false", "diff", "--name-only", before.headSha, after.headSha],
+      [
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--ignore-submodules=untracked",
+        "--name-only",
+        before.headSha,
+        after.headSha,
+      ],
       {
         cwd: root,
         env: { ...(env ?? gitEnv()), LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" },

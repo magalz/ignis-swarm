@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import "../lib/program-lookup.mjs";
 import { resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
 import { boundedEcho, isPlainObject, parseJsonObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import {
@@ -791,7 +792,7 @@ export function detectCli(cmd) {
       .filter(Boolean);
     const validExt = rawExts.includes(ext) || [".exe", ".com", ".cmd", ".bat"].includes(ext);
     try {
-      if (validExt && fs.statSync(resolved).isFile()) {
+      if (validExt && path.basename(resolved) !== resolved && fs.statSync(resolved).isFile()) {
         return { available: true, path: resolved };
       }
     } catch {}
