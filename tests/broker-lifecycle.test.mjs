@@ -308,37 +308,7 @@ server.listen(0, "127.0.0.1", () => {
 setInterval(() => {}, 1000);
 `;
 
-test("stopDaemon ends its own daemon that does not answer health", async (t) => {
-  const iso = isolatedEnv();
-  const dataDir = iso.dirs.brokerData;
-  const script = path.join(iso.dirs.root, "mute-daemon.mjs");
-  fs.writeFileSync(script, MUTE_DAEMON);
-  const child = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    child.kill("SIGKILL");
-    iso.cleanup();
-  });
-  const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
-  assert.equal(await stopDaemon(dataDir), true);
-  assert.equal(isPidAlive(info.pid), false, "the unresponsive daemon still runs");
-  assert.equal(fs.existsSync(path.join(dataDir, "daemon.json")), false);
-});
-
-test("stopDaemon matches its own daemon when the data dir has a trailing separator", async (t) => {
-  const iso = isolatedEnv();
-  const dataDir = iso.dirs.brokerData;
-  const script = path.join(iso.dirs.root, "mute-daemon.mjs");
-  fs.writeFileSync(script, MUTE_DAEMON);
-  const child = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    child.kill("SIGKILL");
-    iso.cleanup();
-  });
-  const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
-  assert.equal(await stopDaemon(dataDir + path.sep), true);
-  assert.equal(isPidAlive(info.pid), false, "the unresponsive daemon still runs");
-  assert.equal(fs.existsSync(path.join(dataDir, "daemon.json")), false);
-});
+const OBEDIENT_MUTE_DAEMON = MUTE_DAEMON.replace("() => {}", '(req) => { if (req.url === "/admin/shutdown") process.exit(0); }');
 
 function pinPid(pid) {
   const original = process.kill;
@@ -730,14 +700,15 @@ test("a data dir with spaces is matched", async (t) => {
 // Without a UTF-8 locale ps replaces characters outside ASCII: the daemon must be recognized all the same (AGYSWM-261).
 if (POSIX) process.env.LC_ALL = "C";
 
-/** Start a daemon that never answers in the new folder `name`; its command line names the folder `ownerName`. */
-async function startMuteDaemonIn(t, name, ownerName = name) {
+/** Start a daemon that never answers in the new folder `name`; its command line names the folder `owner`, or none when `oldVersion` is set. */
+async function startMuteDaemonIn(t, name, { owner = name, oldVersion = false, source = MUTE_DAEMON } = {}) {
   const iso = isolatedEnv();
   const dataDir = path.join(iso.dirs.root, name);
   fs.mkdirSync(dataDir);
   const script = path.join(iso.dirs.root, "mute-daemon.mjs");
-  fs.writeFileSync(script, MUTE_DAEMON);
-  const child = spawn(process.execPath, [script, dataDir, ...brokerArgs(path.join(iso.dirs.root, ownerName))], { stdio: "ignore", windowsHide: true });
+  fs.writeFileSync(script, source);
+  const args = brokerArgs(path.join(iso.dirs.root, owner)).slice(0, oldVersion ? 2 : undefined);
+  const child = spawn(process.execPath, [script, dataDir, ...args], { stdio: "ignore", windowsHide: true });
   t.after(() => {
     child.kill("SIGKILL");
     killIfOwn(readDaemonInfo(dataDir)?.pid, iso.dirs.root);
@@ -753,29 +724,6 @@ const isRunning = (child) => child.exitCode === null && child.signalCode === nul
 // "é" is in the usual console code pages of Western Windows, "日本" is not.
 const ACCENTED = ["José", "日本"];
 
-// At the same time: each stop waits some seconds for its daemon.
-test("stop with and without a console ends the hung daemon of a folder outside ASCII", async (t) => {
-  await Promise.all(
-    ACCENTED.flatMap((name) => [
-      (async () => {
-        const { dataDir, child } = await startMuteDaemonIn(t, name);
-        assert.equal(await stopDaemon(dataDir), true, name);
-        await waitFor(() => !isRunning(child), 5000, `the hung daemon in ${name} to exit`);
-        assert.equal(readDaemonInfo(dataDir), null, name);
-      })(),
-      (async () => {
-        const { iso, dataDir, child } = await startMuteDaemonIn(t, name);
-        // Detached: on Windows this process has no console, like the daemon.
-        const res = await runAsync([BIN, "stop"], { env: { ...iso.env, IGNIS_BROKER_DATA: dataDir }, detached: true });
-        assert.equal(res.status, 0, `${name}: ${res.stderr}`);
-        assert.match(res.stdout, /daemon stopped/, name);
-        await waitFor(() => !isRunning(child), 5000, `the hung daemon in ${name} to exit`);
-        assert.equal(readDaemonInfo(dataDir), null, name);
-      })(),
-    ])
-  );
-});
-
 for (const name of ACCENTED) {
   test(`ensureDaemon ends the hung daemon it replaces in the folder ${name}`, async (t) => {
     const { iso, dataDir, child } = await startMuteDaemonIn(t, name);
@@ -786,79 +734,125 @@ for (const name of ACCENTED) {
   });
 }
 
-test("a daemon whose folder differs only in a character outside ASCII counts as another daemon", async (t) => {
-  const { dataDir, child } = await startMuteDaemonIn(t, "日本", "日木");
-  assert.equal(await stopDaemon(dataDir), false);
-  assert.equal(isRunning(child), true, "the daemon of another folder was ended");
-  assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
-});
-
-test("a daemon whose folder continues this name with a space and a dash counts as another daemon", { skip: process.platform === "darwin" && "ps does not separate the arguments" }, async (t) => {
-  const { dataDir, child } = await startMuteDaemonIn(t, "data", "data -x");
-  assert.equal(await stopDaemon(dataDir), false);
-  assert.equal(isRunning(child), true, "the daemon of another folder was ended");
-  assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
-});
-
-const LINUX_ONLY = { skip: process.platform !== "linux" && "only Linux has /proc/<pid>/cmdline" };
-
-function mockCommandLineFile(t, pid, answer) {
-  const readFileSync = fs.readFileSync;
-  const mock = t.mock.method(fs, "readFileSync", (file, ...rest) => (file === `/proc/${pid}/cmdline` ? answer() : readFileSync(file, ...rest)));
-  return () => mock.mock.calls.some((call) => call.arguments[0] === `/proc/${pid}/cmdline`);
-}
+const onlyOnLinux = { skip: process.platform !== "linux" && "only Linux has /proc/<pid>/cmdline" };
 
 function denyRead(code) {
   throw Object.assign(new Error(code), { code });
 }
 
-test("stopDaemon asks ps when /proc cannot be read", LINUX_ONLY, async (t) => {
-  const { dataDir, child } = await startMuteDaemonIn(t, "data dir");
-  const wasRead = mockCommandLineFile(t, child.pid, () => denyRead("EACCES"));
-  assert.equal(await stopDaemon(dataDir), true);
-  assert.equal(wasRead(), true, "/proc was not asked first");
-  await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
-});
+// At the same time: each stop waits some seconds for its daemon.
+test("stop with a process that does not answer", { concurrency: 6 }, async (t) => {
+  const readFileSync = fs.readFileSync;
+  const commandLines = new Map();
+  t.mock.method(fs, "readFileSync", (file, ...rest) => (commandLines.has(file) ? commandLines.get(file)() : readFileSync(file, ...rest)));
+  const mockCommandLine = (pid, answer) => commandLines.set(`/proc/${pid}/cmdline`, answer);
 
-test("a daemon that ends while its command line is read counts as not running", LINUX_ONLY, async (t) => {
-  const { dataDir, child } = await startMuteDaemonIn(t, "data");
-  mockCommandLineFile(t, child.pid, () => {
-    child.kill("SIGKILL");
-    denyRead("ENOENT");
-  });
-  assert.equal(await stopDaemon(dataDir), false);
-  assert.equal(readDaemonInfo(dataDir), null);
-});
-
-test("a process with an empty command line counts as another program", LINUX_ONLY, async (t) => {
-  const { dataDir, child } = await startMuteDaemonIn(t, "data");
-  mockCommandLineFile(t, child.pid, () => "");
-  assert.equal(await stopDaemon(dataDir), false);
-  assert.equal(isRunning(child), true);
-  assert.equal(readDaemonInfo(dataDir), null);
-});
-
-test("ignis-broker stop fails and names the pid when it cannot read what the hung process is", async (t) => {
-  const { iso, dataDir, child } = await startMuteDaemonIn(t, "data");
-  const emptyBin = path.join(iso.dirs.root, "empty-bin");
-  fs.mkdirSync(emptyBin);
-  const res = await runAsync([BIN, "stop"], { env: { ...envWithoutTools(iso.env, emptyBin), IGNIS_BROKER_DATA: dataDir } });
-  assert.equal(res.status, 1, res.stdout);
-  assert.match(res.stderr, new RegExp(`cannot confirm that pid ${child.pid} `));
-  assert.equal(isRunning(child), true, "an unconfirmed process was ended");
-  assert.equal(readDaemonInfo(dataDir)?.pid, child.pid);
-});
-
-test("ignis-broker stop says that nothing ran when daemon.json names another program or no process", async (t) => {
-  const { iso, dataDir, child } = await startMuteDaemonIn(t, "data", "other");
-  for (const pid of [child.pid, DEAD_PID]) {
-    fs.writeFileSync(path.join(dataDir, "daemon.json"), JSON.stringify({ pid, port: 1, token: "old-token", version: BROKER_VERSION }));
-    const res = await runAsync([BIN, "stop"], { env: { ...iso.env, IGNIS_BROKER_DATA: dataDir } });
-    assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /was not running/);
+  const assertEnded = async ({ dataDir, child }) => {
+    await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
+    assert.equal(readDaemonInfo(dataDir), null, "daemon.json was kept");
+  };
+  const assertStale = ({ dataDir, child }) => {
+    assert.equal(isRunning(child), true, "the process of another program was ended");
     assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
+  };
+  const assertLeft = ({ dataDir, child }) => {
+    assert.equal(isRunning(child), true, "an unconfirmed process was ended");
+    assert.equal(readDaemonInfo(dataDir)?.pid, child.pid, "daemon.json of an unconfirmed process was dropped");
+  };
+
+  const runs = ["data", ...ACCENTED].flatMap((name) => [
+    t.test(`stopDaemon ends the hung daemon of the folder ${name}`, async (t) => {
+      const daemon = await startMuteDaemonIn(t, name);
+      assert.equal(await stopDaemon(daemon.dataDir), true);
+      await assertEnded(daemon);
+    }),
+    t.test(`ignis-broker stop without a console ends the hung daemon of the folder ${name}`, async (t) => {
+      const daemon = await startMuteDaemonIn(t, name);
+      // Detached: on Windows this process has no console, like the daemon.
+      const res = await runAsync([BIN, "stop"], { env: { ...daemon.iso.env, IGNIS_BROKER_DATA: daemon.dataDir }, detached: true });
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stdout, /daemon stopped/);
+      await assertEnded(daemon);
+    }),
+  ]);
+
+  runs.push(
+    t.test("stopDaemon matches its own daemon when the data dir has a trailing separator", async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data");
+      assert.equal(await stopDaemon(daemon.dataDir + path.sep), true);
+      await assertEnded(daemon);
+    }),
+    t.test("a daemon of an old version that obeys the shutdown request is stopped", async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data", { oldVersion: true, source: OBEDIENT_MUTE_DAEMON });
+      assert.equal(await stopDaemon(daemon.dataDir), true);
+      await assertEnded(daemon);
+    })
+  );
+
+  for (const [name, owner, skip] of [
+    ["日本", "日木", false],
+    ["data", "data's", false],
+    ["data", 'data"x', !POSIX && "Windows allows no double quote in a name"],
+    ["data", "data -x", process.platform === "darwin" && "ps does not separate the arguments"],
+  ]) {
+    runs.push(
+      t.test(`a daemon of the folder ${owner} is not taken for the one of ${name}`, { skip }, async (t) => {
+        const daemon = await startMuteDaemonIn(t, name, { owner });
+        assert.equal(await stopDaemon(daemon.dataDir), false);
+        assertStale(daemon);
+      })
+    );
   }
-  assert.equal(isRunning(child), true, "the other program was ended");
+
+  runs.push(
+    t.test("stopDaemon asks ps when /proc cannot be read", onlyOnLinux, async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data dir");
+      mockCommandLine(daemon.child.pid, () => denyRead("EACCES"));
+      assert.equal(await stopDaemon(daemon.dataDir), true);
+      await assertEnded(daemon);
+    }),
+    t.test("a daemon that ends while its command line is read counts as stopped", onlyOnLinux, async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data");
+      mockCommandLine(daemon.child.pid, () => {
+        const { kill } = process;
+        kill.call(process, daemon.child.pid, "SIGKILL");
+        // The number stays taken until the event loop has collected the child.
+        t.mock.method(process, "kill", (pid, signal) => (pid === daemon.child.pid ? denyRead("ESRCH") : kill.call(process, pid, signal)));
+        denyRead("ENOENT");
+      });
+      assert.equal(await stopDaemon(daemon.dataDir), true);
+      await assertEnded(daemon);
+    }),
+    t.test("a process with an empty command line counts as another program", onlyOnLinux, async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data");
+      mockCommandLine(daemon.child.pid, () => "");
+      assert.equal(await stopDaemon(daemon.dataDir), false);
+      assertStale(daemon);
+    }),
+    t.test("ignis-broker stop fails, names the pid and gives the whole path when it cannot read what the process is", async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data");
+      const emptyBin = path.join(daemon.iso.dirs.root, "empty-bin");
+      fs.mkdirSync(emptyBin);
+      const env = { ...envWithoutTools(daemon.iso.env, emptyBin), IGNIS_BROKER_DATA: "data" };
+      const res = await runAsync([BIN, "stop"], { env, cwd: daemon.iso.dirs.root });
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, new RegExp(`cannot confirm that pid ${daemon.child.pid} `));
+      const files = [daemon.dataDir, fs.realpathSync(daemon.dataDir)].map((dir) => path.join(dir, "daemon.json"));
+      assert.ok(files.some((file) => res.stderr.includes(file)), res.stderr);
+      assertLeft(daemon);
+    }),
+    t.test("ignis-broker stop says that nothing ran when daemon.json names another program or no process", async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data", { owner: "other" });
+      for (const pid of [daemon.child.pid, DEAD_PID]) {
+        fs.writeFileSync(path.join(daemon.dataDir, "daemon.json"), JSON.stringify({ pid, port: 1, token: "old-token", version: BROKER_VERSION }));
+        const res = await runAsync([BIN, "stop"], { env: { ...daemon.iso.env, IGNIS_BROKER_DATA: daemon.dataDir } });
+        assert.equal(res.status, 0, res.stderr);
+        assert.match(res.stdout, /was not running/);
+        assertStale(daemon);
+      }
+    })
+  );
+  await Promise.all(runs);
 });
 
 const LOCK_TIMED_OUT = /timed out acquiring ignis-broker daemon lock/;
@@ -1019,9 +1013,9 @@ for (let k = 0; k < rounds; k += 1) {
 }
 `;
 
-function runAsync(args, { env, input, detached = false, timeoutMs = 40_000 } = {}) {
+function runAsync(args, { env, cwd, input, detached = false, timeoutMs = 40_000 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"], detached, windowsHide: true, timeout: timeoutMs });
+    const child = spawn(process.execPath, args, { env, cwd, stdio: ["pipe", "pipe", "pipe"], detached, windowsHide: true, timeout: timeoutMs });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
