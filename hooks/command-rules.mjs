@@ -16,7 +16,7 @@ const TRUST_REASON = "ignis-swarm requires explicit user confirmation before tru
 const UPDATE_INSTALL_REASON = "ignis-swarm requires explicit user confirmation before installing a plugin update.";
 
 const ROOT_TARGET = /^(?:[A-Za-z]:[\\/]*(?:\*(?:\.\*)?)?|[\\/]+\*?)$/;
-const HOME_NAME = /^(?:~|\$(?:env:)?(?:HOME|USERPROFILE)|\$\{(?:HOME|USERPROFILE)(?::?[?-][^}]*)?\})/i;
+const HOME_NAME = /^(?:~(?!\*)|\$(?:env:)?(?:HOME|USERPROFILE)|\$\{(?:HOME|USERPROFILE)(?::?[?-][^}]*)?\})/i;
 const CMD_HOME_NAME = /^%USERPROFILE%/i;
 const HOME_ENDING = /^(?:[\\/]+(?:\.|\.?\*)?|\*)?$/;
 const HOMES_TARGET = /^(?:\/home|\/Users|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss])(?:[\\/]+\*?)?$/;
@@ -541,7 +541,7 @@ function comparablePath(path) {
 
 function currentHome() {
   try {
-    return comparablePath(os.homedir()).replace(/[\\/]+$/, "");
+    return comparablePath(gitBashPath(os.homedir())).replace(/[\\/]+$/, "");
   } catch {
     return "";
   }
@@ -660,7 +660,10 @@ function evaluateSegment(segment, depth) {
   if (deletesRoot(names, operands)) return deny(DELETE_ROOT_REASON);
   if (names.includes("node") && trustsBrokerConfig(words.slice(start + 1))) decided(forceAsk(TRUST_REASON));
   if (names.includes("node") && installsPluginUpdate(words.slice(start + 1))) decided(forceAsk(UPDATE_INSTALL_REASON));
-  if (names.includes("git")) return strongest(verdict, evaluateGit(words.slice(start + 1), depth));
+  if (names.includes("git")) {
+    pipe.segs.push(segment);
+    return strongest(verdict, evaluateGit(words.slice(start + 1), depth));
+  }
   if (names.includes("find") && decidedAll(findScripts(words.slice(start + 1)))) return verdict;
   if (names.some((name) => EXPRESSION_COMMANDS.has(name))) {
     const args = words.slice(start + 1).filter((word) => word.quoted || !word.cmp.startsWith("-"));
@@ -679,9 +682,8 @@ function evaluateSegment(segment, depth) {
     inputScripts({ docs, strings }, scripts);
     pipe.segs.length = 0;
     decidedAll(scripts);
-  } else {
-    pipe.segs.push(segment);
   }
+  pipe.segs.push(segment);
   return verdict;
 }
 
