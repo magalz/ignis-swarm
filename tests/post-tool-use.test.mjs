@@ -749,7 +749,7 @@ const SECRET_SHAPES = [
     text,
     expected: text.replace("x tail", "x").replace(/(PASSWORD|PWD)=x/i, "$1=[REDACTED]"),
   })),
-  ...["Server=db;Encrypt=true", "Data Source=db; Initial Catalog=app", "Driver={x};UID=sa", "Host=db;User Id=sa;Options=a=b"].map((fields) => ({
+  ...["Server=db;Encrypt=true", "Data Source=db; Initial Catalog=app", "Driver={x};UID=sa", "Host=db;User Id=sa;Options=a=b", "Server=SRV\\Reports", "Server=db;User Id=CORP\\nancy"].map((fields) => ({
     name: `a password with spaces after ${fields}`,
     text: `tool "${fields};Password=hunter seven eight;Timeout=5"`,
     expected: `tool "${fields};Password=[REDACTED];Timeout=5"`,
@@ -819,6 +819,11 @@ for (const [index, [name, error, expected]] of [
     "only the password of a script whose earlier line has a host",
     { message: "HOST=a\ncd app;PASSWORD=x make build\nnpm test" },
     '{"message":"HOST=a\\ncd app;PASSWORD=[REDACTED] make build\\nnpm test"}',
+  ],
+  [
+    "a password with spaces after a server name that holds a backslash",
+    { message: "Server=SRV\\Reports;Password=hunter seven;Database=a" },
+    '{"message":"Server=SRV\\\\Reports;Password=[REDACTED];Database=a"}',
   ],
   ["a secret key that holds a number", { a: 1, password: 5 }, '{"a":1,"password":[REDACTED]'],
   ["a secret key that holds a boolean", { a: 1, password: true }, '{"a":1,"password":[REDACTED]'],
