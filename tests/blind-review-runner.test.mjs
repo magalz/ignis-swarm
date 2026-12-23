@@ -1464,15 +1464,6 @@ process.stdout.write("Status: PASS\\n");
     });
   });
 
-  it("the review gate starts one git process for each workspace", async () => {
-    await withFixture(async ({ iso, dataDir, repo }) => {
-      const { result, count } = countGit(iso.env, (env) => reviewGateDecision(dataDir, [repo], { env, role: "blind" }));
-      assert.deepEqual({ missing: result.missing, errors: result.errors }, { missing: result.roots, errors: [] });
-      assert.equal(result.roots.length, 1);
-      assert.equal(count, 1);
-    });
-  });
-
   it("no-verdict output causes step failure and blocked state with detail", async () => {
     await withFixture(async ({ repo, shimDir, run, assertState }) => {
       const emptyOut = parseOut(

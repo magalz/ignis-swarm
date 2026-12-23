@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
 import { initGitRepo, isolatedEnv, mkTemp, runGit, runNode } from "./helpers.mjs";
 
@@ -367,4 +367,39 @@ test("stop-gate compares with HEAD when the upstream shares no history, also whe
   assert.deepEqual(runStopGate(box, repo).out, {});
   git("branch", "--unset-upstream");
   assert.match(runStopGate(box, repo).out.reason, /z\.test\.js: detected focused test/);
+});
+
+test("stop-gate compares with origin/HEAD when the lookup of the upstream times out", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  const git = (...args) => runGit(repo, args, { env: box.env });
+  git("update-ref", "refs/remotes/origin/HEAD", "HEAD");
+  fs.writeFileSync(path.join(repo, "late.test.js"), `it${ONLY}('committed', () => {});\n`);
+  git("add", "-A");
+  git("commit", "-m", "committed shortcut");
+  const marker = path.join(box.root, "timed-out");
+  const preload = path.join(box.root, "late-upstream.mjs");
+  fs.writeFileSync(
+    preload,
+    [
+      'import childProcess from "node:child_process";',
+      'import fs from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      "const native = childProcess.spawnSync;",
+      "childProcess.spawnSync = (command, args, options) => {",
+      '  if (!args.includes("@{upstream}")) return native(command, args, options);',
+      `  fs.writeFileSync(${JSON.stringify(marker)}, "");`,
+      '  const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });',
+      '  return { error, status: null, signal: "SIGTERM", stdout: "", stderr: "" };',
+      "};",
+      "syncBuiltinESMExports();",
+      "",
+    ].join("\n")
+  );
+  const env = { ...box.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` };
+
+  const { out } = runStopGate({ ...box, env }, repo);
+  assert.ok(fs.existsSync(marker), "the stand-in answered the upstream lookup");
+  assert.equal(out.decision, "continue");
+  assert.match(out.reason, /late\.test\.js: detected focused test/);
 });
