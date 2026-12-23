@@ -195,7 +195,7 @@ function killChild(child) {
       process.kill(-child.pid, "SIGKILL");
     } catch {}
   }
-  child.kill();
+  child.kill("SIGKILL");
   child.stdout?.destroy();
   child.stderr?.destroy();
   child.unref();
