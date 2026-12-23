@@ -1722,7 +1722,7 @@ describe("blind-review runner: a new folder that is a repository of its own", ()
       const review = () => parseOut(run(jsonArgs(repo), { IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-echo") }));
       const before = review();
       assert.equal(Object.hasOwn(before, "nestedRepos"), false);
-      assert.doesNotMatch(captured(before.output).stdin, /git repositories of their own/);
+      assert.doesNotMatch(captured(before.output).stdin, /git repositories or worktrees of their own/);
       addNested(fixture);
       const after = review();
       assert.deepEqual(after.nestedRepos, ["vendored"]);

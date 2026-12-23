@@ -1716,7 +1716,7 @@ describe("acceptance-review runner: a new folder that is a repository of its own
         const review = () => parseOut(run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: shim }));
         const before = review();
         assert.equal(Object.hasOwn(before, "nestedRepos"), false);
-        assert.doesNotMatch(JSON.parse(before.output.split("\n")[0]).stdin, /git repositories of their own/);
+        assert.doesNotMatch(JSON.parse(before.output.split("\n")[0]).stdin, /git repositories or worktrees of their own/);
         const { diffHash } = snapshotWorkingTree(repo, { env: iso.env });
         addNested(fixture);
         assert.equal(snapshotWorkingTree(repo, { env: iso.env }).diffHash, diffHash);

@@ -232,7 +232,7 @@ export function nestedReposNote(names) {
   if (names.length === 0) return "";
   const rest = names.length - MAX_NAMED_REPOS;
   const named = names.slice(0, MAX_NAMED_REPOS).map(printableName).join(", ");
-  return `Some content is not in the diff, because these new folders are git repositories of their own: ${named}${rest > 0 ? ` and ${rest} more` : ""}.`;
+  return `Some content is not in the diff, because these new folders are git repositories or worktrees of their own: ${named}${rest > 0 ? ` and ${rest} more` : ""}.`;
 }
 
 export function nestedReposField({ nestedRepos }) {

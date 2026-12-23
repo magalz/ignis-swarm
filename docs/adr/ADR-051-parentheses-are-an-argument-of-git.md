@@ -17,7 +17,7 @@ The command guard reads each command three times: as bash, as PowerShell and as 
 
 ## Decision
 - **Only the PowerShell reading takes `(...)` as an argument, and only once the command is known to be git.** The content is still checked as a command. The bash and cmd readings do not change.
-- **When the shells disagree on where a quoted text ends, the earlier answer stays.** This is so after a quote that touches a backslash, a backtick, `$` or `@`, and after an unquoted word that starts with `#`. A missed option is preferred to denying a commit message that only mentions one.
+- **When the shells disagree on where a quoted text ends, the earlier answer stays.** This is so after a quote that opens right after a backslash, `$` or `@`, after a double quote right after one of these or a backtick, and after an unquoted word that starts with `#`. A missed option is preferred to denying a commit message that only mentions one.
 - **The letters `-u`, `-S` and `-U` of `git commit` take the text attached to them as their value**, as git does. `-nuno` still holds `-n` and is denied.
 - **The reader never goes back over the word it is building**, so the time stays in proportion to the length of the command.
 
