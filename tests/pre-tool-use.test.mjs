@@ -1016,6 +1016,176 @@ for (const [command, onWindows, elsewhere] of CONTINUED_DELETIONS) {
   });
 }
 
+const REDIRECTIONS = [
+  ">x", "> x", ">>x", ">> x", ">|x", ">| x", "<x", "< x", "<>x", "<> x", "2>x", "2> x", "2>/dev/null", "2>>x", "2>> x", "&>x", "&> x", "&>>x", "&>> x",
+  ">&2", ">& x", "2>&1", "<&-", "2>&-", "<<<x", "<<< x", "0<<<x", "12>x", '>"a b"', "> 'a b'", '2>"a b"', ">a\\ b", ">a\\&b", ">$HOME/x", '>"$(date).log"', "<<<a\\ b",
+];
+const NAMED_FILE_NUMBERS = ["{fd}>x", "{fd}> x", "{fd}<x"];
+const same = (command, plain) => assert.deepEqual(evaluateCommand(command), evaluateCommand(plain), command);
+
+for (const redirection of [...REDIRECTIONS, ...NAMED_FILE_NUMBERS]) {
+  test(`evaluateCommand reads the command behind the redirection ${JSON.stringify(redirection)}`, () => {
+    for (const command of ["rm -rf /", "git reset --hard", "git push -f origin main", "git clean -fd", "git status", "rm -rf ./a"]) {
+      for (const [before, after] of [
+        ["", ""], ["sudo ", ""], ["env X=1 ", ""], ["X=1 ", ""], ["echo a | ", " | cat"], ["true && ", ""], ["true; ", ""], ["(", ")"], ["if ", "; then ls; fi"], ["echo $(", ")"], ['echo "$(', ')"'],
+      ]) {
+        same(`${before}${redirection} ${command}${after}`, command);
+        same(`${before}${redirection} 2>&1 ${command}${after}`, command);
+      }
+      if (!redirection.includes("'")) same(`bash -c '${redirection} ${command}'`, command);
+    }
+    assert.equal(evaluateCommand(`${redirection} rm -rf /`)?.decision, "deny");
+  });
+}
+
+for (const redirection of REDIRECTIONS) {
+  test(`evaluateCommand reads past the redirection ${JSON.stringify(redirection)} between the words`, () => {
+    for (const command of ["rm -rf /", "git reset --hard", "git push -f origin main", "git push origin feat", "rm -rf ./a"]) {
+      const words = command.split(" ");
+      for (let at = 1; at <= words.length; at += 1) {
+        same([...words.slice(0, at), redirection, ...words.slice(at)].join(" "), command);
+      }
+    }
+  });
+}
+
+for (const [command, decision] of [
+  ["rm -rf ./a > /", "deny"],
+  ["rm -rf ./a >/", "deny"],
+  ["rm -rf ./a 2> ~", "deny"],
+  ["rm -rf ./a > / ./b", "deny"],
+  ["git push origin x 2>main", null],
+  ["git push -f origin x > main", "deny"],
+  ["git commit -m x > --no-verify", "deny"],
+  ["echo 'git reset --hard' >| bash", "deny"],
+  ["echo 'git reset --hard' > x | bash", "deny"],
+  ["echo x > 'git reset --hard' | bash", "deny"],
+  ["rm -rf 2>/dev/null /", "deny"],
+  ["rm -rf ./a > x /", "deny"],
+  ["rm -rf ./a 2>&1 /", "deny"],
+  [">$(git reset --hard) ls", "deny"],
+  ["ls > `git reset --hard`", "deny"],
+  ["> x\nrm -rf /", "deny"],
+  [">\nrm -rf /", "deny"],
+  [">; rm -rf /", "deny"],
+  [">& rm -rf /", null],
+  [">&& rm -rf /", "deny"],
+  ["rm -rf \\> /", "deny"],
+  ["rm -rf \\\\> x /", "deny"],
+  ["rm -rf '>' /", "deny"],
+  ['rm -rf ">" /', "deny"],
+  ['rm -rf "2">x /', "deny"],
+
+  ["> >(tee log) rm -rf /", "deny"],
+  ["< <(echo x) rm -rf /", "deny"],
+  ["cat <(git reset --hard)", "deny"],
+  ["ls > >(git reset --hard)", "deny"],
+  ["cat <(echo ok) > x", null],
+  ["2>x bash <<'EOF'\ngit reset --hard\nEOF", "deny"],
+  ["bash 2>x <<< 'git reset --hard'", "deny"],
+  ["<<< 'git reset --hard' bash", "deny"],
+  ["bash <<<git\\ reset\\ --hard", "deny"],
+  ["<<EOF rm -rf /\nx\nEOF", "deny"],
+  ["0<<EOF rm -rf /\nx\nEOF", "deny"],
+  ["<<\\EOF rm -rf /\nx\nEOF", "deny"],
+
+  ["*>x git reset --hard", "deny"],
+  ["*> $null Remove-Item -Recurse -Force C:\\", "deny"],
+  ["Remove-Item -Recurse -Force 2>$null C:\\", "deny"],
+  ["Remove-Item -Recurse -Force *>x", "deny"],
+  ["Remove-Item -Recurse -Force `> C:\\", "deny"],
+  ["Remove-Item -Recurse <##> C:\\", "deny"],
+  ["git reset > (Join-Path a b) --hard", "deny"],
+  ["Remove-Item -Recurse .\\a > C:\\", "deny"],
+  [">nul rd /s /q C:\\", "deny"],
+  ["rd /s /q 2>nul C:\\", "deny"],
+  ["rd /s /q ^> C:\\", "deny"],
+  ["rd /s /q ^^> x C:\\", "deny"],
+  ["rd /s /q build >nul 2>&1", null],
+  ["cmd /c \">nul rd /s /q C:\\\"", "deny"],
+
+  ["Remove-Item -Recurse .\\a> C:\\", "deny"],
+  ["Remove-Item -Recurse -Force build> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a>> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a< C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 12> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 0> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 2< C:\\", "deny"],
+  ["Remove-Item -Recurse 'a'b> C:\\", "deny"],
+  ["Remove-Item -Recurse a'b'> C:\\", "deny"],
+  ["Remove-Item -Recurse $x> C:\\", "deny"],
+  ["Remove-Item -Recurse a`b> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a<<b C:\\", "deny"],
+  ["rm -r a> ~", "deny"],
+  ["rm -rf ./a> /", "deny"],
+  ["git reset HEAD> --hard", "deny"],
+  ["git push origin feat> +main", "deny"],
+  ["git commit -m x> --no-verify", "deny"],
+  ["git push -f origin feat> main", "deny"],
+  ["Remove-Item -Recurse 'a'> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 6> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a *> C:\\", "deny"],
+
+  ["rm -rf >&2<<EOF /\nx\nEOF", "deny"],
+  ["rm -rf 2>&1<<EOF /\nx\nEOF", "deny"],
+  ["rm -rf <&0<<EOF /\nx\nEOF", "deny"],
+  ["git reset >&2<<EOF --hard\nx\nEOF", "deny"],
+  ["git commit -m x >&2<<EOF --no-verify\nx\nEOF", "deny"],
+  ["git push origin >&2<<EOF +main\nx\nEOF", "deny"],
+  ["bash 2>&1<<EOF -c 'git reset --hard'\nx\nEOF", "deny"],
+  [">&2<<EOF rm -rf /\nx\nEOF", "deny"],
+
+  ["# see <# here\nRemove-Item -Recurse -Path `\n  C:\\", "deny"],
+  ["# <#\ngit reset (Join-Path a b) --hard", "deny"],
+  ["Remove-Item -Recurse x#<# `\nC:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 2>&1# <# x\nRemove-Item -Recurse `\nC:\\", "deny"],
+  ["@'\nit's <# 'a\n'@ | Set-Content x\nRemove-Item -Recurse `\nC:\\", "deny"],
+  ["@'\nit's <# ' #>\n'@ | Set-Content x\nRemove-Item -Recurse `\nC:\\", "deny"],
+  ["Remove-Item -Recurse a,<#x#>C:\\", "deny"],
+  ["Remove-Item -Recurse -Path:<#x#>C:\\", "deny"],
+  ["Remove-Item -Recurse 2>&1<#x#> C:\\", "deny"],
+
+  ["2>&-rm -rf /", "deny"],
+  ["<&-rm -rf /", "deny"],
+  ["rm -rf 2>&-/", "deny"],
+  ["<<EOF; rm -rf /\nx\nEOF", "deny"],
+
+  ["echo a -> b", null],
+  ["echo a => b", null],
+  ["echo 'a -> b' \"c => d\"", null],
+  ["git commit -m 'a -> main' -m \"b => c\"", null],
+  ["node -e 'x => x > 1'", null],
+  ["$a | ForEach-Object { $_ -> 1 }", null],
+  ["[[ $a > $b ]] && ls", null],
+  ["echo $((a > b)) $((1<<2))", null],
+
+  ["cat >notes.md<<'EOF'\ngit reset --hard\nEOF", null],
+  ["cat<<EOF\ngit reset --hard\nEOF", null],
+  ["tee x.md<<EOF\ngit push -f origin main\nEOF", null],
+  ["git commit -F-<<'EOF'\ngit commit --no-verify is blocked\nEOF", null],
+  ["cat>x.sh<<EOF\ngit clean -fd\nEOF", null],
+  ["make 2>&1 | tee log", null],
+  ["git log a..b>out", null],
+  ["git diff HEAD^>x", null],
+  ["echo hi >&2", null],
+  ["diff <(ls a) <(ls b)", null],
+  ["rm -rf ./build> /dev/null 2>&1", null],
+  ["npm test > out.txt 2>&1 && git status", null],
+  ["Remove-Item -Recurse <#\"x\"#>C:\\", "deny"],
+  ["Remove-Item -Recurse <#a<b#>C:\\", "deny"],
+  ["rm -r <#\"x\"#>/", "deny"],
+  ["git reset <#\"x\"#>--hard", "deny"],
+  ["git push origin <#'x'#>+main", "deny"],
+  ["git commit -m x <#'y'#>--no-verify", "deny"],
+  ["Remove-Item -Recurse `\n 'a'2>&1 C:\\", "deny"],
+  ["git reset (Join-Path a b) \"x\"2>&1 --hard", "deny"],
+  ["git push origin (x) 'feat'2>&1 +main", "deny"],
+]) {
+  test(`evaluateCommand with a redirection ${JSON.stringify(command)} is ${decision}`, () => {
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
+  });
+}
+
 test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
   for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
     assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);
@@ -1165,6 +1335,9 @@ for (const [label, command] of [
   ["many closed parentheses", `git commit ${"-m (x) ".repeat(40_000)}`],
   ["text glued to parentheses", `git commit -m ${"a(b)c".repeat(150_000)}`],
   ["braces glued to parentheses", `git commit -m ${"a${x}(b)".repeat(65_000)}`],
+  ["redirections", `git status ${"2>x <y ".repeat(60_000)}`],
+  ["redirection signs", `git status ${">".repeat(300_000)}`],
+  ["open braces of a file number", `git status ${"{a".repeat(150_000)}`],
   ["unclosed variable braces", `git commit -m ${"a${x".repeat(130_000)}`],
   ["closed variable braces", `git commit -m ${"${x}".repeat(130_000)}`],
 ]) {
