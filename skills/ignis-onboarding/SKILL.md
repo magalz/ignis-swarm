@@ -18,7 +18,7 @@ Quote the path (it may contain spaces). Run the commands from the user's reposit
 
 ## Step 1 — Probe Local Environment
 
-Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels` and `agy.geminiCarbonModels`; refused reviewer models are left out), DeepSeek API key availability (`workers.deepseekKeySet`), and any repository-local broker config:
+Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels` and `agy.geminiCarbonModels`, with refused reviewer models left out; `agy.geminiHeliumModels` for workers), DeepSeek API key availability (`workers.deepseekKeySet`), and any repository-local broker config:
 
 ```bash
 node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
@@ -29,8 +29,9 @@ Then run `node "<broker-cli>" onboarding --get`. When the output has `warnings`,
 Parse the JSON output before asking any questions. Do **not** print raw secrets or tokens. Fields used later:
 
 - `discoveredMcps[]`: `name`, `transport`, `alreadyManaged`, `disabled`, `suggestedPerWorkspace` (true when the server sets a `cwd` or its name looks workspace-bound, such as context, serena, lsp, git, fs, repo, sqlite).
-- `agy`: `{ cliAvailable, available, error, claudeModels, geminiNeonModels, geminiCarbonModels, otherModels, allModels, reviewNotice }` parsed from `agy models`. Among Gemini models only Neon and Carbon are listed.
+- `agy`: `{ cliAvailable, available, error, claudeModels, geminiNeonModels, geminiCarbonModels, geminiHeliumModels, otherModels, allModels, reviewNotice, workerNotice }` parsed from `agy models`. Among Gemini models the reviewer lists hold only Neon and Carbon. The Helium models are only in `geminiHeliumModels`.
 - `agy.error`: why the model list could not be read; `null` when it was read, and when `agy` was not found (`cliAvailable: false`). `agy.reviewNotice`: the list was read and has no Gemini reviewer, so the review needs a Claude or Codex step; otherwise `null`. When either is a string, show it before the review questions (Q3, Q5). With `reviewNotice`, do not offer an `agy` step as the recommended choice.
+- `agy.workerNotice`: a sentence when the list was read and has no Helium model, otherwise `null`; show it like `reviewNotice`. One Helium model is enough to make it `null`, so when the list was read and `geminiHeliumModels` lacks `gemini-helium-medium` or `gemini-helium-low`, tell the user and use the fallback for that kind of work (see `ignis-swarm/references/model-routing.md`).
 - `localBrokerConfig`: `null` when the repository has no `.agents/ignis-broker.json`; otherwise `{ path, trusted, servers }` (servers redacted: `env` and header values are `***REDACTED***`, URLs have no credentials or query), or `{ path, trusted: false, servers: [], error }` when the file is unreadable.
 
 ### Damaged `onboarding.json`
