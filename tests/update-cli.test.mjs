@@ -127,6 +127,7 @@ if (args[0] === "plugin" && args[1] === "install") {
       fs.writeFileSync(file, cfg.afterInstallPluginJson, "utf8");
     }
   }
+  if (cfg.stateDuringInstall) fs.writeFileSync(cfg.stateDuringInstall.file, JSON.stringify(cfg.stateDuringInstall.state), "utf8");
   process.stdout.write(cfg.installStdout || "installed\\n");
   process.exit(0);
 }
@@ -533,6 +534,169 @@ test("install uses Marketplace target when agy plugin list reports a safe market
   const unsafeData = JSON.parse(unsafeRes.stdout);
   assert.equal(unsafeData.installSource, "github");
   assert.equal(unsafeData.installTarget, PLUGIN_REPO_URL);
+});
+
+const KNOWN_UPDATE = {
+  version: 1,
+  lastCheckedAt: "2026-11-30T10:00:00.000Z",
+  lastErrorAt: null,
+  latestVersion: "1.5.0",
+  snoozeUntil: "2026-12-05T00:00:00.000Z",
+  skippedVersions: ["1.4.9"],
+};
+
+const readState = (dataDir) => JSON.parse(fs.readFileSync(updateStatePath(dataDir), "utf8"));
+
+for (const { title, latestVersion, exitCode, text } of [
+  { title: "a newer version is known", latestVersion: "1.5.0", exitCode: 1, text: /1\.4\.0; 1\.5\.0 is the latest\nmanual command: / },
+  { title: "no newer version is known", latestVersion: "1.4.0", exitCode: 0, text: /1\.4\.0; no newer version is known\nrelease: / },
+]) {
+  test(`install says that the version did not change and leaves the update state alone when ${title}`, (t) => {
+    const iso = isolatedEnv();
+    t.after(() => iso.cleanup());
+    const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+    const known = { ...KNOWN_UPDATE, latestVersion };
+    writeUpdateState(iso.dirs.brokerData, known);
+    const { agyCmd } = createFakeAgy(iso.dirs.root, { pluginRoot, listJson: [] });
+    const env = { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd };
+
+    const res = runNode(UPDATE_CLI, ["install", "--json"], { env });
+    const data = JSON.parse(res.stdout);
+    assert.equal(data.status, "unchanged");
+    assert.equal(data.installed, false);
+    assert.equal(data.previousVersion, "1.4.0");
+    assert.equal(data.installedVersion, "1.4.0");
+    assert.equal(data.latestVersion, latestVersion);
+    assert.equal(data.manualCommand, `agy plugin install ${PLUGIN_REPO_URL}`);
+    assert.equal(res.status, exitCode);
+    assert.deepEqual(readState(iso.dirs.brokerData), known);
+
+    const plain = runNode(UPDATE_CLI, ["install"], { env });
+    assert.equal(plain.status, exitCode);
+    assert.match(plain.stdout.replaceAll("\r\n", "\n"), text);
+  });
+}
+
+test("a skip or a snooze made while check waits for the network is kept", async (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  const snoozeUntil = "2027-01-05T00:00:00.000Z";
+  writeUpdateState(iso.dirs.brokerData, { ...KNOWN_UPDATE, snoozeUntil: null });
+  const server = await withMockReleaseServer(t, (_req, res) => {
+    writeUpdateState(iso.dirs.brokerData, { ...KNOWN_UPDATE, snoozeUntil, skippedVersions: ["1.4.9", "1.5.0"] });
+    res.writeHead(302, { Location: "/magalz/ignis-swarm/releases/tag/v1.6.0" });
+    res.end();
+  });
+  const res = await runNodeAsync(UPDATE_CLI, ["check", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_UPDATE_URL: server.url },
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const state = readState(iso.dirs.brokerData);
+  assert.equal(state.latestVersion, "1.6.0");
+  assert.equal(state.snoozeUntil, snoozeUntil);
+  assert.deepEqual(state.skippedVersions, ["1.4.9", "1.5.0"]);
+  assert.deepEqual(JSON.parse(res.stdout).skippedVersions, ["1.4.9", "1.5.0"]);
+});
+
+test("a skip or a snooze made while agy installs is kept", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  const snoozeUntil = "2027-01-05T00:00:00.000Z";
+  writeUpdateState(iso.dirs.brokerData, KNOWN_UPDATE);
+  const { agyCmd } = createFakeAgy(iso.dirs.root, {
+    pluginRoot,
+    listJson: [],
+    afterInstallPluginJson: JSON.stringify({ name: "ignis-swarm", version: "1.5.0" }),
+    stateDuringInstall: {
+      file: updateStatePath(iso.dirs.brokerData),
+      state: { ...KNOWN_UPDATE, latestVersion: "1.6.0", snoozeUntil, skippedVersions: ["1.4.9", "1.6.0"] },
+    },
+  });
+  const res = runNode(UPDATE_CLI, ["install", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.equal(JSON.parse(res.stdout).status, "installed");
+  const state = readState(iso.dirs.brokerData);
+  assert.equal(state.latestVersion, "1.6.0");
+  assert.equal(state.snoozeUntil, snoozeUntil);
+  assert.deepEqual(state.skippedVersions, ["1.4.9", "1.6.0"]);
+});
+
+test("an unchanged install names the latest version recorded meanwhile, in the version and in the address", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  writeUpdateState(iso.dirs.brokerData, KNOWN_UPDATE);
+  const { agyCmd } = createFakeAgy(iso.dirs.root, {
+    pluginRoot,
+    listJson: [],
+    stateDuringInstall: { file: updateStatePath(iso.dirs.brokerData), state: { ...KNOWN_UPDATE, latestVersion: "1.6.0" } },
+  });
+  const res = runNode(UPDATE_CLI, ["install", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
+  });
+  const data = JSON.parse(res.stdout);
+  assert.equal(data.latestVersion, "1.6.0");
+  assert.match(data.releaseUrl, /\/v1\.6\.0$/);
+});
+
+test("an unchanged install with a state damaged meanwhile still knows the newer version", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  writeUpdateState(iso.dirs.brokerData, KNOWN_UPDATE);
+  const { agyCmd } = createFakeAgy(iso.dirs.root, {
+    pluginRoot,
+    listJson: [],
+    stateDuringInstall: { file: updateStatePath(iso.dirs.brokerData), state: "damaged" },
+  });
+  const res = runNode(UPDATE_CLI, ["install", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
+  });
+  assert.equal(res.status, 1);
+  assert.equal(JSON.parse(res.stdout).latestVersion, "1.5.0");
+  assert.equal(readState(iso.dirs.brokerData), "damaged");
+});
+
+test("check leaves an update state alone that was damaged while it waited", async (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  writeUpdateState(iso.dirs.brokerData, KNOWN_UPDATE);
+  const file = updateStatePath(iso.dirs.brokerData);
+  const server = await withMockReleaseServer(t, (_req, res) => {
+    fs.writeFileSync(file, "{damaged");
+    res.writeHead(302, { Location: "/magalz/ignis-swarm/releases/tag/v1.6.0" });
+    res.end();
+  });
+  const res = await runNodeAsync(UPDATE_CLI, ["check", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_UPDATE_URL: server.url },
+  });
+  assert.equal(res.status, 1);
+  assert.equal(JSON.parse(res.stdout).invalidState, true);
+  assert.equal(fs.readFileSync(file, "utf8"), "{damaged");
+});
+
+test("an update state damaged while agy installs is left alone, and the install is reported", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  writeUpdateState(iso.dirs.brokerData, KNOWN_UPDATE);
+  const { agyCmd } = createFakeAgy(iso.dirs.root, {
+    pluginRoot,
+    listJson: [],
+    afterInstallPluginJson: JSON.stringify({ name: "ignis-swarm", version: "1.5.0" }),
+    stateDuringInstall: { file: updateStatePath(iso.dirs.brokerData), state: "damaged" },
+  });
+  const res = runNode(UPDATE_CLI, ["install", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.equal(JSON.parse(res.stdout).status, "installed");
+  assert.equal(readState(iso.dirs.brokerData), "damaged");
 });
 
 test("install reports verify_failed when plugin.json is missing or invalid after exit 0 and does not mark state updated", (t) => {
