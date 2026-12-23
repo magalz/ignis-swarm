@@ -249,3 +249,16 @@ test("e2e closing stdin waits for the in-flight reply and exits 0", { timeout: 1
   assert.equal(b.lines[0].id, 1);
   assert.equal(b.lines[0].result.content[0].text, "slow");
 });
+
+test("e2e a tools/call with unescaped U+2028 and U+2029 gets its answer", { timeout: 150_000 }, async (t) => {
+  const iso = setupBroker(t);
+  const b = startBridge(t, iso.env);
+  const params = { name: "broker_call", arguments: { server: "none", tool: "fast", arguments: { text: "a\u2028b\u2029c" } } };
+  b.bridge.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params })}\n`);
+  assert.equal(await b.exited, 0);
+  assert.deepEqual(
+    b.lines.map((l) => l.id),
+    [1]
+  );
+  assert.match(b.lines[0].result.content[0].text, /none/);
+});

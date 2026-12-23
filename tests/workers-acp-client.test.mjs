@@ -764,6 +764,13 @@ describe("AcpWorkerClient", () => {
     }
   });
 
+  it("handles a session/update with unescaped U+2028 and U+2029 whole", async () => {
+    const text = "a\u2028b\u2029c";
+    const { results, events } = await runTurns({ cwd: makeWorkspace(), turns: [{ text }] });
+    assert.equal(results[0].text, text);
+    assert.deepEqual(events.filter((ev) => ev.type === "message").map((ev) => ev.data.text), [text]);
+  });
+
   it("sends session/cancel on cancel() and resolves active prompt as cancelled", async () => {
     const cwd = makeWorkspace();
     let sawThought = false;
