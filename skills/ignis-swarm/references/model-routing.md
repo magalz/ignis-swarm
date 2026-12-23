@@ -46,7 +46,7 @@ Assign the **Standard Coding Tier** for everything else:
 `PreToolUse` checks `swarm` calls (ADR-043):
 - `add` without `model`, or with `inherit`, is refused, except for a worker named `monitor` or `@monitor`. With `fork`, pass the coordinator's model; add a verifier without `fork`.
 - `add` and `model` refuse, for a verifier or reviewer, Helium, Hydrogen, `pro`, `flash` and every other model that reviews refuse.
-- **The name decides.** A leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped. The worker is a verifier or reviewer when the first part of what remains is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or the last part is `verifier`, `reviewer` or `auditor`. Start the names of coding workers with `worker-` or `impl-`, and name verifiers `verifier-N`.
+- **The name decides.** A leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped. The worker is a verifier or reviewer when the first part of what remains is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or the last part is `verifier`, `reviewer` or `auditor`. A name that starts with `worker-` or `impl-` never is one: name coding workers that way, and verifiers `verifier-N`.
 - Phase 4 reviewer names keep their own, stricter rules (ADR-006, ADR-026).
 
 ## 3. Cache-Preserving Escalation Subagent

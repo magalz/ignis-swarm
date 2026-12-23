@@ -25,7 +25,7 @@ Without a named model, a worker runs on the coordinator's model. In 27 local swa
 `PreToolUse` on `swarm` (`evaluateSwarm`):
 - `add` without `model` is refused, with `fork` too, and the reason names the models. `inherit` names no model. A worker named `monitor` or `@monitor` is exempt.
 - `add` and `model` refuse, for a verifier or reviewer, every model that reviews refuse (ADR-026).
-- A name is a verifier or reviewer when, after a leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped, its first part is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or its last part is `verifier`, `reviewer` or `auditor`.
+- A name is a verifier or reviewer when, after a leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped, its first part is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or its last part is `verifier`, `reviewer` or `auditor`. A name whose first part is `worker` or `impl` never is one, so a refused coding worker has a way out.
 - Phase 4 reviewer names keep their own, stricter rules (ADR-006, ADR-026).
 
 ## Consequences

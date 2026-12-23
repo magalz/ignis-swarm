@@ -16,6 +16,7 @@ const ACCEPTANCE_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:acceptance-auditor|accepta
 const MONITOR_RE = /^@?monitor$/i;
 const WORKER_PREFIX_RE = /^@?(?:[a-z0-9._-]+[/:])?/;
 const NUMBER_PART_RE = /^[a-z]?\d+$/;
+const CODING_FIRST_PARTS = new Set(["worker", "impl"]);
 const VERIFIER_FIRST_PARTS = new Set(["verifier", "reviewer", "auditor", "rev", "review"]);
 const VERIFIER_LAST_PARTS = new Set(["verifier", "reviewer", "auditor"]);
 const UNREADABLE_TYPE = "could not read the subagent type; refusing un-routed Phase 4 review";
@@ -47,6 +48,7 @@ export function matchSwarmWorkerRole(name) {
 function isVerifierName(name) {
   const parts = name.toLowerCase().replace(WORKER_PREFIX_RE, "").split(/[-_.]+/).filter(Boolean);
   while (NUMBER_PART_RE.test(parts.at(-1) ?? "")) parts.pop();
+  if (CODING_FIRST_PARTS.has(parts[0])) return false;
   return VERIFIER_FIRST_PARTS.has(parts[0]) || VERIFIER_LAST_PARTS.has(parts.at(-1));
 }
 
