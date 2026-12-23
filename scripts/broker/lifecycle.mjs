@@ -301,7 +301,9 @@ async function pidIdentity(pid, dataDir) {
 async function confirmedIdentity(pid, dataDir) {
   const identity = await pidIdentity(pid, dataDir);
   if (identity === "unknown") {
-    throw new Error(`cannot confirm that pid ${pid} is an ignis-broker daemon of this data dir, so it was left running`);
+    throw new Error(
+      `cannot confirm that pid ${pid} is an ignis-broker daemon of this data dir, so it was left running: if it is one, end it yourself; if it is another program, delete ${daemonInfoPath(dataDir)}`
+    );
   }
   return identity;
 }
@@ -323,9 +325,10 @@ async function stopRegisteredDaemon(dataDir) {
   const info = readDaemonInfo(dataDir);
   if (!info) return false;
   if (!(await probeHealth(info))) {
-    const identity = await pidIdentity(info.pid, dataDir);
-    if (identity === "dead" || identity === "other") removeDaemonInfoIfOwner(dataDir, info.pid);
-    return false;
+    if ((await confirmedIdentity(info.pid, dataDir)) !== "broker") {
+      removeDaemonInfoIfOwner(dataDir, info.pid);
+      return false;
+    }
   }
   const outcome = await shutdownAndKill(info, dataDir);
   if (outcome === "alive") throw notExited(info.pid);
