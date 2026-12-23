@@ -933,6 +933,72 @@ for (const command of [
   });
 }
 
+const CONTINUED_DELETIONS = [
+  ...[
+    "rm", "rm -r", "rm -R", "rm -f", "rm -rf", "rm -fr", "rm -r -f", "rm -r -v", "rm --recursive --force", "rm -rf ./a",
+    "rmdir", "rmdir -p", "sudo rm -rf", "/usr/bin/rm -rf", "rm.exe -rf",
+  ].flatMap((head) =>
+    ["\n  ./build", "\r\n  ./build", "\n-f x", "\n\t./a \\\n\t./b"].map((next) => [`${head} \\${next}`, "deny", null]),
+  ),
+  ["rm \\\n  -rf \\\n\t./build", "deny", null],
+  ["rm -rf ./build \\\n  && mkdir build", "deny", null],
+  ["rm -rf ./a 2>/dev/null \\\n  ./b", "deny", null],
+  ["rm -rf ./build \\\n", "deny", null],
+  ["rm -rf ./build \\\r\n\r\necho x", "deny", null],
+  ["bash -c 'rm -rf \\\n  ./build'", "deny", null],
+  ["bash <<'EOF'\nrm -rf \\\n  ./build\nEOF", "deny", null],
+  ["(cd x && rm -rf \\\n  ./build)", "deny", null],
+  ['pwsh -c "rm -r \\\n./build"', "deny", null],
+  ["rm -r -i \\\n  ./build", null, null],
+
+  ...["rm -rf", "rm -r", "sudo rm -rf", "/usr/bin/rm -rf"].flatMap((head) =>
+    ["\n  /", "\r\n  /", "\n  /*", "\n  ~", "\r\n  $HOME", '\n  "$HOME"/*', "\n  ./a \\\n  ~/", "\n  C:\\"].map((next) => [
+      `${head} \\${next}`,
+      "deny",
+      "deny",
+    ]),
+  ),
+  ["rm -r \\\n-f /", "deny", "deny"],
+  ...["rm -rf", "rmdir", "rmdir -p", "sudo rm -rf"].flatMap((head) =>
+    ["echo \\\\\n", "# \\\n", "echo # \\\n", 'echo "\\\\\n"\n', "cat <<'EOF'\nx\\\nEOF\n"].map((before) => [
+      `${before}${head} \\\n  /\ncat <<'EOF'\nok\nEOF`,
+      "deny",
+      "deny",
+    ]),
+  ),
+  ["echo \\\\\nrm -rf \\\n  /", "deny", "deny"],
+  ["# \\\nrm -rf \\\n  ~", "deny", "deny"],
+  ["bash -c 'echo \\\\\nrm -rf \\\n  /'", "deny", "deny"],
+  ["echo \\' && rm -rf \\\\\n\n", "deny", "deny"],
+  ['Write-Host `"x; rm -rf \\\r`\n\n  x', "deny", "deny"],
+  ["bash -c 'rm -rf \\\n  /'", "deny", "deny"],
+
+  ["rm -rf \\", "deny", "deny"],
+  ["rm -rf \\ x", "deny", "deny"],
+  ["rm -rf \\ \n  x", "deny", "deny"],
+  ["rm -rf \\ \\\n  x", "deny", "deny"],
+  ["rm -rf \\; echo x", "deny", "deny"],
+  ["rm -rf \\\n  \\", "deny", "deny"],
+  ["rm -rf \\\\\n  x", "deny", "deny"],
+  ['rm -rf "\\"\n  x', "deny", "deny"],
+  ["rm -rf /\\\n  x", "deny", "deny"],
+  ["rm -rf C:\\\n  x", "deny", "deny"],
+  ["rm -rf \\`\n\n  x", "deny", "deny"],
+  ["rm -rf \\^\n\n  x", "deny", "deny"],
+  ...["Remove-Item -Recurse", "ri -r", "del /s", "erase /s", "rd /s"].flatMap((head) =>
+    ["", "\n  x", "\r\n  x"].map((next) => [`${head} \\${next}`, "deny", "deny"]),
+  ),
+];
+
+for (const [command, onWindows, elsewhere] of CONTINUED_DELETIONS) {
+  const decision = WINDOWS ? onWindows : elsewhere;
+  test(`evaluateCommand on a deletion with a backslash at a line end ${JSON.stringify(command)} is ${decision}`, () => {
+    const result = withFakeHome(FAKE_HOME, () => evaluateCommand(command));
+    assert.equal(result?.decision ?? null, decision);
+    if (decision !== null) assert.ok(result.reason.includes(DELETE_ROOT), result.reason);
+  });
+}
+
 test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
   for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
     assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);

@@ -816,7 +816,7 @@ for (const name of ["blind-edge-hunter", "ignis-swarm:acceptance-auditor"]) {
   }
 }
 
-for (const name of ["all", "ALL", "  All "]) {
+for (const name of ["all", "ALL", "  All ", "@all", " @ALL "]) {
   for (const model of ["pro", "gemini-hydrogen", "gemini-3-flash"]) {
     test(`swarm model denies name=${JSON.stringify(name)} with the refused model ${model}`, (t) => {
       const { out } = setup(t).swarmGate({ args: { action: "model", name, model } });
@@ -834,6 +834,10 @@ for (const args of [
   { action: "add", name: "worker-auth", model: "pro", fork: "coordinator" },
   { action: "add", name: "all", model: "pro" },
   { action: "model", name: "worker-all", model: "pro" },
+  { action: "model", name: "allison", model: "pro" },
+  { action: "model", name: "@allison", model: "pro" },
+  { action: "model", name: "x@all", model: "pro" },
+  { action: "add", name: "@all", model: "pro" },
 ]) {
   test(`swarm still has no opinion on the ordinary worker call ${JSON.stringify(args)}`, (t) => {
     assert.equal(setup(t).swarmGate({ args }).raw, NO_OPINION_STDOUT);

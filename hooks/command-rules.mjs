@@ -24,6 +24,7 @@ const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
+const NOT_JUST_JOINED_LINES = /["'`#^<]|\\(?!\r?\n)/;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
 const POWERSHELL_VALUE_PARAMETERS = [
   ["-path", 2, true],
@@ -106,10 +107,10 @@ function strongest(current, candidate) {
   return (RANK[candidate?.decision] ?? 0) > (RANK[current?.decision] ?? 0) ? candidate : current;
 }
 
-function makeWord(text, quoted, partial, quoteAt) {
+function makeWord(text, quoted, partial, quoteAt, continuesLine) {
   const cmp = text.replace(/\\/g, "");
   const names = [text, cmp].map((value) => value.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, ""));
-  return { text, cmp, names, quoted, partial, quoteAt };
+  return { text, cmp, names, quoted, partial, quoteAt, continuesLine };
 }
 
 function newFrame(kind, string) {
@@ -120,6 +121,7 @@ function newFrame(kind, string) {
     quote: string ? '"' : null,
     quoted: false,
     quoteAt: null,
+    continuesLine: false,
     opened: false,
     braced: false,
     current: string ? "" : null,
@@ -170,7 +172,7 @@ function firstAtOrAfter(starts, position) {
   return low < starts.length ? starts[low] : -1;
 }
 
-function scan(script, escapes, stringMode, ticks) {
+function scan(script, escapes, stringMode, ticks, continuesLines) {
   const segments = [];
   const stack = [];
   let frame = newFrame("top", stringMode);
@@ -178,7 +180,7 @@ function scan(script, escapes, stringMode, ticks) {
 
   const endWord = (cut = false) => {
     if (frame.current !== null) {
-      const word = makeWord(frame.current, frame.quoted, cut || frame.opened, frame.quoteAt);
+      const word = makeWord(frame.current, frame.quoted, cut || frame.opened, frame.quoteAt, frame.continuesLine);
       if (frame.hereString) frame.strings.push(word);
       else frame.words.push(word);
       frame.hereString = false;
@@ -186,6 +188,7 @@ function scan(script, escapes, stringMode, ticks) {
     frame.current = null;
     frame.quoted = false;
     frame.quoteAt = null;
+    frame.continuesLine = false;
     frame.opened = false;
     frame.braced = false;
   };
@@ -332,6 +335,7 @@ function scan(script, escapes, stringMode, ticks) {
       endWord();
     } else {
       frame.unclear ||= ch === "#" && frame.current === null;
+      frame.continuesLine ||= continuesLines && ch === "\\" && frame.current === null && /^\r?\n/.test(script.slice(i + 1, i + 3));
       frame.current = (frame.current ?? "") + ch;
     }
   }
@@ -620,7 +624,8 @@ function cmdDelete(args) {
   return recursive && args.some((word) => !isSwitch(word) && (CMD_TARGET.test(word.text) || deletesHome(word.text, CMD_HOME_NAME)));
 }
 
-function deletesRoot(names, args) {
+function deletesRoot(names, operands) {
+  const args = names.includes("rm") || names.includes("rmdir") ? operands.filter((word) => !word.continuesLine) : operands;
   return (
     (names.includes("rm") && posixRm(args)) ||
     (names.some((name) => POWERSHELL_REMOVE.has(name)) && powershellRemove(args)) ||
@@ -694,11 +699,12 @@ function evaluateScript(script, depth, stringMode = false) {
     [script.replace(/`\r?\n/g, ""), false, TICK_ESCAPE],
     [script.replace(/\^\r?\n/g, ""), false, TICK_LITERAL],
   ];
+  const continuesLines = process.platform !== "win32" && !NOT_JUST_JOINED_LINES.test(script);
   let verdict = null;
   for (const [joined, escapes, ticks] of dialects) {
     work += joined.length;
     if (work > MAX_WORK) return strongest(verdict, forceAsk(WORK_REASON));
-    for (const segment of scan(joined, escapes, stringMode, ticks)) {
+    for (const segment of scan(joined, escapes, stringMode, ticks, continuesLines)) {
       verdict = strongest(verdict, evaluateSegment(segment, depth));
       if (verdict?.decision === "deny") return verdict;
     }
