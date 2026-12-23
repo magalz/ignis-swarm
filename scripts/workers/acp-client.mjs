@@ -101,7 +101,7 @@ function resolveCanonicalPath(targetPath) {
 }
 
 function climbsInUrl(url) {
-  return process.platform !== "win32" && /[:\\/](\.|%2e){2}([\\/?#]|$)/i.test(url.replace(/[\t\r\n]/g, ""));
+  return process.platform !== "win32" && /[:\\/](\.|%2e){2}([\\/?#]|$)/i.test(url);
 }
 
 function toFileSystemPath(targetPath) {
@@ -150,6 +150,7 @@ function climbsFromLink(base, targetPath) {
 function isPathInsideCwd(cwd, targetPath) {
   if (typeof cwd !== "string" || !cwd.trim()) return false;
   if (typeof targetPath !== "string" || !targetPath || targetPath !== targetPath.trim()) return false;
+  if (/[\0-\x1f]/.test(targetPath)) return false;
   const fsPath = toFileSystemPath(targetPath);
   if (!fsPath) return false;
   const canonicalCwd = resolveCanonicalPath(cwd);
