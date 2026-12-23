@@ -643,7 +643,7 @@ if (POSIX) process.env.LC_ALL = "C";
 async function startMuteDaemonIn(t, name, { owner = name, oldVersion = false, source = MUTE_DAEMON } = {}) {
   const iso = isolatedEnv();
   const dataDir = path.join(iso.dirs.root, name);
-  fs.mkdirSync(dataDir);
+  fs.mkdirSync(dataDir, { recursive: true });
   const script = path.join(iso.dirs.root, "mute-daemon.mjs");
   fs.writeFileSync(script, source);
   const args = brokerArgs(path.join(iso.dirs.root, owner)).slice(0, oldVersion ? 2 : undefined);
@@ -730,6 +730,7 @@ test("stop with a process that does not answer or is not confirmed", { concurren
     ["日本", "日木", false],
     ["data", "data's", false],
     ["data", 'data"x', !POSIX && "Windows allows no double quote in a name"],
+    ["a/b", "a\\b", !POSIX && "on Windows both name the same folder"],
     ["data", "data -x", process.platform === "darwin" && "ps does not separate the arguments"],
   ]) {
     runs.push(
