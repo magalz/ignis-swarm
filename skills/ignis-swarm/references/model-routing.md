@@ -30,6 +30,23 @@ Assign the **Standard Coding Tier** for everything else:
 - Mechanical worker gets logic `ISSUES` from `@verifier` → immediately re-run task on the Standard Coding Tier.
 - Coding worker fails the same verification gate 2x → trigger **`attack-the-premise`** via the **Cache-Preserving Escalation Subagent** (Section 3) instead of switching Coordinator effort.
 
+### Models of native `/swarm` workers
+| Worker | `model` |
+| :--- | :--- |
+| Coding | `gemini-helium-medium` |
+| Mechanical (allowlist above) | `gemini-helium-low` |
+| Per-task `@verifier`, `@doc-auditor` | `gemini-4-neon-medium`, or another family |
+| Coding and mechanical on an account without Helium | `gemini-4-neon-medium` |
+
+- These are defaults: any explicit model on a coding worker is respected. DeepSeek workers have their own setting, `workers.defaultModel` (Section 5).
+- Phase 4 and Phase 0 reviewers follow their configured chain (Section 4).
+
+`PreToolUse` checks `swarm` calls (ADR-043):
+- `add` without `model`, or with `inherit`, is refused, except for a worker named `monitor` or `@monitor`. With `fork`, pass the coordinator's model.
+- `add` and `model` refuse, for a verifier or reviewer, Helium, Hydrogen, `pro`, `flash` and every other model that reviews refuse. So a verifier cannot be forked from a coordinator on Helium or Hydrogen: add it without `fork`.
+- **The name decides.** A leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped. The worker is a verifier or reviewer when the first part of what remains is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or the last part is `verifier`, `reviewer` or `auditor`. Name coding workers after their task (`worker-...`, `impl-...`) and verifiers `verifier-N`.
+- Phase 4 reviewer names keep their own, stricter rules (ADR-006, ADR-026).
+
 ## 3. Cache-Preserving Escalation Subagent
 Do **not** ask the user to switch Coordinator effort up for a single failure and back down afterward. We assume that changing the Coordinator's model or reasoning effort discards its prompt cache, so an escalation and return would pay for the whole orchestration history twice; this has not been measured.
 
