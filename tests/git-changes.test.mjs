@@ -579,3 +579,196 @@ test("a repository in a folder with a line break is read in full", { skip: proce
     assert.match(result.diff, /^\+new$/m);
   });
 });
+
+// Run fn while git refuses --attr-source, as a git older than 2.41 does.
+function withOldGit(fn) {
+  const native = childProcess.spawnSync;
+  childProcess.spawnSync = (command, args, options) =>
+    args.some((arg) => String(arg).startsWith("--attr-source"))
+      ? { status: 129, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("unknown option: --attr-source\n") }
+      : native(command, args, options);
+  syncBuiltinESMExports();
+  try {
+    return fn();
+  } finally {
+    childProcess.spawnSync = native;
+    syncBuiltinESMExports();
+  }
+}
+
+const EACH_GIT = [
+  ["the installed git", (fn) => fn()],
+  ["a git that cannot read the attributes of a revision", withOldGit],
+];
+const READS_REVISION_ATTRIBUTES = spawnSync("git", ["--attr-source=HEAD", "--version"], { windowsHide: true }).status === 0;
+const BINARY = Buffer.from("BYTES\0BYTES\n");
+
+function changedLines(diff) {
+  return diff.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line));
+}
+
+function countOf(text, part) {
+  return text.split(part).length - 1;
+}
+
+for (const [gitName, withGit] of EACH_GIT) {
+  for (const mark of ["-diff", "binary", "diff=hidden"]) {
+    test(`a change that marks its own file with "${mark}" still shows the changed lines, once, with ${gitName}`, () => {
+      const files = { "a.js": "one\nkept\n", "gone.js": "leaving\n", "plain.txt": "plain one\n" };
+      withRepo({ files }, ({ dir, env }) => {
+        runGit(dir, ["config", "diff.hidden.binary", "true"], { env });
+        const base = runGit(dir, ["rev-parse", "HEAD"], { env });
+        write(dir, ".gitattributes", `*.js ${mark}\n`);
+        write(dir, "a.js", "two\nkept\n");
+        write(dir, "new.js", "fresh\n");
+        write(dir, "plain.txt", "plain two\n");
+        fs.rmSync(path.join(dir, "gone.js"));
+        const check = (label) => {
+          const result = withGit(() => collectChanges(dir, { env, base }));
+          assert.equal(result.error, null, label);
+          assert.deepEqual(
+            changedLines(result.diff).sort(),
+            ["+*.js " + mark, "+fresh", "+plain two", "+two", "-leaving", "-one", "-plain one"].sort(),
+            label
+          );
+          for (const name of ["a.js", "new.js", "gone.js", "plain.txt"]) {
+            assert.equal(countOf(result.diff, `diff --git a/${name} b/${name}\n`), 1, `${label}: ${name}`);
+          }
+          assert.doesNotMatch(result.diff, /^Binary files /m, label);
+          assert.equal(result.bytes, Buffer.byteLength(result.diff), label);
+        };
+        check("in the working tree");
+        runGit(dir, ["add", "-A"], { env });
+        runGit(dir, ["commit", "-m", "change"], { env });
+        check("committed");
+      });
+    });
+  }
+
+  test(`the bytes of a real binary file stay out of the diff, marked or not, with ${gitName}`, () => {
+    const files = { "changed.bin": BINARY, "was.bin": BINARY, "changed.raw": BINARY, "a.js": "one\n" };
+    withRepo({ files }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.bin binary\n*.js -diff\n");
+      write(dir, "a.js", "two\n");
+      write(dir, "was.bin", "text now\n");
+      for (const name of ["changed.bin", "changed.raw", "new.bin", "new.raw"]) {
+        write(dir, name, Buffer.concat([Buffer.from("MORE"), BINARY]));
+      }
+      const result = withGit(() => collectChanges(dir, { env }));
+      assert.equal(result.error, null);
+      assert.ok(!result.diff.includes("BYTES"));
+      assert.equal(countOf(result.diff, "\nBinary files "), 5, result.diff);
+      assert.deepEqual(changedLines(result.diff), ["+*.bin binary", "+*.js -diff", "-one", "+two"]);
+    });
+  });
+
+  test(`a newly marked file with an unusual name shows its lines with ${gitName}`, () => {
+    const names = ["sp ace.js", "-dash.js", "naïve 日本.js", "a[b].js", "sub dir/deep.js"];
+    if (process.platform !== "win32") names.push('quo"te.js', "back\\slash.js", "ta\tb.js", "line\nbreak.js", "star*.js", ":colon.js");
+    withRepo({ files: Object.fromEntries(names.map((name) => [name, "one\n"])) }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.js -diff\n");
+      names.forEach((name, i) => write(dir, name, `line ${i}\n`));
+      const result = withGit(() => collectChanges(dir, { env }));
+      assert.equal(result.error, null);
+      names.forEach((name, i) => assert.equal(countOf(result.diff, `\n+line ${i}\n`), 1, name));
+      assert.doesNotMatch(result.diff, /^Binary files /m);
+    });
+  });
+
+  test(`a renamed file that the change marks shows only its changed line with ${gitName}`, () => {
+    const body = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
+    withRepo({ files: { "old.js": body } }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.js -diff\n");
+      fs.rmSync(path.join(dir, "old.js"));
+      write(dir, "new.js", body.replace("line 10\n", "changed\n"));
+      const result = withGit(() => collectChanges(dir, { env }));
+      assert.equal(result.error, null);
+      assert.deepEqual(changedLines(result.diff), ["+*.js -diff", "-line 10", "+changed"]);
+    });
+  });
+
+  test(`end-of-line attributes of the change keep unchanged lines out of the diff with ${gitName}`, () => {
+    for (const attributes of ["text eol=crlf -diff", "text -diff"]) {
+      withRepo({ files: { "a.txt": "one\nkept\n", "same.txt": "same\n" } }, ({ dir, env }) => {
+        write(dir, ".gitattributes", `*.txt ${attributes}\n`);
+        write(dir, "a.txt", "two\r\nkept\r\n");
+        write(dir, "same.txt", "same\r\n");
+        const result = withGit(() => collectChanges(dir, { env }));
+        assert.equal(result.error, null);
+        assert.deepEqual(changedLines(result.diff), [`+*.txt ${attributes}`, "-one", "+two"]);
+      });
+    }
+  });
+
+  test(`the size limit holds with the lines of newly marked files with ${gitName}`, () => {
+    withRepo({ files: { "a.js": "one\n" } }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.js -diff\n");
+      write(dir, "a.js", `${"x".repeat(50)}\n`.repeat(30));
+      const full = withGit(() => collectChanges(dir, { env }));
+      assert.equal(full.error, null);
+      assert.ok(full.bytes > 1500, `${full.bytes} bytes`);
+      assert.equal(withGit(() => collectChanges(dir, { env, maxBytes: full.bytes })).diff, full.diff);
+      for (const maxBytes of [full.bytes - 1, 400]) {
+        const over = withGit(() => collectChanges(dir, { env, maxBytes }));
+        assert.equal(over.error?.code, "too_large", `${maxBytes}`);
+        assert.equal(over.diff, "");
+        assert.equal(over.bytes, 0);
+      }
+    });
+  });
+}
+
+test("more newly marked files than one command line can name are all shown", () => {
+  const names = Array.from({ length: 400 }, (_, i) => `${"long-name-".repeat(9)}${i}.js`);
+  withRepo({}, ({ dir, env }) => {
+    write(dir, ".gitattributes", "*.js -diff\n");
+    for (const name of names) write(dir, name, `in ${name}\n`);
+    const result = collectChanges(dir, { env });
+    assert.equal(result.error, null);
+    assert.deepEqual(changedLines(result.diff).sort(), ["+*.js -diff", ...names.map((name) => `+in ${name}`)].sort());
+  });
+});
+
+test("a file that is marked at the base stays out of the diff", { skip: READS_REVISION_ATTRIBUTES ? false : "git reads no attributes of a revision" }, () => {
+  const attributes = "*.lock -diff\n*.gen binary\n*.drv diff=hidden\n";
+  const files = { ".gitattributes": attributes, "a.lock": "one\n", "a.gen": "one\n", "a.drv": "one\n", "a.js": "one\n" };
+  withRepo({ files }, ({ dir, env }) => {
+    runGit(dir, ["config", "diff.hidden.binary", "true"], { env });
+    for (const name of ["a.lock", "a.gen", "a.drv", "new.lock"]) write(dir, name, "generated\n");
+    const asGit = (names) => runGit(dir, ["diff", "HEAD", "--", ...names], { env });
+    const result = collectChanges(dir, { env });
+    assert.equal(result.error, null);
+    assert.equal(countOf(result.diff, "\nBinary files "), 4);
+    assert.ok(result.diff.includes(asGit(["a.drv", "a.gen", "a.lock"])));
+    assert.ok(!result.diff.includes("generated"));
+
+    write(dir, ".gitattributes", `${attributes}*.js -diff\n`);
+    write(dir, "a.js", "two\n");
+    const mixed = collectChanges(dir, { env });
+    assert.equal(countOf(mixed.diff, "\nBinary files "), 4);
+    assert.deepEqual(changedLines(mixed.diff), ["+*.js -diff", "-one", "+two"]);
+  });
+});
+
+test("a marked file in a repository with no commits shows its lines", () => {
+  withRepo({ commit: false }, ({ dir, env }) => {
+    write(dir, ".gitattributes", "*.js -diff\n");
+    write(dir, "a.js", "first\n");
+    const result = collectChanges(dir, { env });
+    assert.equal(result.error, null);
+    assert.deepEqual(changedLines(result.diff), ["+*.js -diff", "+first"]);
+  });
+});
+
+test("collectChanges names the new folders that are repositories of their own", () => {
+  withRepo({ files: { "tracked.txt": "one\n" } }, ({ dir, env }) => {
+    write(dir, "folder/plain.txt", "plain\n");
+    const before = collectChanges(dir, { env });
+    assert.deepEqual(before.nestedRepos, []);
+    initGitRepo(path.join(dir, "deep", "nésted one"), { env, files: { "inner.txt": "inner\n" } });
+    const after = collectChanges(dir, { env });
+    assert.deepEqual(after.nestedRepos, ["deep/nésted one"]);
+    assert.equal(after.diff, before.diff);
+    assert.match(after.diff, /^\+plain$/m);
+  });
+});

@@ -1702,3 +1702,28 @@ describe("acceptance-review runner: --checks", () => {
     );
   });
 });
+
+describe("acceptance-review runner: a new folder that is a repository of its own", () => {
+  it("is named to the reviewer, also when nothing else changed", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run }) => {
+        const shim = createClaudeEchoShim(shimDir, "claude-echo");
+        const stdinOf = (base) =>
+          JSON.parse(parseOut(run(["--base", base, "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: shim })).output.split("\n")[0]).stdin;
+        fs.mkdirSync(path.join(repo, "folder"));
+        fs.writeFileSync(path.join(repo, "folder", "plain.txt"), "plain\n");
+        assert.doesNotMatch(stdinOf("base-ref"), /not in the diff/);
+        const { diffHash } = snapshotWorkingTree(repo, { env: iso.env });
+        initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
+        assert.equal(snapshotWorkingTree(repo, { env: iso.env }).diffHash, diffHash);
+        const seen = stdinOf("base-ref");
+        assert.match(seen, /not in the diff[^\n]*"vendored"/);
+        assert.match(seen, /^\+export const value = 2;$/m);
+        assert.doesNotMatch(seen, /inner/);
+        fs.rmSync(path.join(repo, "folder"), { recursive: true });
+        assert.match(stdinOf("HEAD"), /not in the diff[^\n]*"vendored"/);
+      },
+      { routing: chainRouting([CLAUDE_STEP]) }
+    );
+  });
+});

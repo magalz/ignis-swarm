@@ -1711,3 +1711,24 @@ describe("blind-review runner: started through a link", () => {
     });
   });
 });
+
+describe("blind-review runner: a new folder that is a repository of its own", () => {
+  const stdinOf = ({ repo, shimDir, run }, base) =>
+    captured(parseOut(run(jsonArgs(repo, { base }), { IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "claude-echo") })).output).stdin;
+
+  it("is named to the reviewer, also when nothing else changed", async () => {
+    await withFixture(async (fixture) => {
+      const { repo, iso } = fixture;
+      fs.mkdirSync(path.join(repo, "folder"));
+      fs.writeFileSync(path.join(repo, "folder", "plain.txt"), "plain\n");
+      assert.doesNotMatch(stdinOf(fixture, "base-ref"), /not in the diff/);
+      initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
+      const seen = stdinOf(fixture, "base-ref");
+      assert.match(seen, /not in the diff[^\n]*"vendored"/);
+      assert.match(seen, /^\+export const value = 2;$/m);
+      assert.doesNotMatch(seen, /inner/);
+      fs.rmSync(path.join(repo, "folder"), { recursive: true });
+      assert.match(stdinOf(fixture, "HEAD"), /not in the diff[^\n]*"vendored"/);
+    });
+  });
+});
