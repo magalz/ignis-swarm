@@ -157,9 +157,10 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
 }
 
 export class BrokerError extends Error {
-  constructor(kind, message) {
+  constructor(kind, message, neverRan = false) {
     super(message);
     this.kind = kind;
+    this.neverRan = neverRan;
   }
 
   isRetryable() {
@@ -176,6 +177,7 @@ export class BrokerError extends Error {
   }
 }
 
+const NOT_CONNECTED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
 const STDIN_CLOSE_GRACE_MS = 1500;
@@ -283,8 +285,8 @@ export function redactSecrets(text, config) {
 }
 
 class McpAdapterBase {
-  _err(kind, message) {
-    return new BrokerError(kind, redactSecrets(message, this.redactConfig));
+  _err(kind, message, neverRan) {
+    return new BrokerError(kind, redactSecrets(message, this.redactConfig), neverRan);
   }
 
   async listTools() {
@@ -492,7 +494,7 @@ export class McpStdioAdapter extends McpAdapterBase {
   _write(message, callback) {
     const stdin = this.proc?.stdin;
     if (!stdin || !this.alive || stdin.destroyed || !stdin.writable) {
-      callback?.(new Error("stdin is not writable"));
+      callback?.(Object.assign(new Error("stdin is not writable"), { code: "EPIPE" }));
       return;
     }
     try {
@@ -509,7 +511,7 @@ export class McpStdioAdapter extends McpAdapterBase {
   _request(method, params, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (!this.alive || !this.proc?.stdin) {
-        reject(this._err("transport", "stdio child is not alive"));
+        reject(this._err("transport", "stdio child is not alive", true));
         return;
       }
       const id = this.nextId++;
@@ -527,7 +529,7 @@ export class McpStdioAdapter extends McpAdapterBase {
         if (err && this.pending.delete(id)) {
           clearTimeout(timer);
           this.alive = false;
-          reject(this._err("transport", `stdin write error: ${err.message}`));
+          reject(this._err("transport", `stdin write error: ${err.message}`, err.code === "EPIPE"));
         }
       });
     });
@@ -673,16 +675,17 @@ export class McpHttpAdapter extends McpAdapterBase {
     } catch (err) {
       throwIfTimeout(err);
       this.alive = false;
-      throw this._err("transport", `HTTP request failed: ${err.message}`);
+      throw this._err("transport", `HTTP request failed: ${err.message}`, NOT_CONNECTED_CODES.has(err.cause?.code));
     }
 
+    const sessionExpired = resp.status === 404 && Boolean(this.sessionId);
     const sid = resp.headers.get("mcp-session-id");
     if (sid) this.sessionId = sid;
 
     if (resp.status === 404 || resp.status >= 500) {
       this.alive = false;
       const body = await resp.text().catch(() => "");
-      throw this._err("transport", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`);
+      throw this._err("transport", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`, sessionExpired);
     }
     if (!resp.ok) {
       const body = await resp.text().catch(() => "");

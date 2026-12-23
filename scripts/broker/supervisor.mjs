@@ -468,25 +468,29 @@ export class Supervisor {
       const candidate = chain[idx];
       const keyInfo = poolKeyString(candidate, req.cwd);
       let retried = false;
+      let mayHaveRun = false;
 
       try {
         let entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
-        let res;
-        try {
-          res = await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
-        } catch (err) {
-          if (
-            err instanceof BrokerError &&
-            err.kind === "transport" &&
-            resolved.defaults.retryOnTransportError
-          ) {
-            await this._evictEntry(entry);
-            retried = true;
-            entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
-            res = await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
-          } else {
+        const callTool = async () => {
+          mayHaveRun = true;
+          try {
+            return await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
+          } catch (err) {
+            mayHaveRun = !err.neverRan;
             throw err;
           }
+        };
+        let res;
+        try {
+          res = await callTool();
+        } catch (err) {
+          const reconnect = err.kind === "transport" && resolved.defaults.retryOnTransportError;
+          if (reconnect) await this._evictEntry(entry);
+          if (!reconnect || mayHaveRun) throw err;
+          retried = true;
+          entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
+          res = await callTool();
         }
 
         const trunc = truncateContentBlocks(
@@ -514,7 +518,13 @@ export class Supervisor {
         };
       } catch (err) {
         const bErr = sanitizeError(err, [candidate.config]);
-        if (bErr.kind === "timeout") throw bErr;
+        if (mayHaveRun && bErr.isFailoverEligible()) {
+          throw new BrokerError(
+            bErr.kind,
+            `${bErr.message}; the server may have run the tool, so the call was not repeated`
+          );
+        }
+        if (this.stopping) throw bErr;
         if (candidate.source === "local") localError = bErr.message;
         if (idx + 1 < chain.length && bErr.isFailoverEligible()) {
           this._recordFallback(

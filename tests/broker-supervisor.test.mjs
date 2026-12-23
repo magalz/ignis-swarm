@@ -1154,10 +1154,8 @@ test("a call whose http session has expired is repeated on a new session", async
 
 for (const retryOnTransportError of [true, false]) {
   test(`a call that an http server refuses goes to the next server with retryOnTransportError ${retryOnTransportError}`, async (t) => {
-    const local = await startHttpMcp(t, "local", (res) => {
-      res.setHeader("Connection", "close");
-      return false;
-    });
+    const local = await startHttpMcp(t, "local");
+    local.server.prependListener("request", (req, res) => res.setHeader("Connection", "close"));
     const global = await startHttpMcp(t, "global");
     const { sup, repo } = httpSupervisor(t, {
       local: { url: local.url },
@@ -1173,6 +1171,24 @@ for (const retryOnTransportError of [true, false]) {
       assert.equal(res.meta.fallbackFrom, "local");
       assert.equal(local.counts["tools/call"], 1);
       assert.equal(global.counts["tools/call"], 1);
+    } finally {
+      await stop(sup);
+    }
+  });
+}
+
+for (const [code, repeated] of [["ENOTFOUND", true], ["EAI_AGAIN", true], ["ECONNRESET", false]]) {
+  test(`a call whose request fails with ${code} is ${repeated ? "repeated" : "not repeated"}`, async (t) => {
+    const local = await startHttpMcp(t, "local");
+    const { sup, repo } = httpSupervisor(t, { global: { url: local.url } });
+    const call = () => within(sup.call({ ...FIND, cwd: repo }), "the call");
+    try {
+      await call();
+      const failure = new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+      t.mock.method(globalThis, "fetch", () => Promise.reject(failure), { times: 1 });
+      if (repeated) assert.equal((await call()).meta.retried, true);
+      else await assert.rejects(call, MAY_HAVE_RUN);
+      assert.equal(local.counts["tools/call"], repeated ? 2 : 1);
     } finally {
       await stop(sup);
     }
