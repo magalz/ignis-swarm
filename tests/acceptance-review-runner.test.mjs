@@ -19,7 +19,7 @@ import {
 } from "../scripts/run-acceptance-review.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { countGit, initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { addNestedRepo, countGit, initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-acceptance-review.mjs");
@@ -1704,8 +1704,6 @@ describe("acceptance-review runner: --checks", () => {
 });
 
 describe("acceptance-review runner: a new folder that is a repository of its own", () => {
-  const addNested = ({ repo, iso }) =>
-    initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
   const routing = chainRouting([CLAUDE_STEP]);
 
   it("is named to the reviewer and in the result, and leaves the diff hash alone", async () => {
@@ -1716,9 +1714,9 @@ describe("acceptance-review runner: a new folder that is a repository of its own
         const review = () => parseOut(run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: shim }));
         const before = review();
         assert.equal(Object.hasOwn(before, "nestedRepos"), false);
-        assert.doesNotMatch(JSON.parse(before.output.split("\n")[0]).stdin, /git repositories of their own/);
+        assert.doesNotMatch(JSON.parse(before.output.split("\n")[0]).stdin, /git repositories or worktrees of their own/);
         const { diffHash } = snapshotWorkingTree(repo, { env: iso.env });
-        addNested(fixture);
+        addNestedRepo(fixture);
         assert.equal(snapshotWorkingTree(repo, { env: iso.env }).diffHash, diffHash);
         const after = review();
         assert.deepEqual(after.nestedRepos, ["vendored"]);
@@ -1737,7 +1735,7 @@ describe("acceptance-review runner: a new folder that is a repository of its own
     await withFixture(
       async (fixture) => {
         const { repo, shimDir, run, assertState } = fixture;
-        addNested(fixture);
+        addNestedRepo(fixture);
         const marker = path.join(shimDir, "started.txt");
         const out = parseOut(
           run(["--base", "HEAD", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: createMarkerShim(shimDir, "started", marker) })
@@ -1756,7 +1754,7 @@ describe("acceptance-review runner: a new folder that is a repository of its own
   it("is in the result of a swarm handoff", async () => {
     await withFixture(
       async (fixture) => {
-        addNested(fixture);
+        addNestedRepo(fixture);
         const out = parseOut(
           fixture.run(["--base", "base-ref", "--cwd", fixture.repo, "--json", "--execution-context", "swarm"])
         );
@@ -1766,4 +1764,34 @@ describe("acceptance-review runner: a new folder that is a repository of its own
       { routing: chainRouting([{ provider: "agy", model: "gemini-4-neon-high", effort: null }]) }
     );
   });
+
+  for (const { title, reason, routing: chain, prepare } of [
+    {
+      title: "a plan outside the repository",
+      reason: /escapes repository root/,
+      routing,
+      prepare: ({ iso, repo }) => {
+        const outside = path.join(iso.dirs.root, "outside-active");
+        fs.mkdirSync(outside);
+        fs.writeFileSync(path.join(outside, "plan.md"), "# Outside plan\n");
+        fs.mkdirSync(path.join(repo, ".ignis-swarm"), { recursive: true });
+        fs.symlinkSync(outside, path.join(repo, ".ignis-swarm", "active"), "junction");
+      },
+    },
+    { title: "an unconfigured chain", reason: /chain is unconfigured/, routing: chainRouting(null), prepare: () => {} },
+  ]) {
+    it(`is in the result blocked by ${title}`, async () => {
+      await withFixture(
+        async (fixture) => {
+          prepare(fixture);
+          addNestedRepo(fixture);
+          const out = parseOut(fixture.run(["--base", "base-ref", "--cwd", fixture.repo, "--json"]));
+          assert.equal(out.blocked, true);
+          assert.match(out.reason, reason);
+          assert.deepEqual(out.nestedRepos, ["vendored"]);
+        },
+        { routing: chain }
+      );
+    });
+  }
 });

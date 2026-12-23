@@ -448,6 +448,10 @@ export function writeOnboardingState(dataDir, state = {}) {
   return file;
 }
 
+export function addNestedRepo({ repo, iso }) {
+  return initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
+}
+
 export function extractFencedBlocks(markdown, lang) {
   const normalized = markdown.replace(/\r\n/g, "\n");
   const pattern = new RegExp(`^[ \\t]*\`\`\`${lang}[ \\t]*\\n([\\s\\S]*?)\\n[ \\t]*\`\`\`[ \\t]*$`, "gm");

@@ -33,7 +33,7 @@ Outside the mode `full`, which still approves every kind:
 
 In every mode, only an `allow_once` option approves. Without one, the request is refused.
 
-A value of the wrong type from `agy` never ends the broker: a token count is read as 0 and a text as empty. Content nested deeper than 100 levels is read as empty.
+A value of the wrong type from `agy` never ends the broker: a token count that does not convert to a number is read as 0, and a text of an unknown form as empty. Content nested deeper than 100 levels is read as empty.
 
 A turn that had a refusal and ends without text returns one sentence that names the refused request and the reason. A cancelled turn returns no refusal text.
 

@@ -26,10 +26,10 @@ function withRepo(options, fn) {
   }
 }
 
-// Run fn while every process start answers with `result`, for outcomes that a real git does not give on demand.
-function withSpawnResult(result, fn) {
+// Run fn while `answer` decides what a process start gives, for outcomes that a real git does not give on demand.
+function withSpawn(answer, fn) {
   const native = childProcess.spawnSync;
-  childProcess.spawnSync = () => result;
+  childProcess.spawnSync = (...call) => answer(native, ...call);
   syncBuiltinESMExports();
   try {
     return fn();
@@ -549,9 +549,9 @@ test("gitToplevelAndHead reports unborn, notGit, ENOENT, timeout and git_failed"
     rmTemp(dir);
   }
   const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
-  const late = withSpawnResult({ error, status: null }, () => gitToplevelAndHead("."));
+  const late = withSpawn(() => ({ error, status: null }), () => gitToplevelAndHead("."));
   assert.equal(late.error?.code, "timeout");
-  const empty = withSpawnResult({ status: 1, stdout: Buffer.alloc(0) }, () => gitToplevelAndHead("."));
+  const empty = withSpawn(() => ({ status: 1, stdout: Buffer.alloc(0) }), () => gitToplevelAndHead("."));
   assert.equal(empty.error?.code, "git_failed", "an exit without a path is not an unborn repository");
 });
 
@@ -559,9 +559,9 @@ test("a line break in the root is part of the path, not the end of it", () => {
   const top = path.resolve("a\nb");
   const sha = "0123456789abcdef0123456789abcdef01234567";
   const answer = (status, text) => ({ status, stdout: Buffer.from(text) });
-  assert.deepEqual(withSpawnResult(answer(0, `${top}\n${sha}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: sha });
-  assert.deepEqual(withSpawnResult(answer(1, `${top}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: "unborn" });
-  assert.deepEqual(withSpawnResult(answer(0, `${top}\n`), () => gitToplevel(".")), { root: top });
+  assert.deepEqual(withSpawn(() => answer(0, `${top}\n${sha}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: sha });
+  assert.deepEqual(withSpawn(() => answer(1, `${top}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: "unborn" });
+  assert.deepEqual(withSpawn(() => answer(0, `${top}\n`), () => gitToplevel(".")), { root: top });
 });
 
 test("a repository in a folder with a line break is read in full", { skip: process.platform === "win32" }, () => {
@@ -582,18 +582,12 @@ test("a repository in a folder with a line break is read in full", { skip: proce
 
 // Run fn while git refuses --attr-source, as a git older than 2.41 does.
 function withOldGit(fn) {
-  const native = childProcess.spawnSync;
-  childProcess.spawnSync = (command, args, options) =>
-    args.some((arg) => String(arg).startsWith("--attr-source"))
-      ? { status: 129, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("unknown option: --attr-source\n") }
-      : native(command, args, options);
-  syncBuiltinESMExports();
-  try {
-    return fn();
-  } finally {
-    childProcess.spawnSync = native;
-    syncBuiltinESMExports();
-  }
+  const refused = { status: 129, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("unknown option: --attr-source\n") };
+  return withSpawn(
+    (native, command, args, options) =>
+      args.some((arg) => String(arg).startsWith("--attr-source")) ? refused : native(command, args, options),
+    fn
+  );
 }
 
 const EACH_GIT = [
@@ -773,14 +767,16 @@ test("collectChanges names the new folders that are repositories of their own", 
   });
 });
 
+const collectWith = (withGit) => (dir, env) => {
+  const result = withGit(() => collectChanges(dir, { env }));
+  assert.equal(result.error, null);
+  return result.diff;
+};
+
 const numbered = (count, word) => Array.from({ length: count }, (_, i) => `${word} ${i}\n`);
 
 for (const [gitName, withGit] of EACH_GIT) {
-  const collect = (dir, env) => {
-    const result = withGit(() => collectChanges(dir, { env }));
-    assert.equal(result.error, null);
-    return result.diff;
-  };
+  const collect = collectWith(withGit);
 
   test(`two files with the same diff header keep their own lines with ${gitName}`, () => {
     const body = numbered(20, "line").join("");
@@ -882,11 +878,7 @@ test("nestedReposNote names the first 20 folders, on one line, and counts the re
 });
 
 for (const [gitName, withGit] of EACH_GIT) {
-  const collect = (dir, env) => {
-    const result = withGit(() => collectChanges(dir, { env }));
-    assert.equal(result.error, null);
-    return result.diff;
-  };
+  const collect = collectWith(withGit);
 
   test(`a marked file renamed into a folder of its own name shows its lines with ${gitName}`, () => {
     const body = numbered(60, "body line");
@@ -996,17 +988,11 @@ test("a newly marked file without any text is an error that names the file", () 
   withRepo({ files: { "a.js": "one\n" } }, ({ dir, env }) => {
     write(dir, ".gitattributes", "*.js -diff\n");
     write(dir, "a.js", "two\n");
-    const native = childProcess.spawnSync;
-    childProcess.spawnSync = (command, args, options) =>
-      args.includes("--text") ? { status: 0, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) } : native(command, args, options);
-    syncBuiltinESMExports();
-    let result;
-    try {
-      result = collectChanges(dir, { env });
-    } finally {
-      childProcess.spawnSync = native;
-      syncBuiltinESMExports();
-    }
+    const nothing = { status: 0, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    const result = withSpawn(
+      (native, command, args, options) => (args.includes("--text") ? nothing : native(command, args, options)),
+      () => collectChanges(dir, { env })
+    );
     assert.equal(result.error?.code, "git_failed");
     assert.match(result.error.message, /"a\.js"/);
     assert.equal(result.diff, "");
