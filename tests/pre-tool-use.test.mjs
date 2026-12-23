@@ -634,6 +634,9 @@ const ROWS = [
   ["git commit -u -n", "deny", NO_VERIFY],
   ["git commit -nuno", "deny", NO_VERIFY],
   ["git commit -anuno", "deny", NO_VERIFY],
+  ["git commit -Skeyn -m x", null],
+  ["git commit -S -n", "deny", NO_VERIFY],
+  ["git commit -nSkey", "deny", NO_VERIFY],
 
   ["(cd x && git commit -m y)", null],
   ["(cd x && git commit -m y) && echo --no-verify", null],
