@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
-import "./lib/program-lookup.mjs";
+import { EMPTY_SEARCH_PATH, entryFolder } from "./lib/program-lookup.mjs";
 import { endChildTree, killProcessTree, resolvePlatformCommand } from "./broker/adapters.mjs";
 import { BROKER_VERSION } from "./broker/config.mjs";
 import { CONTROL_CHARS_RE, boundedEcho, isPlainObject } from "./lib/common.mjs";
@@ -47,15 +47,6 @@ class Refusal extends Error {}
 const redact = (text) => redactSecretValues(text, collectBrokerSecrets());
 const echo = (value) => boundedEcho(redact(String(value)));
 
-function searchOnlyAbsoluteFolders() {
-  const folders = (process.env.PATH ?? "")
-    .split(path.delimiter)
-    .map((dir) => (WINDOWS ? dir.trim().replace(/^"(.*)"$/, "$1") : dir))
-    .filter((dir) => path.isAbsolute(dir));
-  if (folders.length > 0) process.env.PATH = folders.join(path.delimiter);
-  else delete process.env.PATH;
-}
-
 function realPathOrNull(dir) {
   try {
     return fs.realpathSync.native(dir);
@@ -72,7 +63,7 @@ function gitSearchPath() {
     const relative = path.relative(realRoot, real);
     return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
   };
-  return (process.env.PATH ?? "").split(path.delimiter).filter(isOutside).join(path.delimiter);
+  return (process.env.PATH ?? "").split(path.delimiter).map(entryFolder).filter(isOutside).join(path.delimiter);
 }
 
 function signalProcessGroup(pid, signal) {
@@ -91,7 +82,7 @@ async function stopTree(child) {
 
 function spawnInRoot(command, args, env) {
   const hasFolder = /[\\/]/.test(command);
-  if (!hasFolder && !process.env.PATH) throw new Error("PATH has no absolute folder to look the program up in");
+  if (!hasFolder && [undefined, EMPTY_SEARCH_PATH].includes(process.env.PATH)) throw new Error("PATH has no absolute folder to look the program up in");
   const program = hasFolder ? path.resolve(root, command) : command;
   const resolved = resolvePlatformCommand(program, args, env);
   if (WINDOWS && !path.isAbsolute(resolved.command)) throw new Error("the program is not in PATH");
@@ -492,7 +483,6 @@ async function stop() {
   process.exit(0);
 }
 
-searchOnlyAbsoluteFolders();
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
 process.stdout.on("error", stop);

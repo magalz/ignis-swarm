@@ -56,7 +56,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - The server reports each check when it starts and again when it ends. A check without the second event is in `checks` with `exitCode: null`, `timedOut: false` and `durationMs: null`: it did not finish. The server writes nothing while it stops, because the runner reads the report and removes its folder as soon as `claude` ends.
 
 **Git and program lookup**
-- The server searches only absolute `PATH` folders. On Windows, `scripts/lib/program-lookup.mjs` sets `NoDefaultCurrentDirectoryInExePath`, so a program in the working folder is not started (ADR-039).
+- The server searches only the absolute folders of `PATH`, with the code that every hook and script uses. On Windows, `scripts/lib/program-lookup.mjs` sets `NoDefaultCurrentDirectoryInExePath`, so a program in the working folder is not started (ADR-039).
 - Git is looked up only in folders whose real path is outside the repository.
 - Git runs with settings against external diff and text conversion programs, pagers, signature programs, `core.fsmonitor`, lazy fetch and every transport.
 

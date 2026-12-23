@@ -4,8 +4,8 @@ title: "Programs Are Looked Up in PATH, Not in the Working Folder"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-226]
-scope: [scripts/lib/program-lookup.mjs, scripts/workers/constants.mjs, scripts/broker/adapters.mjs, scripts/broker/onboarding.mjs]
+issues: [AGYSWM-226, AGYSWM-235]
+scope: [scripts/lib/program-lookup.mjs, scripts/workers/constants.mjs, scripts/broker/adapters.mjs, scripts/broker/onboarding.mjs, scripts/review-tools-server.mjs]
 ---
 
 # ADR-039: Programs Are Looked Up in PATH
@@ -25,7 +25,9 @@ Windows looks a program named without a folder up in the working folder first. T
 - Node's lookup reads the variable from the parent process. `cmd` reads it from its own environment, so it is also in `CHILD_ENV_ALLOWLIST`, which workers and checks receive.
 - A test fails when such a file lacks the import.
 - A name with an extension (`tool.cmd`) that `PATH` does not have is not opened from the working folder either, and is not reported as an installed CLI.
-- Linux and macOS are unchanged.
+- On Windows, Linux and macOS the module also removes from `PATH`, in our own process, each entry that depends on the current folder or drive: `.`, `bin`, an empty entry on Linux and macOS, and on Windows `%NAME%\bin` with a variable nobody expanded, `\tools` and `C:tools` (AGYSWM-235). On Windows an entry with an unmatched quote before it, one in single quotes, and a network folder with a space before it go too, because programs read them in different ways. When nothing has to go, `PATH` is not touched.
+- A Windows entry in double quotes is one folder, also when it holds a semicolon. `resolvePlatformCommand` splits `PATH` the same way.
+- When no entry is left, no program is found by name: `PATH` becomes empty on Windows and `/nonexistent` on Linux and macOS, where an empty or missing `PATH` would search the working folder or the default folders.
 
 ## Consequences
 - On Windows, these stop working for `servers.json` and for programs that a server, worker, reviewer or check starts:
@@ -34,10 +36,10 @@ Windows looks a program named without a folder up in the working folder first. T
   - a `.cmd` that calls a program of its own folder by bare name.
 - These still work: absolute paths, `.\x.exe`, `.\x.cmd`, `bin/x.exe`, `%~dp0x`, and everything in an absolute folder of `PATH`. The remedy is to write `.\` and the name with its extension, or the full path. In `servers.json` each backslash is doubled: `".\\x.exe"`.
 - Setting the variable to another value in a server's `env` does not bring the old lookup back.
-- Not covered: relative folders in the user's `PATH` (AGYSWM-235).
+- A program in a relative folder of the user's `PATH` is no longer found by name, neither by us nor by the servers, workers, reviewers and checks we start. The remedy is the full folder in `PATH`, or `./name`. A `PATH` that a server sets in its own `env` in `servers.json` stays as it is.
 - Not tested: how Antigravity itself finds `node` for the hooks and the MCP server (AGYSWM-236).
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/lib/program-lookup.mjs`, `scripts/workers/constants.mjs` (`CHILD_ENV_ALLOWLIST`), `scripts/broker/adapters.mjs` (`resolvePlatformCommand`), `scripts/broker/onboarding.mjs` (`detectCli`)
-- **Tests:** `tests/program-lookup.test.mjs`
-- **Tracker:** AGYSWM-226; follow-ups AGYSWM-235, AGYSWM-236
+- **Code / Contracts:** `scripts/lib/program-lookup.mjs`, `scripts/workers/constants.mjs` (`CHILD_ENV_ALLOWLIST`), `scripts/broker/adapters.mjs` (`resolvePlatformCommand`), `scripts/broker/onboarding.mjs` (`detectCli`), `scripts/review-tools-server.mjs`
+- **Tests:** `tests/program-lookup.test.mjs`, `tests/review-tools-server.test.mjs`
+- **Tracker:** AGYSWM-226, AGYSWM-235; follow-up AGYSWM-236
