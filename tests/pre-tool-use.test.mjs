@@ -766,6 +766,7 @@ for (const [command, decision] of ABSOLUTE_HOME_ROWS) {
 
 const DENY_ON_WINDOWS = WINDOWS ? "deny" : null;
 const HOME_ENDINGS = ["", "/", "/*", "/.", "/.*", "\\.", "\\.*", "*"];
+const endingsOf = (home) => (home === "~" ? HOME_ENDINGS.filter((ending) => ending !== "*") : HOME_ENDINGS);
 const SHELL_HOMES = [
   "~",
   "$HOME",
@@ -785,11 +786,11 @@ const SHELL_HOMES = [
 const HOME_FOLDERS = ["/home", "/Users", "C:\\Users", "C:/Users", "d:\\users"];
 
 const HOME_SPELLING_ROWS = [
-  ...SHELL_HOMES.flatMap((home) => HOME_ENDINGS.flatMap((ending) => [
+  ...SHELL_HOMES.flatMap((home) => endingsOf(home).flatMap((ending) => [
     [`rm -rf ${home}${ending}`, "deny"],
     [`rm -rf "${home}"${ending}`, "deny"],
   ])),
-  ...["~", "$HOME", "$env:USERPROFILE", FAKE_HOME].flatMap((home) => HOME_ENDINGS.map((ending) => [`Remove-Item -Recurse -Force ${home}${ending}`, "deny"])),
+  ...["~", "$HOME", "$env:USERPROFILE", FAKE_HOME].flatMap((home) => endingsOf(home).map((ending) => [`Remove-Item -Recurse -Force ${home}${ending}`, "deny"])),
   ...["%USERPROFILE%", FAKE_HOME].flatMap((home) => HOME_ENDINGS.map((ending) => [`rd /s /q ${home}${ending}`, "deny"])),
   ...HOME_FOLDERS.flatMap((folder) => ["", "/", "/*", "\\*"].flatMap((ending) => [
     [`rm -rf ${folder}${ending}`, "deny"],
@@ -834,6 +835,12 @@ const HOME_SPELLING_ROWS = [
   ['Remove-Item -Recurse -Force -Filter:"*" .\\dist', null],
   ['Remove-Item -Force -Path:"$HOME"', null],
 
+  ['Remove-Item -Recurse -Exclude:"a,C:\\" .\\dist', null],
+
+  ["rm -rf ~*", null],
+  ["Remove-Item -Recurse -Force ~*", null],
+  ["rm -rf ~\\*", "deny"],
+  ["Remove-Item -Recurse -Force ~\\*", "deny"],
   ["rm -rf ~/.cache/x", null],
   ["rm -rf ~/.config", null],
   ["rm -rf ~\\.config", null],
@@ -898,13 +905,39 @@ for (const command of [
   "flock x <<< 'git reset --hard' | bash",
   "ssh 'git reset --hard' | bash",
   "echo 'git reset --hard' | ssh host | bash",
+  "ssh host git show 'git reset --hard' | bash",
+  "flock x git show 'git reset --hard' | sh",
+  "ssh host git show <<EOF | sh\ngit reset --hard\nEOF",
+  "flock x git show <<'EOF' | bash\ngit reset --hard\nEOF",
+  "ssh host bash gen.sh 'git reset --hard' | bash",
+  "flock x sh gen.sh 'git reset --hard' | sh",
+  "ssh host bash gen.sh <<'EOF' | sh\ngit reset --hard\nEOF",
+  "setsid sh gen.sh <<EOF | bash\ngit reset --hard\nEOF",
 ]) {
-  test(`evaluateCommand still reads what a prefix without a command pipes into a shell ${JSON.stringify(command)}`, () => {
+  test(`evaluateCommand still reads what a prefixed segment pipes into a shell ${JSON.stringify(command)}`, () => {
     const result = evaluateCommand(command);
     assert.equal(result?.decision, "deny");
     assert.ok(result.reason.includes(RESET_HARD));
   });
 }
+
+for (const command of [
+  "git log | cat",
+  "git show HEAD:x.sh | bash",
+  "ssh host git status | grep x",
+  "ssh host git show HEAD:x.sh | bash",
+  "flock x bash gen.sh | sh",
+]) {
+  test(`evaluateCommand allows the harmless pipe ${JSON.stringify(command)}`, () => {
+    assert.equal(evaluateCommand(command), null);
+  });
+}
+
+test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
+  for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
+    assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);
+  }
+});
 
 test("evaluateCommand keeps the folder above a home outside the usual places an ordinary path", () => {
   const home = WINDOWS ? "C:\\work\\run\\home" : "/work/run/home";
