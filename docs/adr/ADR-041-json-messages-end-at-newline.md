@@ -16,7 +16,7 @@ scope: [scripts/lib/json-lines.mjs, scripts/broker/bridge.mjs, scripts/broker/ad
 Node 24 and 26 end a `readline` line also at U+2028 and U+2029, which JSON allows unescaped in a string. Such a message was cut in two and never answered.
 
 ## Decision
-- The bridge, stdio servers, the worker client and the review tools server read with `readLines` of `scripts/lib/json-lines.mjs`. It splits at `\n` only.
+- The bridge, the adapter for stdio servers, the worker client and the review tools server read messages with `readLines` of `scripts/lib/json-lines.mjs`. It splits at `\n` only.
 - `readline` stays only for stderr.
 - A lone `\r` no longer ends a message.
 - A stream that closes without an end counts as ended, so a pending call fails after the short fallback time instead of its full timeout.
