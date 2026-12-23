@@ -41,11 +41,10 @@ const OTHER_SECRET_KEYS = [
 const OBJECT_SECRET_KEY = new RegExp(`authorization|${SECRET_KEYWORD}`, "i");
 const CONNECTION_FIELD =
   String.raw`(?<![\w.-])(?:server|host|data source|database|initial catalog|user(?: id)?|uid|driver|provider|endpoint)[ \t]*=`;
-const LINE_END = String.raw`\\[nr]`;
-const CONNECTION_VALUE = String.raw`(?:(?!${CONNECTION_FIELD}|${LINE_END})[^;&|"'\r\n])*`;
+const CONNECTION_VALUE = String.raw`(?:(?!${CONNECTION_FIELD})[^;&|"'\r\n])*`;
 const CONNECTION_PASSWORD = String.raw`${CONNECTION_FIELD}${CONNECTION_VALUE}(?:;[ \t\w.-]+=${CONNECTION_VALUE})*?;[ \t]*(?:password|pwd)[ \t]*=[ \t]*`;
 const SPACED_VALUE = new RegExp(
-  String.raw`((?:${CONNECTION_PASSWORD}|\s(?:-[fd]|--(?:form|data|field|raw-field)[\w-]*)[\s=]+["']${KEY_NAME}=)\[REDACTED\])[ \t](?:(?!${LINE_END})[^;&|"'\r\n])*(?!${LINE_END})[^;&|"'\s]`,
+  String.raw`((?:${CONNECTION_PASSWORD}|\s(?:-[fd]|--(?:form|data|field|raw-field)[\w-]*)[\s=]+["']${KEY_NAME}=)\[REDACTED\])[ \t][^;&|"'\r\n]*[^;&|"'\s]`,
   "gi"
 );
 const JOINED_SHELL_QUOTES = /(\[REDACTED\])(?:(?:\\'|"'")'[^']*(?:'|$))+/g;
@@ -126,13 +125,17 @@ function cutToScanLimit(text) {
 }
 
 function redactSecrets(raw) {
+  return redactPatterns(raw).replace(SPACED_VALUE, "$1");
+}
+
+function redactPatterns(raw) {
   const text = cutToScanLimit(raw);
   const masked = text.replace(URL_PASSWORD, `$1${REDACTED}@`).replace(AUTHORIZATION, `$1${REDACTED}`);
   const known = redactKeyedValues(masked, SECRET_KEY)
     .replace(ESCAPED_AUTHORIZATION, `$1${REDACTED}`)
     .replace(KNOWN_TOKEN, REDACTED)
     .replace(AUTHORIZATION_CREDENTIAL, `$1${REDACTED}`);
-  return OTHER_SECRET_KEYS.reduce(redactKeyedValues, known).replace(SPACED_VALUE, "$1").replace(JOINED_SHELL_QUOTES, "$1");
+  return OTHER_SECRET_KEYS.reduce(redactKeyedValues, known).replace(JOINED_SHELL_QUOTES, "$1");
 }
 
 function redactErrorValue(value, seen, depth) {
@@ -189,19 +192,14 @@ function redactErrorValue(value, seen, depth) {
 
 export function redactError(raw) {
   if (raw == null || raw === "" || raw === false) return null;
-  let text;
-  if (typeof raw === "string") {
-    text = raw;
-  } else {
+  let serialized;
+  if (typeof raw !== "string") {
     try {
-      const sanitized = redactErrorValue(raw, new WeakSet(), 0);
-      const serialized = JSON.stringify(sanitized);
-      text = typeof serialized === "string" ? serialized : String(raw);
-    } catch {
-      text = String(raw);
-    }
+      serialized = JSON.stringify(redactErrorValue(raw, new WeakSet(), 0));
+    } catch {}
   }
-  return redactSecrets(text).slice(0, MAX_STORED_ERROR_CHARS);
+  const text = typeof serialized === "string" ? redactPatterns(serialized) : redactSecrets(String(raw));
+  return text.slice(0, MAX_STORED_ERROR_CHARS);
 }
 
 function isTestCommand(cmd) {

@@ -711,7 +711,7 @@ export class WorkerPool {
       });
       if (!worker.worktreeRemoved) {
         worker.worktreeRemovalFailed = true;
-        worktreeError = `The worktree at ${worker.worktreePath} is still in use; repeat the same stop to try again`;
+        worktreeError = `The worktree at ${worker.worktreePath} could not be removed: a program may still use it, or a file in it cannot be deleted. Repeat the same stop to try again`;
       }
     }
 

@@ -26,7 +26,7 @@ Three ends were reported wrongly. A prompt stayed pending after `agy` exited, be
 - Leaving the diff available after a failed removal, with a warning: `apply` cannot tell a file that the worker deleted from one that the removal took.
 
 ## Consequences
-- Work that was not applied before a failed removal has to be taken from the folder by hand.
+- Apply the diff before asking for the removal. After a failed one, what is left of the work has to be taken from the folder by hand.
 - A process that `agy` leaves behind is not stopped and can keep the worktree in use. The panel does not show a failed removal (AGYSWM-249).
 - A stream that DeepSeek ends normally but without `[DONE]` still counts as complete.
 

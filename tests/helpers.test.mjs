@@ -254,7 +254,7 @@ test("killIfOwn ends a live process whose command line holds the marker, given a
     [path.join(dir, "own.mjs"), path.join(dir, "own.mjs")],
     [dir.replaceAll("\\", "/"), dir],
     [realPath(dir), link],
-    [path.join(dir, "jos\u00e9"), path.join(dir, "jos\u00e9")],
+    ...(process.platform === "win32" ? [[path.join(dir, "jos\u00e9"), path.join(dir, "jos\u00e9")]] : []),
   ]) {
     const child = await startSleeper(t, arg);
     assert.equal(killIfOwn(child.pid, marker), true, `${marker} is on the command line as ${arg}`);

@@ -335,7 +335,7 @@ describe("ignis-workers CLI — gateway subcommand", () => {
 
 describe("ignis-workers CLI — daemon subcommands", () => {
   it("says in the text of stop that the worktree was not removed, and why", async () => {
-    const worktreeError = "The worktree /data/worktrees/w1 is still in use.";
+    const worktreeError = "The worktree at /data/worktrees/w1 could not be removed.";
     const daemon = await startMockBrokerDaemon(({ body }) => ({
       payload: { id: body.id, state: "stopped", worktreeRemoved: false, worktreeError },
     }));
