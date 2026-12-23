@@ -92,11 +92,12 @@ export class Supervisor {
     this.pool = new Map();
     this.pendingConnects = new Map();
     this.retiredEntries = new Set();
+    this.stopping = false;
     this.recentFallbacks = [];
     this.sweepErrors = [];
   }
 
-  async _connectCandidate(candidate, defaults, cwd) {
+  async _connectCandidate(candidate, defaults, cwd, pending) {
     const cfg = candidate.config;
     const startupTimeoutMs = cfg.startupTimeoutMs ?? defaults.startupTimeoutMs;
     const requestTimeoutMs = cfg.requestTimeoutMs ?? defaults.requestTimeoutMs;
@@ -110,7 +111,7 @@ export class Supervisor {
         : cfg.perWorkspace && cwd
           ? resolveRepoRoot(cwd)
           : undefined;
-      return McpStdioAdapter.start({
+      pending.adapter = new McpStdioAdapter({
         command: cfg.command,
         args: cfg.args,
         env: cfg.env,
@@ -119,6 +120,8 @@ export class Supervisor {
         requestTimeoutMs,
         redact: cfg,
       });
+      await pending.adapter._connect();
+      return pending.adapter;
     }
 
     if (cfg.transport === "http") {
@@ -226,43 +229,63 @@ export class Supervisor {
       }
     }
 
-    const inflight = this.pendingConnects.get(keyInfo.key);
-    if (inflight) {
-      inflight.leases += 1;
-      if (inflight.entry) inflight.entry.inFlight += 1;
-      return inflight.promise;
-    }
+    if (this.stopping) throw new BrokerError("stopping", "the broker is stopping");
+    let pending = this.pendingConnects.get(keyInfo.key);
+    if (pending) pending.leases += 1;
+    else pending = this._startConnect(keyInfo, candidate, defaults, cwd, configDigest);
+    const entry = await pending.promise;
+    return entry ?? this._getOrConnect(keyInfo, candidate, defaults, cwd);
+  }
 
-    const pending = { entry: null, leases: 1, promise: null };
-    pending.promise = (async () => {
-      if (candidate.config.perWorkspace) {
-        await this._evictLruWorkspaceIfNeeded(defaults.maxWorkspaceInstances, keyInfo);
-      }
-
-      const adapter = await this._connectCandidate(candidate, defaults, cwd);
-      const entry = {
-        ...keyInfo,
-        adapter,
-        lastUsed: Date.now(),
-        inFlight: pending.leases,
-        redact: candidate.config,
-        cachedTools: null,
-        perWorkspace: candidate.config.perWorkspace,
-        configDigest,
+  _startConnect(keyInfo, candidate, defaults, cwd, configDigest) {
+    const pending = { ...keyInfo, redact: candidate.config, adapter: null, leases: 1, cancelled: false };
+    const cancellation = new Promise((resolve) => {
+      pending.cancel = () => {
+        pending.cancelled = true;
+        resolve(null);
       };
-      pending.entry = entry;
-      this.pool.set(keyInfo.key, entry);
-      return entry;
-    })();
+    });
+    pending.connecting = (async () => {
+      try {
+        if (candidate.config.perWorkspace) {
+          await this._evictLruWorkspaceIfNeeded(defaults.maxWorkspaceInstances, keyInfo);
+          if (pending.cancelled) return null;
+        }
 
-    this.pendingConnects.set(keyInfo.key, pending);
-    try {
-      return await pending.promise;
-    } finally {
-      if (this.pendingConnects.get(keyInfo.key) === pending) {
-        this.pendingConnects.delete(keyInfo.key);
+        const adapter = await this._connectCandidate(candidate, defaults, cwd, pending);
+        if (pending.cancelled) return null;
+        const entry = {
+          ...keyInfo,
+          adapter,
+          lastUsed: Date.now(),
+          inFlight: pending.leases,
+          redact: candidate.config,
+          cachedTools: null,
+          perWorkspace: candidate.config.perWorkspace,
+          configDigest,
+        };
+        this.pool.set(keyInfo.key, entry);
+        return entry;
+      } finally {
+        if (this.pendingConnects.get(keyInfo.key) === pending) this.pendingConnects.delete(keyInfo.key);
       }
-    }
+    })();
+    pending.promise = Promise.race([pending.connecting, cancellation]);
+    this.pendingConnects.set(keyInfo.key, pending);
+    return pending;
+  }
+
+  _cancelConnect(pending) {
+    this.pendingConnects.delete(pending.key);
+    pending.cancel();
+    const { key, server, source, scope, redact, adapter, connecting } = pending;
+    const shutdown = async (options) => {
+      if (!adapter) return;
+      const ended = adapter.shutdown(options);
+      adapter._failAll(new BrokerError("transport", "the connect was cancelled"));
+      await Promise.all([ended, connecting.catch(() => {})]);
+    };
+    return { key, server, source, scope, redact, inFlight: 0, adapter: { shutdown } };
   }
 
   async _evictEntry(entry) {
@@ -575,26 +598,16 @@ export class Supervisor {
 
   async restart(req = {}) {
     const targetScope = req.cwd ? resolveRepoRoot(req.cwd) : null;
-    const toRemove = [];
-    for (const entry of this.pool.values()) {
-      const serverMatch = !req.server || entry.server === req.server;
-      const scopeMatch = !targetScope || entry.scope === targetScope;
-      if (serverMatch && scopeMatch) {
-        toRemove.push(entry);
-      }
-    }
-    let failure = null;
-    for (const entry of toRemove) {
-      this._retire(entry);
-    }
-    for (const entry of toRemove) {
-      try {
-        await this._drain(entry, true);
-      } catch (err) {
-        failure ??= err;
-      }
-    }
-    if (failure) throw failure;
+    const matches = (item) =>
+      (!req.server || item.server === req.server) && (!targetScope || item.scope === targetScope);
+    const toRemove = [
+      ...[...this.pool.values()].filter(matches),
+      ...[...this.pendingConnects.values()].filter(matches).map((pending) => this._cancelConnect(pending)),
+    ];
+    for (const entry of toRemove) this._retire(entry);
+    const results = await Promise.allSettled(toRemove.map((entry) => this._drain(entry, true)));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
     return { evicted: toRemove.length };
   }
 
@@ -637,7 +650,9 @@ export class Supervisor {
   }
 
   async shutdown(options) {
-    const entries = [...this.pool.values(), ...this.retiredEntries];
+    this.stopping = true;
+    const connects = [...this.pendingConnects.values()].map((pending) => this._cancelConnect(pending));
+    const entries = [...this.pool.values(), ...this.retiredEntries, ...connects];
     for (const entry of entries) this._retire(entry);
     await Promise.all(
       entries.map(async (entry) => {
