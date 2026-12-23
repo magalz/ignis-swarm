@@ -125,6 +125,7 @@ function makeFakeWorktreeOps(tracker = {}) {
     },
     removeWorktree({ worktreePath }) {
       tracker.removed.push(worktreePath);
+      if (tracker.removeError) throw tracker.removeError;
       if (tracker.inUse) return false;
       tracker.existing.delete(worktreePath);
       return true;
@@ -1163,8 +1164,11 @@ fs.writeFileSync(pidFile + ".tmp", String(process.pid));
 fs.renameSync(pidFile + ".tmp", pidFile);
 `;
 
+const isBrokerStopping = (err) =>
+  err instanceof WorkerError && err.kind === "conflict" && /broker is stopping/.test(err.message);
+
 describe("WorkerPool shutdown while a worker is ending", () => {
-  it("waits for a stop that is running, also when its ID is in use again", withDir(makeEnabledDir, async (tmp) => {
+  it("waits for a stop that is running and for the removal of its worktree", withDir(makeEnabledDir, async (tmp) => {
     const h = makePoolHarness(tmp);
     await h.spawn("w1", { isolation: "worktree" });
     const release = holdClose(h.acp.clients.get("w1"));
@@ -1173,16 +1177,21 @@ describe("WorkerPool shutdown while a worker is ending", () => {
     assert.equal(await hasSettled(shutdown), false);
     release();
     await shutdown;
-    assert.equal((await stopping).state, "stopped");
+    assert.equal(h.worktrees.removed.length, 1);
+    const { state, worktreeRemoved } = await stopping;
+    assert.deepEqual([state, worktreeRemoved], ["stopped", true]);
+  }));
 
+  it("waits for a stop that is running when its ID is in use again", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
     await h.spawn("w2");
     const releaseOld = holdClose(h.acp.clients.get("w2"));
     const stoppingOld = h.pool.stop({ id: "w2" });
     await h.spawn("w2");
-    const secondShutdown = h.pool.shutdown();
-    assert.equal(await hasSettled(secondShutdown), false);
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
     releaseOld();
-    await secondShutdown;
+    await shutdown;
     await stoppingOld;
     assert.equal(h.acp.clients.get("w2").closed, true);
   }));
@@ -1201,6 +1210,70 @@ describe("WorkerPool shutdown while a worker is ending", () => {
     await shutdown;
     assert.equal((await stopping).state, "stopped");
     assert.equal(h.gateway.closed, 1);
+  }));
+
+  it("ends also when the removal of the worktree throws, and the stop tells its caller", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    h.worktrees.removeError = new Error("removal failed");
+    const release = holdClose(h.acp.clients.get("w1"));
+    const refused = assert.rejects(h.pool.stop({ id: "w1", removeWorktree: true }), /removal failed/);
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    release();
+    await shutdown;
+    await refused;
+    assert.equal(h.gateway.closed, 1);
+  }));
+
+  it("waits in a second shutdown for the workers and the gateway that the first one closes", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const releaseWorker = holdClose(h.acp.clients.get("w1"));
+    const releaseGateway = holdClose(h.gateway.instances[0]);
+    const first = h.pool.shutdown();
+    const second = h.pool.shutdown();
+    assert.equal(await hasSettled(second), false);
+    releaseWorker();
+    assert.equal(await hasSettled(second), false);
+    const third = h.pool.shutdown();
+    assert.equal(await hasSettled(third), false);
+    releaseGateway();
+    await Promise.all([first, second, third]);
+  }));
+
+  it("refuses a spawn that waits for the gateway, closes that gateway and starts nothing", withDir(makeEnabledDir, async (tmp) => {
+    const tracker = {};
+    const makeGateway = makeFakeGatewayFactory(tracker);
+    let gatewayStarts;
+    const h = makePoolHarness(tmp, {
+      gatewayFactory: (opts) => {
+        const gateway = makeGateway(opts);
+        const start = gateway.start.bind(gateway);
+        gateway.start = () => new Promise((resolve) => {
+          gatewayStarts = () => resolve(start());
+        });
+        return gateway;
+      },
+    });
+    const refused = assert.rejects(h.spawn("w1", { isolation: "worktree" }), isBrokerStopping);
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    gatewayStarts();
+    await shutdown;
+    assert.equal(tracker.closed, 1);
+    await refused;
+    assert.deepEqual([h.worktrees.created, h.acp.spawnCount, h.pool.hasActiveWorkers()], [[], 0, false]);
+  }));
+
+  it("refuses a spawn that has the gateway but no worker yet, and every spawn after a shutdown", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const refused = assert.rejects(h.spawn("w2", { isolation: "worktree" }), isBrokerStopping);
+    await h.pool.shutdown();
+    await refused;
+    await assert.rejects(h.spawn("w3", { isolation: "worktree" }), isBrokerStopping);
+    assert.deepEqual([h.worktrees.created, h.acp.spawnCount, h.gateway.created, h.gateway.closed], [[], 1, 1, 1]);
   }));
 
   it("waits for a start that is being given up", withDir(makeEnabledDir, async (tmp) => {
