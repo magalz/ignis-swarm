@@ -217,6 +217,48 @@ for (const [what, folder, sent] of [
   });
 }
 
+/** A server that answers its one tool with the spellings and the values of PATH that it received. */
+function writePathServer(dir) {
+  const script = path.join(dir, "path-server.mjs");
+  fs.writeFileSync(
+    script,
+    `
+import readline from "node:readline";
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+const found = Object.entries(process.env).filter(([key]) => key.toUpperCase() === "PATH");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send(msg.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} } });
+  else if (msg.method === "tools/call") send(msg.id, { content: [{ type: "text", text: JSON.stringify(found) }] });
+});
+`
+  );
+  return script;
+}
+
+for (const spelling of ["PATH", "Path", "path"]) {
+  test(`the ${spelling} of a server replaces the PATH of the broker, for the server and for the search of its program`, ONLY_WINDOWS, async () => {
+    const dir = mkTemp("ignis-proto-");
+    const script = writePathServer(dir);
+    writeBatch(dir, "ignis-path-server", script);
+    for (const command of [process.execPath, "ignis-path-server"]) {
+      const adapter = await McpStdioAdapter.start({
+        command,
+        args: command === process.execPath ? [script] : [],
+        env: { [spelling]: dir },
+        startupTimeoutMs: 10_000,
+        requestTimeoutMs: 3000,
+      });
+      try {
+        const res = await adapter.callTool("t", {});
+        assert.deepEqual(JSON.parse(res.content[0].text), [[spelling, dir]]);
+      } finally {
+        await adapter.shutdown();
+      }
+    }
+  });
+}
+
 test("killProcessTree is non-blocking and kills a child that ignores SIGTERM", async () => {
   const child = spawn(
     process.execPath,
