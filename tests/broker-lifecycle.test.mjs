@@ -1392,3 +1392,67 @@ for (const [name, act] of [
     await stopDaemon(copy);
   });
 }
+
+/** Create `<root>/real` and a link (a junction on Windows) `<root>/link` to it. */
+function linkedFolders(root) {
+  const real = path.join(root, "real");
+  const link = path.join(root, "link");
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, link, "junction");
+  return { real, link };
+}
+
+for (const [from, to] of [
+  ["link", "real"],
+  ["real", "link"],
+]) {
+  for (const [name, act] of [
+    ["stopDaemon", async (iso, dir) => assert.equal(await stopDaemon(dir), true)],
+    ["ensureDaemon", (iso, dir) => ensureDaemon(iso.dirs.brokerHome, dir, BIN)],
+  ]) {
+    test(`${name} with the ${to} path ends a hung daemon that was started with the ${from} path`, async (t) => {
+      const iso = isolatedEnv();
+      const folders = linkedFolders(iso.dirs.root);
+      const script = path.join(iso.dirs.root, "mute-daemon.mjs");
+      fs.writeFileSync(script, MUTE_DAEMON);
+      const hung = spawn(process.execPath, [script, folders[from], ...brokerArgs(folders[from])], { stdio: "ignore", windowsHide: true });
+      t.after(async () => {
+        await endChild(hung);
+        killIfOwn(readDaemonInfo(folders.real)?.pid, iso.dirs.root);
+        iso.cleanup();
+      });
+      await waitFor(() => readDaemonInfo(folders.real), 10_000, "mute daemon.json");
+      await act(iso, folders[to]);
+      await waitFor(() => !isRunning(hung), 5000, "the hung daemon to exit");
+      assert.notEqual(readDaemonInfo(folders.real)?.pid, hung.pid, "daemon.json was kept");
+      await stopDaemon(folders.real);
+    });
+  }
+
+  test(`a healthy daemon that was started with the ${from} path is reused and stopped with the ${to} path`, async (t) => {
+    const iso = isolatedEnv();
+    const folders = linkedFolders(iso.dirs.root);
+    t.after(() => {
+      killIfOwn(readDaemonInfo(folders.real)?.pid, iso.dirs.root);
+      iso.cleanup();
+    });
+    const { pid } = await ensureDaemon(iso.dirs.brokerHome, folders[from], BIN);
+    assert.equal((await ensureDaemon(iso.dirs.brokerHome, folders[to], BIN)).pid, pid);
+    assert.equal(await stopDaemon(folders[to]), true);
+    assert.equal(readDaemonInfo(folders.real), null);
+  });
+}
+
+for (const [owner, skip] of [
+  ["data2", false],
+  ["data -x", false],
+  ["DATA", process.platform !== "linux" && "only Linux tells the two names apart"],
+]) {
+  test(`the hung daemon of the existing folder ${owner} is not taken for the one of data`, { skip }, async (t) => {
+    const { iso, dataDir, child } = await startMuteDaemonIn(t, "data", { owner });
+    fs.mkdirSync(path.join(iso.dirs.root, owner));
+    assert.equal(await stopDaemon(dataDir), false);
+    assert.equal(isRunning(child), true, "the daemon of another folder was ended");
+    assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
+  });
+}
