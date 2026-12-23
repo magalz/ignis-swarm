@@ -40,14 +40,16 @@ const PATH_INPUT_KEYS = new Set([
   "uri",
 ]);
 
-function extractText(content) {
+const MAX_CONTENT_DEPTH = 100;
+
+function extractText(content, depth = 0) {
   if (typeof content === "string") return content;
-  if (!content || typeof content !== "object") return "";
+  if (!content || typeof content !== "object" || depth >= MAX_CONTENT_DEPTH) return "";
   if (Array.isArray(content)) {
-    return content.map(extractText).join("");
+    return content.map((item) => extractText(item, depth + 1)).join("");
   }
   if (typeof content.text === "string") return content.text;
-  if (content.content !== undefined) return extractText(content.content);
+  if (content.content !== undefined) return extractText(content.content, depth + 1);
   return "";
 }
 
