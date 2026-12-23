@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
@@ -12,7 +13,7 @@ import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { removeWorktree } from "../scripts/workers/worktree.mjs";
-import { removeTree } from "./helpers.mjs";
+import { describeRun, killIfOwn, removeTree, runNode, waitUntil } from "./helpers.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1037,6 +1038,158 @@ describe("WorkerPool with a worker that is starting", () => {
     const { state, lastError } = await h.pool.status({ id: "held-1" });
     assert.deepEqual([state, lastError], ["error", "initialize timed out"]);
     await h.pool.shutdown();
+  }));
+});
+
+function holdClose(client) {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  client.close = () => held;
+  return release;
+}
+
+async function hasSettled(promise) {
+  let settled = false;
+  promise.then(() => {
+    settled = true;
+  });
+  for (let i = 0; i < 3; i += 1) await nextTick();
+  return settled;
+}
+
+const CRASHING_DAEMON = `
+import fs from "node:fs";
+import path from "node:path";
+import { AcpWorkerClient } from ${JSON.stringify(new URL("../scripts/workers/acp-client.mjs", import.meta.url).href)};
+import { WorkerPool } from ${JSON.stringify(new URL("../scripts/workers/pool.mjs", import.meta.url).href)};
+const dir = import.meta.dirname;
+const pool = new WorkerPool({
+  home: dir,
+  dataDir: dir,
+  env: { DEEPSEEK_API_KEY: "test-key" },
+  gatewayFactory: () => ({ start: async () => ({ url: "http://127.0.0.1:1/v1", token: "gw-token" }), close: async () => {} }),
+  acpFactory: (options) => new AcpWorkerClient({ ...options, agyCmd: path.join(dir, "agy.mjs") }),
+});
+process.on("uncaughtException", async (err) => {
+  if (err.message !== "crash") console.error(err);
+  await Promise.race([pool.shutdown(), new Promise((resolve) => setTimeout(resolve, 5000))]);
+  process.exit(err.message === "crash" ? 7 : 1);
+});
+await pool.spawn({ id: "w1", task: "Work", cwd: dir, isolation: "shared" });
+while (!fs.existsSync(path.join(dir, "child.pid"))) await new Promise((resolve) => setTimeout(resolve, 25));
+pool.stop({ id: "w1" });
+process.nextTick(() => {
+  throw new Error("crash");
+});
+`;
+
+const AGY_WITH_A_CHILD = `
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+const file = import.meta.filename;
+const role = process.argv[2] === "child" ? "child" : "agy";
+process.on("SIGTERM", () => {});
+setTimeout(() => process.exit(), 60000);
+if (role === "agy") {
+  spawn(process.execPath, [file, "child"], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
+  readline.createInterface({ input: process.stdin }).on("line", (line) => {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined || method === "session/prompt") return;
+    const result = method === "initialize" ? { protocolVersion: 1 } : { sessionId: "sess-1" };
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+  });
+}
+const pidFile = path.join(path.dirname(file), role + ".pid");
+fs.writeFileSync(pidFile + ".tmp", String(process.pid));
+fs.renameSync(pidFile + ".tmp", pidFile);
+`;
+
+describe("WorkerPool shutdown while a worker is ending", () => {
+  it("waits for a stop that is running, also when its ID is in use again", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    const release = holdClose(h.acp.clients.get("w1"));
+    const stopping = h.pool.stop({ id: "w1", removeWorktree: true });
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    release();
+    await shutdown;
+    assert.equal((await stopping).state, "stopped");
+
+    await h.spawn("w2");
+    const releaseOld = holdClose(h.acp.clients.get("w2"));
+    const stoppingOld = h.pool.stop({ id: "w2" });
+    await h.spawn("w2");
+    const secondShutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(secondShutdown), false);
+    releaseOld();
+    await secondShutdown;
+    await stoppingOld;
+    assert.equal(h.acp.clients.get("w2").closed, true);
+  }));
+
+  it("ends also when the stop it waits for fails", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    let fail;
+    h.acp.clients.get("w1").close = () => new Promise((resolve, reject) => {
+      fail = reject;
+    });
+    const stopping = h.pool.stop({ id: "w1" });
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    fail(new Error("kill failed"));
+    await shutdown;
+    assert.equal((await stopping).state, "stopped");
+    assert.equal(h.gateway.closed, 1);
+  }));
+
+  it("waits for a start that is being given up", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const held = await h.spawnHeld("held-1");
+    const release = holdClose(held.client);
+    held.fail(new Error("initialize timed out"));
+    await nextTick();
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    release();
+    await shutdown;
+    await assert.rejects(held.pending, /initialize timed out/);
+  }));
+
+  it("answers a second stop at once, and a stop after a shutdown", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const release = holdClose(h.acp.clients.get("w1"));
+    const first = h.pool.stop({ id: "w1" });
+    assert.equal((await h.pool.stop({ id: "w1" })).state, "stopped");
+    assert.equal(await hasSettled(first), false);
+    release();
+    await first;
+    await h.pool.shutdown();
+    assert.equal((await h.pool.stop({ id: "w1" })).state, "stopped");
+  }));
+
+  it("leaves no agy and no child of it when the daemon crashes during a stop", withDir(makeEnabledDir, async (tmp) => {
+    fs.writeFileSync(path.join(tmp, "agy.mjs"), AGY_WITH_A_CHILD);
+    const daemon = path.join(tmp, "daemon.mjs");
+    fs.writeFileSync(daemon, CRASHING_DAEMON);
+    const run = runNode(daemon, [], { cwd: tmp, timeoutMs: 30_000 });
+    const pids = ["agy.pid", "child.pid"]
+      .map((name) => path.join(tmp, name))
+      .filter((file) => fs.existsSync(file))
+      .map((file) => Number(fs.readFileSync(file, "utf8")));
+    try {
+      assert.equal(run.status, 7, describeRun(run));
+      assert.equal(pids.length, 2);
+      await waitUntil("agy and its child to end", () => !pids.some(isPidAlive), 5000);
+    } finally {
+      for (const pid of pids) killIfOwn(pid, tmp);
+    }
   }));
 });
 
