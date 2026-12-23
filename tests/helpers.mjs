@@ -22,6 +22,8 @@ const REPO_GIT_CONFIG = `[user]
 \tauto = false
 [gc]
 \tauto = 0
+[core]
+\tfsmonitor = false
 `;
 
 const ISOLATED_GIT_CONFIG = `${REPO_GIT_CONFIG}[init]
@@ -278,7 +280,7 @@ function gitTemplates() {
   return templates;
 }
 
-/** What decides the commit of `files`: the paths, the exact bytes, and the global git config, which can convert or ignore files. */
+/** What decides the commit of `files`: the paths, the exact bytes, and the text of the global git config, which can convert or ignore files. A file that this config names is not part of it. */
 function templateKey(files, env = process.env) {
   const config = env.GIT_CONFIG_GLOBAL;
   const settings = fs.existsSync(config ?? "") ? fs.readFileSync(config, "utf8") : [config, env.HOME, env.USERPROFILE];
@@ -291,11 +293,11 @@ function templateKey(files, env = process.env) {
  * to content) and, unless `commit` is false, record them in one commit. The repo
  * carries its own identity and commit.gpgsign=false, so it commits even when
  * `env` is not isolated. Automatic maintenance is off (maintenance.auto=false,
- * gc.auto=0), so a commit starts no extra git process. The .git folder is a copy
+ * gc.auto=0) and so is core.fsmonitor, so git starts no extra process. The .git folder is a copy
  * of a template; git runs only for the first repository with these files, when
  * `dir` already holds something, or when `env` sets git variables of its own.
  * Repositories with the same files have the same commit id, and the index of a copy
- * holds other file times: `git diff-index` and `git diff-files` need a
+ * holds other file times: `git diff-index`, `git diff-files` and `git apply --index` need a
  * `git update-index -q --refresh` first. Throws when `dir` is already a repository.
  */
 export function initGitRepo(dir, { env, commit = true, files = {} } = {}) {
