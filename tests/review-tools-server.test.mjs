@@ -6,7 +6,7 @@ import readline from "node:readline";
 import test from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { readReviewToolsReport, writeReviewToolsFiles } from "../scripts/lib/review-tools.mjs";
-import { initGitRepo, isolatedEnv, mk, runGit, waitUntil } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, mk, runGit, waitUntil } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const LIMIT = 50_000;
@@ -488,8 +488,8 @@ test("a check behind a script ends with the server also when the report folder i
   fs.writeFileSync(
     wrapper,
     WIN
-      ? `@powershell -NoProfile -Command "[IO.File]::WriteAllText('pids', [string]$PID + ' '); [Threading.Thread]::Sleep(30000)"\r\n`
-      : `#!/bin/sh\nsleep 30 &\nprintf "%s " "$!" > pids\nwait\n`,
+      ? `@powershell -NoProfile -Command "[IO.File]::WriteAllText('pids', [string]$PID + ' '); [Threading.Thread]::Sleep(30000) # ${wrapper}"\r\n`
+      : `#!/bin/sh\n"${NODE}" -e "setTimeout(() => {}, 30000)" "${wrapper}" &\nprintf "%s " "$!" > pids\nwait\n`,
     { mode: 0o755 }
   );
   const server = start(t, ctx, [{ name: "unit", command: [wrapper] }]);
@@ -497,9 +497,7 @@ test("a check behind a script ends with the server also when the report folder i
   answer.catch(() => {});
   await waitUntil("the check to start", () => readPids(ctx.repo).length === 1, 15_000);
   const [pid] = readPids(ctx.repo);
-  t.after(() => {
-    if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
-  });
+  t.after(() => killIfOwn(pid, wrapper));
   fs.rmSync(path.dirname(server.reportPath), { recursive: true });
   server.child.stdin.end();
   const code = await server.exited;

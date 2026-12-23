@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPidAlive, readDaemonInfo, daemonInfoPath } from "../scripts/broker/lifecycle.mjs";
-import { isolatedEnv, mkTemp, runNode } from "./helpers.mjs";
+import { isolatedEnv, killIfOwn, mkTemp, runNode } from "./helpers.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BIN = path.join(ROOT, "scripts", "ignis-broker.mjs");
@@ -13,13 +13,7 @@ const SERVER_URL = pathToFileURL(path.join(ROOT, "scripts", "broker", "server.mj
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function killDaemon(dataDir, pid) {
-  const info = readDaemonInfo(dataDir);
-  const target = pid ?? info?.pid;
-  if (target && isPidAlive(target)) {
-    try {
-      process.kill(target, "SIGKILL");
-    } catch {}
-  }
+  killIfOwn(pid ?? readDaemonInfo(dataDir)?.pid, dataDir);
 }
 
 async function waitFor(check, ms) {
@@ -205,11 +199,7 @@ test("a crash shuts the supervisor down so a pooled child that ignores stdin EOF
   let childPid;
   t.after(() => {
     killDaemon(iso.dirs.brokerData);
-    if (childPid) {
-      try {
-        process.kill(childPid, "SIGKILL");
-      } catch {}
-    }
+    killIfOwn(childPid, work);
     iso.cleanup();
     fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

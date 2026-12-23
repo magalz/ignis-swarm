@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { killProcessTree, McpStdioAdapter } from "../scripts/broker/adapters.mjs";
+import { McpStdioAdapter } from "../scripts/broker/adapters.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
-import { mkTemp, writeMockStdioServer } from "./helpers.mjs";
+import { killIfOwn, mkTemp, writeMockStdioServer } from "./helpers.mjs";
 
 const rand = () => String(Math.floor(Math.random() * 1e9)).padStart(9, "0");
 const mkSecret = (label) => "sec" + "ret-" + label + "-" + rand();
@@ -468,7 +468,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
   } else if (msg.method === "tools/call") {
-    const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], {
+    const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)", pidFile], {
       stdio: ["ignore", "inherit", "inherit"],
       detached: true,
       windowsHide: true,
@@ -489,25 +489,23 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     requestTimeoutMs: 2000,
     redact: { env: { API_TOKEN: TOKEN } },
   });
-  t.after(async () => {
-    await adapter.shutdown();
-    if (fs.existsSync(pidFile)) {
-      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-      if (Number.isInteger(pid) && pid > 0) await killProcessTree(pid);
-    }
-  });
+  t.after(() => adapter.shutdown());
 
   const startedAt = Date.now();
-  await assert.rejects(
-    () => adapter.callTool("echo", {}),
-    (err) => {
-      const elapsedMs = Date.now() - startedAt;
-      assert.ok(elapsedMs < 1000, `expected prompt failure (<1000ms), took ${elapsedMs}ms: ${err.message}`);
-      assert.equal(err.kind, "transport");
-      assert.ok(err.message.includes("code=1"), err.message);
-      assert.ok(err.message.includes("grandchild exit ***"), err.message);
-      assert.equal(err.message.includes(TOKEN), false, err.message);
-      return true;
-    }
-  );
+  try {
+    await assert.rejects(
+      () => adapter.callTool("echo", {}),
+      (err) => {
+        const elapsedMs = Date.now() - startedAt;
+        assert.ok(elapsedMs < 1000, `expected prompt failure (<1000ms), took ${elapsedMs}ms: ${err.message}`);
+        assert.equal(err.kind, "transport");
+        assert.ok(err.message.includes("code=1"), err.message);
+        assert.ok(err.message.includes("grandchild exit ***"), err.message);
+        assert.equal(err.message.includes(TOKEN), false, err.message);
+        return true;
+      }
+    );
+  } finally {
+    if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), pidFile);
+  }
 });

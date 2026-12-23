@@ -68,23 +68,40 @@ function waitForExit(pid, timeoutMs) {
   return !isPidAlive(pid);
 }
 
-function isBrokerDaemon(pid) {
+/** The command line of a live process in comparable form; when it cannot be read, a warning and "". */
+function commandLineOf(pid) {
   const query =
     process.platform === "win32"
       ? spawnSync("powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: "utf8", timeout: 20_000, windowsHide: true })
-      : spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
-  const text = comparablePath(query.stdout ?? "");
-  return OWN_ENTRIES.some((entry) => text.includes(entry)) && /\bdaemon\b/.test(text);
+      : spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
+  const text = comparablePath(query.stdout ?? "").trim();
+  if (!text) process.emitWarning(`could not read the command line of pid ${pid}, so it is left running`);
+  return text;
 }
 
-// Only a daemon started from this checkout's broker entry counts: the user's own
-// daemon runs the same file name from another folder and must never be stopped.
 function comparablePath(text) {
   const forward = text.replaceAll("\\", "/");
   return process.platform === "win32" ? forward.toLowerCase() : forward;
 }
 
-const OWN_ENTRIES = [...new Set([BROKER_ENTRY, fs.realpathSync.native(BROKER_ENTRY)].map(comparablePath))];
+/** Whether the comparable command line `text` holds `marker`, as given or as the real path of an existing file or folder. */
+function holdsMarker(text, marker) {
+  if (!marker) return false;
+  if (text.includes(comparablePath(marker))) return true;
+  try {
+    return text.includes(comparablePath(fs.realpathSync.native(marker)));
+  } catch {
+    return false;
+  }
+}
+
+// Only a daemon started from this checkout's broker entry, with a folder of this test
+// on its command line, counts: the user's own daemon and the daemon of another test
+// run the same program and must never be stopped.
+function isBrokerDaemon(pid, root) {
+  const text = commandLineOf(pid);
+  return holdsMarker(text, BROKER_ENTRY) && holdsMarker(text, root) && /\bdaemon\b/.test(text);
+}
 
 // The broker spawns each stdio MCP child detached, so every child leads its own
 // process group. Collect the whole tree first: once the daemon dies its children
@@ -109,7 +126,21 @@ function descendantsOf(pid) {
   return found;
 }
 
-export function killIfOwn() {}
+/**
+ * End the process `pid` only when its command line holds `marker`, a text that only a process
+ * of the calling test has (a path in its temp folder): the system may have given the number of
+ * a process that ended to another program.
+ * @returns {boolean} whether the process was killed
+ */
+export function killIfOwn(pid, marker) {
+  if (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid) || !holdsMarker(commandLineOf(pid), marker)) return false;
+  try {
+    process.kill(pid, "SIGKILL");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function killTree(pid) {
   if (process.platform === "win32") {
@@ -143,11 +174,11 @@ function stopLeftoverDaemons(dirs, env) {
     }
     if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || seen.has(pid) || !isPidAlive(pid)) continue;
     seen.add(pid);
-    if (!isBrokerDaemon(pid)) continue;
+    if (!isBrokerDaemon(pid, dirs.root)) continue;
     spawnSync(process.execPath, [BROKER_ENTRY, "stop"], { env, timeout: 15_000, windowsHide: true });
     if (waitForExit(pid, 3000)) continue;
     // The wait above is long enough for the pid to be reused: confirm it is still the daemon.
-    if (isBrokerDaemon(pid)) killTree(pid);
+    if (isBrokerDaemon(pid, dirs.root)) killTree(pid);
     waitForExit(pid, 5000);
   }
 }
@@ -311,7 +342,7 @@ rl.on("line", (line) => {
 
 /**
  * Run a node script synchronously. A child that outlives `timeoutMs` is killed:
- * status is null and timedOut is true. Any other spawn failure throws.
+ * status is null, signal names the signal and timedOut is true. Any other spawn failure throws.
  */
 export function runNode(scriptPath, args = [], { input, env, cwd, timeoutMs = 15_000 } = {}) {
   const res = spawnSync(process.execPath, [scriptPath, ...args], {
@@ -324,11 +355,12 @@ export function runNode(scriptPath, args = [], { input, env, cwd, timeoutMs = 15
   });
   const timedOut = res.error?.code === "ETIMEDOUT";
   if (res.error && !timedOut) throw res.error;
-  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut };
+  return { status: res.status, signal: res.signal, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut };
 }
 
-export function describeRun() {
-  return "";
+/** The outcome of a child process as text, for the message of a failed assertion. */
+export function describeRun({ status, signal, stdout, stderr }) {
+  return `status ${status}, signal ${signal}\nstdout: ${stdout}\nstderr: ${stderr}`;
 }
 
 /** Write `<dataDir>/onboarding.json` as a completed onboarding, with `state` merged over the defaults. Returns the file path. */

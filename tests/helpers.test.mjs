@@ -656,7 +656,7 @@ test("isolatedEnv cleanup on POSIX kills the daemon and its detached MCP childre
   const childPidFile = path.join(iso.dirs.root, "child.pid");
   const daemonScript = [
     'const { spawn } = require("node:child_process");',
-    'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });',
+    'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", process.argv[1]], { stdio: "ignore", detached: true });',
     'require("node:fs").writeFileSync(process.argv[1], String(child.pid));',
     "setInterval(() => {}, 1000);",
   ].join("\n");
@@ -682,13 +682,7 @@ test("isolatedEnv cleanup on POSIX kills the daemon and its detached MCP childre
 
     await waitUntil("the daemon and its child to be gone", () => !isPidAlive(daemonPid) && !isPidAlive(childPid), 10_000);
   } finally {
-    for (const pid of [daemonPid, childPid]) {
-      if (pid > 0 && isPidAlive(pid)) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
-      }
-    }
+    for (const pid of [daemonPid, childPid]) killIfOwn(pid, childPidFile);
     if (!cleaned) iso.cleanup();
   }
 });
