@@ -979,6 +979,11 @@ const CONTINUED_DELETIONS = [
     [`rm -rf \\\n{ ${target}`, "deny", "deny"],
     [`rm -rf \\\n} ${target}`, "deny", "deny"],
   ]),
+  ...[
+    "rm -rf ~root", "echo ~ | xargs rm -rf", "echo / | xargs rm -rf --no-preserve-root", "rm -rf $(echo /)", "rm -rf $HOME/..",
+    "rm -rf /home/*/..", "rm -rf /home/x/..", "rm -rf {/,}", "cd / && rm -rf *",
+  ].map((head) => [`${head} \\\nfoo`, "deny", "deny"]),
+  ["cd /srv/app-1 && rm -rf \\\n  ./build @scope/pkg a=b,c:d+e%f; ls > x.log", "deny", null],
   ["rm -rf \\\r\n  ./build", "deny", "deny"],
   ["rm -rf ./build \\\r\n\r\necho x", "deny", "deny"],
 
