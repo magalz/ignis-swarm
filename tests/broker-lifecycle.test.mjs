@@ -1319,8 +1319,7 @@ for (const [name, source] of [
 test("a daemon that was a zombie before the stop counts as not running", ZOMBIES, async (t) => {
   const { dataDir, info } = await startUncollectedDaemon(t, OBEDIENT_MUTE_DAEMON);
   await fetch(`http://127.0.0.1:${info.port}/admin/shutdown`, { method: "POST" }).catch(() => {});
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(isPidAlive(info.pid), true, "the daemon was collected, so this test proves nothing");
+  await waitFor(() => spawnSync("ps", ["-o", "state=", "-p", String(info.pid)], { encoding: "utf8", timeout: 5000 }).stdout.trim().startsWith("Z"), 10_000, "the zombie");
   assert.equal(await stopDaemon(dataDir), false);
   assert.equal(readDaemonInfo(dataDir), null, "daemon.json was kept");
 });
@@ -1331,8 +1330,11 @@ function startCopiedDaemon(t) {
   const original = iso.dirs.brokerData;
   const copy = path.join(iso.dirs.root, "copy");
   t.after(async () => {
-    for (const dir of [copy, original]) await stopDaemon(dir);
-    iso.cleanup();
+    try {
+      for (const dir of [copy, original]) await stopDaemon(dir);
+    } finally {
+      iso.cleanup();
+    }
   });
   const started = runNode(BIN, ["status"], { env: iso.env, timeoutMs: 30_000 });
   assert.equal(started.status, 0, started.stderr);
@@ -1458,3 +1460,83 @@ for (const [owner, skip] of [
     assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
   });
 }
+
+/** Give the folder two real paths, as a bind mount or a UNC path to a local folder does: no link is resolved in this process. */
+function keepBothPaths(t) {
+  t.mock.method(fs.realpathSync, "native", (dir) => {
+    fs.statSync(dir);
+    return path.resolve(dir);
+  });
+}
+
+for (const [name, act] of [
+  ["stopDaemon stops", async (iso, dir) => assert.equal(await stopDaemon(dir), true)],
+  ["ensureDaemon reuses", async (iso, dir, pid) => assert.equal((await ensureDaemon(iso.dirs.brokerHome, dir, BIN)).pid, pid)],
+]) {
+  test(`${name} a healthy daemon through another real path of its folder`, async (t) => {
+    const iso = isolatedEnv();
+    const { real, link } = linkedFolders(iso.dirs.root);
+    const env = { ...iso.env, IGNIS_BROKER_DATA: real };
+    let pid;
+    t.after(async () => {
+      try {
+        await stopDaemon(real);
+        killIfOwn(pid, iso.dirs.root);
+      } finally {
+        iso.cleanup();
+      }
+    });
+    const started = await runAsync([BIN, "status"], { env });
+    assert.equal(started.status, 0, started.stderr);
+    pid = readDaemonInfo(real).pid;
+    keepBothPaths(t);
+    await act(iso, link, pid);
+  });
+}
+
+for (const [name, act] of [
+  ["stopDaemon", async (iso, dir) => assert.equal(await stopDaemon(dir), true)],
+  ["ensureDaemon", (iso, dir) => ensureDaemon(iso.dirs.brokerHome, dir, BIN)],
+]) {
+  test(`${name} ends a hung daemon through another real path of its folder`, async (t) => {
+    const { iso, dataDir, child } = await startMuteDaemonIn(t, "data");
+    const link = path.join(iso.dirs.root, "link");
+    fs.symlinkSync(dataDir, link, "junction");
+    keepBothPaths(t);
+    try {
+      await act(iso, link);
+      await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
+    } finally {
+      await stopDaemon(link);
+    }
+  });
+}
+
+function recordFolder(dataDir, folder) {
+  fs.writeFileSync(path.join(dataDir, "daemon.json"), JSON.stringify({ ...readDaemonInfo(dataDir), dataDir: folder }));
+}
+
+for (const [name, act] of [
+  ["stopDaemon", (iso, dir) => stopDaemon(dir)],
+  ["ensureDaemon", (iso, dir) => ensureDaemon(iso.dirs.brokerHome, dir, BIN)],
+]) {
+  test(`${name} fails and names a hung daemon registered for this folder whose command line names a deleted one`, async (t) => {
+    const { iso, dataDir, child } = await startMuteDaemonIn(t, "data", { owner: "deleted-link" });
+    recordFolder(dataDir, fs.realpathSync.native(dataDir));
+    try {
+      await assert.rejects(act(iso, dataDir), new RegExp(`cannot confirm that pid ${child.pid} `));
+      assert.equal(isRunning(child), true, "an unconfirmed process was ended");
+      assert.equal(readDaemonInfo(dataDir)?.pid, child.pid, "daemon.json was dropped or replaced");
+    } finally {
+      await endChild(child);
+      await stopDaemon(dataDir);
+    }
+  });
+}
+
+test("an empty folder name in daemon.json counts as none", async (t) => {
+  const { dataDir, child } = await startMuteDaemonIn(t, "data");
+  recordFolder(dataDir, "");
+  assert.equal(await stopDaemon(dataDir), true);
+  await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
+});
