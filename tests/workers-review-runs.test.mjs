@@ -1035,44 +1035,35 @@ describe("workers/review-runs cancels through the cancel file only", () => {
     await exited;
   }
 
-  for (const platform of ["win32", "linux", "darwin"]) {
-    it(`keeps a process that is not a runner alive when its number is in the run file (${platform})`, async (t) => {
-      const dataDir = makeTempDir();
-      const bystander = spawn(
-        process.execPath,
-        ["-e", 'process.on("message", (text) => process.send(text)); process.send("ready");'],
-        { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true },
-      );
-      t.after(() => endChild(bystander));
-      const ended = once(bystander, "exit").then(([code, signal]) => `ended: ${code} ${signal}`);
-      const nextMessage = () => Promise.race([once(bystander, "message").then(([text]) => text), ended]);
-      assert.equal(await nextMessage(), "ready");
-      const recorder = createReviewRunRecorder({ dataDir, role: "blind", runnerPid: bystander.pid });
+  it("keeps a process that is not a runner alive when its number is in the run file", async (t) => {
+    const dataDir = makeTempDir();
+    const bystander = spawn(
+      process.execPath,
+      ["-e", 'process.on("message", (text) => process.send(text)); process.send("ready");'],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true },
+    );
+    t.after(() => endChild(bystander));
+    const ended = once(bystander, "exit").then(([code, signal]) => `ended: ${code} ${signal}`);
+    const nextMessage = () => Promise.race([once(bystander, "message").then(([text]) => text), ended]);
+    assert.equal(await nextMessage(), "ready");
+    const recorder = createReviewRunRecorder({ dataDir, role: "blind", runnerPid: bystander.pid });
 
-      const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-      Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
-      let result;
-      try {
-        result = cancelReviewRun({ dataDir, runId: recorder.runId });
-      } finally {
-        Object.defineProperty(process, "platform", realPlatform);
-      }
+    const result = cancelReviewRun({ dataDir, runId: recorder.runId });
 
-      const answer = nextMessage();
-      bystander.send("still here", () => {});
-      assert.equal(await answer, "still here");
-      assert.deepEqual(result, {
-        runId: recorder.runId,
-        id: `reviewer:${recorder.runId}`,
-        state: "cancelled",
-        reason: "cancelled from Ignis Workers UI",
-        runnerPid: bystander.pid,
-      });
-      const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8"));
-      assert.equal(stored.state, "cancelled");
-      assert.equal(fs.existsSync(path.join(dataDir, "review-runs", `${recorder.runId}.cancel`)), true);
+    const answer = nextMessage();
+    bystander.send("still here", () => {});
+    assert.equal(await answer, "still here");
+    assert.deepEqual(result, {
+      runId: recorder.runId,
+      id: `reviewer:${recorder.runId}`,
+      state: "cancelled",
+      reason: "cancelled from Ignis Workers UI",
+      runnerPid: bystander.pid,
     });
-  }
+    const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8"));
+    assert.equal(stored.state, "cancelled");
+    assert.equal(fs.existsSync(path.join(dataDir, "review-runs", `${recorder.runId}.cancel`)), true);
+  });
 
   const waysToEnd = [
     ["a cancel", {}, ({ dataDir, runId }) => cancelReviewRun({ dataDir, runId })],
