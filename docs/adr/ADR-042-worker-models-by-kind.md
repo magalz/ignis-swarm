@@ -31,7 +31,8 @@ The user decided:
 
 ## Consequences
 - A new default model needs a change in the code and in the guide.
-- `workerNotice` does not say that one of the two Helium slugs is missing.
+- On an account without Helium, coding workers and verifiers both run on Neon (Medium).
+- `workerNotice` does not say that one of the two Helium slugs is missing, and it names the fallback without checking that the account lists it.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/review-chain.mjs` (`DEFAULT_WORKER_MODELS`, `parseAgyModelsOutput`), `scripts/broker/onboarding.mjs` (`agyWorkerNotice`)

@@ -26,7 +26,7 @@
 
 ## 4. Model Routing (Antigravity Capability Tiers)
 - `@coordinator` is the main session: the agent the user talks to, which runs `/plan` and `/swarm`, dispatches workers and subagents, and judges their reports. It does not write production code during a swarm.
-- `/plan` & `/swarm` Coordinator: High-reasoning tier by default; can run at `medium` effort when `.ignis-swarm/active/` contracts & briefs are pre-baked, delegating `attack-the-premise` escalations to a fresh-context high-reasoning subagent (`Model: "inherit"` / fresh `swarm` worker, never `"pro"`).
+- `/plan` & `/swarm` Coordinator: High-reasoning tier by default; can run at `medium` effort when `.ignis-swarm/active/` contracts & briefs are pre-baked, delegating `attack-the-premise` escalations to a fresh-context high-reasoning subagent (`invoke_subagent` with `Model: "inherit"`, or a fresh `swarm` worker with a named model; never `"pro"`).
 - Coding Workers (default): Fast/low-effort coding tier; Mechanical Workers (allowlist only): Lightweight tier. `swarm` `add` needs `model`: see `skills/ignis-swarm/references/model-routing.md`
 - Per-Task `@verifier` & `@doc-auditor`: Balanced verification tier
 - Final `@acceptance-auditor` & `@blind-edge-hunter`: Both routed via `reviewRouting.fallbackChain` (default `agy/gemini-4-neon-high` (Gemini Neon High), configurable via onboarding, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High; hybrid `/swarm` + CLI; fail-closed `BLOCKED`; never `"pro"`, and among Gemini only Neon or Carbon — see `skills/ignis-review/SKILL.md` and `skills/ignis-swarm/references/model-routing.md`).

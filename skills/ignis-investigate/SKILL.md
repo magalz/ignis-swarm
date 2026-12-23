@@ -10,7 +10,7 @@ Use for read-only architectural questions, incident forensics, pre-planning deep
 ## Steps
 1. **Targeted Map:** Use symbol/code search and read `docs/adr/INDEX.md` / `docs/bdr/INDEX.md` to partition the question cleanly before broad file reads.
 2. **Parallel Read-Only Tracks (when broad):**
-   - Spawn 2–4 read-only `/swarm` workers (use lightweight/mechanical tier for log/import collection, standard/balanced tier for semantic tracing).
+   - Spawn 2–4 read-only `/swarm` workers (mechanical model for log/import collection, coding model for semantic tracing; slugs in `ignis-swarm/references/model-routing.md`).
    - Every worker brief explicitly states: **read-only — do not edit any files**.
 3. **Evidence Discipline:**
    - Every claim must cite `file:line`, command output, or git commit/ADR record.

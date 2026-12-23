@@ -924,8 +924,18 @@ for (const name of VERIFIER_NAMES) {
 
 test("a verifier forked with a refused model is told to start without fork", () => {
   const args = { action: "add", name: "verifier-1", model: "gemini-helium-medium" };
-  assert.match(swarmDecision({ ...args, fork: "coordinator" }).reason, /Add it again without `fork`\.$/);
-  assert.doesNotMatch(swarmDecision(args).reason, /fork/);
+  for (const model of [args.model, undefined]) {
+    const { reason } = swarmDecision({ ...args, model, fork: "coordinator" });
+    assert.match(reason, /Add it again without `fork`\.$/);
+    assert.doesNotMatch(reason, /coordinator's model/);
+    assert.doesNotMatch(swarmDecision({ ...args, model }).reason, /fork/);
+  }
+});
+
+test("the refusal of a verifier model says that the name decides", () => {
+  const { reason } = swarmDecision({ action: "add", name: "review-form", model: "gemini-helium-medium" });
+  assert.match(reason, /"review-form" is the name of a verifier or reviewer/);
+  assert.match(reason, /start its name with `worker-`/);
 });
 
 test("swarm add of a verifier with Helium is denied through the hook", (t) => {
