@@ -1,14 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import childProcess, { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { McpHttpAdapter, McpStdioAdapter, tryCliFallback } from "../scripts/broker/adapters.mjs";
 import { isDaemonVersionAcceptable, isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
-import { mk, writeMockStdioServer } from "./helpers.mjs";
+import { killIfOwn, mk, waitUntil, writeMockStdioServer } from "./helpers.mjs";
 
 const WAIT_MS = 30_000;
 
@@ -912,3 +913,44 @@ test("a server request that reuses the id of a call does not hide its answer", a
     await stop(sup);
   }
 });
+
+for (const stays of [false, true]) {
+  test(`the CLI fallback times out on time when the program ${stays ? "still runs" : "has exited and its child holds the output"}`, async (t) => {
+    const dir = mk(t, "ignis-cli-timeout-");
+    setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(dir));
+    const pidFile = path.join(dir, "child.pid");
+    fs.writeFileSync(
+      path.join(dir, "fake-memtrace.mjs"),
+      `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(dir)}], {
+        cwd: os.tmpdir(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true, detached: process.platform === "win32",
+      });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      ${stays ? "" : "process.exit(0);"}`
+    );
+    const { mock } = t.mock.method(childProcess, "spawn");
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.restore();
+      syncBuiltinESMExports();
+    });
+    t.after(() => {
+      if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), dir);
+    });
+
+    const startedAt = performance.now();
+    const call = tryCliFallback("memtrace", "find_symbol", { query: "Foo" }, undefined, 2500);
+    const program = mock.calls[0].result;
+    await assert.rejects(within(call, "the CLI fallback"), (err) => err.kind === "timeout");
+    assert.ok(performance.now() - startedAt < 5000, "the timeout came late");
+    assert.equal(program.exitCode, stays ? null : 0);
+
+    const left = Number(fs.readFileSync(pidFile, "utf8"));
+    if (stays || process.platform !== "win32") {
+      await waitUntil("the program and its child to end", () => ![program.pid, left].some(isPidAlive), 8000);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.deepEqual(mock.calls.slice(1).map((entry) => entry.arguments[0]), []);
+    }
+  });
+}

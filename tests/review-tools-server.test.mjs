@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { readReviewToolsReport, writeReviewToolsFiles } from "../scripts/lib/review-tools.mjs";
 import { initGitRepo, isolatedEnv, killIfOwn, mk, runGit, waitUntil } from "./helpers.mjs";
@@ -612,4 +613,38 @@ test("a check program without a folder does not start when PATH has no absolute 
   assert.equal(isError, true, text);
   assert.match(text, /^unit: could not start, [^\n]*PATH has no absolute folder[^\n]*\.$/);
   assert.deepEqual(server.report().checks.map(({ exitCode, timedOut }) => ({ exitCode, timedOut })), [{ exitCode: null, timedOut: false }]);
+});
+
+test("when stdin closes after a check has exited while its child holds the output, no taskkill starts on Windows", async (t) => {
+  const ctx = setup(t);
+  const dir = mk(t);
+  const log = path.join(dir, "programs.log");
+  const preload = path.join(dir, "log-programs.mjs");
+  fs.writeFileSync(
+    preload,
+    `import childProcess from "node:child_process"; import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const { spawn } = childProcess;
+    childProcess.spawn = (command, ...rest) => {
+      fs.appendFileSync(${JSON.stringify(log)}, command + "\\n");
+      return spawn(command, ...rest);
+    };
+    syncBuiltinESMExports();`
+  );
+  ctx.env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
+  const source = `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(dir)}], { cwd: os.tmpdir(), stdio: "inherit", windowsHide: true, detached: process.platform === "win32" });
+    fs.writeFileSync("pids", process.pid + " " + child.pid + " ");
+    process.exit(0);`;
+  const server = start(t, ctx, [script("unit", source)]);
+  const answer = assert.rejects(server.call("run_check", { name: "unit" }), /server closed/);
+  answer.catch(() => {});
+  t.after(() => killIfOwn(readPids(ctx.repo)[1], dir));
+  await waitUntil("the check to exit", () => readPids(ctx.repo).length === 2 && !isPidAlive(readPids(ctx.repo)[0]), 15_000);
+  const [, left] = readPids(ctx.repo);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  server.child.stdin.end();
+  assert.equal(await server.exited, 0);
+  await answer;
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), [NODE]);
+  if (!WIN) await waitUntil("the child to end", () => !isPidAlive(left), 5000);
 });

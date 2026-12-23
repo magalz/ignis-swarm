@@ -25,7 +25,7 @@ import {
   shouldNotifyUpdate,
   writeUpdateState,
 } from "./lib/update-check.mjs";
-import { killProcessTree, resolvePlatformCommand } from "./broker/adapters.mjs";
+import { endChildTree, resolvePlatformCommand } from "./broker/adapters.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { stopDaemon } from "./broker/lifecycle.mjs";
 import { detectCli, loadOnboardingState, saveOnboardingState } from "./broker/onboarding.mjs";
@@ -221,7 +221,7 @@ function runCommandBounded(command, args, { timeoutMs, cwd = os.tmpdir(), env = 
 
     const timer = setTimeout(() => {
       timedOut = true;
-      void killProcessTree(child.pid);
+      void endChildTree(child);
       finish({
         ok: false,
         exitCode: null,

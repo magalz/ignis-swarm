@@ -18,6 +18,7 @@ import {
 import { PROJECT_STATE_FILE, writeProjectState } from "../scripts/lib/project-state.mjs";
 import { addBacklogItem } from "../scripts/lib/backlog.mjs";
 import { computeFingerprint } from "../scripts/lib/project-detect.mjs";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import {
   readInstalledVersion,
@@ -30,8 +31,10 @@ import {
   BROKER_ENTRY as BROKER_CLI,
   initGitRepo,
   isolatedEnv,
+  killIfOwn,
   runGit,
   runNode,
+  waitUntil,
   writeOnboardingState,
 } from "./helpers.mjs";
 
@@ -2339,3 +2342,54 @@ test("session-start and buildWorkersNotice resolve DEEPSEEK_API_KEY from .ignis-
     assert.equal(msg.includes(dotenvSecret), false);
   });
 });
+
+for (const stays of [false, true]) {
+  test(`session-start reports the memtrace timeout on time when memtrace ${stays ? "still runs" : "has exited and its child holds the output"}`, async (t) => {
+    const iso = isolatedEnv();
+    const dir = projectDir(iso);
+    writeOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: true } });
+    const tools = path.join(iso.dirs.root, "tools");
+    fs.mkdirSync(tools);
+    const pidFile = path.join(tools, "pids");
+    const readPids = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").split(" ").map(Number) : []);
+    t.after(() => {
+      for (const pid of readPids()) killIfOwn(pid, tools);
+      iso.cleanup();
+    });
+    const shim = writeNodeShim(tools, "shim-memtrace", { sleepMs: 0, stdoutText: "", marker: "" });
+    fs.writeFileSync(
+      path.join(tools, "shim-memtrace.impl.mjs"),
+      `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(tools)}], {
+        cwd: os.tmpdir(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true, detached: process.platform === "win32",
+      });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + " " + child.pid);
+      ${stays ? "" : "process.exit(0);"}`
+    );
+    const log = path.join(tools, "programs.log");
+    const preload = path.join(tools, "log-programs.mjs");
+    fs.writeFileSync(
+      preload,
+      `import childProcess from "node:child_process"; import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+      const { spawnSync } = childProcess;
+      childProcess.spawnSync = (command, ...rest) => {
+        fs.appendFileSync(${JSON.stringify(log)}, command + "\\n");
+        return spawnSync(command, ...rest);
+      };
+      syncBuiltinESMExports();`
+    );
+    const env = { IGNIS_MEMTRACE_CMD: shim, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` };
+    const { out, elapsedMs } = runHookTimed(iso, { cwd: dir, lastUserInput: "hi" }, env, 20_000);
+    const [memtrace, left] = readPids();
+
+    assert.equal(nonRoutingText(out), MEMTRACE_TIMEOUT_NOTICE);
+    assert.ok(elapsedMs < CHECKS_DEADLINE_MS + DEADLINE_MARGIN_MS, `the hook took ${Math.round(elapsedMs)} ms`);
+    const programs = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : [];
+    const endsTree = stays && process.platform === "win32";
+    assert.equal(programs.includes("taskkill"), endsTree);
+    const ended = endsTree ? [memtrace, left] : [memtrace];
+    await waitUntil("memtrace to end", () => !ended.some(isPidAlive), 2000).catch(() => {});
+    // A number that is alive again may belong to another process by now: only our own count.
+    assert.deepEqual(ended.filter((pid) => killIfOwn(pid, tools)), [], "memtrace or its child survived");
+  });
+}

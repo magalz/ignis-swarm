@@ -36,7 +36,7 @@ const DEFAULT_WORKERS_APP_HTML = path.resolve(
   "workers-panel.html",
 );
 const DAEMON_LOG_MAX_BYTES = 256 * 1024;
-const CRASH_SHUTDOWN_MS = 2000;
+const CRASH_SHUTDOWN_MS = 5000;
 const IDLE_CHECK_MIN_MS = 250;
 const IDLE_CHECK_MAX_MS = 30_000;
 
@@ -535,7 +535,7 @@ export async function runDaemon(home, dataDir, port = 0) {
     clearTimeout(idleTimer);
     try {
       await Promise.race([
-        Promise.allSettled([workerPool.shutdown(), supervisor.shutdown()]),
+        Promise.allSettled([workerPool.shutdown(), supervisor.shutdown({ atOnce: true })]),
         new Promise((resolve) => setTimeout(resolve, CRASH_SHUTDOWN_MS)),
       ]);
     } catch {}

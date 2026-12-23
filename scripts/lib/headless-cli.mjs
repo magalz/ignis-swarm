@@ -6,7 +6,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import "./program-lookup.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../../hooks/lib.mjs";
-import { killProcessTree, resolvePlatformCommand } from "../broker/adapters.mjs";
+import { endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
 import { detectCli } from "../broker/onboarding.mjs";
 import { isPlainObject } from "./common.mjs";
 import {
@@ -443,7 +443,7 @@ export function invokeCliAsync(
         timeoutTimer = null;
       }
       if (killPromise) return;
-      killPromise = child.pid ? killProcessTree(child.pid) : Promise.resolve();
+      killPromise = endChildTree(child);
       killPromise.finally(() => {
         killFinished = true;
         if (settled) return;
