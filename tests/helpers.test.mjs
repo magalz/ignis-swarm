@@ -254,6 +254,7 @@ test("killIfOwn ends a live process whose command line holds the marker, given a
     [path.join(dir, "own.mjs"), path.join(dir, "own.mjs")],
     [dir.replaceAll("\\", "/"), dir],
     [realPath(dir), link],
+    [path.join(dir, "jos\u00e9"), path.join(dir, "jos\u00e9")],
   ]) {
     const child = await startSleeper(t, arg);
     assert.equal(killIfOwn(child.pid, marker), true, `${marker} is on the command line as ${arg}`);
@@ -305,13 +306,31 @@ const MAY_KILL_BY_PID = {
   "helpers.mjs": "killIfOwn and killTree, which ask first whose process it is",
 };
 
+const KILLS_BY_NUMBER = [
+  /process\.kill\((?!\s*(?:[^,()]|\([^()]*\))+,\s*0\s*\))/,
+  /killProcessTree\((?!(?:\w+\.)*child\.pid\))/,
+  /taskkill[^;]{0,80}[/]PID/i,
+];
+
+test("the guard against kills by number finds each form, and lets a question and an own child pass", () => {
+  const found = (source) => KILLS_BY_NUMBER.some((pattern) => pattern.test(source));
+  const kill = "process" + ".kill(";
+  const killTree = "killProcess" + "Tree(";
+  for (const source of [`${kill}pid)`, `${kill}Number(text), "SIGKILL")`, `${killTree}pid)`, `spawnSync("task${"kill"}", ["/PID", pid])`]) {
+    assert.equal(found(source), true, source);
+  }
+  for (const source of [`${kill}pid, 0)`, `${kill}pid,0)`, `${kill}Number(text), 0)`, `${kill}\n  pid,\n  0\n)`, `${killTree}child.pid)`]) {
+    assert.equal(found(source), false, source);
+  }
+});
+
 test("no test file kills by process number outside helpers.mjs", () => {
   const offenders = fs
     .readdirSync(import.meta.dirname)
     .filter((name) => name.endsWith(".mjs") && !Object.hasOwn(MAY_KILL_BY_PID, name))
     .filter((name) => {
       const source = fs.readFileSync(path.join(import.meta.dirname, name), "utf8");
-      return /process\.kill\((?![^,()]+, 0\))/.test(source) || /taskkill[^;]{0,80}[/]PID/i.test(source);
+      return KILLS_BY_NUMBER.some((pattern) => pattern.test(source));
     });
   assert.deepEqual(offenders, [], "use killIfOwn, or kill() of the ChildProcess");
 });
