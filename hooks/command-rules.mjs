@@ -38,7 +38,7 @@ const PROTECTED_BRANCHES = new Set(["main", "master"]);
 const GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
 const NO_VALUE_LETTERS = /(?!)/;
 const VALUE_LETTERS = new Map([
-  ["commit", /[mFCct]/],
+  ["commit", /[mFCctuSU]/],
   ["clean", /e/],
   ["push", /o/],
 ]);
@@ -79,6 +79,7 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const HEREDOC_OPERATOR = /-?[ \t]*(?:'([A-Za-z_][\w.-]*)'|"([A-Za-z_][\w.-]*)"|([A-Za-z_][\w.-]*))/y;
 const DELIMITER_LINE = /^\t*[A-Za-z_][\w.-]*$/;
 const ESCAPABLE = "\"'\\;()`";
+const QUOTE_MARKS = new Set(["\\", "$", "@"]);
 const BRACE_NEIGHBOUR = /[\s;|&()<>]/;
 const RANK = { deny: 2, force_ask: 1 };
 const TICK_SUBSTITUTE = "substitute";
@@ -109,6 +110,7 @@ function newFrame(kind, string) {
     quote: string ? '"' : null,
     quoted: false,
     opened: false,
+    braced: false,
     current: string ? "" : null,
     hereString: false,
     afterPipe: false,
@@ -118,6 +120,8 @@ function newFrame(kind, string) {
     pipe: { segs: [] },
     pending: [],
     parens: 0,
+    git: false,
+    unclear: false,
   };
 }
 
@@ -171,6 +175,7 @@ function scan(script, escapes, stringMode, ticks) {
     frame.current = null;
     frame.quoted = false;
     frame.opened = false;
+    frame.braced = false;
   };
   const endSegment = (keepPipe) => {
     endWord();
@@ -182,6 +187,8 @@ function scan(script, escapes, stringMode, ticks) {
     frame.docs = [];
     frame.strings = [];
     frame.afterPipe = false;
+    frame.git = false;
+    frame.unclear = false;
     if (!keepPipe) frame.pipe = { segs: [] };
   };
   const open = (kind) => {
@@ -193,6 +200,11 @@ function scan(script, escapes, stringMode, ticks) {
   const close = () => {
     endSegment(false);
     frame = stack.pop();
+  };
+  const opensGitArgument = () => {
+    if (ticks !== TICK_ESCAPE || frame.unclear) return false;
+    frame.git ||= frame.words[commandStart(frame.words)]?.names.includes("git") === true;
+    return frame.git;
   };
   const skipHeredocs = (position) => {
     lines ??= indexLines(script);
@@ -211,6 +223,7 @@ function scan(script, escapes, stringMode, ticks) {
   for (let i = 0; i < script.length; i += 1) {
     const ch = script[i];
     const next = script[i + 1] ?? "";
+    frame.braced ||= ch === "{";
     if (frame.kind === "tick" && ch === "`") {
       close();
     } else if (frame.quote === "'") {
@@ -223,6 +236,8 @@ function scan(script, escapes, stringMode, ticks) {
       open("tick");
     } else if (ticks === TICK_ESCAPE && ch === "`") {
       frame.current = (frame.current ?? "") + ch + next;
+      frame.unclear ||= next === '"';
+      frame.braced ||= next === "{";
       i += next === "" ? 0 : 1;
     } else if (ch === "$" && next === "(") {
       open("dollar");
@@ -234,6 +249,7 @@ function scan(script, escapes, stringMode, ticks) {
         i += 1;
       } else if (ch === '"' && !frame.string) {
         frame.quote = null;
+        frame.unclear ||= QUOTE_MARKS.has(script[i - 1]);
       } else {
         frame.current += ch;
       }
@@ -242,6 +258,7 @@ function scan(script, escapes, stringMode, ticks) {
       i += 1;
     } else if (ch === "'" || ch === '"') {
       frame.quote = ch;
+      frame.unclear ||= QUOTE_MARKS.has(script[i - 1]);
       frame.quoted = true;
       frame.current ??= "";
     } else if (ch === "\n") {
@@ -254,6 +271,8 @@ function scan(script, escapes, stringMode, ticks) {
       endSegment(!doubled);
       frame.afterPipe = !doubled;
       if (doubled || next === "&") i += 1;
+    } else if (ch === "(" && opensGitArgument()) {
+      open("dollar");
     } else if (ch === "(") {
       frame.parens += 1;
       endSegment(true);
@@ -264,7 +283,7 @@ function scan(script, escapes, stringMode, ticks) {
         frame.parens = Math.max(0, frame.parens - 1);
         endSegment(true);
       }
-    } else if ((ch === "{" && next !== "}" && !/[$@]$/.test(frame.current ?? "")) || (ch === "}" && (next === "" || BRACE_NEIGHBOUR.test(next)) && !(frame.current ?? "").includes("{"))) {
+    } else if ((ch === "{" && next !== "}" && !/[$@]["']?$/.test(script.slice(Math.max(0, i - 2), i))) || (ch === "}" && (next === "" || BRACE_NEIGHBOUR.test(next)) && !frame.braced)) {
       endWord(ch === "{");
       endSegment(true);
     } else if (ch === "&" && next === "&") {
@@ -299,6 +318,7 @@ function scan(script, escapes, stringMode, ticks) {
     } else if (/\s/.test(ch) || ch === ">" || ch === "<") {
       endWord();
     } else {
+      frame.unclear ||= ch === "#" && frame.current === null;
       frame.current = (frame.current ?? "") + ch;
     }
   }

@@ -5,13 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { removeTree } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const SCRIPT = path.join(PLUGIN_ROOT, ".github", "scripts", "check-comments.mjs");
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "check-comments-"));
 
-after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+after(() => removeTree(ROOT));
 
 let counter = 0;
 

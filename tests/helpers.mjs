@@ -186,12 +186,23 @@ function stopLeftoverDaemons(dirs, env) {
   }
 }
 
-/** Remove `root` recursively with retries; a folder that stays busy (EPERM on Windows) only warns, it never throws. */
+/**
+ * Remove `root` recursively, with retries for 3 to 5 s; a folder that stays busy only warns, it never throws.
+ * On Windows the maxRetries of rmSync does not retry every folder in use: Node 22 and 26 give up at once on the
+ * working folder of a process.
+ */
 export function removeTree(root) {
-  try {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
-  } catch (err) {
-    process.emitWarning(`could not remove ${root}: ${err.message}`);
+  for (let retriesLeft = 15; ; retriesLeft -= 1) {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (retriesLeft === 0) {
+        process.emitWarning(`could not remove ${root}: ${err.message}`);
+        return;
+      }
+    }
+    sleepSync(200);
   }
 }
 
@@ -446,6 +457,10 @@ export function writeOnboardingState(dataDir, state = {}) {
   const file = path.join(dataDir, "onboarding.json");
   fs.writeFileSync(file, JSON.stringify(merged, null, 2), "utf8");
   return file;
+}
+
+export function addNestedRepo({ repo, iso }) {
+  return initGitRepo(path.join(repo, "vendored"), { env: iso.env, files: { "inner.txt": "inner\n" } });
 }
 
 export function extractFencedBlocks(markdown, lang) {
