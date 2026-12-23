@@ -4,7 +4,7 @@ title: "The Daemon Lock and a Newer Daemon"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-206, AGYSWM-219, AGYSWM-251]
+issues: [AGYSWM-206, AGYSWM-219, AGYSWM-251, AGYSWM-261, AGYSWM-265]
 scope: [scripts/broker/lifecycle.mjs]
 ---
 
@@ -26,7 +26,13 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - A marker older than 10 s counts as abandoned. The next process takes the marker with the next number.
 - `stop` takes the same lock. It removes `daemon.json` only when it names the process that was stopped, or one that is dead or not this broker.
 - A daemon of a newer major version that answers `/health` is left running: before the lock, under it and while the client waits for a started daemon. The error names both versions and says what to do. One that does not answer is replaced, like any other daemon.
-- The daemon is recognized by its command line, which must name this data folder. On Windows PowerShell gives it and is told to write UTF-8; otherwise a folder with characters outside ASCII did not match, and `stop` removed `daemon.json` of a daemon that still ran. When the command line cannot be read, the process is left alone.
+- `stop` also ends a daemon that does not answer `/health`. It asks for a shutdown and waits; when the process is still there, it confirms once whose it is, and only then kills it.
+- The daemon is recognized by its command line, which must name this data folder. The answer must not depend on the locale or on the code page of the client:
+  - Linux: `/proc/<pid>/cmdline`, compared argument by argument. An empty command line is another program. `ps` is not used, not even when the file cannot be read, because its answer depends on the locale.
+  - macOS: `ps` with `LC_ALL=en_US.UTF-8`.
+  - Windows: PowerShell, told to write UTF-8.
+- Where the whole command line is one text (macOS and Windows), a quoted folder must match up to its closing quote, and any other one up to the end or the next option.
+- When the command line cannot be read, or names no data folder, the process is left alone and `stop` fails. The error names the process number and says what to do. An update stops there too, before it installs (ADR-019).
 - On Windows, EPERM on creating the lock is tried again, 50 times in a row.
 - A lock holder that may not be signalled (EPERM) counts as alive until the lock reaches its age limit. The pid in `daemon.json` has no age limit and can belong to a system process after a restart of the computer, so there EPERM still counts as dead; otherwise the broker would refuse to start.
 
@@ -37,10 +43,14 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - The same holds when a process takes more than about 48 s on Windows between creating and writing the lock.
 - A clock that jumps back keeps a marker young.
 - A crash between the two removals leaves an empty marker file.
-- Where Windows restricts PowerShell (Constrained Language Mode), the encoding cannot be set, and a folder with characters outside ASCII is still not recognized. On Linux and macOS the same can happen when no UTF-8 locale is set (AGYSWM-261).
+- Where Windows restricts PowerShell (Constrained Language Mode), the encoding cannot be set, and a folder with characters outside ASCII is still not recognized.
+- On macOS `ps` does not separate the arguments: a daemon of the folder `data -x` is still taken for the one of `data`.
+- `stop` waits about 3 s before it finds out that `daemon.json` names another live program. A process that ends in that time counts as stopped.
+- A daemon that this user may not signal, for example one started with administrator rights, obeys the shutdown request, but `stop` says that it was not running.
+- A daemon started through a link to its data folder is not recognized through the real path (AGYSWM-270).
 - `stop` fails when the data folder is not writable. It waits about 81 s at most for the lock on Windows, and less on other systems.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/broker/lifecycle.mjs` (`acquireLock`, `claimLockRemoval`, `removeLock`, `isReusable`, `ensureDaemon`, `stopDaemon`, `queryCommandLine`)
-- **Tests:** `tests/broker-lifecycle.test.mjs`
-- **Tracker:** AGYSWM-206, AGYSWM-219, AGYSWM-251; follow-up AGYSWM-261
+- **Code / Contracts:** `scripts/broker/lifecycle.mjs` (`acquireLock`, `claimLockRemoval`, `removeLock`, `isReusable`, `ensureDaemon`, `stopDaemon`, `pidIdentity`, `argumentsIdentity`, `commandLineIdentity`)
+- **Tests:** `tests/broker-lifecycle.test.mjs`, `tests/update-cli.test.mjs`
+- **Tracker:** AGYSWM-206, AGYSWM-219, AGYSWM-251, AGYSWM-261, AGYSWM-265; follow-up AGYSWM-270

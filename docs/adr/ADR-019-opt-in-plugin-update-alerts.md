@@ -45,7 +45,7 @@ Enable/disable preference stays in `~/.ignis-broker/onboarding.json`; ephemeral 
 `install` enforces a five-step safety sequence:
 1. **Local dev checkout guard (`classifyInstallLocation`):** Refuses with `status: "local_checkout"` (exit `1`) if `pluginRoot` is a symlink, contains a `.git` directory or worktree/submodule pointer file (`lstatOrNull`), or its canonical parent via `fs.realpathSync.native` does not match `<homedir>/.gemini/config/plugins` (compared case-insensitively on Windows).
 2. **CLI availability & Marketplace provenance (`resolveInstallTarget`):** Verifies `agy` on `PATH` (`manual_required` if absent) and queries `agy plugin list --json` (15s timeout, `cwd: os.tmpdir()`). If `ignis-swarm` reports a `source` other than `"antigravity"` matching `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`, it upgrades via `ignis-swarm@<source>` instead of clobbering Marketplace provenance; otherwise it falls back to `https://github.com/magalz/ignis-swarm`.
-3. **Daemon stop before install:** Calls `stopDaemon(dataDir)` first to prevent Windows file locks during plugin replacement (`daemon_stop_failed` on error).
+3. **Daemon stop before install:** Calls `stopDaemon(dataDir)` first to prevent Windows file locks during plugin replacement (`daemon_stop_failed` on error, also when it cannot be confirmed that the registered process is the daemon; the message says what to do, ADR-034).
 4. **Bounded execution:** Runs `agy plugin install <target>` with `cwd: os.tmpdir()`, 120s timeout, and 64 KiB stdout/stderr capture caps.
 5. **Post-install verification:** Re-reads `<pluginRoot>/plugin.json` via `readInstalledVersion`. If missing or corrupt, exits `1` with `status: "verify_failed"` without marking success in `update-state.json`.
 
