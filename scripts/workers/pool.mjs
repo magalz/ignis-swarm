@@ -290,6 +290,7 @@ export class WorkerPool {
       filesChanged: worker.filesChanged,
       usage: this.#workerUsage(worker),
       lastError: worker.lastError,
+      worktreeError: worker.worktreeError,
       lastResponsePreview: worker.lastResponsePreview,
     };
   }
@@ -351,7 +352,7 @@ export class WorkerPool {
       worker.isolation !== "worktree" ||
       !worker.worktreePath ||
       worker.worktreeRemoved ||
-      worker.worktreeRemovalFailed
+      worker.worktreeError
     ) {
       return null;
     }
@@ -464,7 +465,7 @@ export class WorkerPool {
         );
       }
       if (
-        (isolation === "worktree" || existing.worktreeRemovalFailed) &&
+        (isolation === "worktree" || existing.worktreeError) &&
         existing.isolation === "worktree" &&
         !existing.worktreeRemoved
       ) {
@@ -519,7 +520,7 @@ export class WorkerPool {
         worktreePath,
         baseSha,
         worktreeRemoved: false,
-        worktreeRemovalFailed: false,
+        worktreeError: null,
         startedAt: now,
         updatedAt: now,
         turns: 0,
@@ -680,7 +681,7 @@ export class WorkerPool {
     if (worker.worktreeRemoved) {
       throw new WorkerError("conflict", `Worktree for worker "${id}" has already been removed`);
     }
-    if (worker.worktreeRemovalFailed) {
+    if (worker.worktreeError) {
       throw new WorkerError(
         "conflict",
         `The removal of the worktree at ${worker.worktreePath} failed, so its files may be incomplete and it gives no diff`,
@@ -714,17 +715,15 @@ export class WorkerPool {
     }
     this.#releaseHeldText(worker);
 
-    let worktreeError = null;
     if (shouldRemove && worker.worktreePath && !worker.worktreeRemoved) {
       worker.worktreeRemoved = this.#worktreeOps.removeWorktree({
         dataDir: this.#dataDir,
         repoRoot: worker.repoRoot,
         worktreePath: worker.worktreePath,
       });
-      if (!worker.worktreeRemoved) {
-        worker.worktreeRemovalFailed = true;
-        worktreeError = `The worktree at ${worker.worktreePath} could not be removed: a program may still use it, or a file in it cannot be deleted. Repeat the same stop to try again`;
-      }
+      worker.worktreeError = worker.worktreeRemoved
+        ? null
+        : `The worktree at ${worker.worktreePath} could not be removed: a program may still use it, or a file in it cannot be deleted. Repeat the same stop to try again`;
     }
 
     this.#pushEvent(worker, "info", {
@@ -735,7 +734,6 @@ export class WorkerPool {
     return {
       ...this.#workerSummary(worker),
       worktreeRemoved: worker.worktreeRemoved,
-      ...(worktreeError ? { worktreeError } : {}),
     };
   }
 
