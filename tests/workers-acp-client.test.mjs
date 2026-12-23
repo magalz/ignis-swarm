@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AcpWorkerClient } from "../scripts/workers/acp-client.mjs";
+import { WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
@@ -97,6 +98,11 @@ rl.on("line", async (line) => {
   }
 
   recorded.requests.push({ method: msg.method, params: msg.params });
+
+  if (cfg.hangsAt === msg.method) {
+    fs.writeFileSync(process.cwd() + "/hangs", "");
+    return;
+  }
 
     if (msg.method === "initialize") {
     if (cfg.hangInitialize) return;
@@ -1720,5 +1726,157 @@ describe("AcpWorkerClient close()", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.deepEqual([decoy.exitCode, decoy.signalCode], [null, null]);
+  });
+});
+
+describe("AcpWorkerClient while agy leaves the start without an answer", () => {
+  before(prepareMock);
+  after(removeMock);
+
+  const hasEnded = (proc) => proc.exitCode !== null || proc.signalCode !== null;
+  const isStoppedWhileStarting = (err) =>
+    err instanceof WorkerError && err.kind === "conflict" && /stopped while it was starting/.test(err.message);
+
+  function makeRepo(config) {
+    const repo = makeWorkspace(config);
+    const git = (...args) => execFileSync("git", args, { cwd: repo, windowsHide: true });
+    git("init", "--quiet");
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "initial");
+    return repo;
+  }
+
+  function makePool(clientOptions = {}) {
+    const home = fs.mkdtempSync(path.join(tmpRoot, "home-"));
+    fs.writeFileSync(path.join(home, "onboarding.json"), JSON.stringify({ workers: { enabled: true } }), "utf8");
+    const clients = [];
+    const pool = new WorkerPool({
+      home,
+      dataDir: home,
+      env: { DEEPSEEK_API_KEY: "test-key" },
+      gatewayFactory: () => ({
+        start: async () => ({ url: "http://127.0.0.1:41234/v1", token: "gw-tok-pool" }),
+        close: async () => {},
+      }),
+      acpFactory: (options) => {
+        const client = new AcpWorkerClient({ ...options, agyCmd: mockScriptPath, ...clientOptions });
+        clients.push(client);
+        return client;
+      },
+    });
+    const spawnUntilHang = async (cwd) => {
+      const known = clients.length;
+      const spawned = pool.spawn({ id: "w1", task: "Work", cwd });
+      spawned.catch(() => {});
+      await waitUntil("agy to be started", () => clients[known]?.proc);
+      const client = clients[known];
+      const { proc } = client;
+      await waitUntil("agy to hang", () => fs.existsSync(path.join(client.cwd, "hangs")));
+      return { spawned, proc, worktree: client.cwd };
+    };
+    return { pool, spawnUntilHang };
+  }
+
+  for (const hangsAt of ["initialize", "session/set_mode"]) {
+    it(`stops a worker that waits for ${hangsAt}, leaves nothing behind and gives its ID free`, async () => {
+      const repo = makeRepo({ hangsAt });
+      const { pool, spawnUntilHang } = makePool();
+      try {
+        const first = await spawnUntilHang(repo);
+        const stopped = await pool.stop({ id: "w1", removeWorktree: true });
+        assert.deepEqual(
+          [stopped.state, stopped.lastError, stopped.turns, stopped.worktreeRemoved],
+          ["stopped", null, 0, true],
+        );
+        assert.equal(fs.existsSync(first.worktree), false);
+        await waitUntil("agy to end", () => hasEnded(first.proc), 5000);
+
+        const second = await spawnUntilHang(repo);
+        await assert.rejects(first.spawned, isStoppedWhileStarting);
+        assert.equal((await pool.status({ id: "w1" })).state, "starting");
+        await pool.shutdown();
+        await assert.rejects(second.spawned, isStoppedWhileStarting);
+        assert.equal((await pool.status({ id: "w1" })).state, "stopped");
+        await waitUntil("the second agy to end", () => hasEnded(second.proc), 5000);
+      } finally {
+        await pool.shutdown();
+      }
+    });
+  }
+
+  it("keeps the error of a start that agy never answers", async () => {
+    const { pool } = makePool({ startupTimeoutMs: 300 });
+    try {
+      const cwd = makeWorkspace({ hangsAt: "initialize" });
+      await assert.rejects(
+        pool.spawn({ id: "w1", task: "Work", cwd, isolation: "shared" }),
+        (err) => !(err instanceof WorkerError) && /"initialize" timed out/.test(err.message),
+      );
+      const { state, lastError } = await pool.status({ id: "w1" });
+      assert.equal(state, "error");
+      assert.match(lastError, /"initialize" timed out/);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("goes on without the mode when agy never answers session/set_mode", async () => {
+    const { pool } = makePool({ startupTimeoutMs: 5000 });
+    try {
+      const cwd = makeWorkspace({ hangsAt: "session/set_mode" });
+      const done = await pool.spawn({ id: "w1", task: "Work", cwd, isolation: "shared", wait: true });
+      assert.equal(done.state, "waiting");
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("ends the start with an error when the client is closed during session/set_mode", async () => {
+    const cwd = makeWorkspace({ hangsAt: "session/set_mode" });
+    const events = [];
+    const client = new AcpWorkerClient({
+      workerId: "w1",
+      cwd,
+      model: "deepseek-flash",
+      agyCmd: mockScriptPath,
+      onEvent: (event) => events.push(event),
+    });
+    try {
+      const refused = assert.rejects(client.start(), /client closed/);
+      refused.catch(() => {});
+      await waitUntil("agy to hang", () => fs.existsSync(path.join(cwd, "hangs")));
+      await client.close();
+      await refused;
+      assert.deepEqual(events, []);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("answers a second close() only when the first one has ended agy", async () => {
+    const client = new AcpWorkerClient({ workerId: "w1", cwd: makeWorkspace(), model: "deepseek-flash", agyCmd: mockScriptPath });
+    await client.start();
+    let ended = false;
+    const first = client.close().then(() => {
+      ended = true;
+    });
+    await client.close();
+    const endedAtSecond = ended;
+    await first;
+    assert.equal(endedAtSecond, true);
+  });
+
+  it("ends agy also when the client was closed once before its start", async () => {
+    const client = new AcpWorkerClient({ workerId: "w1", cwd: makeWorkspace(), model: "deepseek-flash", agyCmd: mockScriptPath });
+    try {
+      await client.close();
+      await client.start();
+      const { proc } = client;
+      await client.close();
+      await waitUntil("the second agy to end", () => hasEnded(proc), 5000);
+    } finally {
+      client._closed = null;
+      await client.close();
+    }
   });
 });

@@ -753,7 +753,7 @@ function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gate
     acpFactory: (opts) => {
       const client = acpFactory(opts);
       if (opts.workerId.startsWith("held-")) {
-        client.start = () => new Promise((resolve) => heldStarts.set(opts.workerId, resolve));
+        client.start = () => new Promise((resolve, reject) => heldStarts.set(opts.workerId, { resolve, reject }));
       }
       return client;
     },
@@ -765,13 +765,14 @@ function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gate
     worktrees,
     acp,
     spawn,
-    async spawnHeld(id) {
+    async spawnHeld(id, extra) {
       heldStarts.delete(id);
-      const pending = spawn(id);
+      const pending = spawn(id, extra);
       pending.catch(() => {});
       await nextTick();
       assert.ok(heldStarts.has(id), `${id} should be starting`);
-      return { release: () => heldStarts.get(id)(), pending };
+      const { resolve, reject } = heldStarts.get(id);
+      return { release: resolve, fail: reject, pending, client: acp.clients.get(id) };
     },
     async cost(id) {
       return (await pool.status({ id, includeEvents: false })).usage.estimatedCostUsd;
@@ -938,6 +939,102 @@ describe("WorkerPool saved settings", () => {
       await h.pool.shutdown();
     },
   ));
+});
+
+const isStoppedWhileStarting = (err) =>
+  err instanceof WorkerError && err.kind === "conflict" && /stopped while it was starting/.test(err.message);
+
+describe("WorkerPool with a worker that is starting", () => {
+  for (const [label, end] of [
+    ["its start ends well afterwards", (held) => held.release()],
+    ["its start fails afterwards", (held) => held.fail(new Error("ACP worker client closed"))],
+  ]) {
+    it(`keeps a stopped worker stopped and starts no turn when ${label}`, withDir(makeEnabledDir, async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const held = await h.spawnHeld("held-1");
+      const stopped = await h.pool.stop({ id: "held-1" });
+      assert.deepEqual([stopped.state, stopped.lastError, held.client.closed], ["stopped", null, true]);
+      assert.equal(h.pool.hasActiveWorkers(), false);
+
+      end(held);
+      await assert.rejects(held.pending, isStoppedWhileStarting);
+      const { state, lastError, turns } = await h.pool.status({ id: "held-1" });
+      assert.deepEqual({ state, lastError, turns }, { state: "stopped", lastError: null, turns: 0 });
+      assert.deepEqual(held.client.prompts, []);
+      await h.pool.shutdown();
+    }));
+  }
+
+  it("starts no turn when the stop comes between the end of the start and the first turn", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    for (let steps = 0; steps <= 8; steps += 1) {
+      const held = await h.spawnHeld("held-1", { wait: true });
+      held.release();
+      for (let i = 0; i < steps; i += 1) await null;
+      assert.equal((await h.pool.stop({ id: "held-1" })).state, "stopped");
+      const turnRan = held.client.prompts.length === 1;
+      await assert.rejects(held.pending, turnRan ? /client closed/ : isStoppedWhileStarting, `after ${steps} steps`);
+      assert.equal((await h.pool.status({ id: "held-1" })).turns, turnRan ? 1 : 0);
+    }
+    await h.pool.shutdown();
+  }));
+
+  it("gives the ID free when the stop has answered, and the old worker does not touch the new one", withDir(
+    () => makeEnabledDir({ maxWorkers: 1 }),
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const old = await h.spawnHeld("held-1");
+      await h.pool.stop({ id: "held-1" });
+
+      const next = await h.spawnHeld("held-1");
+      old.client.emit("message", { text: "late" });
+      old.client.triggerExit({ code: 1, signal: null, error: new Error("late exit") });
+      old.fail(new Error("late failure"));
+      await assert.rejects(old.pending, isStoppedWhileStarting);
+      await assert.rejects(() => h.spawn("other"), isLimitError(1));
+
+      const starting = await h.pool.status({ id: "held-1" });
+      assert.deepEqual([starting.state, starting.lastError, starting.events], ["starting", null, []]);
+      next.release();
+      assert.equal((await next.pending).state, "working");
+      assert.deepEqual([old.client.prompts, next.client.prompts, next.client.closed], [[], ["Work"], false]);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("refuses a second spawn with the ID of a worker that is starting", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const held = await h.spawnHeld("held-1");
+    await assert.rejects(() => h.spawn("held-1"), (err) => err instanceof WorkerError && err.kind === "conflict");
+    held.release();
+    assert.equal((await held.pending).state, "working");
+    await h.pool.shutdown();
+  }));
+
+  it("refuses a cancel, records no request for it and lets the start go on", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const held = await h.spawnHeld("held-1");
+    await assert.rejects(
+      h.pool.cancel({ id: "held-1" }),
+      (err) => err instanceof WorkerError && err.kind === "conflict" && /still starting.*stop/.test(err.message),
+    );
+    const { state, events } = await h.pool.status({ id: "held-1" });
+    assert.deepEqual([state, events, held.client.cancelled], ["starting", [], 0]);
+    held.release();
+    assert.equal((await held.pending).state, "working");
+    await h.pool.shutdown();
+  }));
+
+  it("keeps the error of a start that fails by itself, also when its process ended without one", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const held = await h.spawnHeld("held-1");
+    held.client.triggerExit({ code: null, signal: "SIGTERM", error: null });
+    held.fail(new Error("initialize timed out"));
+    await assert.rejects(held.pending, { name: "Error", message: "initialize timed out" });
+    const { state, lastError } = await h.pool.status({ id: "held-1" });
+    assert.deepEqual([state, lastError], ["error", "initialize timed out"]);
+    await h.pool.shutdown();
+  }));
 });
 
 const isStillInUse = (worktreePath) => (err) =>

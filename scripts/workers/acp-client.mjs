@@ -326,6 +326,7 @@ export class AcpWorkerClient {
     this._alive = false;
     this._started = false;
     this._closing = false;
+    this._closed = null;
     this._exitNotified = false;
     this._exitTimer = null;
     this._activePrompt = null;
@@ -549,6 +550,7 @@ export class AcpWorkerClient {
     }
     this._started = true;
     this._closing = false;
+    this._closed = null;
     this._exitNotified = false;
 
     const rawCmd = this.agyCmd || (process.env.IGNIS_AGY_CMD || "").trim() || "agy";
@@ -660,6 +662,7 @@ export class AcpWorkerClient {
             this.startupTimeoutMs,
           );
         } catch (err) {
+          if (!this._alive) throw err;
           this._emit("info", {
             event: "set_mode_rejected",
             modeId: "accept-edits",
@@ -707,7 +710,12 @@ export class AcpWorkerClient {
     this._notify("session/cancel", { sessionId: this.sessionId });
   }
 
-  async close() {
+  close() {
+    this._closed ??= this._endProcess();
+    return this._closed;
+  }
+
+  async _endProcess() {
     this._closing = true;
     clearTimeout(this._exitTimer);
     this._failAll(new Error("ACP worker client closed"));
