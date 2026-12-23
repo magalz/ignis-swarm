@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import "./program-lookup.mjs";
 
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const BUFFER_SLACK = 1024;

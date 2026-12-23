@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import "../lib/program-lookup.mjs";
 import {
   VALID_DIFF_MODES,
   MAX_DIFF_PREVIEW_BYTES,

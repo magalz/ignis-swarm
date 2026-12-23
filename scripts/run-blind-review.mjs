@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import "./lib/program-lookup.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { loadOnboardingState } from "./broker/onboarding.mjs";
 import {

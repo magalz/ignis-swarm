@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import "./lib/program-lookup.mjs";
 import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
 import { isMainModule, parseJsonObject } from "./lib/common.mjs";
 import { gitEnv } from "./lib/git-changes.mjs";

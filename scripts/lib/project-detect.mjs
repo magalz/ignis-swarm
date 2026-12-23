@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import "./program-lookup.mjs";
 import { lstatOrNull } from "./common.mjs";
 import { gitEnv } from "./git-changes.mjs";
 import { validateRelativeActivePath } from "./workspace-state.mjs";

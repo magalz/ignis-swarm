@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import "./program-lookup.mjs";
 import { boundedEcho, isIsoTimestamp, isPlainObject, writePrivateFileAtomic } from "./common.mjs";
 import { gitEnv } from "./git-changes.mjs";
 import {

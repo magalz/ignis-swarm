@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import "../lib/program-lookup.mjs";
 import { BROKER_VERSION, safeUrl } from "./config.mjs";
 
 const PROTOCOL_VERSION = "2025-06-18";
@@ -108,7 +109,7 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
 
   const resolved = resolveWindowsExecutable(command, env);
   if (/\.(cmd|bat)$/i.test(resolved)) {
-    const unwrapped = unwrapNodeCmdShim(resolved);
+    const unwrapped = path.basename(resolved) === resolved ? null : unwrapNodeCmdShim(resolved);
     if (unwrapped) {
       return {
         command: process.execPath,
