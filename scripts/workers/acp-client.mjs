@@ -18,6 +18,7 @@ import { detectCli } from "../broker/onboarding.mjs";
 const ACP_PROTOCOL_VERSION = 1;
 const STDERR_RING_LIMIT = 200;
 const EXIT_GRACE_MS = 2000;
+const CLOSE_WAIT_MS = 1000;
 const READ_KINDS = new Set(["read", "search"]);
 const WRITE_KINDS = new Set(["edit", "write", "delete", "move"]);
 const EXECUTE_KINDS = new Set(["execute", "bash", "shell", "terminal"]);
@@ -299,6 +300,17 @@ function resolveSpawnTarget(rawCmd, cliArgs, env) {
   }
 
   return resolvePlatformCommand(resolvedCmd, cliArgs, env);
+}
+
+async function waitForExit(proc) {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, CLOSE_WAIT_MS);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 export class AcpWorkerClient {
@@ -757,5 +769,6 @@ export class AcpWorkerClient {
       proc?.stdin?.end();
     } catch {}
     if (!treeFirst && stillRuns) await endChildTree(proc);
+    if (stillRuns) await waitForExit(proc);
   }
 }

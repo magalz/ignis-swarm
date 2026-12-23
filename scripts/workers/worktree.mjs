@@ -11,7 +11,7 @@ import {
   truncateUtf8Buffer,
   validateWorkerId,
 } from "./constants.mjs";
-import { DIFF_FLAGS, gitEnv, gitToplevelAndHead, headSha, nestedReposField } from "../lib/git-changes.mjs";
+import { DIFF_FLAGS, gitEnv, gitToplevelAndHead, headSha, nestedReposField, removeDir } from "../lib/git-changes.mjs";
 
 const FULL_PATCH_MAX_BUFFER = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -69,14 +69,6 @@ function parseRawZ(buffer) {
     if (newMode === SUBMODULE_MODE || (status === "D" && oldMode === SUBMODULE_MODE)) submodules.push(filePath);
   }
   return { files, submodules };
-}
-
-function removeDirQuiet(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  } catch {
-    return;
-  }
 }
 
 function resolveCanonicalPath(targetPath) {
@@ -175,7 +167,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
 
     return { files, submodules, nestedRepos, stat, patch, patchBuf, truncated, bytes };
   } finally {
-    if (scratch) removeDirQuiet(scratch);
+    if (scratch) removeDir(scratch);
   }
 }
 
@@ -295,9 +287,7 @@ export function removeWorktree({ dataDir, repoRoot, worktreePath, env } = {}) {
 
   const cleanEnv = gitEnv(env);
   runGit(repoRoot, ["worktree", "remove", "--force", worktreePath], { env: cleanEnv });
-  if (fs.existsSync(worktreePath)) {
-    removeDirQuiet(worktreePath);
-  }
+  const removed = removeDir(worktreePath);
   runGit(repoRoot, ["worktree", "prune"], { env: cleanEnv });
-  return !fs.existsSync(worktreePath);
+  return removed;
 }

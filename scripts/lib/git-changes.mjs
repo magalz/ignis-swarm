@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pause } from "./common.mjs";
 import "./program-lookup.mjs";
 
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
@@ -12,6 +13,8 @@ const BINARY_ENTRY = "\nBinary files ";
 const BINARY_PROBE_BYTES = 8000;
 const MAX_PATH_CHARS = 24_000;
 const MAX_NAMED_REPOS = 20;
+const REMOVE_RETRIES = 10;
+const REMOVE_RETRY_DELAY_MS = 100;
 const QUOTED_CHARS = { "\x07": "a", "\b": "b", "\t": "t", "\n": "n", "\v": "v", "\f": "f", "\r": "r", '"': '"', "\\": "\\" };
 const GIT_TARGET_ENV = /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/;
 const GIT_TARGET_ENV_CI = /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/i;
@@ -71,11 +74,15 @@ function splitNul(buffer) {
   return parts;
 }
 
-function removeDir(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  } catch {
-    return;
+export function removeDir(dir) {
+  for (let retriesLeft = REMOVE_RETRIES; ; retriesLeft -= 1) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return true;
+    } catch {
+      if (retriesLeft === 0) return false;
+    }
+    pause(REMOVE_RETRY_DELAY_MS);
   }
 }
 
