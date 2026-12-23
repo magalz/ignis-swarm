@@ -758,7 +758,7 @@ const SECRET_SHAPES = [
     text: `tool "${fields};Password=hunter seven eight;Timeout=5"`,
     expected: `tool "${fields};Password=[REDACTED];Timeout=5"`,
   })),
-  ...["\\\n", "\\\r\n", "`\r\n"].flatMap((eol) =>
+  ...["\\\n", "\\\r\n", "`\r\n", "^\r\n"].flatMap((eol) =>
     [`-p hunter`, `-p ${eol}  hunter`].map((flag) => ({
       name: `docker login over several lines: ${JSON.stringify(eol + flag)}`,
       text: `docker login ${eol}  -u bob ${eol}  ${flag} && mkdir -p dir`,
@@ -769,6 +769,11 @@ const SECRET_SHAPES = [
     name: "a one-dash secret flag after an unquoted Authorization value",
     text: 'curl -H Authorization:abc -Password "hunter seven"',
     expected: "curl -H Authorization:[REDACTED] -Password [REDACTED]",
+  },
+  {
+    name: "a credential that starts with a dash after an unknown scheme",
+    text: 'curl -H "Authorization: ApiKey -hunter" x',
+    expected: 'curl -H "Authorization: [REDACTED] [REDACTED]" x',
   },
   { name: "setx.exe", text: "setx.exe API_KEY hunter", expected: "setx.exe API_KEY [REDACTED]" },
   { name: "a joined shell quote without its closing quote", text: "tool --password 'hunter'\\''sev", expected: "tool --password [REDACTED]" },
@@ -808,6 +813,16 @@ for (const [index, [name, error, expected]] of [
     "only a connection string password before a stack",
     { message: "Server=db;Password=hunter seven\n    at open (db.js:1)" },
     '{"message":"Server=db;Password=[REDACTED]\\n    at open (db.js:1)"}',
+  ],
+  [
+    "only a connection string password with a space before a stack",
+    { message: "Server=db;Password=x \n    at open (db.js:1)" },
+    '{"message":"Server=db;Password=[REDACTED] \\n    at open (db.js:1)"}',
+  ],
+  [
+    "only the password of a script whose earlier line has a host",
+    { message: "HOST=a\ncd app;PASSWORD=x make build\nnpm test" },
+    '{"message":"HOST=a\\ncd app;PASSWORD=[REDACTED] make build\\nnpm test"}',
   ],
   ["a secret key that holds a number", { a: 1, password: 5 }, '{"a":1,"password":[REDACTED]'],
   ["a secret key that holds a boolean", { a: 1, password: true }, '{"a":1,"password":[REDACTED]'],
