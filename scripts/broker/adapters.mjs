@@ -221,7 +221,7 @@ export async function endChildTree(child, { graceMs = 0 } = {}) {
     const hasExited = () => child.exitCode !== null || child.signalCode !== null;
     if (!hasExited()) {
       await new Promise((resolve) => {
-        const timer = setTimeout(resolve, graceMs);
+        const timer = setTimeout(() => setImmediate(resolve), graceMs);
         child.once("exit", () => {
           clearTimeout(timer);
           resolve();
