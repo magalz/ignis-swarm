@@ -14,7 +14,7 @@ scope: [scripts/lib/git-changes.mjs, hooks/stop-gate.mjs, scripts/ignis-workspac
 One full run of the test suite started 5,766 git processes on Windows, about 1,800 of them only to read the top folder, the index path or HEAD. Each process also costs a console host and a virus scan. The stop gate and the reviews ask for the same facts in normal use.
 
 ## Decision
-- **One call for one moment:** the top folder or the index path and HEAD come from one `git rev-parse`. HEAD is the last line; everything before it is the path. Exit 1 with a path means that HEAD does not lead to a commit, which counts as "no commit yet", as before. One place still asks for HEAD twice: a snapshot of the acceptance review reads it by itself and again with the changes.
+- **One call for one moment:** the top folder or the index path and HEAD come from one `git rev-parse`. HEAD is the last line; everything before it is the path. Exit 1 with a path means that HEAD does not lead to a commit, which counts as "no commit yet", as before. A review still asks for HEAD more than once: with the top folder, with the index path, and in a snapshot of the acceptance review also by itself.
 - **No cache between moments:** the acceptance review reads HEAD and the changes before and after each reviewer, with separate calls, because it must notice a change. The blind review reads them once, before the reviewer, and records that HEAD.
 - **The review gate** keeps its own calls: the top folder of each folder, then HEAD in each top folder.
 - **The stop gate** asks `merge-base` for the upstream directly and goes on to `origin/HEAD` when git does not know the upstream or does not answer in time.

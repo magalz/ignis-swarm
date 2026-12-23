@@ -33,7 +33,7 @@ While Node has not reported the exit of a child, it holds a handle to it, and Wi
 
 ## Consequences
 - When a server or a program ends by itself and leaves children behind, the plugin does not look for them on Windows.
-- A server that ignores its closed input takes about 2 s to stop. The limit is 5.5 s, because `taskkill` may take up to 4 s. `ignis-broker stop` waits 3 s for the daemon; after that it ends the daemon with its tree, but only when it can confirm that the process is the daemon. Otherwise it reports an error and leaves the process running.
+- A server that ignores its closed input takes about 2 s to stop. The limit is 5.5 s, because `taskkill` may take up to 4 s. `ignis-broker stop` waits 3 s for the daemon; after that it ends the daemon, on Windows with its tree, but only when it can confirm that the process is the daemon. When it cannot tell, it reports an error and leaves the process running.
 - `agy` ends with an error code when a worker is closed. A worker that already has an error keeps it.
 - One window is left: a child that still runs at the check and ends while `taskkill` starts. It is now limited to children that were still running when the plugin decided to end them.
 
