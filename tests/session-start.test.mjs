@@ -675,6 +675,40 @@ function assertNoChecksFor(sc, payload) {
   assert.equal(fs.existsSync(sc.markers.broker), false);
 }
 
+for (const [label, completed, notice] of [
+  ["without onboarding", false, "[ignis-swarm][First-Run Onboarding Required]"],
+  ["with onboarding done", true, "[ignis-swarm][Project Setup]"],
+]) {
+  test(`session-start gives a worker only the decision index hint in a project without setup, ${label}`, () => {
+    const sc = slowChecksScenario(0);
+    try {
+      fs.rmSync(path.join(sc.projDir, WORKSPACE_STATE_DIR), { recursive: true });
+      writeOnboardingState(sc.iso.dirs.brokerData, {
+        completed,
+        memtrace: { enabled: true },
+        workers: { enabled: true },
+        updateAlerts: { enabled: true },
+      });
+      const updateState = updateStatePath(sc.iso.dirs.brokerData);
+      const started = () => [sc.markers.memtrace, sc.markers.broker, updateState].map((file) => fs.existsSync(file));
+      const run = (extra) =>
+        runHook(sc.iso, { cwd: sc.projDir, lastUserInput: "implement" }, { ...sc.env, IGNIS_UPDATE_URL: "http://127.0.0.1:1/", ...extra });
+
+      assert.equal(sessionMessage(run({ IGNIS_SWARM_WORKER: "1" })), ADR_HINT);
+      assert.deepEqual(started(), [false, false, false]);
+
+      const normal = run();
+      for (const text of [notice, "[ignis-swarm][Phase 4 Review Routing]", "[ignis-swarm][Workers]", ADR_HINT, BROKER_NOTICE]) {
+        assert.equal(sessionMessage(normal).includes(text), true, text);
+      }
+      assert.deepEqual(started(), [completed, true, true]);
+      for (const value of ["", "0", "true"]) assert.deepEqual(run({ IGNIS_SWARM_WORKER: value }), normal, value);
+    } finally {
+      sc.iso.cleanup();
+    }
+  });
+}
+
 test("session-start reports both checks, in order, when they answer at once", () => {
   const sc = slowChecksScenario(0);
   try {
