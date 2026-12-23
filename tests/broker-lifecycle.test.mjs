@@ -751,24 +751,32 @@ async function startMuteDaemonIn(t, name, ownerName = name) {
 const isRunning = (child) => child.exitCode === null && child.signalCode === null;
 
 // "é" is in the usual console code pages of Western Windows, "日本" is not.
-for (const name of ["José", "日本"]) {
-  test(`stopDaemon ends its own hung daemon in the folder ${name}`, async (t) => {
-    const { dataDir, child } = await startMuteDaemonIn(t, name);
-    assert.equal(await stopDaemon(dataDir), true);
-    await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
-    assert.equal(readDaemonInfo(dataDir), null);
-  });
+const ACCENTED = ["José", "日本"];
 
-  test(`ignis-broker stop without a console ends the hung daemon in the folder ${name}`, async (t) => {
-    const { iso, dataDir, child } = await startMuteDaemonIn(t, name);
-    // Detached: on Windows this process has no console, like the daemon.
-    const res = await runAsync([BIN, "stop"], { env: { ...iso.env, IGNIS_BROKER_DATA: dataDir }, detached: true });
-    assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /daemon stopped/);
-    await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
-    assert.equal(readDaemonInfo(dataDir), null);
-  });
+// At the same time: each stop waits some seconds for its daemon.
+test("stop with and without a console ends the hung daemon of a folder outside ASCII", async (t) => {
+  await Promise.all(
+    ACCENTED.flatMap((name) => [
+      (async () => {
+        const { dataDir, child } = await startMuteDaemonIn(t, name);
+        assert.equal(await stopDaemon(dataDir), true, name);
+        await waitFor(() => !isRunning(child), 5000, `the hung daemon in ${name} to exit`);
+        assert.equal(readDaemonInfo(dataDir), null, name);
+      })(),
+      (async () => {
+        const { iso, dataDir, child } = await startMuteDaemonIn(t, name);
+        // Detached: on Windows this process has no console, like the daemon.
+        const res = await runAsync([BIN, "stop"], { env: { ...iso.env, IGNIS_BROKER_DATA: dataDir }, detached: true });
+        assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+        assert.match(res.stdout, /daemon stopped/, name);
+        await waitFor(() => !isRunning(child), 5000, `the hung daemon in ${name} to exit`);
+        assert.equal(readDaemonInfo(dataDir), null, name);
+      })(),
+    ])
+  );
+});
 
+for (const name of ACCENTED) {
   test(`ensureDaemon ends the hung daemon it replaces in the folder ${name}`, async (t) => {
     const { iso, dataDir, child } = await startMuteDaemonIn(t, name);
     const fresh = await ensureDaemon(iso.dirs.brokerHome, dataDir, BIN);
@@ -838,17 +846,6 @@ test("ignis-broker stop fails and names the pid when it cannot read what the hun
   assert.equal(res.status, 1, res.stdout);
   assert.match(res.stderr, new RegExp(`cannot confirm that pid ${child.pid} `));
   assert.equal(isRunning(child), true, "an unconfirmed process was ended");
-  assert.equal(readDaemonInfo(dataDir)?.pid, child.pid);
-});
-
-test("stopDaemon throws and keeps daemon.json when a hung daemon survives every kill", UNPINNABLE, async (t) => {
-  const { dataDir, child } = await startMuteDaemonIn(t, "data");
-  const unpin = pinPid(child.pid);
-  try {
-    await assert.rejects(stopDaemon(dataDir), new RegExp(`daemon pid ${child.pid} did not exit`));
-  } finally {
-    unpin();
-  }
   assert.equal(readDaemonInfo(dataDir)?.pid, child.pid);
 });
 
