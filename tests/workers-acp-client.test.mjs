@@ -1066,6 +1066,62 @@ async function assertDecisions(cwd, table, clientOptions) {
   return decisions;
 }
 
+function makeUnstartedClient(clientOptions = {}) {
+  const answers = [];
+  const events = [];
+  const client = new AcpWorkerClient({
+    workerId: "w-unstarted",
+    cwd: tmpRoot,
+    model: "deepseek-flash",
+    gatewayUrl: "http://127.0.0.1:41234/v1",
+    gatewayToken: "gw-tok-unstarted",
+    onEvent: (ev) => events.push(ev),
+    ...clientOptions,
+  });
+  client._write = (message) => answers.push(message);
+  const receive = (message) => client._handleStdoutLine(JSON.stringify({ jsonrpc: "2.0", ...message }));
+  return { client, answers, events, receive };
+}
+
+function answerRequests(requests, clientOptions) {
+  const { answers, receive } = makeUnstartedClient(clientOptions);
+  requests.forEach((params, id) => receive({ id, method: "session/request_permission", params }));
+  return answers.map(({ id, result }) => `${id} ${result.outcome.optionId}`);
+}
+
+function readRequest(target) {
+  return request({ kind: "read", locations: [{ path: target }] });
+}
+
+function forEachKind(targets, allow) {
+  return ["read", "search", "edit"].flatMap((kind) =>
+    targets.map((target) => ({
+      name: `${kind} ${JSON.stringify(target)}`,
+      request: request({ kind, locations: [{ path: target }] }),
+      allow,
+    })),
+  );
+}
+
+function decideOnShare(t, cwd, realCwd, targets) {
+  const bare = (target) => target.replace(/\\+$/, "").toLowerCase();
+  const lookups = [];
+  const lookUp = (answer) => (target) => {
+    lookups.push(bare(target));
+    return answer(target);
+  };
+  const missing = () => {
+    throw Object.assign(new Error("not found"), { code: "ENOENT" });
+  };
+  t.mock.method(fs, "existsSync", lookUp((target) => [bare(cwd), bare(realCwd)].includes(bare(target))));
+  t.mock.method(fs, "lstatSync", lookUp(missing));
+  t.mock.method(fs.realpathSync, "native", lookUp(() => realCwd));
+  const answers = answerRequests(targets.map(readRequest), { cwd });
+  t.mock.restoreAll();
+  assert.deepEqual(lookups.filter((target) => target.includes("other.invalid")), []);
+  return answers.map((answer) => answer.split(" ")[1]);
+}
+
 describe("AcpWorkerClient permission requests", () => {
   before(prepareMock);
   after(removeMock);
@@ -1186,41 +1242,8 @@ describe("AcpWorkerClient permission requests", () => {
     "keeps the files of a workspace that is itself on a network share",
     { skip: process.platform !== "win32" },
     (t) => {
-      const bare = (target) => target.replace(/\\+$/, "").toLowerCase();
-      const decideOnShare = (cwd, realCwd, targets) => {
-        const lookups = [];
-        t.mock.method(fs, "existsSync", (target) => {
-          lookups.push(bare(target));
-          return [bare(cwd), bare(realCwd)].includes(bare(target));
-        });
-        t.mock.method(fs, "lstatSync", () => {
-          throw Object.assign(new Error("not found"), { code: "ENOENT" });
-        });
-        t.mock.method(fs.realpathSync, "native", () => realCwd);
-        const decisions = [];
-        const client = new AcpWorkerClient({
-          workerId: "w-share",
-          cwd,
-          model: "deepseek-flash",
-          gatewayUrl: "http://127.0.0.1:41234/v1",
-          gatewayToken: "gw-tok-share",
-          onEvent: (ev) => decisions.push(ev.data.decision),
-        });
-        client._write = () => {};
-        for (const target of targets) {
-          client._handleServerRequest({
-            id: 1,
-            method: "session/request_permission",
-            params: request({ kind: "read", locations: [{ path: target }] }),
-          });
-        }
-        t.mock.restoreAll();
-        assert.equal(lookups.some((target) => target.includes("other.invalid")), false);
-        return decisions;
-      };
-
       assert.deepEqual(
-        decideOnShare("\\\\srv.invalid\\share\\repo", "\\\\real.invalid\\data\\repo", [
+        decideOnShare(t, "\\\\srv.invalid\\share\\repo", "\\\\real.invalid\\data\\repo", [
           "notes.txt",
           "\\\\real.invalid\\data\\repo\\notes.txt",
           "\\\\SRV.invalid\\share\\repo",
@@ -1230,7 +1253,7 @@ describe("AcpWorkerClient permission requests", () => {
         ["allow", "allow", "allow", "deny", "deny"],
       );
       assert.deepEqual(
-        decideOnShare("\\\\srv.invalid\\share", "\\\\srv.invalid\\share", [
+        decideOnShare(t, "\\\\srv.invalid\\share", "\\\\srv.invalid\\share", [
           "notes.txt",
           "\\\\srv.invalid\\share\\notes.txt",
           "\\\\other.invalid\\share\\notes.txt",
@@ -1239,6 +1262,126 @@ describe("AcpWorkerClient permission requests", () => {
       );
     },
   );
+
+  it(
+    "keeps the files of a workspace that is the root of a share under another name",
+    { skip: process.platform !== "win32" },
+    (t) => {
+      assert.deepEqual(
+        decideOnShare(t, "\\\\srv.invalid\\share", "\\\\real.invalid\\data", [
+          "notes.txt",
+          "\\\\real.invalid\\data\\notes.txt",
+          "\\\\other.invalid\\data\\notes.txt",
+        ]),
+        ["allow", "allow", "deny"],
+      );
+    },
+  );
+
+  for (const realCwd of ["\\\\srv.invalid\\share\\repo", "\\\\?\\UNC\\srv.invalid\\share\\repo"]) {
+    it(
+      `looks nothing up on another host for a share in the long form with the real path ${realCwd}`,
+      { skip: process.platform !== "win32" },
+      (t) => {
+        assert.deepEqual(
+          decideOnShare(t, "\\\\?\\UNC\\srv.invalid\\share\\repo", realCwd, [
+            "notes.txt",
+            "\\\\?\\UNC\\srv.invalid\\share\\repo\\notes.txt",
+            "//?/unc/SRV.invalid/share/repo",
+            "\\\\?\\UNC\\srv.invalid\\share\\else.txt",
+            "\\\\?\\UNC\\srv.invalid\\else\\repo\\notes.txt",
+            "\\\\?\\UNC\\other.invalid\\share\\repo\\notes.txt",
+            "//?/unc/other.invalid/share/repo/notes.txt",
+            "\\\\?\\UNC\\other.invalid",
+            "..\\..\\..\\other.invalid\\share\\repo\\notes.txt",
+          ]),
+          ["allow", "allow", "allow", "deny", "deny", "deny", "deny", "deny", "deny"],
+        );
+      },
+    );
+  }
+
+  it(
+    "allows the files of a workspace given in the long form",
+    { skip: process.platform !== "win32" },
+    () => {
+      const { cwd, inside, outside } = makeRepoWithOutside();
+      const long = (target) => `\\\\?\\${target}`;
+      const targets = ["notes.txt", "new/../notes.txt", inside, long(inside), pathToFileURL(inside).href, outside, long(outside)];
+      assert.deepEqual(
+        answerRequests(targets.map(readRequest), { cwd: long(cwd) }),
+        ["0 allow", "1 allow", "2 allow", "3 allow", "4 allow", "5 deny", "6 deny"],
+      );
+    },
+  );
+
+  it(
+    "refuses a file URL that goes up from a link that leaves the workspace",
+    { skip: process.platform === "win32" },
+    async () => {
+      const { cwd, outside } = makeRepoWithOutside();
+      const deep = path.join(path.dirname(outside), "deep");
+      fs.mkdirSync(deep);
+      fs.symlinkSync(deep, path.join(cwd, "linked-deep"), LINK_TYPE);
+      const link = `file://${cwd}/linked-deep`;
+      const ups = ["/../", "/%2e%2e/", "/.%2E/", "/%2e./", "\\..\\", "/.\t./", "/%2\ne./"];
+      const targets = ups.map((up) => `${link}${up}other.txt`);
+      targets.push(`${link}/..`, `${link}/..?x`, `${link}/..#x`, `FILE:${cwd}/linked-deep/../other.txt`);
+      await assertDecisions(cwd, forEachKind(targets, false));
+    },
+  );
+
+  it("refuses a relative path that leaves the workspace from the link the workspace was given as", async () => {
+    const { root, cwd } = makeRepoWithOutside();
+    const elsewhere = path.join(root, "elsewhere");
+    fs.mkdirSync(path.join(elsewhere, "Repo"), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, "Repo", "notes.txt"), "outside", "utf8");
+    const alias = path.join(elsewhere, "alias");
+    fs.symlinkSync(cwd, alias, LINK_TYPE);
+    await assertDecisions(alias, forEachKind(["../Repo/notes.txt", "../Repo/new.txt", "../alias/notes.txt"], false));
+  });
+
+  it("allows a path with .. in a workspace that is reached through a link", async () => {
+    const { root, cwd } = makeRepoWithOutside();
+    fs.mkdirSync(path.join(cwd, "src"));
+    const alias = path.join(root, "alias");
+    fs.symlinkSync(cwd, alias, LINK_TYPE);
+    const targets = ["src/../notes.txt", "new/../notes.txt", "../Repo/notes.txt", `${alias}/src/../notes.txt`];
+    await assertDecisions(alias, forEachKind(targets, true));
+  });
+
+  it("allows names with spaces, dots and characters outside ASCII", async () => {
+    const { cwd } = makeRepoWithOutside();
+    const folder = path.join(cwd, "a\u00e7\u00e3o \u65e5\u672c");
+    fs.mkdirSync(folder);
+    const targets = ["my notes.txt", "..notes.txt", "a..b.txt", "...x"].flatMap((name) => {
+      const file = path.join(folder, name);
+      const url = pathToFileURL(file).href;
+      return [file, path.relative(cwd, file), url, decodeURI(url)];
+    });
+    if (process.platform === "win32") targets.push(`${pathToFileURL(folder).href}/../notes.txt`);
+    await assertDecisions(cwd, forEachKind(targets, true));
+  });
+
+  for (const [name, kind] of [
+    ["an object without toString", { toString: null }],
+    ["an object", {}],
+    ["a number", 7],
+    ["an array", ["read"]],
+  ]) {
+    it(`refuses a kind that is ${name}, answers it and goes on`, () => {
+      const locations = [{ path: "notes.txt" }];
+      const requests = [
+        request({ kind, locations }),
+        { ...request({ locations }), kind },
+        request({ kind: "read", locations }),
+      ];
+      for (const permissionMode of ["accept-edits", "sandbox"]) {
+        assert.deepEqual(answerRequests(requests, { permissionMode }), ["0 deny", "1 deny", "2 allow"]);
+      }
+      assert.deepEqual(answerRequests(requests, { permissionMode: "full" }), ["0 allow", "1 allow", "2 allow"]);
+    });
+  }
 
   it("refuses a link that leaves the workspace under another spelling of its name", async () => {
     const { cwd, outside } = makeRepoWithOutside();
@@ -1590,6 +1733,54 @@ describe("AcpWorkerClient refused turns", () => {
       turns: [{ permissions: [realCommandRequest("npm test")] }],
     });
     assert.match(results[0].text, /permission was refused.*execute.*npm test.*unsandboxed execute denied/);
+  });
+});
+
+describe("AcpWorkerClient values of the wrong type", () => {
+  before(prepareMock);
+  after(removeMock);
+
+  const odd = { toString: null };
+
+  for (const [name, update, expected] of [
+    ["sessionUpdate", { sessionUpdate: odd }, { type: "info", data: { sessionUpdate: odd } }],
+    ["type", { type: odd }, { type: "info", data: { type: odd } }],
+    [
+      "content",
+      { sessionUpdate: "agent_message_chunk", content: { text: odd, content: odd } },
+      { type: "message", data: { text: "" } },
+    ],
+    [
+      "token count",
+      { sessionUpdate: "usage_update", usage: { inputTokens: odd, outputTokens: 5, cachedReadTokens: "3", totalTokens: odd } },
+      { type: "usage", data: { inputTokens: 0, outputTokens: 5, cachedReadTokens: 3, totalTokens: 0 } },
+    ],
+    ["error message", { sessionUpdate: "error", message: odd }, { type: "error", data: { message: "ACP error" } }],
+  ]) {
+    it(`goes on after an update with an object as its ${name}`, () => {
+      const { events, receive } = makeUnstartedClient();
+      receive({ method: "session/update", params: { update } });
+      receive({ method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: "next" } } });
+      assert.deepEqual(
+        events.map(({ type, data }) => ({ type, data })),
+        [expected, { type: "message", data: { text: "next" } }],
+      );
+    });
+  }
+
+  it("answers a request with an object as its method", () => {
+    const { answers, receive } = makeUnstartedClient();
+    receive({ id: 1, method: odd });
+    assert.deepEqual(answers.map(({ id, error }) => [id, error.code]), [[1, -32601]]);
+  });
+
+  it("rejects a request that fails with an object as its message", async () => {
+    const { client, receive } = makeUnstartedClient();
+    client._alive = true;
+    client.proc = { stdin: {} };
+    const answer = client._request("session/prompt", {});
+    receive({ id: 1, error: { message: odd } });
+    await assert.rejects(answer, /ACP JSON-RPC error/);
   });
 });
 
