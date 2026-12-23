@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { readLines } from "../lib/json-lines.mjs";
+import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import { entryFolder, splitSearchPath } from "../lib/program-lookup.mjs";
 import { BROKER_VERSION, safeUrl } from "./config.mjs";
 
@@ -18,8 +18,19 @@ function isFile(filePath) {
   }
 }
 
+function mergeEnv(base, own) {
+  if (process.platform !== "win32") return { ...base, ...own };
+  const byName = new Map();
+  for (const entry of [...Object.entries(base), ...Object.entries(own)]) byName.set(entry[0].toUpperCase(), entry);
+  return Object.fromEntries(byName.values());
+}
+
+function windowsEnvValue(env, name) {
+  return env?.[name] ?? Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
+}
+
 function getWindowsPathExts(env) {
-  const raw = env?.PATHEXT || env?.PathExt || "";
+  const raw = windowsEnvValue(env, "PATHEXT") || "";
   const parsed = raw
     .split(";")
     .map((ext) => ext.trim().toLowerCase())
@@ -48,7 +59,7 @@ export function resolveWindowsExecutable(command, env = process.env) {
     return command;
   }
 
-  const pathVar = env?.PATH || env?.Path || "";
+  const pathVar = windowsEnvValue(env, "PATH") || "";
   const dirs = splitSearchPath(pathVar).map(entryFolder).filter(Boolean);
 
   for (const dir of dirs) {
@@ -65,11 +76,14 @@ export function resolveWindowsExecutable(command, env = process.env) {
   return command;
 }
 
-function quoteWindowsCmdArg(arg) {
+const CMD_ARG_NEEDS_QUOTES = /[\s&|<>^()%!,;]/;
+const CMD_PATH_NEEDS_QUOTES = /[\s&|<>^()%!,;=]/;
+
+function quoteWindowsCmdArg(arg, needsQuotes = CMD_ARG_NEEDS_QUOTES) {
   const s = String(arg);
   if (s.length === 0) return '""';
-  if (!/[\s&|<>^()%!,;]/.test(s)) return s;
-  return `"${s}"`;
+  if (!needsQuotes.test(s)) return s;
+  return `"${s.replace(/\\+$/, "$&$&").replaceAll("%", "%%cd:~,%")}"`;
 }
 
 export function unwrapNodeCmdShim(cmdPath) {
@@ -126,11 +140,11 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
         throw new BrokerError("protocol", "double quotes are not allowed in Windows batch arguments");
       }
     }
-    const comspec = env?.ComSpec || env?.COMSPEC || "cmd.exe";
-    const cmdLine = `"${[quoteWindowsCmdArg(resolved), ...safeArgs.map(quoteWindowsCmdArg)].join(" ")}"`;
+    const comspec = windowsEnvValue(env, "COMSPEC") || "cmd.exe";
+    const cmdLine = `"${[quoteWindowsCmdArg(resolved, CMD_PATH_NEEDS_QUOTES), ...safeArgs.map((arg) => quoteWindowsCmdArg(arg))].join(" ")}"`;
     return {
       command: comspec,
-      args: ["/d", "/s", "/c", cmdLine],
+      args: ["/d", "/e:on", "/v:off", "/s", "/c", cmdLine],
       options: { shell: false, windowsVerbatimArguments: true },
     };
   }
@@ -165,6 +179,7 @@ export class BrokerError extends Error {
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
 const STDIN_CLOSE_GRACE_MS = 1500;
+const TASKKILL_NO_PROCESS = 128;
 
 function signalTree(pid, signal) {
   try {
@@ -174,13 +189,14 @@ function signalTree(pid, signal) {
   try {
     process.kill(pid, signal);
     return true;
-  } catch {
+  } catch (err) {
+    if (err?.code === "EPERM") return null;
     return false;
   }
 }
 
 export function killProcessTree(pid) {
-  if (!pid) return Promise.resolve();
+  if (!pid) return Promise.resolve(true);
   if (process.platform === "win32") {
     return new Promise((resolve) => {
       try {
@@ -189,24 +205,25 @@ export function killProcessTree(pid) {
           windowsHide: true,
           timeout: KILL_TIMEOUT_MS,
         });
-        killer.on("error", () => resolve());
-        killer.on("exit", () => resolve());
+        killer.on("error", () => resolve(false));
+        killer.on("exit", (code) => resolve(code === 0 || code === TASKKILL_NO_PROCESS));
       } catch {
-        resolve();
+        resolve(false);
       }
     });
   }
-  if (!signalTree(pid, "SIGTERM")) return Promise.resolve();
+  const signalled = signalTree(pid, "SIGTERM");
+  if (!signalled) return Promise.resolve(signalled === false);
   return new Promise((resolve) => {
     const deadline = Date.now() + KILL_GRACE_MS;
     const poll = setInterval(() => {
-      if (!signalTree(pid, 0)) {
+      const running = signalTree(pid, 0);
+      if (!running) {
         clearInterval(poll);
-        resolve();
+        resolve(running === false);
       } else if (Date.now() >= deadline) {
         clearInterval(poll);
-        signalTree(pid, "SIGKILL");
-        resolve();
+        resolve(signalTree(pid, "SIGKILL") !== null);
       }
     }, 50);
   });
@@ -322,7 +339,7 @@ export class McpStdioAdapter extends McpAdapterBase {
   }
 
   async _connect() {
-    const mergedEnv = { ...process.env, ...this.env };
+    const mergedEnv = mergeEnv(process.env, this.env);
     const resolved = resolvePlatformCommand(this.command, this.args, mergedEnv);
     try {
       this.proc = spawn(resolved.command, resolved.args, {
@@ -479,7 +496,7 @@ export class McpStdioAdapter extends McpAdapterBase {
       return;
     }
     try {
-      stdin.write(`${JSON.stringify(message)}\n`, callback);
+      stdin.write(jsonLine(message), callback);
     } catch (err) {
       callback?.(err);
     }
@@ -776,6 +793,8 @@ export async function tryCliFallback(kind, tool, args, cwd, timeoutMs = 30_000) 
       typeof timeoutMs === "number" && timeoutMs > 0
         ? setTimeout(() => {
             void endChildTree(proc);
+            proc.stdout.destroy();
+            proc.stderr.destroy();
             finish(reject, new BrokerError("timeout", `CLI fallback timeout after ${timeoutMs}ms`));
           }, timeoutMs)
         : null;

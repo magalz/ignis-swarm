@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { BrokerError, tryCliFallback } from "../scripts/broker/adapters.mjs";
-import { isolatedEnv } from "./helpers.mjs";
+import { isolatedEnv, killIfOwn } from "./helpers.mjs";
 
 const STUB_SOURCE = `import fs from "node:fs";
+import { spawn } from "node:child_process";
 fs.writeFileSync(process.env.STUB_ARGV_FILE, JSON.stringify(process.argv.slice(2)));
 if (process.env.STUB_STDOUT) process.stdout.write(process.env.STUB_STDOUT);
 if (process.env.STUB_STDERR) process.stderr.write(process.env.STUB_STDERR);
+if (process.env.STUB_CHILD) {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", process.env.STUB_CHILD], { stdio: "inherit", windowsHide: true, detached: process.platform === "win32" });
+  fs.writeFileSync(process.env.STUB_CHILD, String(child.pid));
+}
 process.exit(Number(process.env.STUB_EXIT || 0));
 `;
 
-const SAVED = ["IGNIS_MEMTRACE_CMD", "IGNIS_BROKER_HOME", "IGNIS_BROKER_DATA", "STUB_ARGV_FILE", "STUB_EXIT", "STUB_STDOUT", "STUB_STDERR"];
+const SAVED = ["IGNIS_MEMTRACE_CMD", "IGNIS_BROKER_HOME", "IGNIS_BROKER_DATA", "STUB_ARGV_FILE", "STUB_EXIT", "STUB_STDOUT", "STUB_STDERR", "STUB_CHILD"];
 
 const KEYS = {
   find: ["query", "symbol", "name", "pattern"],
@@ -73,6 +80,7 @@ beforeEach(() => {
   process.env.STUB_EXIT = "0";
   delete process.env.STUB_STDOUT;
   delete process.env.STUB_STDERR;
+  delete process.env.STUB_CHILD;
   fs.rmSync(argvFile, { force: true });
 });
 
@@ -157,6 +165,21 @@ describe("memtrace CLI fallback", () => {
         return true;
       }
     );
+  });
+
+  test("a timeout leaves no open pipe when the command has exited and its child holds the output", async (t) => {
+    const pidFile = path.join(iso.dirs.root, "child.pid");
+    process.env.STUB_CHILD = pidFile;
+    const { mock } = t.mock.method(childProcess, "spawn");
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.restore();
+      syncBuiltinESMExports();
+      killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), pidFile);
+    });
+    await assert.rejects(tryCliFallback("memtrace", "find", { query: "x" }, iso.dirs.root, 3000), { kind: "timeout" });
+    const { stdout, stderr } = mock.calls[0].result;
+    assert.deepEqual([stdout.destroyed, stderr.destroyed], [true, true]);
   });
 
   test("exit 2 rejects with stderr", async () => {

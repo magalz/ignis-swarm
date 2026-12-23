@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { readLines } from "../lib/json-lines.mjs";
+import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import "../lib/program-lookup.mjs";
 import {
   buildWorkerChildEnv,
@@ -393,7 +393,7 @@ export class AcpWorkerClient {
       return;
     }
     try {
-      stdin.write(`${JSON.stringify(message)}\n`, callback);
+      stdin.write(jsonLine(message), callback);
     } catch (err) {
       callback?.(err);
     }

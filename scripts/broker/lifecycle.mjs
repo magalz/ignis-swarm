@@ -307,19 +307,26 @@ async function waitUntilGone(pid, ms) {
   return true;
 }
 
+function taskkillFailed(pid) {
+  return new Error(`taskkill could not end ignis-broker daemon pid ${pid}: it or a server that it started may still run`);
+}
+
 async function killAndWait(pid) {
   if (process.platform === "win32") {
-    await killProcessTree(pid);
-    return waitUntilGone(pid, KILL_WAIT_MS);
+    const treeEnded = await killProcessTree(pid);
+    const gone = await waitUntilGone(pid, KILL_WAIT_MS);
+    if (treeEnded) return gone ? "stopped" : "alive";
+    if (!gone) throw taskkillFailed(pid);
+    return "servers-unknown";
   }
   try {
     process.kill(pid, "SIGTERM");
   } catch {}
-  if (await waitUntilGone(pid, TERM_GRACE_MS)) return true;
+  if (await waitUntilGone(pid, TERM_GRACE_MS)) return "stopped";
   try {
     process.kill(pid, "SIGKILL");
   } catch {}
-  return waitUntilGone(pid, KILL_WAIT_MS);
+  return (await waitUntilGone(pid, KILL_WAIT_MS)) ? "stopped" : "alive";
 }
 
 const BROKER_COMMAND = /ignis-broker\.mjs["']?\s+daemon(?:\s|$)/;
@@ -405,7 +412,7 @@ async function shutdownAndKill(info, dataDir) {
   const identity = await confirmedIdentity(info, dataDir);
   if (identity === "dead") return "stopped";
   if (identity !== "broker") return "other";
-  return (await killAndWait(info.pid)) ? "stopped" : "alive";
+  return killAndWait(info.pid);
 }
 
 async function stopRegisteredDaemon(dataDir) {
@@ -414,6 +421,7 @@ async function stopRegisteredDaemon(dataDir) {
   const running = !(await hasEnded(info.pid));
   const outcome = await shutdownAndKill(info, dataDir);
   if (outcome === "alive") throw notExited(info.pid);
+  if (outcome === "servers-unknown") throw taskkillFailed(info.pid);
   removeDaemonInfoIfOwner(dataDir, info.pid);
   return running && outcome === "stopped";
 }
@@ -483,7 +491,7 @@ export async function ensureDaemon(home, dataDir, entryScript) {
         if ((await shutdownAndKill(recheck, dataDir)) === "alive") {
           throw new Error(`could not stop the outdated ignis-broker daemon pid ${recheck.pid}`);
         }
-      } else if ((await confirmedIdentity(recheck, dataDir)) === "broker" && !(await killAndWait(recheck.pid))) {
+      } else if ((await confirmedIdentity(recheck, dataDir)) === "broker" && (await killAndWait(recheck.pid)) === "alive") {
         throw notExited(recheck.pid);
       }
     }

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import readline from "node:readline";
 import { PassThrough } from "node:stream";
-import { readLines } from "../scripts/lib/json-lines.mjs";
+import { jsonLine, readLines } from "../scripts/lib/json-lines.mjs";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -99,4 +100,15 @@ test("nothing arrives after stop, not even the rest of the same chunk or the end
   await settle();
   assert.equal(stream.closed, true);
   assert.deepEqual(seen, ["one"]);
+});
+
+test("a written message has no unescaped U+2028 or U+2029, and readline reads it whole", async () => {
+  const message = { "k\u2028": "a\u2028b\u2029\u2029c", plain: "\\u2028 é\n" };
+  const line = jsonLine(message);
+  assert.equal(line, '{"k\\u2028":"a\\u2028b\\u2029\\u2029c","plain":"\\\\u2028 é\\n"}\n');
+  const input = new PassThrough();
+  input.end(line);
+  const lines = [];
+  for await (const read of readline.createInterface({ input })) lines.push(read);
+  assert.deepEqual(lines.map((read) => JSON.parse(read)), [message]);
 });

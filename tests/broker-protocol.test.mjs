@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import childProcess, { spawn } from "node:child_process";
-import { McpStdioAdapter, killProcessTree } from "../scripts/broker/adapters.mjs";
+import childProcess, { spawn, spawnSync } from "node:child_process";
+import { McpStdioAdapter, killProcessTree, resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { killIfOwn, mkTemp as makeTemp, removeTree, waitUntil } from "./helpers.mjs";
 
@@ -50,7 +50,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (msg.method === "tools/call") {
     callId = msg.id;
     if (mode === "hang") return;
-    if (mode === "separators") send({ id: callId, result: { content: [{ type: "text", text: "a\\u2028b\\u2029c" }] } });
+    if (mode === "raw") send({ id: callId, result: { content: [{ type: "text", text: line }] } });
+    else if (mode === "separators") send({ id: callId, result: { content: [{ type: "text", text: "a\\u2028b\\u2029c" }] } });
     else if (mode === "ping") send({ id: callId, method: "ping" });
     else if (mode === "sampling") send({ id: 900, method: "sampling/createMessage", params: {} });
     else if (mode === "notify") send({ method: "notifications/message", params: {} });
@@ -153,6 +154,17 @@ test("an answer with unescaped U+2028 and U+2029 resolves the call with the whol
   }
 });
 
+test("a call with U+2028 and U+2029 reaches a server that reads with readline, escaped", async () => {
+  const { script } = writeServer(mkTemp("ignis-proto-"), "raw", "raw");
+  const adapter = await startAdapter(script);
+  try {
+    const res = await adapter.callTool("t", { text: "a\u2028b\u2029c" });
+    assert.match(res.content[0].text, /a\\u2028b\\u2029c/);
+  } finally {
+    await adapter.shutdown();
+  }
+});
+
 test("a child that exits after initialize yields a transport error and no uncaught exception", async () => {
   const dir = mkTemp("ignis-proto-");
   const { script } = writeServer(dir, "exit", "exit-after-init");
@@ -191,6 +203,74 @@ test("a stdin error rejects pending calls as transport and is not uncaught", asy
     await adapter.shutdown();
   }
 });
+
+const ONLY_WINDOWS = { skip: process.platform !== "win32" };
+
+/** A .cmd in `dir` that runs `script` with node and is no shim: its script gets a word of its own before the arguments. */
+function writeBatch(dir, name, script) {
+  const file = path.join(dir, `${name}.cmd`);
+  fs.writeFileSync(file, `@echo off\r\n"${process.execPath}" "${script}" batch %*\r\n`);
+  return file;
+}
+
+for (const [what, folder, sent] of [
+  ["a name between percent signs", "ignis-proto-", ["%IGNIS_PCT%", "a %IGNIS_PCT% b", "%IGNIS_PCT:~0,3%", "%cd%", "^%IGNIS_PCT^%", "x & echo %IGNIS_PCT%"]],
+  ["percent signs that name nothing, or a name only together with the next argument", "ignis-proto-", ["100%", "%", "%%", "%%IGNIS_PCT%%", "a%20b%20c", "!IGNIS_PCT!", "%IGNIS", "PCT%"]],
+  ["a trailing backslash", "ignis-proto-", ["C:\\my dir\\", "next", "C:\\dir\\", "C:\\my dir\\\\", "\\\\server\\my share\\a b", "\\", "", "%IGNIS_PCT%\\"]],
+  ["an argument with an equals sign when its own folder has one too", "ignis-a=b-", ["k=v", "k = v", "--data-dir=C:/x"]],
+  ["an argument when its own folder has a name between percent signs", "ignis %IGNIS_PCT% ", ["next"]],
+]) {
+  test(`a .cmd that is no shim receives unchanged ${what}`, ONLY_WINDOWS, () => {
+    const script = path.join(mkTemp("ignis-proto-"), "print.mjs");
+    fs.writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(3)));");
+    const env = { ...process.env, IGNIS_PCT: "expanded", "IGNIS PCT": "expanded", 'IGNIS" "PCT': "expanded" };
+    const { command, args, options } = resolvePlatformCommand(writeBatch(mkTemp(folder), "print", script), sent, env);
+    const res = spawnSync(command, args, { ...options, env, encoding: "utf8", timeout: 20_000, windowsHide: true });
+    assert.deepEqual(res.stdout && JSON.parse(res.stdout), sent, res.stderr);
+  });
+}
+
+/** A server that answers its one tool with the spellings and the values of PATH that it received. */
+function writePathServer(dir) {
+  const script = path.join(dir, "path-server.mjs");
+  fs.writeFileSync(
+    script,
+    `
+import readline from "node:readline";
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+const found = Object.entries(process.env).filter(([key]) => key.toUpperCase() === "PATH");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send(msg.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} } });
+  else if (msg.method === "tools/call") send(msg.id, { content: [{ type: "text", text: JSON.stringify(found) }] });
+});
+`
+  );
+  return script;
+}
+
+for (const spelling of ["PATH", "Path", "path"]) {
+  test(`the ${spelling} of a server replaces the PATH of the broker, for the server and for the search of its program`, ONLY_WINDOWS, async () => {
+    const dir = mkTemp("ignis-proto-");
+    const script = writePathServer(dir);
+    writeBatch(dir, "ignis-path-server", script);
+    for (const command of [process.execPath, "ignis-path-server"]) {
+      const adapter = await McpStdioAdapter.start({
+        command,
+        args: command === process.execPath ? [script] : [],
+        env: { [spelling]: dir },
+        startupTimeoutMs: 10_000,
+        requestTimeoutMs: 3000,
+      });
+      try {
+        const res = await adapter.callTool("t", {});
+        assert.deepEqual(JSON.parse(res.content[0].text), [[spelling, dir]]);
+      } finally {
+        await adapter.shutdown();
+      }
+    }
+  });
+}
 
 test("killProcessTree is non-blocking and kills a child that ignores SIGTERM", async () => {
   const child = spawn(
