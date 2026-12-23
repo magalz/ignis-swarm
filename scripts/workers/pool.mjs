@@ -384,8 +384,7 @@ export class WorkerPool {
     worker.currentTurnUsage = null;
     worker.updatedAt = new Date().toISOString();
 
-    const turnPromise = Promise.resolve()
-      .then(() => worker.client.prompt(text))
+    const turnPromise = new Promise((resolve) => resolve(worker.client.prompt(text)))
       .finally(() => this.#releaseHeldText(worker))
       .then((result) => {
         this.#commitTurnUsage(worker, normalizeUsage(result?.usage) ?? worker.currentTurnUsage);
@@ -483,6 +482,8 @@ export class WorkerPool {
       );
     }
 
+    let worker;
+    let client;
     this.#pendingSpawns.add(id);
     try {
       const gwInfo = await this.#ensureGateway(apiKey);
@@ -506,7 +507,7 @@ export class WorkerPool {
       }
 
       const now = new Date().toISOString();
-      const worker = {
+      worker = {
         id,
         model,
         state: "starting",
@@ -535,7 +536,7 @@ export class WorkerPool {
         activeTurn: null,
       };
 
-      const client = this.#acpFactory({
+      client = this.#acpFactory({
         workerId: id,
         cwd: workerCwd,
         model,
@@ -575,10 +576,14 @@ export class WorkerPool {
 
       worker.client = client;
       this.#workers.set(id, worker);
+    } finally {
+      this.#pendingSpawns.delete(id);
+    }
 
-      try {
-        await client.start();
-      } catch (err) {
+    try {
+      await client.start();
+    } catch (err) {
+      if (worker.client === client) {
         const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
         this.#failWorker(worker, safeMsg);
         try {
@@ -587,16 +592,17 @@ export class WorkerPool {
         worker.client = null;
         throw new Error(safeMsg);
       }
-
-      const turnPromise = this.#runTurn(worker, task);
-      if (wait) {
-        return await turnPromise;
-      }
-      turnPromise.catch(() => {});
-      return this.#workerSummary(worker);
-    } finally {
-      this.#pendingSpawns.delete(id);
     }
+    if (worker.client !== client) {
+      throw new WorkerError("conflict", `Worker "${id}" was stopped while it was starting`);
+    }
+
+    const turnPromise = this.#runTurn(worker, task);
+    if (wait) {
+      return await turnPromise;
+    }
+    turnPromise.catch(() => {});
+    return this.#workerSummary(worker);
   }
 
   async send({ id, message, wait = false } = {}) {
@@ -621,7 +627,13 @@ export class WorkerPool {
 
   async cancel({ id } = {}) {
     const worker = this.#requireWorker(id);
-    if (worker.client && (worker.state === "working" || worker.state === "starting")) {
+    if (worker.state === "starting") {
+      throw new WorkerError(
+        "conflict",
+        `Worker "${id}" is still starting and has no turn to cancel; stop it to end it`,
+      );
+    }
+    if (worker.client && worker.state === "working") {
       await worker.client.cancel();
     }
     this.#pushEvent(worker, "info", { event: "cancel_requested" });

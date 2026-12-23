@@ -55,7 +55,7 @@ function deepSeekCapabilities(worker) {
   const isStopped = state === "stopped";
   return {
     send: state === "waiting",
-    cancel: state === "working" || state === "starting",
+    cancel: state === "working",
     stop: !isStopped,
     applyDiff: worker?.isolation === "worktree" && !isStopped,
     openFiles: Boolean(worker?.cwd || worker?.repoRoot),
