@@ -6,9 +6,10 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
-import { collectChanges } from "../scripts/lib/git-changes.mjs";
+import { collectChanges, gitEnv } from "../scripts/lib/git-changes.mjs";
 import {
   BROKER_ENTRY,
+  countGit,
   describeRun,
   initGitRepo,
   isolatedEnv,
@@ -483,11 +484,8 @@ test("initGitRepo records automatic maintenance off in the repository itself whe
   assert.match(settings, /^gc\.auto=0$/m);
 });
 
-/** The number of git processes that `fn` starts: git writes one trace file per process. */
-function countGitProcesses(t, fn) {
-  const traceDir = mk(t, "ignis-trace-");
-  withProcessEnv({ GIT_TRACE2_EVENT: traceDir }, fn);
-  return fs.readdirSync(traceDir).length;
+function countGitProcesses(fn) {
+  return countGit({}, (traced) => withProcessEnv(traced, fn)).count;
 }
 
 test("a second initGitRepo without files starts no git process and gives everything the first one gives", (t) => {
@@ -496,8 +494,8 @@ test("a second initGitRepo without files starts no git process and gives everyth
   const born = path.join(root, "jos\u00e9 born");
   const unborn = path.join(root, "unborn");
 
-  assert.equal(countGitProcesses(t, () => initGitRepo(born)), 0);
-  assert.equal(countGitProcesses(t, () => initGitRepo(unborn, { commit: false })), 0);
+  assert.equal(countGitProcesses(() => initGitRepo(born)), 0);
+  assert.equal(countGitProcesses(() => initGitRepo(unborn, { commit: false })), 0);
 
   assert.equal(runGit(born, ["log", "--format=%an <%ae> %s"]), "Ignis Test <ignis-test@example.invalid> initial commit");
   assert.equal(runGit(born, ["status", "--porcelain"]), "");
@@ -522,7 +520,7 @@ initGitRepo(process.argv[2], { files: JSON.parse(process.argv[3]) });
 `
   );
   for (const [name, files] of [["with", { "a.txt": "one\n" }], ["without", {}]]) {
-    const count = countGitProcesses(t, () => {
+    const count = countGitProcesses(() => {
       const res = runNode(script, [path.join(dir, name), JSON.stringify(files)], { timeoutMs: 60_000 });
       assert.equal(res.status, 0, describeRun(res));
     });
@@ -539,7 +537,7 @@ function viewOf(repo) {
     head: read("rev-parse", "HEAD"),
     tree: read("ls-tree", "-r", "HEAD"),
     index: read("ls-files", "-s"),
-    changes: collectChanges(repo),
+    changes: collectChanges(repo, { env: gitEnv() }),
     modified: read("ls-files", "-m"),
     cached: read("diff", "--cached"),
     diffHead: read("diff", "--stat", "HEAD"),
@@ -559,7 +557,7 @@ test("a second initGitRepo with the same files starts no git process and equals 
       .map(([name, text]) => [name, Buffer.from(text)])
   );
   const second = path.join(root, "second");
-  assert.equal(countGitProcesses(t, () => initGitRepo(second, { files: sameBytes })), 0);
+  assert.equal(countGitProcesses(() => initGitRepo(second, { files: sameBytes })), 0);
 
   const view = viewOf(second);
   assert.deepEqual(view, viewOf(first));
@@ -579,7 +577,7 @@ test("a copy made by initGitRepo shows an edit of the same size made at once, an
     return repo;
   });
   assert.equal(runGit(forStatus, ["status", "--porcelain"]), "M a.txt");
-  assert.match(collectChanges(forChanges).diff, /^-one\n\+eno$/m);
+  assert.match(collectChanges(forChanges, { env: gitEnv() }).diff, /^-one\n\+eno$/m);
   runGit(forStash, ["stash"]);
   assert.equal(runGit(forStash, ["diff", "--name-only", "HEAD", "stash@{0}"]), "a.txt");
   assert.equal(runGit(forStash, ["status", "--porcelain"]), "");
@@ -588,14 +586,14 @@ test("a copy made by initGitRepo shows an edit of the same size made at once, an
 test("initGitRepo does not reuse a repository for other files or another git config", (t) => {
   const root = mk(t);
   const config = path.join(root, "gitconfig");
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+  const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
   let made = 0;
   const committed = (files, autocrlf) => {
     fs.writeFileSync(config, `[core]\n\tautocrlf = ${autocrlf}\n`);
     const repo = initGitRepo(path.join(root, `repo-${++made}`), { env, files });
     const names = runGit(repo, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
     return Object.fromEntries(
-      names.map((name) => [name, spawnSync("git", ["cat-file", "blob", `HEAD:${name}`], { cwd: repo, windowsHide: true }).stdout.toString("latin1")])
+      names.map((name) => [name, spawnSync("git", ["cat-file", "blob", `HEAD:${name}`], { cwd: repo, env, windowsHide: true }).stdout.toString("latin1")])
     );
   };
   const cases = [
