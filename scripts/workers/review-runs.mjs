@@ -102,10 +102,6 @@ function defaultIsPidAlive(pid) {
   }
 }
 
-function isSafeSignalPid(pid) {
-  return Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid;
-}
-
 function nonNegativeInt(value) {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
@@ -891,13 +887,7 @@ function requireRunInState(filePath, runId, allowedStates) {
   return normalizeStoredRecord(raw);
 }
 
-export function cancelReviewRun({
-  dataDir,
-  runId,
-  isPidAlive = defaultIsPidAlive,
-  signalPid,
-  platform,
-} = {}) {
+export function cancelReviewRun({ dataDir, runId } = {}) {
   requireDataDir(dataDir);
   const validRunId = validateReviewRunId(runId);
   const filePath = runFilePath(dataDir, validRunId);
@@ -926,7 +916,6 @@ export function cancelReviewRun({
     active.finishedAt = nowIso;
   }
 
-  const targetPid = record.runnerPid;
   record.state = "cancelled";
   record.reason = CANCEL_REASON_DEFAULT;
   record.childPid = null;
@@ -945,29 +934,11 @@ export function cancelReviewRun({
 
   writeJsonAtomic(filePath, record);
 
-  const allowPosixSignal =
-    platform !== undefined
-      ? platform !== "win32"
-      : typeof signalPid === "function" || process.platform !== "win32";
-
-  let signalled = false;
-  if (allowPosixSignal && isSafeSignalPid(targetPid) && Boolean(isPidAlive(targetPid))) {
-    const sendSignal =
-      typeof signalPid === "function"
-        ? signalPid
-        : (pid, sig) => process.kill(pid, sig);
-    try {
-      sendSignal(targetPid, "SIGTERM");
-      signalled = true;
-    } catch {}
-  }
-
   return {
     runId: validRunId,
     id: `reviewer:${validRunId}`,
     state: "cancelled",
     reason: CANCEL_REASON_DEFAULT,
-    signalled,
-    runnerPid: targetPid,
+    runnerPid: record.runnerPid,
   };
 }

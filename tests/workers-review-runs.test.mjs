@@ -269,15 +269,8 @@ describe("workers/review-runs cooperative cancel and monotonic terminal guard", 
     const stopWatch = recorder.watchCancel(controller, 25);
 
     try {
-      const signalled = [];
-      cancelReviewRun({
-        dataDir,
-        runId: recorder.runId,
-        isPidAlive: (pid) => pid === 88888,
-        signalPid: (pid, sig) => signalled.push([pid, sig]),
-      });
+      cancelReviewRun({ dataDir, runId: recorder.runId });
 
-      assert.deepEqual(signalled, [[88888, "SIGTERM"]]);
       const cancelFile = path.join(dataDir, "review-runs", `${recorder.runId}.cancel`);
       assert.equal(fs.existsSync(cancelFile), true);
       assert.equal(recorder.isCancelRequested(), true);
@@ -334,7 +327,7 @@ describe("workers/review-runs cooperative cancel and monotonic terminal guard", 
     assert.equal(stored.reason.includes("***"), true);
   });
 
-  it("rejects cancelling missing, invalid, or already finished runs and never signals protected PIDs", () => {
+  it("rejects cancelling missing, invalid, or already finished runs", () => {
     const dataDir = makeTempDir();
 
     assert.throws(
@@ -361,44 +354,6 @@ describe("workers/review-runs cooperative cancel and monotonic terminal guard", 
       () => cancelReviewRun({ dataDir, runId: finished.runId }),
       (err) => err instanceof WorkerError && (err.kind === "validation" || err.kind === "conflict"),
     );
-
-    const protectedPids = [0, -5, 1, process.pid, process.ppid];
-    for (const pid of protectedPids) {
-      const rec = createReviewRunRecorder({
-        dataDir,
-        role: "blind",
-        repoRoot: "/repo",
-        headSha: "abc",
-        chain: [],
-        runnerPid: pid,
-      });
-      const signalled = [];
-      cancelReviewRun({
-        dataDir,
-        runId: rec.runId,
-        isPidAlive: () => true,
-        signalPid: (targetPid, sig) => signalled.push([targetPid, sig]),
-      });
-      assert.deepEqual(signalled, [], `must never signal protected PID ${pid}`);
-    }
-
-    const winRec = createReviewRunRecorder({
-      dataDir,
-      role: "blind",
-      repoRoot: "/repo",
-      headSha: "abc",
-      chain: [],
-      runnerPid: 92000,
-    });
-    const winSignalled = [];
-    cancelReviewRun({
-      dataDir,
-      runId: winRec.runId,
-      platform: "win32",
-      isPidAlive: () => true,
-      signalPid: (targetPid, sig) => winSignalled.push([targetPid, sig]),
-    });
-    assert.deepEqual(winSignalled, []);
   });
 });
 
@@ -649,7 +604,7 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     );
   });
 
-  it("handles missing directory, unmatched selectedId, cancel self-heal, dead PID cancel, and watchCancel stop", async () => {
+  it("handles missing directory, unmatched selectedId, cancel self-heal, and watchCancel stop", async () => {
     const emptyDir = makeTempDir();
     assert.deepEqual(readReviewRunsSnapshot({ dataDir: emptyDir }), { workers: [], selected: null });
     assert.deepEqual(readReviewRunsSnapshot({ dataDir: "" }), { workers: [], selected: null });
@@ -667,15 +622,7 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     stop();
 
     rec.pushStream("stdout", "pending-chunk");
-    const signalled = [];
-    const cancelResult = cancelReviewRun({
-      dataDir: emptyDir,
-      runId: rec.runId,
-      isPidAlive: () => false,
-      signalPid: (pid, sig) => signalled.push([pid, sig]),
-    });
-    assert.equal(cancelResult.signalled, false);
-    assert.deepEqual(signalled, []);
+    cancelReviewRun({ dataDir: emptyDir, runId: rec.runId });
     assert.equal(controller.signal.aborted, false);
 
     await waitMs(460);
@@ -957,7 +904,6 @@ describe("workers/review-runs keeps the result of a review that finishes during 
 
   function cancelWhile(dataDir, { recorder, cancelFile }, afterCancelFile) {
     const origRename = fs.renameSync;
-    const signalled = [];
     fs.renameSync = (from, to) => {
       origRename(from, to);
       if (to === cancelFile) {
@@ -967,18 +913,13 @@ describe("workers/review-runs keeps the result of a review that finishes during 
     };
     let error = null;
     try {
-      cancelReviewRun({
-        dataDir,
-        runId: recorder.runId,
-        isPidAlive: () => true,
-        signalPid: (pid, sig) => signalled.push([pid, sig]),
-      });
+      cancelReviewRun({ dataDir, runId: recorder.runId });
     } catch (err) {
       error = err;
     } finally {
       fs.renameSync = origRename;
     }
-    return { error, signalled };
+    return error;
   }
 
   it("shows the verdict written just before the runner exited and leaves the file unchanged", () => {
@@ -1056,28 +997,26 @@ describe("workers/review-runs keeps the result of a review that finishes during 
     const running = JSON.parse(fs.readFileSync(run.runFile, "utf8"));
     const finalText = `${JSON.stringify({ ...running, state: "passed", verdict: "PASS" })}\n`;
 
-    const { error, signalled } = cancelWhile(dataDir, run, () => fs.writeFileSync(run.runFile, finalText, "utf8"));
+    const error = cancelWhile(dataDir, run, () => fs.writeFileSync(run.runFile, finalText, "utf8"));
 
     assert.equal(fs.readFileSync(run.runFile, "utf8"), finalText);
     assert.ok(error instanceof WorkerError);
     assert.equal(error.kind, "conflict");
     assert.match(error.message, /state: passed/);
     assert.equal(fs.existsSync(run.cancelFile), false);
-    assert.deepEqual(signalled, []);
   });
 
   it("completes the cancel when a snapshot already applied the cancel file", () => {
     const dataDir = makeTempDir();
     const run = startRun(dataDir);
 
-    const { error, signalled } = cancelWhile(dataDir, run, () =>
+    const error = cancelWhile(dataDir, run, () =>
       readReviewRunsSnapshot({ dataDir, isPidAlive: () => true }),
     );
 
     assert.equal(error, null);
     assert.equal(JSON.parse(fs.readFileSync(run.runFile, "utf8")).state, "cancelled");
     assert.equal(fs.existsSync(run.cancelFile), true);
-    assert.deepEqual(signalled, [[99201, "SIGTERM"]]);
   });
 });
 
