@@ -6,8 +6,8 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { endChildTree } from "../scripts/broker/adapters.mjs";
-import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { endChildTree, killProcessTree } from "../scripts/broker/adapters.mjs";
+import { isPidAlive, stopDaemon, writeDaemonInfoAtomic } from "../scripts/broker/lifecycle.mjs";
 import { killIfOwn, mk, mkTemp, runNode, waitUntil } from "./helpers.mjs";
 
 const ADAPTERS_URL = pathToFileURL(path.resolve(import.meta.dirname, "..", "scripts", "broker", "adapters.mjs")).href;
@@ -143,3 +143,60 @@ test("endChildTree ends what an exited child left in its group on Linux and macO
   await endChildTree(child);
   await waitUntil("the child of the child to end", () => !isPidAlive(left), 5000);
 });
+
+/** Let another program run in place of taskkill, until the test ends; `onStart` runs before it. */
+function replaceTaskkill(t, [command, ...args], { limit, onStart } = {}) {
+  const original = childProcess.spawn;
+  const { mock } = t.mock.method(childProcess, "spawn", (program, given, options) => {
+    if (program !== "taskkill") return original(program, given, options);
+    onStart?.();
+    return original(command, args, { ...options, timeout: limit ?? options.timeout });
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+const exitsWith = (code) => [process.execPath, "-e", `process.exit(${code})`];
+
+for (const [what, program, expected, limit] of [
+  ["ends the tree", exitsWith(0), true],
+  ["finds no such process", exitsWith(128), true],
+  ["fails", exitsWith(1), false],
+  ["is missing", ["ignis-no-such-program"], false],
+  ["runs out of time", [process.execPath, "-e", FOREVER], false, 300],
+]) {
+  test(`killProcessTree resolves to ${expected} when taskkill ${what}`, { skip: !WIN }, async (t) => {
+    const child = start(t, FOREVER);
+    replaceTaskkill(t, program, { limit });
+    assert.equal(await killProcessTree(child.pid), expected);
+  });
+}
+
+test("killProcessTree resolves to true for a child that runs and for one that has ended", async (t) => {
+  const child = start(t, FOREVER);
+  const exited = once(child, "exit");
+  assert.equal(await killProcessTree(child.pid), true);
+  await exited;
+  if (!WIN) assert.equal(await killProcessTree(child.pid), true);
+});
+
+for (const ends of [false, true]) {
+  test(`stopDaemon reports no success when taskkill failed and the daemon ${ends ? "ended meanwhile" : "still runs"}`, { skip: !WIN }, async (t) => {
+    const dir = mk(t, "ignis-stop-");
+    const script = path.join(dir, "ignis-broker.mjs");
+    fs.writeFileSync(script, `process.stdout.write("ready"); ${FOREVER}`);
+    const daemon = childProcess.spawn(process.execPath, [script, "daemon", `--data-dir=${dir}`], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const exited = once(daemon, "exit");
+    t.after(async () => {
+      daemon.kill("SIGKILL");
+      await exited;
+    });
+    await once(daemon.stdout, "data");
+    writeDaemonInfoAtomic(dir, { pid: daemon.pid });
+    replaceTaskkill(t, exitsWith(1), { onStart: () => ends && daemon.kill("SIGKILL") });
+    await assert.rejects(stopDaemon(dir), { message: `taskkill could not end ignis-broker daemon pid ${daemon.pid}: it or a server that it started may still run` });
+  });
+}
