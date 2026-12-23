@@ -109,6 +109,44 @@ test("a program that only the working folder has does not start", ONLY_WINDOWS, 
   assert.equal(outcome, "ENOENT");
 });
 
+/** A .cmd shim in the form that npm writes: resolvePlatformCommand starts its script with node directly. */
+function plantNodeShim(dir) {
+  fs.writeFileSync(path.join(dir, "ignis-planted.cmd"), '@node "%~dp0planted.js" %*\r\n');
+  fs.writeFileSync(path.join(dir, "planted.js"), 'console.log("planted");\n');
+}
+
+test("a node shim that only the working folder has does not start by its full name", ONLY_WINDOWS, (t) => {
+  const cwd = mk(t);
+  plantNodeShim(cwd);
+  const output = runSource(
+    t,
+    `import { spawnSync } from "node:child_process";
+    import { resolvePlatformCommand } from ${moduleUrl("scripts", "broker", "adapters.mjs")};
+    const outputs = ["ignis-planted.cmd", "./ignis-planted.cmd"].map((name) => {
+      const { command, args, options } = resolvePlatformCommand(name);
+      return spawnSync(command, args, { encoding: "utf8", windowsHide: true, ...options }).stdout.trim();
+    });
+    console.log(JSON.stringify(outputs));`,
+    { cwd, env: childEnv(t) }
+  );
+  assert.deepEqual(JSON.parse(output), ["", "planted"]);
+});
+
+test("detectCli reports a program of the working folder only when the name has a folder", ONLY_WINDOWS, (t) => {
+  const cwd = mk(t);
+  plantNodeShim(cwd);
+  const output = runSource(
+    t,
+    `import { detectCli } from ${moduleUrl("scripts", "broker", "onboarding.mjs")};
+    console.log(JSON.stringify(["ignis-planted.cmd", "./ignis-planted.cmd"].map(detectCli)));`,
+    { cwd, env: childEnv(t) }
+  );
+  assert.deepEqual(JSON.parse(output), [
+    { available: false, path: null },
+    { available: true, path: "./ignis-planted.cmd" },
+  ]);
+});
+
 test("a .cmd program with the env of a worker starts the programs of PATH, not of the working folder", ONLY_WINDOWS, (t) => {
   const cwd = mk(t);
   const bin = mk(t);
