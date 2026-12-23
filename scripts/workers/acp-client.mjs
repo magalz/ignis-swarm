@@ -272,9 +272,6 @@ function buildCliArgs(permissionMode, sandbox) {
   if (permissionMode === "full") {
     return ["acp", "--dangerously-skip-permissions", "--disable-telemetry"];
   }
-  if (permissionMode === "sandbox") {
-    return ["acp", "--sandbox", "--disable-telemetry"];
-  }
   return ["acp", ...(sandbox ? ["--sandbox"] : []), "--disable-telemetry"];
 }
 
@@ -338,7 +335,7 @@ export class AcpWorkerClient {
     this.gatewayUrl = gatewayUrl;
     this.gatewayToken = gatewayToken;
     this.permissionMode = permissionMode;
-    this.sandbox = Boolean(sandbox);
+    this.sandbox = permissionMode === "sandbox" || Boolean(sandbox);
     this.agyCmd = typeof agyCmd === "string" && agyCmd.trim() ? agyCmd.trim() : null;
     this.startupTimeoutMs =
       typeof startupTimeoutMs === "number" && Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
