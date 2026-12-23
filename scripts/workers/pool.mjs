@@ -723,7 +723,7 @@ export class WorkerPool {
       });
       worker.worktreeError = worker.worktreeRemoved
         ? null
-        : `The worktree at ${worker.worktreePath} could not be removed: a program may still use it, or a file in it cannot be deleted. Repeat the same stop to try again`;
+        : `The worktree at ${worker.worktreePath} could not be removed: a program may still use it, or a file in it cannot be deleted. Repeat the stop with removeWorktree to try again`;
     }
 
     this.#pushEvent(worker, "info", {
