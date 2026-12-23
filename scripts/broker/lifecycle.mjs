@@ -260,7 +260,6 @@ const DATA_DIR_FLAG = /(?:^|\s)--data-dir\s+(["']?)/g;
 const PATH_BOUNDARY = /^(?:\s*$|\s+-)/;
 
 function readArguments(pid) {
-  if (process.platform !== "linux") return null;
   try {
     return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
   } catch {
@@ -312,12 +311,10 @@ function commandLineIdentity(line, dataDir) {
 async function pidIdentity(pid, dataDir) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "other";
   if (!isPidAlive(pid)) return "dead";
-  const target = path.resolve(dataDir);
-  const args = readArguments(pid);
-  if (args) return argumentsIdentity(args, target);
-  const line = await queryCommandLine(pid);
-  if (line === null) return isPidAlive(pid) ? "unknown" : "dead";
-  return commandLineIdentity(line, target);
+  const linux = process.platform === "linux";
+  const command = linux ? readArguments(pid) : await queryCommandLine(pid);
+  if (command === null) return isPidAlive(pid) ? "unknown" : "dead";
+  return (linux ? argumentsIdentity : commandLineIdentity)(command, path.resolve(dataDir));
 }
 
 async function confirmedIdentity(pid, dataDir) {
