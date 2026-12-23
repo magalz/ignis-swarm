@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { readReviewState } from "../scripts/broker/review-state.mjs";
 import { runAcceptanceReview, runAcceptanceReviewAsync } from "../scripts/run-acceptance-review.mjs";
 import { runBlindReview, runBlindReviewAsync } from "../scripts/run-blind-review.mjs";
 import { runPlanReview, runPlanReviewAsync } from "../scripts/run-plan-review.mjs";
@@ -80,6 +81,23 @@ const configPath = cfgIdx >= 0 ? argv[cfgIdx + 1] : null;
 fs.writeFileSync(${JSON.stringify(tempRecordFile)}, JSON.stringify({ pid: process.pid, configPath }), "utf8");
 process.stdout.write("step-0-started\\n");
 setInterval(() => {}, 1000);
+`
+  );
+}
+
+function createCancelBeforeEndShim(dir, name, dataDir, { exitCode }) {
+  return writeShim(
+    dir,
+    name,
+    `${REVIEW_TOOLS_READY}import fs from "node:fs";
+import path from "node:path";
+import { cancelReviewRun } from ${JSON.stringify(new URL("../scripts/workers/review-runs.mjs", import.meta.url).href)};
+for await (const _chunk of process.stdin) {}
+const dataDir = ${JSON.stringify(dataDir)};
+const [runFile] = fs.readdirSync(path.join(dataDir, "review-runs")).filter((entry) => entry.endsWith(".json"));
+cancelReviewRun({ dataDir, runId: path.basename(runFile, ".json") });
+process.stdout.write("Review complete.\\nStatus: PASS\\n");
+process.exitCode = ${exitCode};
 `
   );
 }
@@ -468,6 +486,43 @@ describe("review runners: external cooperative cancellation via cancelReviewRun"
         assert.equal(finalRecord.childPid, null);
       });
     });
+
+    for (const [ending, exitCode] of [["ends with a verdict", 0], ["fails", 1]]) {
+      it(`${spec.role} runner reports cancelled and starts no other CLI when a cancel is on disk as the CLI ${ending}`, async () => {
+        await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+          writeOnboardingState(dataDir, spec.onboarding());
+          const step1Marker = path.join(iso.dirs.root, "step1-ran.flag");
+          const noPoll = writeShim(
+            shimDir,
+            "no-poll",
+            "const start = globalThis.setInterval;\nglobalThis.setInterval = (fn) => start(fn, 2 ** 31 - 1);\n",
+          );
+          const res = runNode(spec.runner, spec.buildArgs({ repo, planPath }), {
+            env: {
+              ...iso.env,
+              NODE_OPTIONS: `--import ${pathToFileURL(noPoll).href}`,
+              IGNIS_CLAUDE_CMD: createCancelBeforeEndShim(shimDir, "cancel-before-end", dataDir, { exitCode }),
+              IGNIS_AGY_CMD: createStep1MarkerShim(shimDir, "step1", step1Marker, { agy: true }),
+            },
+            timeoutMs: 30_000,
+          });
+
+          assert.equal(readOnlyRunRecord(dataDir).state, "cancelled");
+          assert.equal(fs.existsSync(step1Marker), false, "the next CLI must not start");
+          assert.equal(res.status, 0, res.stderr);
+          const out = JSON.parse(res.stdout);
+          assert.equal(out.cancelled, true);
+          assert.equal(out.completed, false);
+          assert.equal(out.blocked, true);
+          assert.equal(Object.hasOwn(out, "verdict"), false);
+          assert.equal(Object.hasOwn(out, "output"), false);
+          assert.equal(out.reason, "cancelled from Ignis Workers UI");
+          if (spec.role !== "plan") {
+            assert.equal(readReviewState(dataDir, repo, spec.role).status, "blocked");
+          }
+        });
+      });
+    }
   }
 });
 

@@ -1,8 +1,12 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   MAX_REVIEW_EVENTS,
   MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
@@ -17,6 +21,9 @@ import {
   createReviewRunRecorder,
   readReviewRunsSnapshot,
 } from "../scripts/workers/review-runs.mjs";
+import { isolatedEnv, waitUntil, writeOnboardingState } from "./helpers.mjs";
+
+const PLAN_RUNNER = fileURLToPath(new URL("../scripts/run-plan-review.mjs", import.meta.url));
 
 const tempDirs = [];
 
@@ -262,15 +269,8 @@ describe("workers/review-runs cooperative cancel and monotonic terminal guard", 
     const stopWatch = recorder.watchCancel(controller, 25);
 
     try {
-      const signalled = [];
-      cancelReviewRun({
-        dataDir,
-        runId: recorder.runId,
-        isPidAlive: (pid) => pid === 88888,
-        signalPid: (pid, sig) => signalled.push([pid, sig]),
-      });
+      cancelReviewRun({ dataDir, runId: recorder.runId });
 
-      assert.deepEqual(signalled, [[88888, "SIGTERM"]]);
       const cancelFile = path.join(dataDir, "review-runs", `${recorder.runId}.cancel`);
       assert.equal(fs.existsSync(cancelFile), true);
       assert.equal(recorder.isCancelRequested(), true);
@@ -327,7 +327,7 @@ describe("workers/review-runs cooperative cancel and monotonic terminal guard", 
     assert.equal(stored.reason.includes("***"), true);
   });
 
-  it("rejects cancelling missing, invalid, or already finished runs and never signals protected PIDs", () => {
+  it("rejects cancelling missing, invalid, or already finished runs", () => {
     const dataDir = makeTempDir();
 
     assert.throws(
@@ -354,44 +354,6 @@ describe("workers/review-runs cooperative cancel and monotonic terminal guard", 
       () => cancelReviewRun({ dataDir, runId: finished.runId }),
       (err) => err instanceof WorkerError && (err.kind === "validation" || err.kind === "conflict"),
     );
-
-    const protectedPids = [0, -5, 1, process.pid, process.ppid];
-    for (const pid of protectedPids) {
-      const rec = createReviewRunRecorder({
-        dataDir,
-        role: "blind",
-        repoRoot: "/repo",
-        headSha: "abc",
-        chain: [],
-        runnerPid: pid,
-      });
-      const signalled = [];
-      cancelReviewRun({
-        dataDir,
-        runId: rec.runId,
-        isPidAlive: () => true,
-        signalPid: (targetPid, sig) => signalled.push([targetPid, sig]),
-      });
-      assert.deepEqual(signalled, [], `must never signal protected PID ${pid}`);
-    }
-
-    const winRec = createReviewRunRecorder({
-      dataDir,
-      role: "blind",
-      repoRoot: "/repo",
-      headSha: "abc",
-      chain: [],
-      runnerPid: 92000,
-    });
-    const winSignalled = [];
-    cancelReviewRun({
-      dataDir,
-      runId: winRec.runId,
-      platform: "win32",
-      isPidAlive: () => true,
-      signalPid: (targetPid, sig) => winSignalled.push([targetPid, sig]),
-    });
-    assert.deepEqual(winSignalled, []);
   });
 });
 
@@ -642,7 +604,7 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     );
   });
 
-  it("handles missing directory, unmatched selectedId, cancel self-heal, dead PID cancel, and watchCancel stop", async () => {
+  it("handles missing directory, unmatched selectedId, cancel self-heal, and watchCancel stop", async () => {
     const emptyDir = makeTempDir();
     assert.deepEqual(readReviewRunsSnapshot({ dataDir: emptyDir }), { workers: [], selected: null });
     assert.deepEqual(readReviewRunsSnapshot({ dataDir: "" }), { workers: [], selected: null });
@@ -660,15 +622,7 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     stop();
 
     rec.pushStream("stdout", "pending-chunk");
-    const signalled = [];
-    const cancelResult = cancelReviewRun({
-      dataDir: emptyDir,
-      runId: rec.runId,
-      isPidAlive: () => false,
-      signalPid: (pid, sig) => signalled.push([pid, sig]),
-    });
-    assert.equal(cancelResult.signalled, false);
-    assert.deepEqual(signalled, []);
+    cancelReviewRun({ dataDir: emptyDir, runId: rec.runId });
     assert.equal(controller.signal.aborted, false);
 
     await waitMs(460);
@@ -927,6 +881,13 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
     assert.equal(process.listenerCount("SIGINT"), beforeInt);
     stop3();
+
+    const ctrl4 = new AbortController();
+    const stop4 = rec.watchCancel(ctrl4, 50);
+    ctrl4.abort();
+    assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+    assert.equal(process.listenerCount("SIGINT"), beforeInt);
+    stop4();
   });
 });
 
@@ -950,7 +911,6 @@ describe("workers/review-runs keeps the result of a review that finishes during 
 
   function cancelWhile(dataDir, { recorder, cancelFile }, afterCancelFile) {
     const origRename = fs.renameSync;
-    const signalled = [];
     fs.renameSync = (from, to) => {
       origRename(from, to);
       if (to === cancelFile) {
@@ -960,18 +920,13 @@ describe("workers/review-runs keeps the result of a review that finishes during 
     };
     let error = null;
     try {
-      cancelReviewRun({
-        dataDir,
-        runId: recorder.runId,
-        isPidAlive: () => true,
-        signalPid: (pid, sig) => signalled.push([pid, sig]),
-      });
+      cancelReviewRun({ dataDir, runId: recorder.runId });
     } catch (err) {
       error = err;
     } finally {
       fs.renameSync = origRename;
     }
-    return { error, signalled };
+    return error;
   }
 
   it("shows the verdict written just before the runner exited and leaves the file unchanged", () => {
@@ -1049,27 +1004,141 @@ describe("workers/review-runs keeps the result of a review that finishes during 
     const running = JSON.parse(fs.readFileSync(run.runFile, "utf8"));
     const finalText = `${JSON.stringify({ ...running, state: "passed", verdict: "PASS" })}\n`;
 
-    const { error, signalled } = cancelWhile(dataDir, run, () => fs.writeFileSync(run.runFile, finalText, "utf8"));
+    const error = cancelWhile(dataDir, run, () => fs.writeFileSync(run.runFile, finalText, "utf8"));
 
     assert.equal(fs.readFileSync(run.runFile, "utf8"), finalText);
     assert.ok(error instanceof WorkerError);
     assert.equal(error.kind, "conflict");
     assert.match(error.message, /state: passed/);
     assert.equal(fs.existsSync(run.cancelFile), false);
-    assert.deepEqual(signalled, []);
   });
 
   it("completes the cancel when a snapshot already applied the cancel file", () => {
     const dataDir = makeTempDir();
     const run = startRun(dataDir);
 
-    const { error, signalled } = cancelWhile(dataDir, run, () =>
+    const error = cancelWhile(dataDir, run, () =>
       readReviewRunsSnapshot({ dataDir, isPidAlive: () => true }),
     );
 
     assert.equal(error, null);
     assert.equal(JSON.parse(fs.readFileSync(run.runFile, "utf8")).state, "cancelled");
     assert.equal(fs.existsSync(run.cancelFile), true);
-    assert.deepEqual(signalled, [[99201, "SIGTERM"]]);
   });
+});
+
+describe("workers/review-runs cancels through the cancel file only", () => {
+  async function endChild(child) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+  }
+
+  it("keeps a process that is not a runner alive when its number is in the run file", async (t) => {
+    const dataDir = makeTempDir();
+    const bystander = spawn(
+      process.execPath,
+      ["-e", 'process.on("message", (text) => process.send(text)); process.send("ready");'],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true },
+    );
+    t.after(() => endChild(bystander));
+    const ended = once(bystander, "exit").then(([code, signal]) => `ended: ${code} ${signal}`);
+    const nextMessage = () => Promise.race([once(bystander, "message").then(([text]) => text), ended]);
+    assert.equal(await nextMessage(), "ready");
+    const recorder = createReviewRunRecorder({ dataDir, role: "blind", runnerPid: bystander.pid });
+
+    const result = cancelReviewRun({ dataDir, runId: recorder.runId });
+
+    const answer = nextMessage();
+    bystander.send("still here", () => {});
+    assert.equal(await answer, "still here");
+    assert.deepEqual(result, {
+      runId: recorder.runId,
+      id: `reviewer:${recorder.runId}`,
+      state: "cancelled",
+      reason: "cancelled from Ignis Workers UI",
+      runnerPid: bystander.pid,
+    });
+    const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8"));
+    assert.equal(stored.state, "cancelled");
+    assert.equal(fs.existsSync(path.join(dataDir, "review-runs", `${recorder.runId}.cancel`)), true);
+  });
+
+  const waysToEnd = [
+    ["a cancel", {}, ({ dataDir, runId }) => cancelReviewRun({ dataDir, runId })],
+    [
+      "a real SIGTERM",
+      { skip: process.platform === "win32" && "SIGTERM semantics are POSIX-only" },
+      ({ runner }) => runner.kill("SIGTERM"),
+    ],
+  ];
+  for (const [way, options, endRun] of waysToEnd) {
+    it(`${way} ends a real runner with a hanging CLI, its child and its temp folder, and leaves the record cancelled`, options, async (t) => {
+      const iso = isolatedEnv();
+      const connections = [];
+      let runner = null;
+      const server = net.createServer((socket) => {
+        const connection = { socket, text: "", closed: false };
+        connections.push(connection);
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk) => (connection.text += chunk));
+        socket.on("error", () => {});
+        socket.on("close", () => (connection.closed = true));
+      });
+      t.after(async () => {
+        if (runner) await endChild(runner);
+        for (const { socket } of connections) socket.destroy();
+        server.close();
+        iso.cleanup();
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+
+      const shim = path.join(iso.dirs.root, "hanging-claude.mjs");
+      fs.writeFileSync(
+        shim,
+        `import net from "node:net";
+for await (const _chunk of process.stdin) {}
+const socket = net.connect(${server.address().port}, "127.0.0.1");
+socket.on("error", () => {});
+socket.on("close", () => process.exit(1));
+socket.write(process.argv[process.argv.indexOf("--mcp-config") + 1] + "\\n");
+`,
+        "utf8",
+      );
+      const planPath = path.join(iso.dirs.root, "plan.md");
+      fs.writeFileSync(planPath, "# Plan\n", "utf8");
+      writeOnboardingState(iso.dirs.brokerData, {
+        planReview: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+      });
+      runner = spawn(process.execPath, [PLAN_RUNNER, "--plan", planPath, "--cwd", iso.dirs.root, "--json"], {
+        env: {
+          ...iso.env,
+          TMP: iso.dirs.root,
+          TEMP: iso.dirs.root,
+          TMPDIR: iso.dirs.root,
+          IGNIS_CLAUDE_CMD: shim,
+        },
+        stdio: "ignore",
+        windowsHide: true,
+      });
+
+      await waitUntil("the stand-in CLI to report its config file", () => connections[0]?.text.endsWith("\n"));
+      const cliTempDir = path.dirname(connections[0].text.trim());
+      assert.equal(fs.existsSync(cliTempDir), true);
+      assert.equal(fs.realpathSync(path.dirname(cliTempDir)), fs.realpathSync(iso.dirs.root));
+      const runsDir = path.join(iso.dirs.brokerData, "review-runs");
+      const [runFile] = fs.readdirSync(runsDir).filter((entry) => entry.endsWith(".json"));
+
+      endRun({ runner, dataDir: iso.dirs.brokerData, runId: path.basename(runFile, ".json") });
+
+      await waitUntil("the runner to end", () => runner.exitCode !== null || runner.signalCode !== null, 10_000);
+      await waitUntil("the child of the runner to end", () => connections[0].closed, 5_000);
+      assert.equal(runner.exitCode, 0);
+      assert.equal(connections.length, 1);
+      assert.equal(fs.existsSync(cliTempDir), false);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(runsDir, runFile), "utf8")).state, "cancelled");
+    });
+  }
 });

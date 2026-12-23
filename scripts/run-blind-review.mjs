@@ -749,6 +749,7 @@ export async function runBlindReviewAsync(rawOpts) {
       },
       onStepEnd(step, idx, stepResult, durationMs) {
         if (stepResult?.usage) lastUsage = stepResult.usage;
+        if (recorder.isCancelRequested()) abortController.abort();
         if (!stepResult?.ok && !stepResult?.cancelled && !abortController.signal.aborted) {
           recorder.stepFailed(idx, step, stepResult?.reason || "step failed", durationMs);
         }

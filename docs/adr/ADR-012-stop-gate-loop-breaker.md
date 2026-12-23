@@ -52,7 +52,7 @@ Payload keys: `artifactDirectoryPath`, `continuationActive`, `conversationId`, `
 `hooks/stop-gate.mjs` names the bound `MAX_BLOCKS_PER_TURN = 2`. The gate may print `decision: "continue"` on `executionNum` `0` and `1`; a payload without `executionNum` remains a first attempt. A `Stop` is a loop-break attempt when `continuationActive === true`, or when `executionNum` is an integer of `2` or more.
 
 ### 2. Loop-break attempts still run every check
-On a loop-break attempt the gate runs the decision-index checks and the diff shortcut scan exactly as on a first attempt. If issues remain, it prints `{}` on stdout so the turn may end, and writes to stderr the line `ignis-swarm stop-gate: not blocking again this turn; unresolved issues remain:` followed by the same issue text it would have put in `reason`. If no issues remain, it prints `{}` and writes nothing to stderr.
+On a loop-break attempt the gate runs the decision-index checks and the diff shortcut scan exactly as on a first attempt. If issues remain, it prints `{}` on stdout so the turn may end, and writes to stderr the line `ignis-swarm stop-gate: not blocking again this turn; unresolved issues remain:` followed by the same issue text it would have put in `reason`. If no issues remain, it prints `{}`; stderr then holds only the reasons why a git call failed or was late, if there are any (ADR-047).
 
 ### 3. Preserved behavior
 The `terminationReason` check is unchanged: a non-empty value other than `NO_TOOL_CALL` still returns `{}` before any check. First and second attempts keep the existing behavior: `decision: "continue"` with the reason when there are issues, `{}` otherwise. The outer `try/catch` that prints `{}` on any exception remains, and stdout always holds exactly one JSON object.

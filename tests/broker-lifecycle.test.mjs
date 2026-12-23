@@ -714,6 +714,61 @@ test("a data dir with spaces is matched", async (t) => {
   assert.equal(isPidAlive(info.pid), false, "a daemon of a data dir with spaces was not recognised");
 });
 
+// ps gives characters outside ASCII only in a UTF-8 locale (AGYSWM-261), so this file does not depend on the one of the machine.
+if (process.platform !== "win32") process.env.LC_ALL = process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
+
+/** Start a daemon that never answers in the new folder `name`; its command line names the folder `ownerName`. */
+async function startMuteDaemonIn(t, name, ownerName = name) {
+  const iso = isolatedEnv();
+  const dataDir = path.join(iso.dirs.root, name);
+  fs.mkdirSync(dataDir);
+  const script = path.join(iso.dirs.root, "mute-daemon.mjs");
+  fs.writeFileSync(script, MUTE_DAEMON);
+  const child = spawn(process.execPath, [script, dataDir, ...brokerArgs(path.join(iso.dirs.root, ownerName))], { stdio: "ignore", windowsHide: true });
+  t.after(() => {
+    child.kill("SIGKILL");
+    killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
+    iso.cleanup();
+  });
+  const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
+  assert.equal(info.pid, child.pid);
+  return { iso, dataDir, child };
+}
+
+const isRunning = (child) => child.exitCode === null && child.signalCode === null;
+
+// "é" is in the usual console code pages of Western Windows, "日本" is not.
+for (const name of ["José", "日本"]) {
+  test(`stopDaemon keeps daemon.json of its own live daemon in the folder ${name}`, async (t) => {
+    const { iso, dataDir, child } = await startMuteDaemonIn(t, name);
+    assert.equal(await stopDaemon(dataDir), false);
+    assert.equal(isRunning(child), true);
+    assert.equal(readDaemonInfo(dataDir)?.pid, child.pid, "daemon.json of a live daemon was dropped");
+
+    // Detached: on Windows this process has no console, like the daemon.
+    const stop = spawn(process.execPath, [BIN, "stop"], { env: { ...iso.env, IGNIS_BROKER_DATA: dataDir }, stdio: "ignore", detached: true, windowsHide: true, timeout: 30_000 });
+    const code = await new Promise((resolve, reject) => stop.once("error", reject).once("exit", resolve));
+    assert.equal(code, 0);
+    assert.equal(isRunning(child), true);
+    assert.equal(readDaemonInfo(dataDir)?.pid, child.pid, "a stop without a console dropped daemon.json of a live daemon");
+  });
+
+  test(`ensureDaemon ends the hung daemon it replaces in the folder ${name}`, async (t) => {
+    const { iso, dataDir, child } = await startMuteDaemonIn(t, name);
+    const fresh = await ensureDaemon(iso.dirs.brokerHome, dataDir, BIN);
+    await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
+    assert.notEqual(fresh.pid, child.pid);
+    assert.equal(await stopDaemon(dataDir), true);
+  });
+}
+
+test("a daemon whose folder differs only in a character outside ASCII counts as another daemon", async (t) => {
+  const { dataDir, child } = await startMuteDaemonIn(t, "日本", "日木");
+  assert.equal(await stopDaemon(dataDir), false);
+  assert.equal(isRunning(child), true, "the daemon of another folder was ended");
+  assert.equal(readDaemonInfo(dataDir), null, "the stale daemon.json was kept");
+});
+
 const LOCK_TIMED_OUT = /timed out acquiring ignis-broker daemon lock/;
 const DEAD_PID = 999_999_999;
 
