@@ -76,10 +76,13 @@ export function resolveWindowsExecutable(command, env = process.env) {
   return command;
 }
 
-function quoteWindowsCmdArg(arg) {
+const CMD_ARG_NEEDS_QUOTES = /[\s&|<>^()%!,;]/;
+const CMD_PATH_NEEDS_QUOTES = /[\s&|<>^()%!,;=]/;
+
+function quoteWindowsCmdArg(arg, needsQuotes = CMD_ARG_NEEDS_QUOTES) {
   const s = String(arg);
   if (s.length === 0) return '""';
-  if (!/[\s&|<>^()%!,;]/.test(s)) return s;
+  if (!needsQuotes.test(s)) return s;
   return `"${s.replace(/\\+$/, "$&$&").replaceAll("%", "%%cd:~,%")}"`;
 }
 
@@ -138,7 +141,7 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
       }
     }
     const comspec = windowsEnvValue(env, "COMSPEC") || "cmd.exe";
-    const cmdLine = `"${[quoteWindowsCmdArg(resolved), ...safeArgs.map(quoteWindowsCmdArg)].join(" ")}"`;
+    const cmdLine = `"${[quoteWindowsCmdArg(resolved, CMD_PATH_NEEDS_QUOTES), ...safeArgs.map((arg) => quoteWindowsCmdArg(arg))].join(" ")}"`;
     return {
       command: comspec,
       args: ["/d", "/e:on", "/v:off", "/s", "/c", cmdLine],
@@ -214,9 +217,10 @@ export function killProcessTree(pid) {
   return new Promise((resolve) => {
     const deadline = Date.now() + KILL_GRACE_MS;
     const poll = setInterval(() => {
-      if (!signalTree(pid, 0)) {
+      const running = signalTree(pid, 0);
+      if (!running) {
         clearInterval(poll);
-        resolve(true);
+        resolve(running === false);
       } else if (Date.now() >= deadline) {
         clearInterval(poll);
         resolve(signalTree(pid, "SIGKILL") !== null);
