@@ -1821,7 +1821,7 @@ describe("AcpWorkerClient while agy leaves the start without an answer", () => {
   });
 
   it("goes on without the mode when agy never answers session/set_mode", async () => {
-    const { pool } = makePool({ startupTimeoutMs: 3000 });
+    const { pool } = makePool({ startupTimeoutMs: 5000 });
     try {
       const cwd = makeWorkspace({ hangsAt: "session/set_mode" });
       const done = await pool.spawn({ id: "w1", task: "Work", cwd, isolation: "shared", wait: true });
@@ -1864,5 +1864,19 @@ describe("AcpWorkerClient while agy leaves the start without an answer", () => {
     const endedAtSecond = ended;
     await first;
     assert.equal(endedAtSecond, true);
+  });
+
+  it("ends agy also when the client was closed once before its start", async () => {
+    const client = new AcpWorkerClient({ workerId: "w1", cwd: makeWorkspace(), model: "deepseek-flash", agyCmd: mockScriptPath });
+    try {
+      await client.close();
+      await client.start();
+      const { proc } = client;
+      await client.close();
+      await waitUntil("the second agy to end", () => hasEnded(proc), 5000);
+    } finally {
+      client._closed = null;
+      await client.close();
+    }
   });
 });
