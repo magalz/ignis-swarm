@@ -465,7 +465,7 @@ export class WorkerPool {
         );
       }
       if (
-        isolation === "worktree" &&
+        (isolation === "worktree" || existing.worktreeRemovalFailed) &&
         existing.isolation === "worktree" &&
         !existing.worktreeRemoved
       ) {

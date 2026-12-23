@@ -511,6 +511,7 @@ export class AcpWorkerClient {
   }
 
   _handleStdoutLine(line) {
+    if (this._exitNotified) return;
     const trimmed = line.trim();
     if (!trimmed) return;
     let msg;
