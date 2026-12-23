@@ -24,7 +24,7 @@ While Node has not reported the exit of a child, it holds a handle to it, and Wi
 - **Worker on Windows:** its tree is ended first and its input is closed afterwards. A closed worker is thrown away, so it needs no clean end, and its children are reached while its number is still its own.
 - **Crash of the daemon:** the servers are ended like a worker, without the 1.5 s, and the daemon waits at most 5 s for them. A server that a normal shutdown is already stopping keeps its 1.5 s.
 - **Shutdown:** the servers are ended at the same time, not one after the other. `restart` still takes one after the other (AGYSWM-256).
-- **Linux and macOS** keep the signals to the process group and their order.
+- **Linux and macOS** keep the signals to the process group and their order. The checks of `hooks/session-start.mjs` run in their own group too (AGYSWM-195). At the time limit the group gets SIGKILL at once, only while the check has not ended. A small watcher in the group ends it when the hook itself ends early; it names the group by number, so it never reaches the group of the hook.
 
 ## Rejected
 - No grace for MCP servers: a server may have to save its state.
