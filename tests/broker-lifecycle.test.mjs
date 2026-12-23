@@ -1390,7 +1390,7 @@ for (const [name, act] of [
       assert.equal(isRunning(child), true, "the daemon of the original folder was ended");
       assert.notEqual(readDaemonInfo(copy)?.pid, child.pid, "the stale daemon.json of the copy was kept");
     } finally {
-      killIfOwn(readDaemonInfo(copy)?.pid, copy);
+      await stopDaemon(copy);
     }
   });
 }
