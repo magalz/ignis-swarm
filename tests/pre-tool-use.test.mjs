@@ -976,6 +976,8 @@ const CONTINUED_DELETIONS = [
     [`bash -c 'echo \\\r\nrm -rf \\\n${target}'`, "deny", "deny"],
     [`rm -rf \\\n$(true)${target}`, "deny", "deny"],
     [`rm -rf \\\n\${NOPE}${target}`, "deny", "deny"],
+    [`rm -rf \\\n{ ${target}`, "deny", "deny"],
+    [`rm -rf \\\n} ${target}`, "deny", "deny"],
   ]),
   ["rm -rf \\\r\n  ./build", "deny", "deny"],
   ["rm -rf ./build \\\r\n\r\necho x", "deny", "deny"],
