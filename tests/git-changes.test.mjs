@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import childProcess, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead, headSha } from "../scripts/lib/git-changes.mjs";
+import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead, headSha, nestedReposNote } from "../scripts/lib/git-changes.mjs";
 import { countGit, initGitRepo, isolatedEnv, mkTemp, runGit } from "./helpers.mjs";
 
 const ESC = String.fromCharCode(27);
@@ -26,10 +26,10 @@ function withRepo(options, fn) {
   }
 }
 
-// Run fn while every process start answers with `result`, for outcomes that a real git does not give on demand.
-function withSpawnResult(result, fn) {
+// Run fn while `answer` decides what a process start gives, for outcomes that a real git does not give on demand.
+function withSpawn(answer, fn) {
   const native = childProcess.spawnSync;
-  childProcess.spawnSync = () => result;
+  childProcess.spawnSync = (...call) => answer(native, ...call);
   syncBuiltinESMExports();
   try {
     return fn();
@@ -549,9 +549,9 @@ test("gitToplevelAndHead reports unborn, notGit, ENOENT, timeout and git_failed"
     rmTemp(dir);
   }
   const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
-  const late = withSpawnResult({ error, status: null }, () => gitToplevelAndHead("."));
+  const late = withSpawn(() => ({ error, status: null }), () => gitToplevelAndHead("."));
   assert.equal(late.error?.code, "timeout");
-  const empty = withSpawnResult({ status: 1, stdout: Buffer.alloc(0) }, () => gitToplevelAndHead("."));
+  const empty = withSpawn(() => ({ status: 1, stdout: Buffer.alloc(0) }), () => gitToplevelAndHead("."));
   assert.equal(empty.error?.code, "git_failed", "an exit without a path is not an unborn repository");
 });
 
@@ -559,9 +559,9 @@ test("a line break in the root is part of the path, not the end of it", () => {
   const top = path.resolve("a\nb");
   const sha = "0123456789abcdef0123456789abcdef01234567";
   const answer = (status, text) => ({ status, stdout: Buffer.from(text) });
-  assert.deepEqual(withSpawnResult(answer(0, `${top}\n${sha}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: sha });
-  assert.deepEqual(withSpawnResult(answer(1, `${top}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: "unborn" });
-  assert.deepEqual(withSpawnResult(answer(0, `${top}\n`), () => gitToplevel(".")), { root: top });
+  assert.deepEqual(withSpawn(() => answer(0, `${top}\n${sha}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: sha });
+  assert.deepEqual(withSpawn(() => answer(1, `${top}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: "unborn" });
+  assert.deepEqual(withSpawn(() => answer(0, `${top}\n`), () => gitToplevel(".")), { root: top });
 });
 
 test("a repository in a folder with a line break is read in full", { skip: process.platform === "win32" }, () => {
@@ -577,5 +577,424 @@ test("a repository in a folder with a line break is read in full", { skip: proce
     assert.equal(result.error, null);
     assert.doesNotMatch(result.diff, /a\.txt/);
     assert.match(result.diff, /^\+new$/m);
+  });
+});
+
+// Run fn while git refuses --attr-source, as a git older than 2.41 does.
+function withOldGit(fn) {
+  const refused = { status: 129, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("unknown option: --attr-source\n") };
+  return withSpawn(
+    (native, command, args, options) =>
+      args.some((arg) => String(arg).startsWith("--attr-source")) ? refused : native(command, args, options),
+    fn
+  );
+}
+
+const EACH_GIT = [
+  ["the installed git", (fn) => fn()],
+  ["a git that cannot read the attributes of a revision", withOldGit],
+];
+const READS_REVISION_ATTRIBUTES = spawnSync("git", ["--attr-source=HEAD", "--version"], { windowsHide: true }).status === 0;
+const BINARY = Buffer.from("BYTES\0BYTES\n");
+
+function changedLines(diff) {
+  return diff.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line));
+}
+
+function countOf(text, part) {
+  return text.split(part).length - 1;
+}
+
+for (const [gitName, withGit] of EACH_GIT) {
+  for (const mark of ["-diff", "binary", "diff=hidden"]) {
+    test(`a change that marks its own file with "${mark}" still shows the changed lines, once, with ${gitName}`, () => {
+      const files = { "a.js": "one\nkept\n", "gone.js": "leaving\n", "plain.txt": "plain one\n" };
+      withRepo({ files }, ({ dir, env }) => {
+        runGit(dir, ["config", "diff.hidden.binary", "true"], { env });
+        const base = runGit(dir, ["rev-parse", "HEAD"], { env });
+        write(dir, ".gitattributes", `*.js ${mark}\n`);
+        write(dir, "a.js", "two\nkept\n");
+        write(dir, "new.js", "fresh\n");
+        write(dir, "plain.txt", "plain two\n");
+        fs.rmSync(path.join(dir, "gone.js"));
+        const check = (label) => {
+          const result = withGit(() => collectChanges(dir, { env, base }));
+          assert.equal(result.error, null, label);
+          assert.deepEqual(
+            changedLines(result.diff).sort(),
+            ["+*.js " + mark, "+fresh", "+plain two", "+two", "-leaving", "-one", "-plain one"].sort(),
+            label
+          );
+          for (const name of ["a.js", "new.js", "gone.js", "plain.txt"]) {
+            assert.equal(countOf(result.diff, `diff --git a/${name} b/${name}\n`), 1, `${label}: ${name}`);
+          }
+          assert.doesNotMatch(result.diff, /^Binary files /m, label);
+          assert.equal(result.bytes, Buffer.byteLength(result.diff), label);
+        };
+        check("in the working tree");
+        runGit(dir, ["add", "-A"], { env });
+        runGit(dir, ["commit", "-m", "change"], { env });
+        check("committed");
+      });
+    });
+  }
+
+  test(`the bytes of a real binary file stay out of the diff, marked or not, with ${gitName}`, () => {
+    const files = { "changed.bin": BINARY, "was.bin": BINARY, "changed.raw": BINARY, "a.js": "one\n" };
+    withRepo({ files }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.bin binary\n*.js -diff\n");
+      write(dir, "a.js", "two\n");
+      write(dir, "was.bin", "text now\n");
+      for (const name of ["changed.bin", "changed.raw", "new.bin", "new.raw"]) {
+        write(dir, name, Buffer.concat([Buffer.from("MORE"), BINARY]));
+      }
+      const result = withGit(() => collectChanges(dir, { env }));
+      assert.equal(result.error, null);
+      assert.ok(!result.diff.includes("BYTES"));
+      assert.equal(countOf(result.diff, "\nBinary files "), 5, result.diff);
+      assert.deepEqual(changedLines(result.diff), ["+*.bin binary", "+*.js -diff", "-one", "+two"]);
+    });
+  });
+
+  test(`a newly marked file with an unusual name shows its lines with ${gitName}`, () => {
+    const names = ["sp ace.js", "-dash.js", "naïve 日本.js", "a[b].js", "sub dir/deep.js"];
+    if (process.platform !== "win32") names.push('quo"te.js', "back\\slash.js", "ta\tb.js", "line\nbreak.js", "star*.js", ":colon.js");
+    withRepo({ files: Object.fromEntries(names.map((name) => [name, "one\n"])) }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.js -diff\n");
+      names.forEach((name, i) => write(dir, name, `line ${i}\n`));
+      const result = withGit(() => collectChanges(dir, { env }));
+      assert.equal(result.error, null);
+      names.forEach((name, i) => assert.equal(countOf(result.diff, `\n+line ${i}\n`), 1, name));
+      assert.doesNotMatch(result.diff, /^Binary files /m);
+    });
+  });
+
+  test(`a renamed file that the change marks shows only its changed line with ${gitName}`, () => {
+    const body = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
+    withRepo({ files: { "old.js": body } }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.js -diff\n");
+      fs.rmSync(path.join(dir, "old.js"));
+      write(dir, "new.js", body.replace("line 10\n", "changed\n"));
+      const result = withGit(() => collectChanges(dir, { env }));
+      assert.equal(result.error, null);
+      assert.deepEqual(changedLines(result.diff), ["+*.js -diff", "-line 10", "+changed"]);
+    });
+  });
+
+  test(`end-of-line attributes of the change keep unchanged lines out of the diff with ${gitName}`, () => {
+    for (const attributes of ["text eol=crlf -diff", "text -diff"]) {
+      withRepo({ files: { "a.txt": "one\nkept\n", "same.txt": "same\n" } }, ({ dir, env }) => {
+        write(dir, ".gitattributes", `*.txt ${attributes}\n`);
+        write(dir, "a.txt", "two\r\nkept\r\n");
+        write(dir, "same.txt", "same\r\n");
+        const result = withGit(() => collectChanges(dir, { env }));
+        assert.equal(result.error, null);
+        assert.deepEqual(changedLines(result.diff), [`+*.txt ${attributes}`, "-one", "+two"]);
+      });
+    }
+  });
+
+  test(`the size limit holds with the lines of newly marked files with ${gitName}`, () => {
+    withRepo({ files: { "a.js": "one\n" } }, ({ dir, env }) => {
+      write(dir, ".gitattributes", "*.js -diff\n");
+      write(dir, "a.js", `${"x".repeat(50)}\n`.repeat(30));
+      const full = withGit(() => collectChanges(dir, { env }));
+      assert.equal(full.error, null);
+      assert.ok(full.bytes > 1500, `${full.bytes} bytes`);
+      assert.equal(withGit(() => collectChanges(dir, { env, maxBytes: full.bytes })).diff, full.diff);
+      for (const maxBytes of [full.bytes - 1, 400]) {
+        const over = withGit(() => collectChanges(dir, { env, maxBytes }));
+        assert.equal(over.error?.code, "too_large", `${maxBytes}`);
+        assert.equal(over.diff, "");
+        assert.equal(over.bytes, 0);
+      }
+    });
+  });
+}
+
+test("more newly marked files than one command line can name are all shown", () => {
+  const names = Array.from({ length: 400 }, (_, i) => `${"long-name-".repeat(9)}${i}.js`);
+  withRepo({}, ({ dir, env }) => {
+    write(dir, ".gitattributes", "*.js -diff\n");
+    for (const name of names) write(dir, name, `in ${name}\n`);
+    const result = collectChanges(dir, { env });
+    assert.equal(result.error, null);
+    assert.deepEqual(changedLines(result.diff).sort(), ["+*.js -diff", ...names.map((name) => `+in ${name}`)].sort());
+  });
+});
+
+test("a file that is marked at the base stays out of the diff", { skip: READS_REVISION_ATTRIBUTES ? false : "git reads no attributes of a revision" }, () => {
+  const attributes = "*.lock -diff\n*.gen binary\n*.drv diff=hidden\n";
+  const files = { ".gitattributes": attributes, "a.lock": "one\n", "a.gen": "one\n", "a.drv": "one\n", "a.js": "one\n" };
+  withRepo({ files }, ({ dir, env }) => {
+    runGit(dir, ["config", "diff.hidden.binary", "true"], { env });
+    for (const name of ["a.lock", "a.gen", "a.drv", "new.lock"]) write(dir, name, "generated\n");
+    const asGit = (names) => runGit(dir, ["diff", "HEAD", "--", ...names], { env });
+    const result = collectChanges(dir, { env });
+    assert.equal(result.error, null);
+    assert.equal(countOf(result.diff, "\nBinary files "), 4);
+    assert.ok(result.diff.includes(asGit(["a.drv", "a.gen", "a.lock"])));
+    assert.ok(!result.diff.includes("generated"));
+
+    write(dir, ".gitattributes", `${attributes}*.js -diff\n`);
+    write(dir, "a.js", "two\n");
+    const mixed = collectChanges(dir, { env });
+    assert.equal(countOf(mixed.diff, "\nBinary files "), 4);
+    assert.deepEqual(changedLines(mixed.diff), ["+*.js -diff", "-one", "+two"]);
+  });
+});
+
+test("a marked file in a repository with no commits shows its lines", () => {
+  withRepo({ commit: false }, ({ dir, env }) => {
+    write(dir, ".gitattributes", "*.js -diff\n");
+    write(dir, "a.js", "first\n");
+    const result = collectChanges(dir, { env });
+    assert.equal(result.error, null);
+    assert.deepEqual(changedLines(result.diff), ["+*.js -diff", "+first"]);
+  });
+});
+
+test("collectChanges names the new folders that are repositories of their own", () => {
+  withRepo({ files: { "tracked.txt": "one\n" } }, ({ dir, env }) => {
+    write(dir, "folder/plain.txt", "plain\n");
+    const before = collectChanges(dir, { env });
+    assert.deepEqual(before.nestedRepos, []);
+    initGitRepo(path.join(dir, "deep", "nésted one"), { env, files: { "inner.txt": "inner\n" } });
+    const after = collectChanges(dir, { env });
+    assert.deepEqual(after.nestedRepos, ["deep/nésted one"]);
+    assert.equal(after.diff, before.diff);
+    assert.match(after.diff, /^\+plain$/m);
+  });
+});
+
+const collectWith = (withGit) => (dir, env) => {
+  const result = withGit(() => collectChanges(dir, { env }));
+  assert.equal(result.error, null);
+  return result.diff;
+};
+
+const numbered = (count, word) => Array.from({ length: count }, (_, i) => `${word} ${i}\n`);
+
+for (const [gitName, withGit] of EACH_GIT) {
+  const collect = collectWith(withGit);
+
+  test(`two files with the same diff header keep their own lines with ${gitName}`, () => {
+    const body = numbered(20, "line").join("");
+    withRepo({ files: { x: body, "x b/x": "one\n" } }, ({ dir, env }) => {
+      write(dir, "x b/x", "two\n");
+      fs.rmSync(path.join(dir, "x"));
+      write(dir, "x b/x b/x", body + "EVIL\n");
+      write(dir, "x b/x b/.gitattributes", "x -diff\n");
+      const diff = collect(dir, env);
+      assert.equal(countOf(diff, "diff --git a/x b/x b/x b/x\n"), 2, "the fixture has two equal headers");
+      assert.deepEqual(changedLines(diff).sort(), ["+EVIL", "+two", "+x -diff", "-one"]);
+      assert.doesNotMatch(diff, /^Binary files /m);
+    });
+  });
+
+  test(`a real binary file that becomes a link keeps both entries, once, with ${gitName}`, () => {
+    withRepo({ files: { "a.raw": BINARY, target: "t\n" } }, ({ dir, env }) => {
+      runGit(dir, ["config", "core.symlinks", "false"], { env });
+      write(dir, "a.raw", "target");
+      const blob = runGit(dir, ["hash-object", "-w", "a.raw"], { env });
+      runGit(dir, ["update-index", "--cacheinfo", `120000,${blob},a.raw`], { env });
+      const diff = collect(dir, env);
+      assert.equal(countOf(diff, "\ndeleted file mode 100644\n"), 1, diff);
+      assert.equal(countOf(diff, "\nnew file mode 120000\n"), 1, diff);
+      assert.equal(countOf(diff, "\nBinary files a/a.raw and /dev/null differ\n"), 1, diff);
+      assert.ok(!diff.includes("BYTES"));
+    });
+  });
+
+  test(`a file renamed away from a name that the base marks shows its changed line with ${gitName}`, () => {
+    const body = numbered(20, "line").join("");
+    withRepo({ files: { ".gitattributes": "*.lock -diff\n", "a.lock": body } }, ({ dir, env }) => {
+      fs.rmSync(path.join(dir, "a.lock"));
+      write(dir, "a.js", body + "EVIL\n");
+      const diff = collect(dir, env);
+      assert.match(diff, /^rename from a\.lock$/m);
+      assert.deepEqual(changedLines(diff), ["+EVIL"]);
+    });
+  });
+
+  test(`a rename between real binary and text puts no NUL byte in the diff with ${gitName}`, () => {
+    const text = numbered(1000, "a line of plain text").join("");
+    const renames = [
+      ["removed", "BYTES\0\n" + text, text],
+      ["moved down", "BYTES\0\n" + text, numbered(300, "inserted before the bytes, text only").join("") + "BYTES\0\n" + text],
+      ["added", text, "BYTES\0\n" + text],
+    ];
+    for (const attributes of ["", "*.txt -diff\n"]) {
+      for (const [label, before, after] of renames) {
+        withRepo({ files: { "old.raw": before } }, ({ dir, env }) => {
+          fs.rmSync(path.join(dir, "old.raw"));
+          write(dir, "new.txt", after);
+          write(dir, ".gitattributes", attributes);
+          const diff = collect(dir, env);
+          assert.match(diff, /^rename from old\.raw$/m, label);
+          assert.ok(!diff.includes("\0"), label);
+          assert.match(diff, /^Binary files a\/old\.raw and b\/new\.txt differ$/m, label);
+        });
+      }
+    }
+  });
+
+  test(`a marked file that becomes a folder does not show a real binary file in it with ${gitName}`, () => {
+    withRepo({ files: { a: "one\n" } }, ({ dir, env }) => {
+      fs.rmSync(path.join(dir, "a"));
+      write(dir, ".gitattributes", "a -diff\n");
+      write(dir, "a/real.bin", BINARY);
+      const diff = collect(dir, env);
+      assert.deepEqual(changedLines(diff), ["+a -diff", "-one"]);
+      assert.match(diff, /^Binary files \/dev\/null and b\/a\/real\.bin differ$/m);
+      assert.ok(!diff.includes("BYTES"));
+    });
+  });
+
+  test(`marked renames show their lines when git would pair them otherwise on their own with ${gitName}`, () => {
+    const first = numbered(40, "a line of the body");
+    const second = first.map((line, i) => (i < 6 ? line.replace("body", "other") : line));
+    const files = { "p/x.js": first.join(""), "m/y.js": second.join(""), "q/x.js": "nothing alike\n" };
+    withRepo({ files }, ({ dir, env }) => {
+      for (const name of Object.keys(files)) fs.rmSync(path.join(dir, name));
+      write(dir, ".gitattributes", "*.js -diff\n");
+      write(dir, "w/k.js", first.join("") + "EVIL one\n");
+      write(dir, "z/x.js", second.join("") + "EVIL two\n");
+      const diff = collect(dir, env);
+      assert.match(diff, /^rename from m\/y\.js\nrename to z\/x\.js$/m, "the fixture pairs by content");
+      assert.deepEqual(changedLines(diff).sort(), ["+*.js -diff", "+EVIL one", "+EVIL two", "-nothing alike"]);
+      assert.doesNotMatch(diff, /^Binary files /m);
+    });
+  });
+}
+
+test("nestedReposNote names the first 20 folders, on one line, and counts the rest", () => {
+  assert.equal(nestedReposNote([]), "");
+  const note = nestedReposNote(["a\nb\u2028c\u202Ed", ...Array.from({ length: 24 }, (_, i) => `repo-${i}`)]);
+  assert.match(note, /"a\\nb\\u2028c\\u202ed"/);
+  assert.doesNotMatch(note, /[\n\u2028\u202E]/);
+  assert.match(note, /"repo-18" and 5 more/);
+  assert.doesNotMatch(note, /repo-19/);
+});
+
+for (const [gitName, withGit] of EACH_GIT) {
+  const collect = collectWith(withGit);
+
+  test(`a marked file renamed into a folder of its own name shows its lines with ${gitName}`, () => {
+    const body = numbered(60, "body line");
+    const near = body.map((line, i) => (i === 3 ? "zed\n" : line)).join("");
+    const far = body.map((line, i) => (i > 40 && i < 53 ? line.replace("\n", " changed\n") : line)).join("");
+    withRepo({ files: { a: body.join(""), "z.js": near } }, ({ dir, env }) => {
+      for (const name of ["a", "z.js"]) fs.rmSync(path.join(dir, name));
+      write(dir, "a/c.js", near + "tiny\n");
+      write(dir, "a/b.js", far + "EVIL\n");
+      write(dir, "real.raw", BINARY);
+      write(dir, ".gitattributes", "b.js -diff\n");
+      const diff = collect(dir, env);
+      assert.match(diff, /^rename from a\nrename to a\/b\.js$/m, "the fixture pairs a with a/b.js");
+      assert.equal(countOf(diff, "\n+EVIL\n"), 1);
+      assert.equal(countOf(diff, "\n+tiny\n"), 1);
+      assert.equal(countOf(diff, "\nBinary files "), 1);
+      assert.ok(!diff.includes("BYTES"));
+    });
+  });
+
+  test(`many marked renames need no git call each with ${gitName}`, () => {
+    const files = {};
+    const renamed = {};
+    for (let i = 0; i < 20; i += 1) {
+      const first = numbered(40, `body ${i} line`);
+      const second = first.map((line, at) => (at < 6 ? line.replace("body", "other") : line));
+      Object.assign(files, { [`p/x${i}.js`]: first.join(""), [`m/y${i}.js`]: second.join(""), [`q/x${i}.js`]: `alone ${i}\n` });
+      Object.assign(renamed, { [`w/k${i}.js`]: first.join("") + "EVIL\n", [`z/x${i}.js`]: second.join("") + "EVIL\n" });
+    }
+    withRepo({ files }, ({ dir, env }) => {
+      for (const name of Object.keys(files)) fs.rmSync(path.join(dir, name));
+      for (const [name, content] of Object.entries(renamed)) write(dir, name, content);
+      write(dir, ".gitattributes", "*.js -diff\n");
+      const { result, count } = countGit(env, (traced) => collect(dir, traced));
+      assert.equal(countOf(result, "\n+EVIL\n"), 40);
+      assert.doesNotMatch(result, /^Binary files /m);
+      assert.ok(count <= 8, `${count} git processes`);
+    });
+  });
+
+  test(`a mark on every kind of change gives lines and no error with ${gitName}`, () => {
+    const files = { "mode.js": "one\n", "both.js": "one\n", "gone.js": "gone\n", "was-empty.js": "", "empty-gone.js": "", "link": "one", "moved.js": "same\n" };
+    withRepo({ files }, ({ dir, env }) => {
+      runGit(dir, ["config", "core.symlinks", "false"], { env });
+      runGit(dir, ["config", "core.fileMode", "false"], { env });
+      const sub = path.join(dir, "sub");
+      initGitRepo(sub, { env, files: { "inner.txt": "inner\n" } });
+      const blob = runGit(dir, ["rev-parse", "HEAD:link"], { env });
+      runGit(dir, ["update-index", "--cacheinfo", `120000,${blob},link`], { env });
+      runGit(dir, ["add", "sub"], { env });
+      runGit(dir, ["commit", "-m", "link and submodule"], { env });
+      const before = runGit(sub, ["rev-parse", "HEAD"], { env });
+      runGit(sub, ["commit", "--allow-empty", "-m", "ahead"], { env });
+      const after = runGit(sub, ["rev-parse", "HEAD"], { env });
+
+      runGit(dir, ["update-index", "--chmod=+x", "mode.js", "both.js"], { env });
+      write(dir, "both.js", "two\n");
+      write(dir, "link", "two");
+      write(dir, "was-empty.js", "filled\n");
+      write(dir, "new-empty.js", "");
+      write(dir, ".gitattributes", "* -diff\n");
+      for (const name of ["gone.js", "empty-gone.js", "moved.js"]) fs.rmSync(path.join(dir, name));
+      write(dir, "moved-to.js", "same\n");
+
+      const diff = collect(dir, env);
+      assert.doesNotMatch(diff, /^Binary files /m);
+      assert.equal(countOf(diff, "\nnew mode 100755\n"), 2);
+      assert.match(diff, /^rename from moved\.js$/m);
+      assert.deepEqual(
+        changedLines(diff).sort(),
+        ["+* -diff", "+filled", "+two", "+two", `+Subproject commit ${after}`, "-gone", "-one", "-one", `-Subproject commit ${before}`].sort()
+      );
+    });
+  });
+
+  test(`a marked file with a merge conflict shows its lines with ${gitName}`, () => {
+    withRepo({ files: { "a.js": "one\n" } }, ({ dir, env }) => {
+      runGit(dir, ["checkout", "-b", "other"], { env });
+      write(dir, "a.js", "theirs\n");
+      runGit(dir, ["commit", "-am", "theirs"], { env });
+      runGit(dir, ["checkout", "main"], { env });
+      write(dir, "a.js", "ours\n");
+      runGit(dir, ["commit", "-am", "ours"], { env });
+      assert.throws(() => runGit(dir, ["merge", "other"], { env }));
+      write(dir, ".gitattributes", "*.js -diff\n");
+      const diff = collect(dir, env);
+      assert.equal(countOf(diff, "\n+theirs\n"), 1, diff);
+    });
+  });
+}
+
+test("a mark does not hide a renamed text file with a NUL byte far into it", { skip: READS_REVISION_ATTRIBUTES ? false : "git reads no attributes of a revision" }, () => {
+  const body = numbered(700, "plain text body").join("") + "late\0\nend\n";
+  withRepo({ files: { "old.js": body } }, ({ dir, env }) => {
+    fs.rmSync(path.join(dir, "old.js"));
+    write(dir, "new.js", body + "EVIL\n");
+    const unmarked = collectChanges(dir, { env });
+    assert.match(unmarked.diff, /^\+EVIL$/m, "git itself shows the line");
+    write(dir, ".gitattributes", "*.js -diff\n");
+    const marked = collectChanges(dir, { env });
+    assert.equal(marked.error, null);
+    assert.match(marked.diff, /^\+EVIL$/m);
+  });
+});
+
+test("a newly marked file without any text is an error that names the file", () => {
+  withRepo({ files: { "a.js": "one\n" } }, ({ dir, env }) => {
+    write(dir, ".gitattributes", "*.js -diff\n");
+    write(dir, "a.js", "two\n");
+    const nothing = { status: 0, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    const result = withSpawn(
+      (native, command, args, options) => (args.includes("--text") ? nothing : native(command, args, options)),
+      () => collectChanges(dir, { env })
+    );
+    assert.equal(result.error?.code, "git_failed");
+    assert.match(result.error.message, /"a\.js"/);
+    assert.equal(result.diff, "");
   });
 });

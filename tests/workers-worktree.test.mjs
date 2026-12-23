@@ -13,6 +13,7 @@ import {
   removeWorktree,
 } from "../scripts/workers/worktree.mjs";
 import { MAX_DIFF_PREVIEW_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
+import { removeTree } from "./helpers.mjs";
 
 function git(cwd, args) {
   const res = spawnSync("git", args, {
@@ -172,8 +173,8 @@ describe("createWorktree and removeWorktree lifecycle", () => {
       );
     } finally {
       fx.cleanup();
-      fs.rmSync(nonGit, { recursive: true, force: true });
-      fs.rmSync(unbornRepo, { recursive: true, force: true });
+      removeTree(nonGit);
+      removeTree(unbornRepo);
     }
   });
 });

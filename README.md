@@ -10,20 +10,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v1.6.0"><img src="https://img.shields.io/badge/release-v1.6.0-orange" alt="Release v1.6.0" /></a>
-  <a href="https://codecov.io/gh/magalz/ignis-swarm"><img src="https://codecov.io/gh/magalz/ignis-swarm/graph/badge.svg" alt="Codecov Coverage" /></a>
-  <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
-  <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" /></a>
-  <a href="https://github.com/magalz/ignis-swarm/wiki"><img src="https://img.shields.io/badge/docs-GitHub%20Wiki-informational" alt="GitHub Wiki" /></a>
-  <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" /></a>
+  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v1.6.0"><img src="https://img.shields.io/badge/release-v1.6.0-orange" alt="Release v1.6.0" width="94" height="20" /></a>
+  <a href="https://codecov.io/gh/magalz/ignis-swarm"><img src="https://codecov.io/gh/magalz/ignis-swarm/graph/badge.svg" alt="Codecov Coverage" width="112" height="20" /></a>
+  <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" width="78" height="20" />
+  <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" width="118" height="20" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" width="78" height="20" /></a>
+  <a href="https://github.com/magalz/ignis-swarm/wiki"><img src="https://img.shields.io/badge/docs-GitHub%20Wiki-informational" alt="GitHub Wiki" width="110" height="20" /></a>
+  <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" width="134" height="20" /></a>
+  <a href="https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme"><img src="https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db" alt="M8ven Score" width="245" height="20" /></a>
 </p>
-
-<div align="center">
-
-[![M8ven Score](https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db)](https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme)
-
-</div>
 
 ---
 

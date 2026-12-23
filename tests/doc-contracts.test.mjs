@@ -268,6 +268,18 @@ test("plugin.json version, BROKER_VERSION, README.md, issue template, and worker
   );
 });
 
+test("every image of README.md states its width and height, so that Antigravity draws the badges in line", () => {
+  const readme = readRepoFile("README.md");
+  const images = readme.match(/<img\b(?:"[^"]*"|[^">])*>/g) ?? [];
+
+  assert.ok(images.length > 0, "README.md must have images");
+  assert.deepEqual(
+    images.filter((image) => !/\swidth="\d+"/.test(image) || !/\sheight="\d+"/.test(image)),
+    []
+  );
+  assert.deepEqual(readme.match(/!\[[^\]]*\]\([^)]*\)/g) ?? [], [], "a Markdown image cannot state its size");
+});
+
 test("README.md onboarding wizard label matches Q1–Q7 + Q8–Q9", () => {
   const readme = readRepoFile("README.md");
   assert.ok(
