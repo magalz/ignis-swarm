@@ -947,6 +947,7 @@ const CONTINUED_DELETIONS = [
   ["rm --recursive --force \\\r\n  ./build", null],
   ["rm -rf ./build \\\n  && mkdir build", null],
   ["rm -rf ./a \\\n  ./b 2>/dev/null", null],
+  ["rm -r -i \\\n  ./build", null],
   ["sudo rm -rf \\\n  /srv/app/build", null],
   ["bash -c 'rm -rf \\\n  ./build'", null],
   ["bash <<'EOF'\nrm -rf \\\n  ./build\nEOF", null],
@@ -967,7 +968,7 @@ const CONTINUED_DELETIONS = [
   ["rm --recursive --force \\\n  /", "deny"],
   ["bash -c 'rm -rf \\\n  /'", "deny"],
 
-  ...["rm", "rm -r", "rm -R", "rmdir", "rmdir -r", "rmdir -p", "rm -r -v", "rm -r -d", "rm -r -i", "rm -rv", "rm -r --verbose"].flatMap((head) =>
+  ...["rm", "rm -r", "rm -R", "rmdir", "rmdir -r", "rmdir -p", "rm -r -v", "rm -r -d", "rm -rv", "rm -r --verbose"].flatMap((head) =>
     ["\n./build", "\r\n./build", "\n-f x", "\necho x"].map((next) => [`${head} \\${next}`, "deny"]),
   ),
   ["rm \\\n  -rf \\\n\t./build", "deny"],
