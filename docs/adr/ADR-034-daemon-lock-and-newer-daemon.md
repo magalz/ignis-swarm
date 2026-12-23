@@ -52,10 +52,10 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - On macOS `ps` does not separate the arguments: a daemon of the folder `data -x` is taken for the one of `data` when the folder `data -x` no longer exists.
 - `stop` waits about 3 s before it finds out that `daemon.json` names another live program. A process that ends in that time counts as stopped.
 - A daemon that this user may not signal, for example one started with administrator rights, obeys the shutdown request, but `stop` says that it was not running.
-- When a data folder is renamed while its daemon runs, `stop` and the start still reach that daemon. When it hangs, they fail and name its process number. This ends when a folder exists again at the old path: then the daemon counts as one of another folder, and one with an open worker must be ended by hand.
+- When a data folder is renamed while its daemon runs, `stop` and the start still reach that daemon. When it hangs, they fail and name its process number, if it wrote the path. This ends when a folder exists again at the old path: then the daemon counts as one of another folder, and one with an open worker must be ended by hand.
 - In a copy whose original folder no longer exists or is not visible here, `stop` and the start still use the daemon of the original.
 - A daemon that was started through a link that now points to another folder is not recognized when it hangs or did not write the path. `daemon.json` is removed while it runs, and the next start starts a second one.
-- The same happens to a daemon that hangs, did not write the path, and was started through a link that no longer exists.
+- The same happens to a daemon that hangs, did not write the path, and was started through a path that no longer exists (a deleted link, a renamed folder).
 - A client of an older version does not compare the folder: in a copy, it still ends the daemon of the original.
 - In a copy of the folder of a daemon that did not write the path, the start still reuses that daemon when its version is accepted. A higher version number of the plugin ends this.
 - The session-start hook does not compare the folder: in a copy it still asks the daemon of the original (AGYSWM-284).
