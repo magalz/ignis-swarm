@@ -831,11 +831,12 @@ for (const stays of [false, true]) {
     if (!stays) await exited;
     t.mock.timers.tick(15_000);
     assert.equal((await call).installTarget, PLUGIN_REPO_URL);
+    assert.deepEqual([program.stdout.destroyed, program.stderr.destroyed], [true, true], "a pipe stays open and keeps the updater running");
     t.mock.timers.tick(1);
     t.mock.timers.reset();
-    if (stays) {
-      await exited;
-      if (process.platform === "win32") await waitUntil("the child of agy to end", () => !isPidAlive(left), 8000);
+    if (stays) await exited;
+    if (stays || process.platform !== "win32") {
+      await waitUntil("the child of agy to end", () => !isPidAlive(left), 8000);
     } else {
       await new Promise((resolve) => setTimeout(resolve, 100));
       assert.deepEqual(mock.calls.slice(1).map((entry) => entry.arguments[0]), []);
