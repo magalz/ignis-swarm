@@ -250,6 +250,20 @@ test("e2e closing stdin waits for the in-flight reply and exits 0", { timeout: 1
   assert.equal(b.lines[0].result.content[0].text, "slow");
 });
 
+test("an error of stdin rejects the bridge", () => {
+  const source = `
+    import { runMcpBridge } from ${JSON.stringify(new URL("../scripts/broker/bridge.mjs", import.meta.url).href)};
+    runMcpBridge().catch((err) => console.log("rejected: " + err.message));
+    process.stdin.destroy(new Error("boom"));`;
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+    input: "",
+    encoding: "utf8",
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  assert.equal(res.stdout, "rejected: boom\n", res.stderr);
+});
+
 test("e2e a tools/call with unescaped U+2028 and U+2029 gets its answer", { timeout: 150_000 }, async (t) => {
   const iso = setupBroker(t);
   const b = startBridge(t, iso.env);
