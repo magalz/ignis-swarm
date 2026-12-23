@@ -193,6 +193,7 @@ function runCommandBounded(command, args, { timeoutMs, cwd = os.tmpdir(), env = 
         env,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        detached: process.platform !== "win32",
         ...resolved.options,
       });
     } catch (err) {
@@ -222,6 +223,8 @@ function runCommandBounded(command, args, { timeoutMs, cwd = os.tmpdir(), env = 
     const timer = setTimeout(() => {
       timedOut = true;
       void endChildTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
       finish({
         ok: false,
         exitCode: null,

@@ -776,6 +776,8 @@ export async function tryCliFallback(kind, tool, args, cwd, timeoutMs = 30_000) 
       typeof timeoutMs === "number" && timeoutMs > 0
         ? setTimeout(() => {
             void endChildTree(proc);
+            proc.stdout.destroy();
+            proc.stderr.destroy();
             finish(reject, new BrokerError("timeout", `CLI fallback timeout after ${timeoutMs}ms`));
           }, timeoutMs)
         : null;
