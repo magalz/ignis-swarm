@@ -10,7 +10,7 @@ Workspace-scoped local MCP servers anchor their indexes or state on their workin
 ## Decision
 
 1. Key `Supervisor` pool entries by `(server, source, scope)` where `perWorkspace: true` servers resolve `scope` to canonical `repoRoot` (`.git` root), bounded by `maxWorkspaceInstances` (LRU eviction) and `idleTimeoutSecs` reaping.
-2. Terminate evicted or stopped child process trees using `taskkill /PID <pid> /T /F` on Windows and process-group signaling (`-pid`) on Unix.
+2. Terminate evicted or stopped child process trees using `taskkill /PID <pid> /T /F` on Windows and process-group signaling (`-pid`) on Unix. ADR-045 says when Windows children are ended.
 
 ## Consequences
 

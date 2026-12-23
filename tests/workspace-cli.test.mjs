@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACTIVE_DIR, MANIFEST_FILE, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
-import { describeRun, initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
+import { countGit, describeRun, initGitRepo, mkTemp, runGit, runNode } from "./helpers.mjs";
 
 const CLI_ENTRY = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -13,8 +13,8 @@ const CLI_ENTRY = path.resolve(
   "ignis-workspace.mjs"
 );
 
-function runCli(args, { cwd, input } = {}) {
-  return runNode(CLI_ENTRY, args, { cwd, input });
+function runCli(args, { cwd, input, env } = {}) {
+  return runNode(CLI_ENTRY, args, { cwd, input, env });
 }
 
 function sampleManifest(overrides = {}) {
@@ -855,4 +855,29 @@ test("write-manifest rejects empty stdin with a clear message", (t) => {
   const res = runCli(["write-manifest", "--stdin", "--cwd", base], { input: "   " });
   assert.equal(res.status, 1);
   assert.match(res.stderr, /manifest input is empty/);
+});
+
+test("init reads commit and branch with at most two git processes in every state of the repository", (t) => {
+  const base = mkTemp("ignis-ws-cli-probe-");
+  t.after(() => removeTree(base));
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: fs.realpathSync.native(base) };
+  const init = (dir) => {
+    const { result, count } = countGit(env, (traced) => runCli(["init", "--cwd", dir, "--json"], { env: traced }));
+    assert.equal(result.status, 0, describeRun(result));
+    const { baseSha, branch } = JSON.parse(result.stdout);
+    return { baseSha, branch, few: count > 0 && count <= 2 };
+  };
+
+  const plain = path.join(base, "plain");
+  fs.mkdirSync(plain);
+  assert.deepEqual(init(plain), { baseSha: null, branch: null, few: true });
+
+  const unborn = initGitRepo(path.join(base, "unborn"), { commit: false });
+  assert.deepEqual(init(unborn), { baseSha: "unborn", branch: "main", few: true });
+
+  const repo = initGitRepo(path.join(base, "repo"), { files: { "README.md": "hello\n" } });
+  const baseSha = runGit(repo, ["rev-parse", "HEAD"]);
+  assert.deepEqual(init(repo), { baseSha, branch: "main", few: true });
+  runGit(repo, ["checkout", "--detach"]);
+  assert.deepEqual(init(repo), { baseSha, branch: null, few: true });
 });

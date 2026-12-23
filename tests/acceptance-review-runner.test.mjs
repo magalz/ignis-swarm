@@ -19,7 +19,7 @@ import {
 } from "../scripts/run-acceptance-review.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { countGit, initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-acceptance-review.mjs");
@@ -1132,6 +1132,25 @@ spawnSync("git", ["commit", "-m", "unauthorized commit"], { cwd: process.cwd(), 
           { provider: "agy", model: "gemini-4-neon-high", effort: null },
         ]),
       }
+    );
+  });
+
+  it("a review starts at most 15 git processes with its two snapshots of the working tree", async () => {
+    await withFixture(
+      async ({ repo, shimDir, run, assertState }) => {
+        const { result, count } = countGit({}, (extra) =>
+          parseOut(
+            run(["--base", "base-ref", "--cwd", repo, "--json"], {
+              ...extra,
+              IGNIS_CLAUDE_CMD: createClaudeEchoShim(shimDir, "claude-counted"),
+            })
+          )
+        );
+        assert.equal(result.completed, true, result.reason);
+        assertState("reviewed");
+        assert.ok(count > 0 && count <= 15, `${count} git processes`);
+      },
+      { routing: chainRouting([CLAUDE_STEP]) }
     );
   });
 

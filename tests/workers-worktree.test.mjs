@@ -126,6 +126,28 @@ describe("createWorktree and removeWorktree lifecycle", () => {
     }
   });
 
+  it("asks git once for the root and the commit of the repository", () => {
+    const fx = makeTempFixture();
+    try {
+      const trace = path.join(fx.base, "trace");
+      fs.mkdirSync(trace);
+      const created = createWorktree({
+        dataDir: fx.dataDir,
+        repoRoot: fx.repoRoot,
+        workerId: "worker-01",
+        env: { ...process.env, GIT_TRACE2_EVENT: trace },
+      });
+      assert.equal(created.baseSha, git(fx.repoRoot, ["rev-parse", "HEAD"]));
+      const lookups = fs
+        .readdirSync(trace)
+        .filter((name) => fs.readFileSync(path.join(trace, name), "utf8").includes('"name":"rev-parse"'));
+      assert.equal(lookups.length, 1);
+      removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath: created.worktreePath });
+    } finally {
+      fx.cleanup();
+    }
+  });
+
   it("rejects invalid workerId, repoRoot, unborn HEAD, and non-git repoRoot with WorkerError(validation)", () => {
     const fx = makeTempFixture();
     const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-nongit-"));

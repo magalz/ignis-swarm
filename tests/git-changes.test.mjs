@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { collectChanges, gitEnv, gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
-import { initGitRepo, isolatedEnv, mkTemp, runGit } from "./helpers.mjs";
+import childProcess, { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead, headSha } from "../scripts/lib/git-changes.mjs";
+import { countGit, initGitRepo, isolatedEnv, mkTemp, runGit } from "./helpers.mjs";
 
 const ESC = String.fromCharCode(27);
 
@@ -22,6 +23,19 @@ function withRepo(options, fn) {
   } finally {
     iso.cleanup();
     rmTemp(dir);
+  }
+}
+
+// Run fn while every process start answers with `result`, for outcomes that a real git does not give on demand.
+function withSpawnResult(result, fn) {
+  const native = childProcess.spawnSync;
+  childProcess.spawnSync = () => result;
+  syncBuiltinESMExports();
+  try {
+    return fn();
+  } finally {
+    childProcess.spawnSync = native;
+    syncBuiltinESMExports();
   }
 }
 
@@ -455,4 +469,113 @@ test("gitEnv drops GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE and keeps the rest"
 
 test("gitEnv matches the names case-insensitively on win32", { skip: process.platform !== "win32" }, () => {
   assert.deepEqual(gitEnv({ git_index_file: "c", Git_Dir: "a", Path: "p" }), { Path: "p" });
+});
+
+test("collectChanges starts at most 4 git processes with untracked files and 3 without", () => {
+  withRepo({ files: { "a.txt": "one\n" } }, ({ dir, env }) => {
+    write(dir, "a.txt", "two\n");
+    const tracked = countGit(env, (traced) => collectChanges(dir, { env: traced }));
+    assert.equal(tracked.result.error, null);
+    assert.match(tracked.result.diff, /^\+two$/m);
+    write(dir, "new.txt", "new\n");
+    const untracked = countGit(env, (traced) => collectChanges(dir, { env: traced }));
+    assert.equal(untracked.result.error, null);
+    assert.match(untracked.result.diff, /^\+new$/m);
+    assert.ok(tracked.count > 0 && tracked.count <= 3, `${tracked.count} processes without untracked files`);
+    assert.ok(untracked.count > 0 && untracked.count <= 4, `${untracked.count} processes with untracked files`);
+  });
+});
+
+test("collectChanges with a base other than HEAD works in a repository with no commits", () => {
+  withRepo({ commit: false }, ({ dir, env }) => {
+    const base = runGit(dir, ["write-tree"], { env });
+    write(dir, "loose.txt", "untracked\n");
+    const result = collectChanges(dir, { env, base });
+    assert.equal(result.error, null);
+    assert.match(result.diff, /^\+untracked$/m);
+  });
+});
+
+test("collectChanges called for a subfolder lists its untracked files and every tracked change", () => {
+  withRepo({ files: { "top.txt": "one\n", "sub/a.txt": "one\n" } }, ({ dir, env }) => {
+    write(dir, "top.txt", "top\n");
+    write(dir, "sub/a.txt", "two\n");
+    write(dir, "sub/new.txt", "new\n");
+    write(dir, "outside.txt", "outside\n");
+    const result = collectChanges(path.join(dir, "sub"), { env });
+    assert.equal(result.error, null);
+    for (const line of [/^\+top$/m, /^\+two$/m, /^\+new$/m]) assert.match(result.diff, line);
+    assert.ok(!result.diff.includes("outside"));
+  });
+});
+
+test("gitToplevelAndHead gives the root and the commit from one process", () => {
+  withRepo({ files: { "sub/a.txt": "one\n" } }, ({ dir, env }) => {
+    const linked = path.join(dir, "línked wörktree");
+    const expected = (at) => ({ root: gitToplevel(at, { env }).root, headSha: headSha(at, { env }) });
+    const sub = path.join(dir, "sub");
+    const { result, count } = countGit(env, (traced) => gitToplevelAndHead(sub, { env: traced }));
+    assert.deepEqual(result, expected(sub));
+    assert.equal(fs.realpathSync.native(result.root), fs.realpathSync.native(dir));
+    assert.equal(count, 1);
+
+    runGit(dir, ["worktree", "add", "-b", "linked", linked], { env });
+    runGit(linked, ["commit", "--allow-empty", "-m", "ahead"], { env });
+    const inLinked = gitToplevelAndHead(linked, { env });
+    assert.deepEqual(inLinked, expected(linked));
+    assert.equal(fs.realpathSync.native(inLinked.root), fs.realpathSync.native(linked));
+    assert.notEqual(inLinked.headSha, result.headSha);
+
+    runGit(dir, ["checkout", "--detach"], { env });
+    assert.deepEqual(gitToplevelAndHead(dir, { env }), result);
+  });
+});
+
+test("gitToplevelAndHead reports unborn, notGit, ENOENT, timeout and git_failed", () => {
+  withRepo({ commit: false }, ({ dir, env }) => {
+    assert.deepEqual(gitToplevelAndHead(dir, { env }), { root: gitToplevel(dir, { env }).root, headSha: "unborn" });
+    assert.equal(gitToplevelAndHead(path.join(dir, ".git"), { env }).error?.code, "git_failed");
+  });
+  const iso = isolatedEnv();
+  const dir = mkTemp("ignis-gc-nogit-");
+  try {
+    const env = { ...iso.env, GIT_CEILING_DIRECTORIES: fs.realpathSync.native(path.dirname(dir)) };
+    assert.deepEqual(gitToplevelAndHead(dir, { env }), { notGit: true });
+    const noGitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== "PATH"));
+    noGitEnv.PATH = dir;
+    assert.equal(gitToplevelAndHead(dir, { env: noGitEnv }).error?.code, "ENOENT");
+  } finally {
+    iso.cleanup();
+    rmTemp(dir);
+  }
+  const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const late = withSpawnResult({ error, status: null }, () => gitToplevelAndHead("."));
+  assert.equal(late.error?.code, "timeout");
+  const empty = withSpawnResult({ status: 1, stdout: Buffer.alloc(0) }, () => gitToplevelAndHead("."));
+  assert.equal(empty.error?.code, "git_failed", "an exit without a path is not an unborn repository");
+});
+
+test("a line break in the root is part of the path, not the end of it", () => {
+  const top = path.resolve("a\nb");
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const answer = (status, text) => ({ status, stdout: Buffer.from(text) });
+  assert.deepEqual(withSpawnResult(answer(0, `${top}\n${sha}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: sha });
+  assert.deepEqual(withSpawnResult(answer(1, `${top}\n`), () => gitToplevelAndHead(".")), { root: top, headSha: "unborn" });
+  assert.deepEqual(withSpawnResult(answer(0, `${top}\n`), () => gitToplevel(".")), { root: top });
+});
+
+test("a repository in a folder with a line break is read in full", { skip: process.platform === "win32" }, () => {
+  withRepo({ commit: false }, ({ dir, env }) => {
+    const repo = path.join(dir, "a\nb");
+    initGitRepo(repo, { env, files: { "a.txt": "one\n" } });
+    const linked = path.join(dir, "linked");
+    runGit(repo, ["worktree", "add", "-b", "linked", linked], { env });
+    const found = gitToplevelAndHead(repo, { env });
+    assert.equal(fs.realpathSync.native(found.root), fs.realpathSync.native(repo));
+    write(linked, "new.txt", "new\n");
+    const result = collectChanges(linked, { env });
+    assert.equal(result.error, null);
+    assert.doesNotMatch(result.diff, /a\.txt/);
+    assert.match(result.diff, /^\+new$/m);
+  });
 });

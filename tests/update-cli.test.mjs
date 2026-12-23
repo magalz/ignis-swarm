@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import childProcess, { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isolatedEnv, runNode, BROKER_ENTRY, waitUntil } from "./helpers.mjs";
+import { isolatedEnv, killIfOwn, runNode, BROKER_ENTRY, waitUntil } from "./helpers.mjs";
+import { resolveInstallTarget } from "../scripts/ignis-update.mjs";
 import { writeUpdateState, updateStatePath, PLUGIN_REPO_URL } from "../scripts/lib/update-check.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { ensureDaemon, readDaemonInfo, isPidAlive } from "../scripts/broker/lifecycle.mjs";
@@ -602,3 +605,45 @@ test("corrupt update-state.json is refused by check, snooze, skip, and install; 
     assert.match(res.stderr, /error:/i);
   }
 });
+
+for (const stays of [false, true]) {
+  test(`a plugin list that times out ends on time when agy ${stays ? "still runs" : "has exited and its child holds the output"}`, async (t) => {
+    const iso = isolatedEnv();
+    const { agyCmd } = createFakeAgy(iso.dirs.root, {});
+    fs.writeFileSync(
+      path.join(path.dirname(agyCmd), "fake-agy.mjs"),
+      `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(iso.dirs.root)}], {
+        cwd: os.tmpdir(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true, detached: process.platform === "win32",
+      });
+      fs.writeSync(1, String(child.pid));
+      ${stays ? "" : "process.exit(0);"}`
+    );
+    let left;
+    const { mock } = t.mock.method(childProcess, "spawn");
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.restore();
+      syncBuiltinESMExports();
+      killIfOwn(left, iso.dirs.root);
+      iso.cleanup();
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const call = resolveInstallTarget(agyCmd);
+    const program = mock.calls[0].result;
+    const exited = once(program, "exit");
+    left = Number((await once(program.stdout, "data"))[0]);
+    if (!stays) await exited;
+    t.mock.timers.tick(15_000);
+    assert.equal((await call).installTarget, PLUGIN_REPO_URL);
+    t.mock.timers.tick(1);
+    t.mock.timers.reset();
+    if (stays) {
+      await exited;
+      if (process.platform === "win32") await waitUntil("the child of agy to end", () => !isPidAlive(left), 8000);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.deepEqual(mock.calls.slice(1).map((entry) => entry.arguments[0]), []);
+    }
+  });
+}

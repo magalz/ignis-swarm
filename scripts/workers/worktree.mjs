@@ -11,7 +11,7 @@ import {
   truncateUtf8Buffer,
   validateWorkerId,
 } from "./constants.mjs";
-import { DIFF_FLAGS, gitEnv, gitToplevel, headSha } from "../lib/git-changes.mjs";
+import { DIFF_FLAGS, gitEnv, gitToplevelAndHead, headSha } from "../lib/git-changes.mjs";
 
 const FULL_PATCH_MAX_BUFFER = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -194,7 +194,7 @@ export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
   }
 
   const cleanEnv = gitEnv(env);
-  const top = gitToplevel(repoRoot, { env: cleanEnv });
+  const top = gitToplevelAndHead(repoRoot, { env: cleanEnv });
   if (top.notGit) {
     throw new WorkerError("validation", `Not a git repository: ${repoRoot}`);
   }
@@ -203,7 +203,7 @@ export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
   }
 
   const resolvedRepoRoot = resolveCanonicalPath(top.root);
-  const baseSha = headSha(resolvedRepoRoot, { env: cleanEnv });
+  const baseSha = top.headSha;
   if (baseSha === "unborn") {
     throw new WorkerError("validation", `Cannot create worktree for repository with unborn HEAD: ${resolvedRepoRoot}`);
   }

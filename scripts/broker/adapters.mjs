@@ -167,6 +167,7 @@ export class BrokerError extends Error {
 
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
+const STDIN_CLOSE_GRACE_MS = 1500;
 
 function signalTree(pid, signal) {
   try {
@@ -212,6 +213,24 @@ export function killProcessTree(pid) {
       }
     }, 50);
   });
+}
+
+export async function endChildTree(child, { graceMs = 0 } = {}) {
+  if (!child?.pid) return;
+  if (process.platform === "win32") {
+    const hasExited = () => child.exitCode !== null || child.signalCode !== null;
+    if (!hasExited()) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => setImmediate(resolve), graceMs);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    if (hasExited()) return;
+  }
+  await killProcessTree(child.pid);
 }
 
 const MIN_SECRET_LENGTH = 4;
@@ -504,20 +523,21 @@ export class McpStdioAdapter extends McpAdapterBase {
     return Boolean(this.alive && this.proc && this.proc.exitCode === null && !this.proc.killed);
   }
 
-  async shutdown() {
+  async shutdown({ atOnce = false } = {}) {
     this.alive = false;
     if (this.eofTimer) {
       clearTimeout(this.eofTimer);
       this.eofTimer = null;
     }
     const proc = this.proc;
-    const pid = proc?.pid;
     const alreadyExited = !proc || proc.exitCode !== null || proc.signalCode !== null;
+    const treeFirst = atOnce && process.platform === "win32";
+    this.proc = null;
+    if (treeFirst && !alreadyExited) await endChildTree(proc);
     try {
       proc?.stdin?.end();
     } catch {}
-    this.proc = null;
-    if (pid && !alreadyExited) await killProcessTree(pid);
+    if (!treeFirst && !alreadyExited) await endChildTree(proc, { graceMs: STDIN_CLOSE_GRACE_MS });
   }
 }
 
@@ -758,7 +778,7 @@ export async function tryCliFallback(kind, tool, args, cwd, timeoutMs = 30_000) 
     const timer =
       typeof timeoutMs === "number" && timeoutMs > 0
         ? setTimeout(() => {
-            void killProcessTree(proc.pid);
+            void endChildTree(proc);
             finish(reject, new BrokerError("timeout", `CLI fallback timeout after ${timeoutMs}ms`));
           }, timeoutMs)
         : null;

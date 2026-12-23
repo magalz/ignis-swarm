@@ -14,7 +14,7 @@ import {
   reviewStatePath,
 } from "./broker/review-state.mjs";
 import { isMainModule } from "./lib/common.mjs";
-import { collectChanges, gitEnv, gitToplevel, headSha } from "./lib/git-changes.mjs";
+import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead } from "./lib/git-changes.mjs";
 import {
   DEFAULT_SMOKE_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
@@ -161,7 +161,7 @@ function openRepo(cwd, env) {
   if (!isDirectory(cwd)) {
     throw new Error(`--cwd is not a directory: ${cwd}`);
   }
-  const top = gitToplevel(cwd, { env });
+  const top = gitToplevelAndHead(cwd, { env });
   if (top.notGit) {
     throw new Error(`${cwd} is not inside a git repository`);
   }
@@ -169,11 +169,7 @@ function openRepo(cwd, env) {
     const code = top.error.code === "ENOENT" ? "git_failed" : top.error.code;
     return { error: { code, message: top.error.message } };
   }
-  try {
-    return { root: top.root, headSha: headSha(top.root, { env }) };
-  } catch (err) {
-    return { error: { code: "git_failed", message: err.message } };
-  }
+  return top;
 }
 
 function validateBaseRef(base) {

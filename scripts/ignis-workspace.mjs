@@ -43,31 +43,21 @@ const USAGE = [
 
 function probeGit(cwd) {
   const env = { ...gitEnv(), LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" };
-  const inside = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+  const head = spawnSync("git", ["rev-parse", "--is-inside-work-tree", "--verify", "-q", "HEAD"], {
     cwd,
     env,
     encoding: "utf8",
     timeout: 5000,
     windowsHide: true,
   });
-  if (inside.error || inside.status !== 0 || inside.stdout.trim() !== "true") {
+  const [inside, sha] = (head.stdout ?? "").trim().split(/\r?\n/);
+  if (head.error || inside !== "true") {
     return { baseSha: null, branch: null };
   }
 
   let baseSha = null;
-  const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: 5000,
-    windowsHide: true,
-  });
-  if (!head.error && head.status === 0) {
-    const sha = head.stdout.trim();
-    if (sha) baseSha = sha;
-  } else if (!head.error && head.status === 1) {
-    baseSha = "unborn";
-  }
+  if (head.status === 0 && sha) baseSha = sha;
+  else if (head.status === 1) baseSha = "unborn";
 
   let branch = null;
   const ref = spawnSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], {

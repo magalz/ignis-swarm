@@ -12,7 +12,7 @@ import {
   VALID_PERMISSION_MODES,
 } from "./constants.mjs";
 import { BROKER_VERSION } from "../broker/config.mjs";
-import { killProcessTree, resolvePlatformCommand } from "../broker/adapters.mjs";
+import { endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
 import { detectCli } from "../broker/onboarding.mjs";
 
 const ACP_PROTOCOL_VERSION = 1;
@@ -713,7 +713,6 @@ export class AcpWorkerClient {
     this._failAll(new Error("ACP worker client closed"));
 
     const proc = this.proc;
-    const pid = proc?.pid;
     this.proc = null;
 
     this._stopStdout?.();
@@ -723,12 +722,12 @@ export class AcpWorkerClient {
     this._stopStdout = null;
     this._errRl = null;
 
+    const treeFirst = process.platform === "win32";
+    const stillRuns = proc?.exitCode === null && !proc.killed;
+    if (treeFirst && stillRuns) await endChildTree(proc);
     try {
       proc?.stdin?.end();
     } catch {}
-
-    if (pid && proc?.exitCode === null && !proc?.killed) {
-      await killProcessTree(pid);
-    }
+    if (!treeFirst && stillRuns) await endChildTree(proc);
   }
 }

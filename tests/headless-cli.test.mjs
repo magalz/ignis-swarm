@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
@@ -30,7 +33,7 @@ import {
   runSmokeTest,
 } from "../scripts/lib/headless-cli.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
-import { mkTemp, removeTree } from "./helpers.mjs";
+import { killIfOwn, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
 
 const REVIEW_TOOLS_URL = new URL("../scripts/lib/review-tools.mjs", import.meta.url).href;
 
@@ -1704,4 +1707,53 @@ describe("headless-cli: executeFallbackChainAsync", () => {
       /startIndex/
     );
   });
+});
+
+describe("headless-cli: a program that has exited while its child holds the output", () => {
+  for (const how of ["timeout", "abort"]) {
+    it(`ends on time at the ${how}, and starts no taskkill on Windows`, async (t) => {
+      const dir = mkTemp("ignis-headless-left-");
+      const pidFile = path.join(dir, "child.pid");
+      const stub = writeStub(
+        dir,
+        "exits-with-child.mjs",
+        `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
+const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(dir)}], {
+  cwd: os.tmpdir(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true, detached: process.platform === "win32",
+});
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+process.exit(0);
+`
+      );
+      const { mock } = t.mock.method(childProcess, "spawn");
+      syncBuiltinESMExports();
+      t.after(() => {
+        mock.restore();
+        syncBuiltinESMExports();
+        if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), dir);
+        removeTree(dir);
+      });
+
+      const controller = new AbortController();
+      let stopAt = performance.now() + 2500;
+      const call = invokeCliAsync(stub, [], { timeoutMs: how === "timeout" ? 2500 : 60_000, signal: controller.signal });
+      const program = mock.calls[0].result;
+      if (how === "abort") {
+        await once(program, "exit");
+        stopAt = performance.now();
+        controller.abort();
+      }
+      const res = await call;
+      assert.ok(performance.now() - stopAt < 3000, "the call ended late");
+      assert.equal(program.exitCode, 0, "the program had not exited yet");
+      assert.equal(res.error?.code, how === "timeout" ? "ETIMEDOUT" : "ABORT_ERR");
+      assert.equal(res.cancelled, how === "abort");
+      if (process.platform === "win32") {
+        assert.deepEqual(mock.calls.slice(1).map((entry) => entry.arguments[0]), []);
+      } else {
+        const left = Number(fs.readFileSync(pidFile, "utf8"));
+        await waitUntil("the child to end", () => !isPidAlive(left), 5000);
+      }
+    });
+  }
 });

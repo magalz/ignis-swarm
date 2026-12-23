@@ -559,7 +559,7 @@ export class WorkerPool {
         },
         onExit: (info) => {
           this.#releaseHeldText(worker);
-          if (worker.state === "stopped") return;
+          if (worker.state === "stopped" || (worker.state === "error" && !info?.error)) return;
           const err = info?.error;
           if (err || (info?.code !== 0 && info?.code !== null && info?.code !== undefined)) {
             const msg = this.#redact(

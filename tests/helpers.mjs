@@ -1,6 +1,7 @@
 // Shared test helpers. Importing this module has no side effects.
 // Not a test file: `node --test tests/*.test.mjs` does not run it.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +22,8 @@ const REPO_GIT_CONFIG = `[user]
 \tauto = false
 [gc]
 \tauto = 0
+[core]
+\tfsmonitor = false
 `;
 
 const ISOLATED_GIT_CONFIG = `${REPO_GIT_CONFIG}[init]
@@ -160,8 +163,9 @@ function killTree(pid) {
 
 /**
  * Stop the broker daemon an isolated test left behind: its daemon.json is in one of
- * the iso folders. Only a pid recorded there and still running the broker's daemon
- * entry is touched, so a daemon from any other folder is never reached.
+ * the iso folders. "ignis-broker stop" checks by itself that the process is the daemon of
+ * that folder. A pid that is still alive after it is killed only when it runs the broker's
+ * daemon entry for this root, so a daemon from any other folder is never reached.
  */
 function stopLeftoverDaemons(dirs, env) {
   const seen = new Set();
@@ -174,11 +178,10 @@ function stopLeftoverDaemons(dirs, env) {
     }
     if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || seen.has(pid) || !isPidAlive(pid)) continue;
     seen.add(pid);
-    if (!isBrokerDaemon(pid, dirs.root)) continue;
-    spawnSync(process.execPath, [BROKER_ENTRY, "stop"], { env, timeout: 15_000, windowsHide: true });
-    if (waitForExit(pid, 3000)) continue;
-    // The wait above is long enough for the pid to be reused: confirm it is still the daemon.
-    if (isBrokerDaemon(pid, dirs.root)) killTree(pid);
+    // Aimed at the folder that holds this daemon.json: `env` may name the data folder of another test.
+    spawnSync(process.execPath, [BROKER_ENTRY, "stop"], { env: { ...env, IGNIS_BROKER_DATA: dir }, timeout: 15_000, windowsHide: true });
+    if (!isPidAlive(pid) || !isBrokerDaemon(pid, dirs.root)) continue;
+    killTree(pid);
     waitForExit(pid, 5000);
   }
 }
@@ -254,25 +257,82 @@ export function runGit(cwd, args, { env } = {}) {
   return res.stdout.trim();
 }
 
+// The filter makes Node copy in JavaScript: on Windows the native copy of Node 22 writes to
+// another folder when the path has a character outside ASCII.
+function copyTree(from, to) {
+  fs.cpSync(from, to, { recursive: true, filter: () => true });
+}
+
+/** Call `fn` with `env` plus a git trace folder; returns its result and the number of git processes, those that git starts itself included. */
+export function countGit(env, fn) {
+  const trace = mkTemp("ignis-git-trace-");
+  try {
+    const result = fn({ ...env, GIT_TRACE2_EVENT: trace });
+    return { result, count: fs.readdirSync(trace).length };
+  } finally {
+    removeTree(trace);
+  }
+}
+
+let templates;
+
+/** The .git folders that initGitRepo copies: one without a commit, and in `committed` one per templateKey. They are removed when the process ends. */
+function gitTemplates() {
+  if (templates) return templates;
+  const root = mkTemp("ignis-git-template-");
+  process.once("exit", () => removeTree(root));
+  const gitConfig = path.join(root, "gitconfig");
+  fs.writeFileSync(gitConfig, ISOLATED_GIT_CONFIG);
+  const env = { ...withoutStrippedEnv(process.env), GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
+  runGit(root, ["init", "--initial-branch=main"], { env });
+  const unborn = path.join(root, ".git");
+  fs.appendFileSync(path.join(unborn, "config"), REPO_GIT_CONFIG);
+  templates = { root, unborn, committed: new Map() };
+  return templates;
+}
+
+/** What decides the commit of `files`: the paths, the exact bytes, and the text of the global git config, which can convert or ignore files. A file that this config names is not part of it. */
+function templateKey(files, env = process.env) {
+  const config = env.GIT_CONFIG_GLOBAL;
+  const settings = fs.existsSync(config ?? "") ? fs.readFileSync(config, "utf8") : [config, env.HOME, env.USERPROFILE];
+  const contents = Object.entries(files).map(([relPath, content]) => [relPath, createHash("sha256").update(content).digest("hex")]);
+  return JSON.stringify([settings, env.GIT_CONFIG_NOSYSTEM, contents.sort(([a], [b]) => (a < b ? -1 : 1))]);
+}
+
 /**
  * Create a git repository in `dir` on branch main, write `files` (relative path
  * to content) and, unless `commit` is false, record them in one commit. The repo
  * carries its own identity and commit.gpgsign=false, so it commits even when
  * `env` is not isolated. Automatic maintenance is off (maintenance.auto=false,
- * gc.auto=0), so a commit starts no extra git process.
+ * gc.auto=0) and so is core.fsmonitor, so git starts no extra process. The .git folder is a copy
+ * of a template; git runs only for the first repository with these files, when
+ * `dir` already holds something, or when `env` sets git variables of its own.
+ * Repositories with the same files have the same commit id, and the index of a copy
+ * holds other file times: `git diff-index`, `git diff-files` and `git apply --index` need a
+ * `git update-index -q --refresh` first. Throws when `dir` is already a repository.
  */
 export function initGitRepo(dir, { env, commit = true, files = {} } = {}) {
   fs.mkdirSync(dir, { recursive: true });
-  runGit(dir, ["init", "--initial-branch=main"], { env });
-  fs.appendFileSync(path.join(dir, ".git", "config"), REPO_GIT_CONFIG);
+  const ownGitEnv = Object.keys(env ?? {}).some((key) => /^GIT_/i.test(key) && STRIPPED_ENV.test(key));
+  const key = commit && !ownGitEnv && fs.readdirSync(dir).length === 0 ? templateKey(files, env) : null;
+  const { root, unborn, committed } = gitTemplates();
+  const template = committed.get(key);
+  const gitDir = path.join(dir, ".git");
+  fs.mkdirSync(gitDir);
+  copyTree(template ?? unborn, gitDir);
   for (const [relPath, content] of Object.entries(files)) {
     const target = path.join(dir, relPath);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
   }
-  if (commit) {
+  if (commit && !template) {
     runGit(dir, ["add", "-A"], { env });
     runGit(dir, ["commit", "--allow-empty", "-m", "initial commit"], { env });
+    if (key) {
+      const copy = path.join(root, String(committed.size));
+      copyTree(gitDir, copy);
+      committed.set(key, copy);
+    }
   }
   return dir;
 }

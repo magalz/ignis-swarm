@@ -312,3 +312,69 @@ setTimeout(() => { throw new Error("crash-admin-boom"); }, 300);`
   }).catch(() => {});
   assert.equal(await closed, 1, "the admin shutdown turned the crash into a clean exit");
 });
+
+test("a crash ends two servers that ignore the closed stdin, and the child of each", async (t) => {
+  const iso = isolatedEnv();
+  const work = mkTemp("ignis-crash-trees-");
+  const trigger = path.join(work, "go");
+  const readPids = () =>
+    ["one", "two"].flatMap((name) => {
+      const file = path.join(work, `${name}.pids`);
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8").split(" ").map(Number) : [];
+    });
+  t.after(() => {
+    killDaemon(iso.dirs.brokerData);
+    for (const pid of readPids()) killIfOwn(pid, work);
+    iso.cleanup();
+    fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const mock = path.join(work, "tree-mock.mjs");
+  fs.writeFileSync(
+    mock,
+    `
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import readline from "node:readline";
+const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", process.argv[1]], {
+  stdio: "ignore",
+  windowsHide: true,
+  detached: process.platform === "win32",
+});
+fs.writeFileSync(process.argv[2], process.pid + " " + child.pid);
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send(msg.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} } });
+  else if (msg.method === "tools/call") send(msg.id, { content: [{ type: "text", text: "pong" }], isError: false });
+});
+setInterval(() => {}, 1000);
+`
+  );
+  const server = (name) => ({ transport: "stdio", command: process.execPath, args: [mock, path.join(work, `${name}.pids`)] });
+  fs.writeFileSync(
+    path.join(iso.dirs.brokerHome, "servers.json"),
+    JSON.stringify({ version: 1, defaults: { idleTimeoutSecs: 60 }, servers: { one: server("one"), two: server("two") } })
+  );
+  const closed = startHarness(
+    iso,
+    work,
+    `
+const fs = await import("node:fs");
+setInterval(() => {
+  if (fs.existsSync(${JSON.stringify(trigger)})) throw new Error("crash-trees-boom");
+}, 100);
+`
+  );
+  await waitFor(() => fs.existsSync(daemonInfoPath(iso.dirs.brokerData)), 8000);
+  for (const name of ["one", "two"]) {
+    const res = runNode(BIN, ["call", name, "ping"], { env: iso.env, timeoutMs: 15_000 });
+    assert.match(res.stdout, /pong/, `call failed: ${res.stderr}`);
+  }
+  const pids = readPids();
+  assert.deepEqual(pids.map(isPidAlive), [true, true, true, true]);
+  fs.writeFileSync(trigger, "1");
+  assert.equal(await closed, 1);
+  await waitFor(() => !pids.some(isPidAlive), 4000);
+  // A number that is alive again may belong to another process by now: only our own count.
+  assert.deepEqual(pids.filter((pid) => killIfOwn(pid, work)), [], "a server or its child survived the crash");
+});

@@ -11,7 +11,7 @@ import {
   reviewStatePath,
 } from "../scripts/broker/review-state.mjs";
 import { buildClaudeArgs, buildCodexArgs } from "../scripts/run-blind-review.mjs";
-import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
+import { countGit, initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
@@ -1439,6 +1439,17 @@ process.stdout.write("Status: PASS\\n");
         { status: record.status, headSha: record.headSha },
         { status: "reviewed", headSha: before }
       );
+    });
+  });
+
+  it("a review starts at most 5 git processes", async () => {
+    await withFixture(async ({ repo, shimDir, run, assertState }) => {
+      const { result, count } = countGit({}, (extra) =>
+        parseOut(run(jsonArgs(repo), { ...extra, IGNIS_CLAUDE_CMD: createEchoShim(shimDir, "ok") }))
+      );
+      assert.equal(result.completed, true);
+      assertState("reviewed");
+      assert.ok(count > 0 && count <= 5, `${count} git processes`);
     });
   });
 

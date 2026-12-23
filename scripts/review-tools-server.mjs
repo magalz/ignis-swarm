@@ -6,7 +6,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import "./lib/program-lookup.mjs";
-import { killProcessTree, resolvePlatformCommand } from "./broker/adapters.mjs";
+import { endChildTree, killProcessTree, resolvePlatformCommand } from "./broker/adapters.mjs";
 import { BROKER_VERSION } from "./broker/config.mjs";
 import { CONTROL_CHARS_RE, boundedEcho, isPlainObject } from "./lib/common.mjs";
 import { gitEnv } from "./lib/git-changes.mjs";
@@ -85,7 +85,7 @@ function signalProcessGroup(pid, signal) {
 }
 
 async function stopTree(child) {
-  await killProcessTree(child.pid);
+  await endChildTree(child);
   child.kill("SIGKILL");
 }
 

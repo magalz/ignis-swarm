@@ -52,7 +52,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - The Claude acceptance call, and only that one, runs with `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0`. With `CLAUDE_AUTO_BACKGROUND_TASKS=1` in the user's environment, the result of a 135 s check was lost and the step ended without a verdict.
 
 **End of the review**
-- At its own time limit a check gets SIGTERM first on POSIX, and SIGKILL 1.5 s later. When the server ends on POSIX, it stops the process groups of its checks with SIGKILL at once: the runner kills the server itself 1.5 s after SIGTERM, so a longer wait would leave the check running. On Windows `taskkill` ends the process tree in both cases.
+- At its own time limit a check gets SIGTERM first on POSIX, and SIGKILL 1.5 s later. When the server ends on POSIX, it stops the process groups of its checks with SIGKILL at once: the runner kills the server itself 1.5 s after SIGTERM, so a longer wait would leave the check running. On Windows `taskkill` ends the process tree in both cases, unless the check has already exited (ADR-045).
 - The server reports each check when it starts and again when it ends. A check without the second event is in `checks` with `exitCode: null`, `timedOut: false` and `durationMs: null`: it did not finish. The server writes nothing while it stops, because the runner reads the report and removes its folder as soon as `claude` ends.
 
 **Git and program lookup**

@@ -356,3 +356,37 @@ test("sweepErrors never carry config file content", async (t) => {
   assert.match(sweepErrors[0].message, /line \d+, column \d+/);
   assert.equal(JSON.stringify(sweepErrors).includes(secret), false);
 });
+
+test("Supervisor.shutdown stops the servers at the same time", async (t) => {
+  const { sup, repo, call, home } = setup(t, { servers: { a: {}, b: {}, c: {} } });
+  const script = path.join(home, "mock.mjs");
+  fs.appendFileSync(script, 'process.on("SIGTERM", () => {});\nsetInterval(() => {}, 1000);\n');
+  const dir = repo();
+  for (const name of ["a", "b", "c"]) await call(name, dir);
+  const procs = [...sup.pool.values()].map((entry) => entry.adapter.proc);
+  const startedAt = performance.now();
+  await sup.shutdown();
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 3 * 1500, `three servers took ${Math.round(elapsedMs)} ms, each one takes at least 1500 ms`);
+  await waitUntil("the servers to end", () => procs.every((proc) => proc.exitCode !== null || proc.signalCode !== null), 5000);
+});
+
+test("a server whose shutdown fails late does not keep the others from stopping, and the error is reported", async (t) => {
+  const { sup, repo, call } = setup(t, { servers: { a: {}, b: {}, c: {} } });
+  const dir = repo();
+  for (const name of ["a", "b", "c"]) await call(name, dir);
+  const [first, ...others] = [...sup.pool.values()];
+  const procs = others.map((entry) => entry.adapter.proc);
+  const realShutdown = first.adapter.shutdown.bind(first.adapter);
+  first.adapter.shutdown = async () => {
+    await waitUntil("the other servers to end", () => procs.every((proc) => proc.exitCode !== null || proc.signalCode !== null), 8000);
+    throw new Error("shutdown failed");
+  };
+  try {
+    await sup.shutdown();
+    assert.deepEqual(sup.sweepErrors.map(({ server, message }) => ({ server, message })), [{ server: "a", message: "shutdown failed" }]);
+    assert.deepEqual([...sup.retiredEntries], [first]);
+  } finally {
+    first.adapter.shutdown = realShutdown;
+  }
+});
