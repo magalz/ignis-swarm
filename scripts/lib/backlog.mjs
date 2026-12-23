@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { CONTROL_CHARS_RE, boundedEcho, isIsoTimestamp, isPlainObject, writePrivateFileAtomic } from "./common.mjs";
+import { CONTROL_CHARS_RE, boundedEcho, isIsoTimestamp, isPlainObject, stripBom, writePrivateFileAtomic } from "./common.mjs";
 import {
   WORKSPACE_STATE_DIR,
   assertContainedEntry,
@@ -180,7 +180,7 @@ export function readBacklog(cwd) {
 
   let parsed;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(stripBom(text));
   } catch {
     throw new Error(`invalid backlog file: ${backlogPath}`);
   }
