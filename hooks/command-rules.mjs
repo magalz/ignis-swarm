@@ -283,7 +283,7 @@ function scan(script, escapes, stringMode, ticks) {
         frame.parens = Math.max(0, frame.parens - 1);
         endSegment(true);
       }
-    } else if ((ch === "{" && next !== "}" && script[i - 1] !== "$" && script[i - 1] !== "@") || (ch === "}" && (next === "" || BRACE_NEIGHBOUR.test(next)) && !frame.braced)) {
+    } else if ((ch === "{" && next !== "}" && !/[$@]["']?$/.test(script.slice(Math.max(0, i - 2), i))) || (ch === "}" && (next === "" || BRACE_NEIGHBOUR.test(next)) && !frame.braced)) {
       endWord(ch === "{");
       endSegment(true);
     } else if (ch === "&" && next === "&") {
