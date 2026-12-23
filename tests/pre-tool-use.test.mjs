@@ -933,6 +933,65 @@ for (const command of [
   });
 }
 
+const CONTINUED_DELETIONS = [
+  ["rm -rf \\\n  ./build", null],
+  ["rm -rf \\\r\n  ./build", null],
+  ["rm -r \\\n-f x", null],
+  ["rm -r \\\r\n-f x", null],
+  ["rm -rf ./a \\\n  ./b \\\n  ./c", null],
+  ["rm \\\n  -rf \\\n\t./build", null],
+  ["rm --recursive --force \\\n  ./build", null],
+  ["rm -rf ./build \\\n  && mkdir build", null],
+  ["sudo rm -rf \\\n  /srv/app/build", null],
+  ["rmdir \\\n  ./a \\\n  ./b", null],
+  ["rmdir -p \\\n  a/b", null],
+  ["bash -c 'rm -rf \\\n  ./build'", null],
+  ["bash <<'EOF'\nrm -rf \\\n  ./build\nEOF", null],
+  ["(cd x && rm -rf \\\n  ./build)", null],
+
+  ["rm -rf \\\n  /", "deny"],
+  ["rm -rf \\\r\n  /", "deny"],
+  ["rm -rf \\\n  /*", "deny"],
+  ["rm -rf \\\n  C:\\", "deny"],
+  ["rm -rf \\\n  ~", "deny"],
+  ["rm -rf \\\r\n  $HOME", "deny"],
+  ['rm -rf \\\n  "$HOME"/*', "deny"],
+  ["rm -rf ./a \\\n  ./b \\\n  ~/", "deny"],
+  ["rm -r \\\n-f /", "deny"],
+  ["bash -c 'rm -rf \\\n  /'", "deny"],
+
+  ["rm -rf \\", "deny"],
+  ["rm -rf \\ x", "deny"],
+  ["rm -rf \\ \n  x", "deny"],
+  ["rm -rf \\ \\\n  x", "deny"],
+  ["rm -rf \\; echo x", "deny"],
+  ["rm -rf \\\n", "deny"],
+  ["rm -rf \\\r\n", "deny"],
+  ["rm -rf \\\n  \necho x", "deny"],
+  ["rm -rf \\\n  \\", "deny"],
+  ["rm -rf \\\\\n  x", "deny"],
+  ['rm -rf "\\"\n  x', "deny"],
+  ["rm -rf /\\\n  x", "deny"],
+  ["rm -rf C:\\\n  x", "deny"],
+  ["rm -rf \\`\n\n  x", "deny"],
+  ["rm -rf \\^\n\n  x", "deny"],
+  ["Remove-Item -Recurse \\", "deny"],
+  ["Remove-Item -Recurse \\\n  x", "deny"],
+  ["rm -Recurse -Force \\\n  x", "deny"],
+  ["rm -r -Path \\\n  x", "deny"],
+  ["rd /s \\", "deny"],
+  ["rd /s \\\r\n  x", "deny"],
+  ["rmdir /s \\\r\n  x", "deny"],
+];
+
+for (const [command, decision] of CONTINUED_DELETIONS) {
+  test(`evaluateCommand on a deletion with a backslash at a line end ${JSON.stringify(command)} is ${decision}`, () => {
+    const result = withFakeHome(FAKE_HOME, () => evaluateCommand(command));
+    assert.equal(result?.decision ?? null, decision);
+    if (decision !== null) assert.ok(result.reason.includes(DELETE_ROOT), result.reason);
+  });
+}
+
 test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
   for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
     assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);
