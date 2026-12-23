@@ -10,6 +10,7 @@ import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scrip
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { removeWorktree } from "../scripts/workers/worktree.mjs";
+import { removeTree } from "./helpers.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -786,7 +787,7 @@ function withDir(makeDir, run) {
     try {
       await run(tmp);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      removeTree(tmp);
     }
   };
 }

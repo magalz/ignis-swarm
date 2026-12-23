@@ -12,7 +12,7 @@ import { WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { initGitRepo, killIfOwn, waitUntil } from "./helpers.mjs";
+import { initGitRepo, killIfOwn, removeTree, waitUntil } from "./helpers.mjs";
 
 const MOCK_ACP_SCRIPT = `
 import { spawn } from "node:child_process";
@@ -386,7 +386,7 @@ function prepareMock() {
 
 function removeMock() {
   if (tmpRoot) {
-    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeTree(tmpRoot);
   }
 }
 

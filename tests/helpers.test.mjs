@@ -43,7 +43,7 @@ function withProcessEnv(patch, fn) {
 }
 
 function rmTemp(...dirs) {
-  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs) removeTree(dir);
 }
 
 // A global git config that would break an unisolated commit: it signs every
