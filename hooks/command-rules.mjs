@@ -24,7 +24,7 @@ const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
-const NOT_JUST_JOINED_LINES = /["'`#^<]|\\(?!\r?\n)/;
+const NOT_JUST_JOINED_LINES = /["'`#^<$\r]|\\(?!\n)/;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
 const POWERSHELL_VALUE_PARAMETERS = [
   ["-path", 2, true],
@@ -335,7 +335,7 @@ function scan(script, escapes, stringMode, ticks, continuesLines) {
       endWord();
     } else {
       frame.unclear ||= ch === "#" && frame.current === null;
-      frame.continuesLine ||= continuesLines && ch === "\\" && frame.current === null && /^\r?\n/.test(script.slice(i + 1, i + 3));
+      frame.continuesLine ||= continuesLines && ch === "\\" && frame.current === null && script[i + 1] === "\n";
       frame.current = (frame.current ?? "") + ch;
     }
   }

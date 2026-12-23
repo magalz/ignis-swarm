@@ -522,7 +522,7 @@ async function main() {
   }
   const onboarding = onboardingDiag?.state ?? null;
 
-  const interactive = process.env.IGNIS_SWARM_WORKER !== "1" && isInteractiveUserSession(payload);
+  const interactive = isInteractiveUserSession(payload);
   const onboardingDone = onboarding?.completed === true || onboarding?.skipped === true;
 
   let onboardingNotice = null;
