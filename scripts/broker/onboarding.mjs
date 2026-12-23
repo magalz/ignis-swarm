@@ -792,7 +792,7 @@ export function detectCli(cmd) {
       .filter(Boolean);
     const validExt = rawExts.includes(ext) || [".exe", ".com", ".cmd", ".bat"].includes(ext);
     try {
-      if (validExt && fs.statSync(resolved).isFile()) {
+      if (validExt && path.basename(resolved) !== resolved && fs.statSync(resolved).isFile()) {
         return { available: true, path: resolved };
       }
     } catch {}

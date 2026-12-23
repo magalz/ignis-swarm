@@ -109,7 +109,7 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
 
   const resolved = resolveWindowsExecutable(command, env);
   if (/\.(cmd|bat)$/i.test(resolved)) {
-    const unwrapped = unwrapNodeCmdShim(resolved);
+    const unwrapped = path.basename(resolved) === resolved ? null : unwrapNodeCmdShim(resolved);
     if (unwrapped) {
       return {
         command: process.execPath,
