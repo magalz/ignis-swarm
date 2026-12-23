@@ -178,6 +178,63 @@ test("session-start hints the ADR index of a project that has one", () => {
   });
 });
 
+function indexHint(...indexes) {
+  return ADR_HINT.replace("docs/adr/INDEX.md", indexes.join(", "));
+}
+
+function writeIndex(dir, kind) {
+  fs.mkdirSync(path.join(dir, "docs", kind), { recursive: true });
+  fs.writeFileSync(path.join(dir, "docs", kind, "INDEX.md"), "");
+}
+
+test("session-start names the decision indexes of the repository in a subfolder, as seen from there", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { markers: [".git"], adr: true });
+    writeIndex(dir, "bdr");
+    const nested = path.join(dir, "packages", "core");
+    fs.mkdirSync(nested, { recursive: true });
+    const hint = () => nonRoutingText(runHook(iso, { cwd: nested, lastUserInput: "hello" }));
+
+    const ofRoot = ["../../docs/adr/INDEX.md", "../../docs/bdr/INDEX.md"];
+    assert.equal(hint(), indexHint(...ofRoot));
+    for (const index of ofRoot) assert.equal(fs.existsSync(path.join(nested, index)), true, index);
+
+    writeIndex(nested, "adr");
+    assert.equal(hint(), indexHint(...ofRoot, "docs/adr/INDEX.md"));
+  });
+});
+
+test("session-start names no index of a parent folder outside a repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { adr: true });
+    const nested = path.join(dir, "packages");
+    fs.mkdirSync(nested);
+    fs.writeFileSync(path.join(nested, "package.json"), "{}");
+    writeProjectState(nested, { setup: "done" });
+    assert.equal(nonRoutingText(runHook(iso, { cwd: nested, lastUserInput: "hello" })), "");
+  });
+});
+
+test("session-start alerts in a subfolder about the untrusted broker config of the repository", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = projectDir(iso, { markers: [".git"] });
+    const file = path.join(dir, ".agents", "ignis-broker.json");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, servers: {} }));
+    const nested = path.join(dir, "packages", "core");
+    fs.mkdirSync(nested, { recursive: true });
+    const alert = (cwd) => nonRoutingText(runHook(iso, { cwd, lastUserInput: "hello" }));
+    assert.equal(
+      alert(nested),
+      `[ignis-broker Alert] Local config error detected (untrusted local config ${file}: not trusted yet; review it, then run: ignis-broker trust --cwd "${dir}"). Global fallback config is active.`
+    );
+    assert.equal(alert(nested), alert(dir));
+  });
+});
+
 test("session-start alerts about a broken local broker config reported by the broker CLI", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
