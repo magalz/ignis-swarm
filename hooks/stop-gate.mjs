@@ -57,12 +57,15 @@ const BANNED_DIFF_PATTERNS = [
 const UNKNOWN_REVISION = 128;
 
 function resolveBase(root, env) {
+  let unanswered = null;
   for (const target of ["@{upstream}", "origin/HEAD"]) {
     const options = { cwd: root, env, encoding: "utf8", timeout: 1000, windowsHide: true };
     const res = spawnSync("git", ["merge-base", "HEAD", target], options);
     if (!res.error && res.status === 0) return res.stdout.trim() || "HEAD";
-    if (!res.error && res.status !== UNKNOWN_REVISION) return "HEAD";
+    if (res.error) unanswered ??= `git merge-base HEAD ${target}: ${res.error.message}`;
+    else if (res.status !== UNKNOWN_REVISION) break;
   }
+  if (unanswered) process.stderr.write(`ignis-swarm stop-gate: ${unanswered}\n`);
   return "HEAD";
 }
 
