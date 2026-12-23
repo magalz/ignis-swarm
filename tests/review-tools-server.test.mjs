@@ -591,6 +591,14 @@ test("git is not taken from a PATH folder inside the repository, and the checks 
   assert.ok(text.includes(`\n${link}${path.delimiter}${inside}${path.delimiter}`), text);
 });
 
+test("git is taken from a quoted folder of PATH", { skip: process.platform !== "win32" && "quotes in PATH exist only on Windows" }, async (t) => {
+  const ctx = setup(t);
+  const key = pathKey(ctx.env);
+  const folders = ctx.env[key].split(path.delimiter).filter(Boolean);
+  ctx.env[key] = folders.map((dir) => `"${dir.replaceAll('"', "")}"`).join(path.delimiter);
+  assert.match((await start(t, ctx).call("git_log", {})).text, /initial commit/);
+});
+
 test("git is refused when PATH has no folder outside the repository", async (t) => {
   const ctx = setup(t);
   const inside = path.join(ctx.repo, "bin");

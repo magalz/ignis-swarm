@@ -148,6 +148,22 @@ test("a relative program with a folder starts, and so does one of the PATH that 
   assert.deepEqual(JSON.parse(output), WIN ? [0, 0, 0] : [0, 0]);
 });
 
+test("a quoted PATH entry with semicolons is one folder", ONLY_WINDOWS, (t) => {
+  const cwd = mk(t);
+  plant(path.join(cwd, "bin"), "ignis-planted");
+  const env = childEnv(t);
+  const real = path.join(mk(t), "a;bin;b");
+  plant(real, "ignis-real");
+  env[pathKey(env)] = `"${real}"`;
+  const output = runSource(
+    t,
+    `import { resolveWindowsExecutable } from ${moduleUrl("scripts", "broker", "adapters.mjs")};
+    console.log(JSON.stringify(["ignis-planted", "ignis-real"].map((name) => resolveWindowsExecutable(name))));`,
+    { cwd, env }
+  );
+  assert.deepEqual(JSON.parse(output), ["ignis-planted", path.join(real, "ignis-real.exe")]);
+});
+
 /** PATH after the import of program-lookup.mjs, for each value of PATH before it. */
 function pathsAfterImport(t, values) {
   const output = runSource(
@@ -190,6 +206,8 @@ test("only the folders of PATH that do not depend on the current drive or folder
         ['bin;"C:\\a;b"', '"C:\\a;b"'],
         ['C:\\a";.;"C:\\b', 'C:\\a"'],
         [".;%IGNIS_NOT_SET%\\bin", ""],
+        [" \\\\server\\share;C:\\a", "C:\\a"],
+        ["'C:\\b';C:\\a", "C:\\a"],
       ]
     : [
         ["/a:", "/a"],
