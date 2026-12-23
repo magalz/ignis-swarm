@@ -1768,6 +1768,22 @@ describe("AcpWorkerClient values of the wrong type", () => {
     });
   }
 
+  for (const [name, open, close] of [
+    ["lists", "[", "]"],
+    ["objects", '{"content":', "}"],
+  ]) {
+    it(`goes on after a content of very many nested ${name}`, () => {
+      const { client, events } = makeUnstartedClient();
+      for (const levels of [3, 50000]) {
+        const content = open.repeat(levels) + '"text"' + close.repeat(levels);
+        client._handleStdoutLine(
+          `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":${content}}}}`
+        );
+      }
+      assert.deepEqual(events.map(({ data }) => data), [{ text: "text" }, { text: "" }]);
+    });
+  }
+
   it("answers a request with an object as its method", () => {
     const { answers, receive } = makeUnstartedClient();
     receive({ id: 1, method: odd });
