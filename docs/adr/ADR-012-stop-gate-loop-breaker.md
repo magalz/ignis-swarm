@@ -4,7 +4,7 @@ title: "Stop-Gate Loop-Breaker by Observed Host Payloads and No File-Name Exempt
 status: accepted
 date: 2026-11-29
 superseded_by: null
-issues: [AGYSWM-94]
+issues: [AGYSWM-94, AGYSWM-83]
 scope: [hooks/stop-gate.mjs, tests/stop-gate.test.mjs]
 ---
 
@@ -23,6 +23,8 @@ The `Stop` gate prints `{"decision":"continue","reason":…}` when it finds hygi
 A probe on 2026-11-29 recorded nine `Stop` payloads from Antigravity CLI (`agy`) 1.5.18 on Windows, headless print mode, one conversation with three user turns. A temporary workspace `Stop` hook logged stdin and answered `{"decision":"continue","reason":…}` a set number of times, then `{}`.
 
 Payload keys: `artifactDirectoryPath`, `continuationActive`, `conversationId`, `cwd`, `error`, `executionNum`, `fullyIdle`, `hookEventName`, `lastUserInput`, `modelName`, `terminationReason`, `transcriptPath`, `workspacePaths`.
+
+Antigravity 2.43.0 also sends `rootConversationId` (recorded on 2026-12-23 in a live `/swarm`). For a swarm worker it differs from `conversationId`; for the main session and for a broker worker the two are equal. The worker payloads had the shared project folder as `cwd` and `terminationReason` `TERMINAL_CUSTOM_HOOK`.
 
 | Turn | Payload | `executionNum` | `continuationActive` | `terminationReason` |
 | :--- | :--- | :--- | :--- | :--- |
@@ -57,14 +59,16 @@ On a loop-break attempt the gate runs the decision-index checks and the diff sho
 ### 3. Preserved behavior
 The `terminationReason` check is unchanged: a non-empty value other than `NO_TOOL_CALL` still returns `{}` before any check. First and second attempts keep the existing behavior: `decision: "continue"` with the reason when there are issues, `{}` otherwise. The outer `try/catch` that prints `{}` on any exception remains, and stdout always holds exactly one JSON object.
 
+The gate does not judge the turn of a subagent (AGYSWM-83). When `conversationId` and `rootConversationId` are both non-empty strings and differ, or the payload carries a subagent mark of an older host (`isSubagent`, `subagent`, `parentConversationId`), it prints `{}` before any check, writes nothing to stderr and starts no git. A subagent shares the folder of the main session, so its changes are judged when the main session stops. A broker worker is a session of its own with equal ids and is judged as before.
+
 ### 4. Removed file-name exemption
 `scanDiff` no longer exempts `hooks.test.*` or `stop-gate.test.*`; every such file is scanned like any other. The exemption for `.md`, `.markdown`, and `.txt` files stays. Because the gate's own test file is now scanned, its fixture literals are built at run time (`const ONLY = [".", "only"].join("");`) so the source holds no banned literal while the fixture bytes written to disk stay identical.
 
 ## Consequences
-- **Positive:** The gate can no longer be skipped for a whole conversation by an unverified payload field: every attempt whose `terminationReason` is `NO_TOOL_CALL` or absent runs the checks. Blocking stays bounded at two decisions per user turn even when the host keeps increasing `executionNum`. Removing the file-name exemption closes a shortcut-scan bypass in any repository.
+- **Positive:** The gate can no longer be skipped for a whole conversation by an unverified payload field: every attempt of a session that is not a subagent or a headless review, and whose `terminationReason` is `NO_TOOL_CALL` or absent, runs the checks. Blocking stays bounded at two decisions per user turn even when the host keeps increasing `executionNum`. Removing the file-name exemption closes a shortcut-scan bypass in any repository.
 - **Negative / Risks:** On a third and later attempt in one turn, the turn ends with the unresolved issues on stderr only; the host may not surface that text to the user or the agent, so a persistent issue is reported but not enforced. Behavior under the TUI and the desktop app is assumed to match the observed CLI behavior and is unverified. The gate's own tests must keep their fixture literals built at run time, or the self-scan will flag them.
 
 ## Verification & Links
 - **Code / Contracts:** `hooks/stop-gate.mjs` (`MAX_BLOCKS_PER_TURN`, `scanDiff`, loop-break stderr path)
 - **Tests:** `tests/stop-gate.test.mjs` (loop-break stderr, clean-repository loop-break, shortcut-on-stderr, flipped fixture-file test, own-source self-scan)
-- **Tracker:** AGYSWM-94; see also ADR-006
+- **Tracker:** AGYSWM-94, AGYSWM-83; see also ADR-006
