@@ -55,6 +55,8 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - When a data folder is renamed while its daemon runs, `stop` and the start still reach that daemon. When it hangs, they fail and name its process number. This ends when a folder exists again at the old path: then the daemon counts as one of another folder, and one with an open worker must be ended by hand.
 - In a copy whose original folder no longer exists or is not visible here, `stop` and the start still use the daemon of the original.
 - A daemon that was started through a link that now points to another folder is not recognized when it hangs or did not write the path. `daemon.json` is removed while it runs, and the next start starts a second one.
+- The same happens to a daemon that hangs, did not write the path, and was started through a link that no longer exists.
+- A client of an older version does not compare the folder: in a copy, it still ends the daemon of the original.
 - In a copy of the folder of a daemon that did not write the path, the start still reuses that daemon when its version is accepted. A higher version number of the plugin ends this.
 - The session-start hook does not compare the folder: in a copy it still asks the daemon of the original (AGYSWM-284).
 - `stop` fails when the data folder is not writable. It waits about 111 s at most for the lock on Windows, and less on other systems.
