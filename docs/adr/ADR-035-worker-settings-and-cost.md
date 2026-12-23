@@ -4,8 +4,8 @@ title: "Worker Settings and Cost"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-204, AGYSWM-207, AGYSWM-219]
-scope: [scripts/workers/pool.mjs, scripts/workers/mcp-tools.mjs, scripts/workers/constants.mjs, scripts/workers/acp-client.mjs, scripts/workers/deepseek-gateway.mjs]
+issues: [AGYSWM-204, AGYSWM-207, AGYSWM-213, AGYSWM-219]
+scope: [scripts/broker/onboarding.mjs, scripts/workers/pool.mjs, scripts/workers/mcp-tools.mjs, scripts/workers/constants.mjs, scripts/workers/acp-client.mjs, scripts/workers/deepseek-gateway.mjs]
 ---
 
 # ADR-035: Worker Settings and Cost
@@ -33,10 +33,10 @@ The broker did not read the `workers` section of `onboarding.json`. A worker sta
 - Before this change, the estimate was 2 to 3 times too low for a turn with a warm cache.
 - After an upgrade, a user who did not turn workers on in onboarding is refused, with a message that names `/ignis-onboarding`.
 - In a file that loads, a `workers` field with a wrong type takes its default. The default of `enabled` is off.
-- `workers.reasoningModel` is saved, but the worker pool does not use it.
+- `workers.reasoningModel` was removed, because no worker ever used it. A saved file that has it still loads, and the next save drops it. An onboarding input that has it is accepted without the field; any other unknown `workers` key is refused.
 - The cost is an estimate, not a bill.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/workers/pool.mjs` (`#requireEnabledSettings`, `#commitTurnUsage`, `spawn`), `scripts/workers/mcp-tools.mjs` (`validateSpawnInput`), `scripts/workers/constants.mjs` (`estimateCostUsd`), `scripts/broker/onboarding.mjs` (`loadOnboardingState`)
-- **Tests:** `tests/workers-pool.test.mjs`, `tests/workers-constants.test.mjs`
-- **Tracker:** AGYSWM-204, AGYSWM-219
+- **Tests:** `tests/workers-pool.test.mjs`, `tests/workers-constants.test.mjs`, `tests/onboarding-cli.test.mjs`
+- **Tracker:** AGYSWM-204, AGYSWM-213, AGYSWM-219
