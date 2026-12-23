@@ -115,7 +115,11 @@ test("endChildTree starts no taskkill for a child that ends within the grace", {
 test("endChildTree starts no taskkill for a child whose exit is not delivered yet", { skip: !WIN }, async (t) => {
   const { taskkills } = watchSpawn(t);
   const child = start(t, "");
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  const block = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  const deadline = Date.now() + 30_000;
+  while (isPidAlive(child.pid) && Date.now() < deadline) block(25);
+  block(200);
+  assert.equal(child.exitCode, null, "the exit was delivered too early for this test");
   await endChildTree(child);
   assert.equal(taskkills(), 0);
 });

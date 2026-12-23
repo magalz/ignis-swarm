@@ -77,6 +77,7 @@ if (cfg.staysWithChild) {
 }
 
 const rl = readline.createInterface({ input: process.stdin });
+if (cfg.endsAfterMs) rl.on("close", () => setTimeout(() => process.exit(0), cfg.endsAfterMs));
 rl.on("line", async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -1668,22 +1669,25 @@ describe("AcpWorkerClient close()", () => {
     return { client, cwd };
   }
 
-  it("starts no taskkill for an agy that ends when its stdin closes, and resolves soon after its exit", { skip: process.platform !== "win32" }, async (t) => {
-    const { client } = await startClient({});
+  it("ends the child of an agy that would end by itself soon after its stdin closes, and nothing else", async (t) => {
+    const { client, cwd } = await startClient({ staysWithChild: true, endsAfterMs: 300 });
+    const { pid } = client.proc;
+    const left = Number(fs.readFileSync(path.join(cwd, "child.pid"), "utf8"));
+    const bystander = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
     const { mock } = t.mock.method(childProcess, "spawn");
     syncBuiltinESMExports();
     t.after(() => {
       mock.restore();
       syncBuiltinESMExports();
-    });
-    let exitedAt = null;
-    client.proc.once("exit", () => {
-      exitedAt = performance.now();
+      bystander.kill("SIGKILL");
+      killIfOwn(left, cwd);
+      killIfOwn(pid, mockScriptPath);
     });
     await client.close();
-    assert.deepEqual(mock.calls.map((call) => call.arguments[0]), []);
-    assert.ok(exitedAt !== null, "close() resolved before the exit");
-    assert.ok(performance.now() - exitedAt < 1000, "close() waited for the full grace");
+    await waitUntil("agy and its child to end", () => ![pid, left].some(isPidAlive), 5000);
+    assert.deepEqual([bystander.exitCode, bystander.signalCode], [null, null]);
+    const targets = mock.calls.map((call) => call.arguments[1][1]);
+    assert.deepEqual(targets, process.platform === "win32" ? [String(pid)] : []);
   });
 
   it("ends an agy that ignores the closed stdin, and its child", async (t) => {
@@ -1699,7 +1703,7 @@ describe("AcpWorkerClient close()", () => {
     await waitUntil("agy and its child to end", () => ![pid, left].some(isPidAlive), 5000);
   });
 
-  it("ends nothing for an agy that a signal has ended", async (t) => {
+  it("ends what an agy that a signal has ended left in its group, and nothing on Windows", async (t) => {
     const decoy = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
       windowsHide: true,
@@ -1710,6 +1714,10 @@ describe("AcpWorkerClient close()", () => {
     const client = new AcpWorkerClient({ workerId: "w-signal", cwd: tmpRoot, model: "deepseek-flash" });
     client.proc = { pid: decoy.pid, exitCode: null, signalCode: "SIGTERM", killed: false, stdin: { end() {} } };
     await client.close();
+    if (process.platform !== "win32") {
+      await waitUntil("the group to end", () => decoy.signalCode === "SIGTERM", 5000);
+      return;
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.deepEqual([decoy.exitCode, decoy.signalCode], [null, null]);
   });

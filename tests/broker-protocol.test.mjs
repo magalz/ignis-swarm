@@ -229,23 +229,21 @@ test("killProcessTree is non-blocking and kills a child that ignores SIGTERM", a
   }
 });
 
-test("shutdown starts no taskkill for a server that ends when its stdin closes, and resolves soon after its exit", { skip: process.platform !== "win32" }, async (t) => {
+test("shutdown starts no taskkill for a server that ends when its stdin closes, and resolves at its exit, not at the end of the grace", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
   const { script } = writeServer(mkTemp("ignis-proto-"), "ends", "none");
   const adapter = await startAdapter(script);
+  const { proc } = adapter;
   const { mock } = t.mock.method(childProcess, "spawn");
   syncBuiltinESMExports();
   t.after(() => {
     mock.restore();
     syncBuiltinESMExports();
   });
-  let exitedAt = null;
-  adapter.proc.once("exit", () => {
-    exitedAt = performance.now();
-  });
+  // The grace never passes, so only the exit can end the wait, however slow the machine is.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   await adapter.shutdown();
+  assert.equal(proc.exitCode, 0);
   assert.deepEqual(mock.calls.map((call) => call.arguments[0]), []);
-  assert.ok(exitedAt !== null, "shutdown resolved before the exit");
-  assert.ok(performance.now() - exitedAt < 1000, "shutdown waited for the full grace");
 });
 
 test("shutdown ends a server that ignores the closed stdin, and its child", async (t) => {
