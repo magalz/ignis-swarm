@@ -1040,10 +1040,12 @@ describe("WorkerPool worktree removal", () => {
       assert.equal((await h.pool.status({ includeDiff: true })).workers[0].diff, null);
       assert.equal((await h.pool.snapshot({ selectedId: "w1" })).selected.diff, null);
       assert.deepEqual([h.worktrees.applied, h.worktrees.diffed], [[], []]);
-      await assert.rejects(
-        h.spawn("w1", { isolation: "worktree" }),
-        (err) => err instanceof WorkerError && err.kind === "conflict" && /still exists/.test(err.message),
-      );
+      for (const isolation of ["worktree", "shared"]) {
+        await assert.rejects(
+          h.spawn("w1", { isolation }),
+          (err) => err instanceof WorkerError && err.kind === "conflict" && /still exists/.test(err.message),
+        );
+      }
       await h.pool.shutdown();
     },
   ));

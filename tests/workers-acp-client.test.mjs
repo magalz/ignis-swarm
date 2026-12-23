@@ -175,8 +175,8 @@ rl.on("line", async (line) => {
     }
 
     if (promptText === "__EXIT_WITH_CHILD__") {
-      const code = cfg.childAnswers
-        ? "setTimeout(() => process.stdout.write(process.argv[1]), 500)"
+      const code = cfg.childAnswersAfterMs
+        ? "setTimeout(() => process.stdout.write(process.argv[1]), " + cfg.childAnswersAfterMs + ")"
         : "setTimeout(() => {}, 30000)";
       const child = spawn(process.execPath, ["-e", code, lastAnswer(msg.id)], {
         cwd: os.tmpdir(),
@@ -1421,6 +1421,7 @@ describe("AcpWorkerClient when agy exits during a prompt", () => {
   async function promptUntilExit(text, config, check) {
     const cwd = makeWorkspace(config);
     const exits = [];
+    const events = [];
     let notifyExit;
     const exited = new Promise((resolve) => {
       notifyExit = resolve;
@@ -1432,6 +1433,7 @@ describe("AcpWorkerClient when agy exits during a prompt", () => {
       gatewayUrl: "http://127.0.0.1:41234/v1",
       gatewayToken: "gw-tok-exit",
       agyCmd: mockScriptPath,
+      onEvent: (event) => events.push(event),
       onExit: (info) => {
         exits.push(info);
         notifyExit();
@@ -1453,7 +1455,7 @@ describe("AcpWorkerClient when agy exits during a prompt", () => {
         timer = setTimeout(() => reject(new Error("The prompt is still pending after 5 s")), 5000);
       });
       const outcome = Promise.race([client.prompt(text), late]).finally(() => clearTimeout(timer));
-      await check({ outcome, exits, exited, killChild, proc: client.proc });
+      await check({ client, outcome, events, exits, exited, killChild, proc: client.proc });
     } finally {
       killChild();
       await client.close();
@@ -1483,11 +1485,33 @@ describe("AcpWorkerClient when agy exits during a prompt", () => {
   });
 
   it("reads the output that arrives shortly after the exit before it ends the prompt", async () => {
-    await promptUntilExit("__EXIT_WITH_CHILD__", { childAnswers: true }, async ({ outcome, exits, exited }) => {
+    await promptUntilExit("__EXIT_WITH_CHILD__", { childAnswersAfterMs: 500 }, async ({ outcome, exits, exited }) => {
       assert.equal((await outcome).text, "last answer");
       await exited;
       assert.equal(exits.length, 1);
       assert.equal(exits[0].code, 3);
+    });
+  });
+
+  it("ignores the output that arrives after it has reported the exit", async () => {
+    await promptUntilExit("__EXIT_WITH_CHILD__", { childAnswersAfterMs: 4000 }, async ({ outcome, events, exits, proc }) => {
+      const closed = once(proc, "close");
+      await assert.rejects(outcome, /code=3/);
+      const reported = events.length;
+      await closed;
+      assert.deepEqual(events.slice(reported), []);
+      assert.equal(exits.length, 1);
+    });
+  });
+
+  it("reports nothing after close() while a child of agy holds the output pipe", async () => {
+    await promptUntilExit("__EXIT_WITH_CHILD__", {}, async ({ client, outcome, exits, proc }) => {
+      const rejected = assert.rejects(outcome, /client closed/);
+      await once(proc, "exit");
+      await client.close();
+      await rejected;
+      await new Promise((resolve) => setTimeout(resolve, 2300));
+      assert.equal(exits.length, 0);
     });
   });
 });
