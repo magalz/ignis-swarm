@@ -146,15 +146,17 @@ export function evaluateSubagent(payload) {
 function evaluateWorkerModel(action, args, requestedModel) {
   const name = typeof args.name === "string" ? args.name.trim() : "";
   const { coding, mechanical, verifier, fallback } = DEFAULT_WORKER_MODELS;
-  if (action === "add" && !requestedModel && !MONITOR_RE.test(name)) {
-    const forkHint = isForked(args.fork) ? " With `fork`, pass the coordinator's model." : "";
+  const forked = action === "add" && isForked(args.fork);
+  const namesModel = requestedModel !== "" && requestedModel.toLowerCase() !== "inherit";
+  if (action === "add" && !namesModel && !MONITOR_RE.test(name)) {
+    const forkHint = forked ? " With `fork`, pass the coordinator's model." : "";
     return deny(
       `Blocked by ignis-swarm: a swarm worker needs an explicit \`model\`. Use "${coding}" for coding, "${mechanical}" for mechanical work, "${verifier}" to verify or review. On an account without Helium, use "${fallback}".${forkHint}`,
     );
   }
   if (isVerifierName(name) && isDisallowedReviewModel(requestedModel)) {
     return deny(
-      `Blocked by ignis-swarm: model "${requestedModel}" is refused for a verifier or reviewer. Use "${verifier}".`,
+      `Blocked by ignis-swarm: model "${requestedModel}" is refused for a verifier or reviewer. Use "${verifier}".${forked ? " Add it again without `fork`." : ""}`,
     );
   }
   return null;
