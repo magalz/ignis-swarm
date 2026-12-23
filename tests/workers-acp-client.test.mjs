@@ -1,6 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,9 +9,12 @@ import { pathToFileURL } from "node:url";
 import { AcpWorkerClient } from "../scripts/workers/acp-client.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
+import { killIfOwn } from "./helpers.mjs";
 
 const MOCK_ACP_SCRIPT = `
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import readline from "node:readline";
 
 const stateFile = process.env.MOCK_ACP_STATE || "";
@@ -36,6 +40,14 @@ let activePromptId = null;
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\\n");
+}
+
+function lastAnswer(id) {
+  const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "last answer" } };
+  return [
+    { jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-1", update } },
+    { jsonrpc: "2.0", id, result: { stopReason: "end_turn" } },
+  ].map((msg) => JSON.stringify(msg) + "\\n").join("");
 }
 
 function askPermission(params) {
@@ -156,6 +168,26 @@ rl.on("line", async (line) => {
     if (promptText === "__CRASH__") {
       process.stderr.write("fatal crash with token " + (process.env.AGY_LLM_GATEWAY_API_KEY || "") + "\\n");
       process.exit(1);
+    }
+
+    if (promptText === "__ANSWER_AND_EXIT__") {
+      fs.writeSync(1, lastAnswer(msg.id));
+      process.exit(0);
+    }
+
+    if (promptText === "__EXIT_WITH_CHILD__") {
+      const code = cfg.childAnswersAfterMs
+        ? "setTimeout(() => process.stdout.write(process.argv[1]), " + cfg.childAnswersAfterMs + ")"
+        : "setTimeout(() => {}, 30000)";
+      const child = spawn(process.execPath, ["-e", code, lastAnswer(msg.id), process.cwd()], {
+        cwd: os.tmpdir(),
+        detached: true,
+        windowsHide: true,
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      fs.writeFileSync(process.cwd() + "/child.pid", String(child.pid));
+      fs.writeSync(2, "last words\\n");
+      process.exit(3);
     }
 
     if (promptText === "__HANG_UNTIL_CANCEL__") {
@@ -1381,6 +1413,103 @@ describe("AcpWorkerClient permission requests", () => {
       await assertDecisions(cwd, table);
     },
   );
+});
+
+describe("AcpWorkerClient when agy exits during a prompt", () => {
+  before(prepareMock);
+  after(removeMock);
+
+  async function promptUntilExit(text, config, check) {
+    const cwd = makeWorkspace(config);
+    const exits = [];
+    const events = [];
+    let notifyExit;
+    const exited = new Promise((resolve) => {
+      notifyExit = resolve;
+    });
+    const client = new AcpWorkerClient({
+      workerId: "w-exit",
+      cwd,
+      model: "deepseek-flash",
+      gatewayUrl: "http://127.0.0.1:41234/v1",
+      gatewayToken: "gw-tok-exit",
+      agyCmd: mockScriptPath,
+      onEvent: (event) => events.push(event),
+      onExit: (info) => {
+        exits.push(info);
+        notifyExit();
+      },
+    });
+    const killChild = () => {
+      const pidFile = path.join(cwd, "child.pid");
+      if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), cwd);
+    };
+    try {
+      await client.start();
+      let timer;
+      const late = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("The prompt is still pending after 5 s")), 5000);
+      });
+      const outcome = Promise.race([client.prompt(text), late]).finally(() => clearTimeout(timer));
+      await check({ client, outcome, events, exits, exited, killChild, proc: client.proc });
+    } finally {
+      killChild();
+      await client.close();
+    }
+  }
+
+  it("rejects the prompt within 5 s and notifies once while a child of agy holds the output pipe", async () => {
+    await promptUntilExit("__EXIT_WITH_CHILD__", {}, async ({ outcome, exits, killChild, proc }) => {
+      await assert.rejects(outcome, /code=3.*last words/);
+      assert.equal(exits.length, 1);
+      assert.equal(exits[0].code, 3);
+
+      const closed = once(proc, "close");
+      killChild();
+      await closed;
+      assert.equal(exits.length, 1);
+    });
+  });
+
+  it("resolves the prompt with the answer that agy writes right before it exits", async () => {
+    await promptUntilExit("__ANSWER_AND_EXIT__", {}, async ({ outcome, exits, exited }) => {
+      assert.equal((await outcome).text, "last answer");
+      await exited;
+      assert.equal(exits.length, 1);
+      assert.equal(exits[0].code, 0);
+    });
+  });
+
+  it("reads the output that arrives shortly after the exit before it ends the prompt", async () => {
+    await promptUntilExit("__EXIT_WITH_CHILD__", { childAnswersAfterMs: 500 }, async ({ outcome, exits, exited }) => {
+      assert.equal((await outcome).text, "last answer");
+      await exited;
+      assert.equal(exits.length, 1);
+      assert.equal(exits[0].code, 3);
+    });
+  });
+
+  it("ignores the output that arrives after it has reported the exit", async () => {
+    await promptUntilExit("__EXIT_WITH_CHILD__", { childAnswersAfterMs: 4000 }, async ({ outcome, events, exits, proc }) => {
+      const closed = once(proc, "close");
+      await assert.rejects(outcome, /code=3/);
+      const reported = events.length;
+      await closed;
+      assert.deepEqual(events.slice(reported), []);
+      assert.equal(exits.length, 1);
+    });
+  });
+
+  it("reports nothing after close() while a child of agy holds the output pipe", async () => {
+    await promptUntilExit("__EXIT_WITH_CHILD__", {}, async ({ client, outcome, exits, proc }) => {
+      const rejected = assert.rejects(outcome, /client closed/);
+      await once(proc, "exit");
+      await client.close();
+      await rejected;
+      await new Promise((resolve) => setTimeout(resolve, 2300));
+      assert.equal(exits.length, 0);
+    });
+  });
 });
 
 describe("AcpWorkerClient refused turns", () => {

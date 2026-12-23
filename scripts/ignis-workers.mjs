@@ -308,7 +308,11 @@ async function cmdStop({ home, dataDir, flags, asJson }) {
     id,
     removeWorktree,
   });
-  const wt = res.worktreeRemoved ? " (worktree removed)" : "";
+  const wt = res.worktreeRemoved
+    ? " (worktree removed)"
+    : res.worktreeError
+      ? ` (worktree not removed: ${res.worktreeError})`
+      : "";
   printOutput(res, asJson, [`stopped ${id}${wt}`]);
 }
 

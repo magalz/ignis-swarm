@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { metaToolsCatalog } from "../scripts/broker/server.mjs";
-import { isolatedEnv, waitUntil, writeMockStdioServer } from "./helpers.mjs";
+import { isolatedEnv, killIfOwn, waitUntil, writeMockStdioServer } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BROKER_ENTRY = path.resolve(__dirname, "..", "scripts", "ignis-broker.mjs");
@@ -74,7 +74,7 @@ test("isolatedEnv cleanup stops a daemon the test left running and removes its f
   } finally {
     iso.cleanup();
     survived = isPidAlive(pid);
-    if (pid && survived) process.kill(pid, "SIGKILL");
+    killIfOwn(pid, iso.dirs.brokerData);
   }
   assert.equal(survived, false, "cleanup stopped the daemon");
   assert.equal(fs.existsSync(iso.dirs.root), false, "the iso folder is gone");

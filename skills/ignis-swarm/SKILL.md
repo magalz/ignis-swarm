@@ -63,5 +63,6 @@ Spawn the final audit per `ignis-review` Level 2, routing **both** reviewers thr
 - **MCP tools (`ignis-swarm_broker`):** `worker_board` (opens the unified Ignis Workers MCP App side panel at `ui://ignis-swarm/workers.html`), `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`.
 - **Saved settings and timeouts:** `worker_spawn` without `model` or `sandbox` uses the saved ones. After a timeout message, read `worker_status` before you send again.
 - **Refused permission:** it can end a turn with a message that says so; the next `worker_send` continues.
+- **Removing a worktree:** apply the diff before `worker_stop` with `removeWorktree: true`. On `worktreeError`, tell the user to end what uses the folder, then repeat the same stop.
 - **Standalone CLI:** `node "<plugin-root>/scripts/ignis-workers.mjs"` (`gateway`, `status`, `spawn`, `send`, `cancel`, `diff`, `stop`).
 - **Isolation & DeepSeek-only API cost rule:** Prefer `isolation: "worktree"` and `sandbox: true` (`permissionMode: "full"` with `isolation: "shared"` is rejected). API cost (`Est. USD`, estimates from published token rates rather than billing invoices) applies exclusively to DeepSeek Direct API agents; native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost.

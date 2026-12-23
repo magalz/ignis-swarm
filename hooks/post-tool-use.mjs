@@ -15,17 +15,42 @@ const SECRET_KEYWORD = String.raw`(?:token|secret|password|passwd|pwd|api[-_]?ke
 const ESCAPED_QUOTE = "[\\\\`]*(?:\"+|'+)";
 const VALUE_AHEAD = String.raw`(?!\[REDACTED\])(?=[^\s;&|])`;
 const ASSIGNMENT = SECRET_KEYWORD + "[\\w-]*(?:[\\\\`]*(?<keyQuotes>\"+|'+))?\\s*[:=]\\s*";
+const KEY_NAME = String.raw`(?<![\w.-])(?=[\w.-]*${SECRET_KEYWORD})[\w.-]+`;
+const AUTHORIZATION_SCHEME = "(?:bearer|basic|digest|negotiate|token)";
 const FLAG = String.raw`(?<![\w.-])--[\w.-]*${SECRET_KEYWORD}[\w.-]*\s+(?:[:=]\s*)?(?!--)`;
 
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s/'"]+@/gi;
 const authorizationPattern = (quote) =>
   new RegExp(
-    String.raw`(\bauthorization(?:${quote})?\s*[:=]\s*(?:${quote})?(?:(?:bearer|basic|digest|negotiate|token)\s+)?)[^\s"']*[^\s"'\\` + "`]",
+    String.raw`(\bauthorization(?:${quote})?\s*[:=]\s*(?:${quote})?(?:${AUTHORIZATION_SCHEME}\s+)?)[^\s"']*[^\s"'\\` + "`]",
     "gi"
   );
 const AUTHORIZATION = authorizationPattern(`["']`);
 const ESCAPED_AUTHORIZATION = authorizationPattern(ESCAPED_QUOTE);
+const AUTHORIZATION_CREDENTIAL = new RegExp(
+  String.raw`(\bauthorization(?:${ESCAPED_QUOTE})?\s*[:=]\s*(?:${ESCAPED_QUOTE})?\[REDACTED\][ \t]+(?:${AUTHORIZATION_SCHEME}\s+)?)(?!--|-[\w.-]*${SECRET_KEYWORD}|${AUTHORIZATION_SCHEME}\s)${VALUE_AHEAD}[^\s"']*[^\s"'\\` + "`]",
+  "gi"
+);
 const SECRET_KEY = new RegExp(`(?:${FLAG}|${ASSIGNMENT})${VALUE_AHEAD}`, "gi");
+const OTHER_SECRET_KEYS = [
+  String.raw`${KEY_NAME}(?:${ESCAPED_QUOTE})?\s*\]\s*=+\s*`,
+  String.raw`\bsetx(?:\.exe)?\s+(?:\/m\s+)?(?:${ESCAPED_QUOTE})?${KEY_NAME}(?:${ESCAPED_QUOTE})?\s+(?!=)`,
+  String.raw`(?<![\w.-])-(?=[\w.-]*${SECRET_KEYWORD})[\w.-]+\s+(?![:=-])`,
+  String.raw`\slogin(?=\s)(?:"[^"]*"|'[^']*'|[\\\x60^]\r?\n|(?!login\s)[^"';&|\r\n])*?(?<=\s)-p(?:\s*=\s*|(?:\s|[\\\x60^]\r?\n)+|(?!=|assw))`,
+].map((key) => new RegExp(key + VALUE_AHEAD, "gi"));
+const OBJECT_SECRET_KEY = new RegExp(`authorization|${SECRET_KEYWORD}`, "i");
+const CONNECTION_FIELD =
+  String.raw`(?<![\w.-])(?:server|host|data source|database|initial catalog|user(?: id)?|uid|driver|provider|endpoint)[ \t]*=`;
+const CONNECTION_VALUE = String.raw`(?:(?!${CONNECTION_FIELD})[^;&|"'\r\n])*`;
+const CONNECTION_PASSWORD = String.raw`${CONNECTION_FIELD}${CONNECTION_VALUE}(?:;[ \t\w.-]+=${CONNECTION_VALUE})*?;[ \t]*(?:password|pwd)[ \t]*=[ \t]*`;
+const SPACED_VALUE = new RegExp(
+  String.raw`((?:${CONNECTION_PASSWORD}|\s(?:-[fd]|--(?:form|data|field|raw-field)[\w-]*)[\s=]+["']${KEY_NAME}=)\[REDACTED\])[ \t][^;&|"'\r\n]*[^;&|"'\s]`,
+  "gi"
+);
+const JOINED_SHELL_QUOTES = /(\[REDACTED\])(?:(?:\\'|"'")'[^']*(?:'|$))+/g;
+const CUT_URL_PASSWORD = /(:\/\/[^\s:/@'"]+:)[^\s/'"]+$/;
+const CUT_TOKEN =
+  /(?<![\w.-])(?=[\w.-]+$)([\w.-]*?)\b(?:gh[pousr]_|github_pat_|glpat-|xox[abposr]-|sk-|A[SK]IA|eyJ)[\w.-]*$/;
 const KNOWN_TOKEN =
   /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|A[SK]IA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g;
 
@@ -78,12 +103,12 @@ function secretValueEnd(text, start, keyQuotes = "") {
   return /^[^\s;&|,)\]}"']/.test(text.slice(from, from + 1)) ? doubledValueEnd(text, from, quote, run.length) : from;
 }
 
-function redactKeyedValues(text) {
+function redactKeyedValues(text, pattern) {
   let out = "";
   let covered = 0;
-  for (const match of text.matchAll(SECRET_KEY)) {
+  for (const match of text.matchAll(pattern)) {
     const start = match.index + match[0].length;
-    let end = secretValueEnd(text, start, match.groups.keyQuotes);
+    let end = secretValueEnd(text, start, match.groups?.keyQuotes);
     if (start <= covered || /^--.*[:=]$/s.test(match[0])) end += bareLengthAt(text, end);
     if (start > covered) out += text.slice(covered, start) + REDACTED;
     covered = Math.max(covered, end);
@@ -91,14 +116,31 @@ function redactKeyedValues(text) {
   return out + text.slice(covered);
 }
 
-function redactSecrets(text) {
+function cutToScanLimit(text) {
+  if (text.length <= MAX_SCANNED_CHARS) return text;
+  return text
+    .slice(0, MAX_SCANNED_CHARS)
+    .replace(CUT_URL_PASSWORD, `$1${REDACTED}`)
+    .replace(CUT_TOKEN, `$1${REDACTED}`);
+}
+
+function redactSecrets(raw) {
+  return redactPatterns(raw).replace(SPACED_VALUE, "$1");
+}
+
+function redactPatterns(raw) {
+  const text = cutToScanLimit(raw);
   const masked = text.replace(URL_PASSWORD, `$1${REDACTED}@`).replace(AUTHORIZATION, `$1${REDACTED}`);
-  return redactKeyedValues(masked).replace(ESCAPED_AUTHORIZATION, `$1${REDACTED}`).replace(KNOWN_TOKEN, REDACTED);
+  const known = redactKeyedValues(masked, SECRET_KEY)
+    .replace(ESCAPED_AUTHORIZATION, `$1${REDACTED}`)
+    .replace(KNOWN_TOKEN, REDACTED)
+    .replace(AUTHORIZATION_CREDENTIAL, `$1${REDACTED}`);
+  return OTHER_SECRET_KEYS.reduce(redactKeyedValues, known).replace(JOINED_SHELL_QUOTES, "$1");
 }
 
 function redactErrorValue(value, seen, depth) {
   if (typeof value === "string") {
-    return redactSecrets(value.slice(0, MAX_SCANNED_CHARS));
+    return redactSecrets(value);
   }
   if (typeof value === "bigint") {
     return String(value);
@@ -116,10 +158,10 @@ function redactErrorValue(value, seen, depth) {
     return Number.isNaN(value.getTime()) ? null : value.toISOString();
   }
   if (value instanceof RegExp) {
-    return redactSecrets(value.toString().slice(0, MAX_SCANNED_CHARS));
+    return redactSecrets(value.toString());
   }
   if (value instanceof URL) {
-    return redactSecrets(value.href.slice(0, MAX_SCANNED_CHARS));
+    return redactSecrets(value.href);
   }
   seen.add(value);
   try {
@@ -135,7 +177,9 @@ function redactErrorValue(value, seen, depth) {
     }
     for (const key of keys) {
       try {
-        out[key] = redactErrorValue(value[key], seen, depth + 1);
+        const item = value[key];
+        const hidden = item !== null && typeof item === "object" && OBJECT_SECRET_KEY.test(key);
+        out[key] = hidden ? REDACTED : redactErrorValue(item, seen, depth + 1);
       } catch {
         out[key] = "[Unreadable]";
       }
@@ -148,19 +192,14 @@ function redactErrorValue(value, seen, depth) {
 
 export function redactError(raw) {
   if (raw == null || raw === "" || raw === false) return null;
-  let text;
-  if (typeof raw === "string") {
-    text = raw;
-  } else {
+  let serialized;
+  if (typeof raw !== "string") {
     try {
-      const sanitized = redactErrorValue(raw, new WeakSet(), 0);
-      const serialized = JSON.stringify(sanitized);
-      text = typeof serialized === "string" ? serialized : String(raw);
-    } catch {
-      text = String(raw);
-    }
+      serialized = JSON.stringify(redactErrorValue(raw, new WeakSet(), 0));
+    } catch {}
   }
-  return redactSecrets(text.slice(0, MAX_SCANNED_CHARS)).slice(0, MAX_STORED_ERROR_CHARS);
+  const text = typeof serialized === "string" ? redactPatterns(serialized) : redactSecrets(String(raw));
+  return text.slice(0, MAX_STORED_ERROR_CHARS);
 }
 
 function isTestCommand(cmd) {
@@ -194,7 +233,7 @@ function main() {
     if (toolName === "run_command") {
       const cmd = String(args.CommandLine || "");
       entry.isTest = isTestCommand(cmd);
-      entry.command = redactSecrets(cmd.slice(0, MAX_SCANNED_CHARS)).slice(0, MAX_STORED_COMMAND_CHARS);
+      entry.command = redactSecrets(cmd).slice(0, MAX_STORED_COMMAND_CHARS);
     } else if (args.Path) {
       entry.path = String(args.Path);
     }

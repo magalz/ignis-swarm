@@ -570,8 +570,8 @@ export class DeepSeekGateway {
         sendJson(res, 502, {
           error: { message, type: "upstream_error" },
         });
-      } else if (!res.writableEnded && !res.destroyed) {
-        res.end();
+      } else if (!res.writableEnded) {
+        res.destroy();
       }
     } finally {
       res.off("close", onClose);
