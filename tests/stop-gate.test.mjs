@@ -73,8 +73,13 @@ function limitsOfLastRun({ root }) {
   return limits;
 }
 
-function runStopGate({ root, env }, cwd, extra = {}) {
-  fs.writeFileSync(path.join(root, GIT_CALLS), "");
+/** Run the hook; its git calls get 30 s, so that the speed of the machine does not decide the result, and the limit that the hook set goes to GIT_CALLS. */
+function runStopGate(box, cwd, extra = {}) {
+  const calls = path.join(box.root, GIT_CALLS);
+  fs.writeFileSync(calls, "");
+  const patient = `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, timeout: options.timeout }) + "\\n");
+  return native(command, args, { ...options, timeout: 30_000 });`;
+  const { root, env } = withGitPreload(box, "patient-git", patient);
   const res = runNode(HOOK, [], {
     input: JSON.stringify({ cwd, terminationReason: "NO_TOOL_CALL", ...extra }),
     env,
