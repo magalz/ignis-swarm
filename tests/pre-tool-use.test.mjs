@@ -936,17 +936,19 @@ for (const command of [
 const CONTINUED_DELETIONS = [
   ...[
     "rm", "rm -r", "rm -R", "rm -f", "rm -rf", "rm -fr", "rm -r -f", "rm -r -v", "rm --recursive --force", "rm -rf ./a",
-    "rmdir", "rmdir -p", "sudo rm -rf", "/usr/bin/rm -rf", "rm.exe -rf",
+    "rmdir", "rmdir -p",
   ].flatMap((head) =>
     ["\n  ./build", "\n-f x", "\n\t./a \\\n\t./b"].map((next) => [`${head} \\${next}`, "deny", null]),
   ),
   ["rm \\\n  -rf \\\n\t./build", "deny", null],
-  ["rm -rf ./build \\\n  && mkdir build", "deny", null],
-  ["rm -rf ./build \\\n", "deny", null],
-  ["bash -c 'rm -rf \\\n  ./build'", "deny", null],
-  ["bash <<'EOF'\nrm -rf \\\n  ./build\nEOF", "deny", null],
-  ["(cd x && rm -rf \\\n  ./build)", "deny", null],
-  ['pwsh -c "rm -r \\\n./build"', "deny", null],
+  ["rm -rf \\\n  ./dist-1/ \\\n  node_modules/@scope/pkg \\\n  .cache/a_b.log\n", "deny", null],
+  ...[
+    "sudo rm -rf \\\n  ./build", "/usr/bin/rm -rf \\\n  ./build", "rm.exe -rf \\\n  ./build", "rm -rf ./build \\\n  && mkdir build",
+    "rm -rf \\\n  ./build\nmkdir build", "rm -rf ./build \\\n", "bash -c 'rm -rf \\\n  ./build'", "bash <<'EOF'\nrm -rf \\\n  ./build\nEOF",
+    "(cd x && rm -rf \\\n  ./build)", 'pwsh -c "rm -r \\\n./build"', "cd / && rm -rf \\\nhome", "rm -rf ./a \\\n; eval rm -rf /",
+    "rm -rf \\\n/tmp/.\\\n./home", "rm -rf \\\n./x/.\\\n./y", "rm -rf \\\n///home", "rm -rf \\\n/./home", "rm -rf \\\n/tmp/build",
+    "rm -rf \\\n/Us(ers)", "rm -rf \\\n.", "rm -rf \\\n./", "rm -rf \\\n=rm", "rm -rf \\\n../x", "rm -rf \\\na/../..",
+  ].map((command) => [command, "deny", "deny"]),
   ["rm -r -i \\\n  ./build", null, null],
 
   ...["rm -rf", "rm -r", "sudo rm -rf", "/usr/bin/rm -rf"].flatMap((head) =>
@@ -983,7 +985,6 @@ const CONTINUED_DELETIONS = [
     "rm -rf /home/*/..", "rm -rf /home/x/..", "cd / && rm -rf *",
   ].map((head) => [`${head} \\\nfoo`, "deny", "deny"]),
   ["rm -rf --no-preserve-root \\\n{/,}", "deny", "deny"],
-  ["cd /srv/app-1 && rm -rf \\\n  ./build @scope/pkg a=b,c:d+e%f; ls", "deny", null],
   ["rm -rf ./a 2>/dev/null \\\n  ./b", "deny", "deny"],
   ["2>/dev/null \\\nrm -rf \\\n/ ./a", "deny", "deny"],
   ["rm -rf \\\r\n  ./build", "deny", "deny"],
