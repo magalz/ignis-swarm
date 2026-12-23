@@ -5,7 +5,7 @@ status: accepted
 date: 2026-12-23
 superseded_by: null
 issues: [AGYSWM-252, AGYSWM-196]
-scope: [scripts/broker/adapters.mjs, scripts/broker/supervisor.mjs, scripts/broker/server.mjs, scripts/workers/acp-client.mjs, scripts/lib/headless-cli.mjs, scripts/ignis-update.mjs, scripts/review-tools-server.mjs, hooks/session-start.mjs]
+scope: [scripts/broker/adapters.mjs, scripts/broker/supervisor.mjs, scripts/broker/server.mjs, scripts/workers/acp-client.mjs, scripts/workers/pool.mjs, scripts/lib/headless-cli.mjs, scripts/ignis-update.mjs, scripts/review-tools-server.mjs, hooks/session-start.mjs]
 ---
 
 # ADR-045: On Windows a Child Is Ended Only While It Still Runs
@@ -13,16 +13,16 @@ scope: [scripts/broker/adapters.mjs, scripts/broker/supervisor.mjs, scripts/brok
 **Refines ADR-003** (end of a process tree) **and ADR-020** (end of a worker).
 
 ## Context
-On Windows the plugin ends a process tree with `taskkill`, which takes a process number. Windows gives the number of an ended process to a new one within seconds, sometimes in under half a second, and `taskkill` needs about as long to start. A server that had its input closed often ended by itself in that time, and `taskkill` then ended the next owner of the number. In a recording of 42 minutes on a developer machine this happened 3 times in 1,086 calls. One of the ended processes was a hook of a test run: this was the cause of tests that failed with status 1 and no output.
+On Windows the plugin ends a process tree with `taskkill`, which takes a process number. Windows gives the number of an ended process to a new one within seconds, sometimes in under half a second, and `taskkill` needs about as long to start. A server that had its input closed often ended by itself in that time, and `taskkill` then ended the next owner of the number. In a recording of 42 minutes on a developer machine (AGYSWM-252) this happened 3 times in 1,086 calls. One of the ended processes was a hook of a test run: this was the cause of tests that failed with status 1 and no output.
 
 While Node has not reported the exit of a child, it holds a handle to it, and Windows does not reuse the number.
 
 ## Decision
 - **Check first:** on Windows a child is ended through `endChildTree`, which does nothing once the child has exited. It gives Node one turn of the event loop first, because an exit can have happened without being reported yet. `hooks/session-start.mjs` makes the same check itself. It waits for `taskkill` without returning to the event loop, so the handle stays open and it needs no extra turn.
 - **Time limits and cancels** give no time to end: the tree is ended at once.
-- **MCP server:** its input is closed, and it has 1.5 s to end by itself. Only then its tree is ended.
-- **Worker:** its tree is ended first and its input is closed afterwards. A closed worker is thrown away, so it needs no clean end, and its children are reached while its number is still its own.
-- **Crash of the daemon:** the servers are ended like a worker, without the 1.5 s, and the daemon waits at most 5 s for them.
+- **MCP server on Windows:** its input is closed, and it has 1.5 s to end by itself. Only then its tree is ended.
+- **Worker on Windows:** its tree is ended first and its input is closed afterwards. A closed worker is thrown away, so it needs no clean end, and its children are reached while its number is still its own.
+- **Crash of the daemon:** the servers are ended like a worker, without the 1.5 s, and the daemon waits at most 5 s for them. A server that a normal shutdown is already stopping keeps its 1.5 s.
 - **Shutdown:** the servers are ended at the same time, not one after the other. `restart` still takes one after the other (AGYSWM-256).
 - **Linux and macOS** keep the signals to the process group and their order.
 
@@ -33,10 +33,11 @@ While Node has not reported the exit of a child, it holds a handle to it, and Wi
 
 ## Consequences
 - When a server or a program ends by itself and leaves children behind, the plugin does not look for them on Windows.
-- A server that ignores its closed input takes about 2 s to stop, and up to 3 s when `taskkill` is slow.
+- A server that ignores its closed input takes about 2 s to stop. The limit is 5.5 s, because `taskkill` may take up to 4 s. `ignis-broker stop` waits 3 s for the daemon; after that it confirms that the process is the daemon and ends it with its tree.
+- `agy` ends with an error code when a worker is closed. A worker that already has an error keeps it.
 - One window is left: a child that still runs at the check and ends while `taskkill` starts. It is now limited to children that were still running when the plugin decided to end them.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/broker/adapters.mjs` (`endChildTree`, `STDIN_CLOSE_GRACE_MS`, `McpStdioAdapter.shutdown`), `scripts/broker/server.mjs` (`CRASH_SHUTDOWN_MS`), `scripts/broker/supervisor.mjs` (`shutdown`), `scripts/workers/acp-client.mjs` (`close`)
-- **Tests:** `tests/broker-kill-tree.test.mjs`, `tests/broker-supervisor.test.mjs`, `tests/broker-idle.test.mjs`, `tests/broker-pool.test.mjs`, `tests/workers-acp-client.test.mjs`
+- **Code / Contracts:** `scripts/broker/adapters.mjs` (`endChildTree`, `STDIN_CLOSE_GRACE_MS`, `McpStdioAdapter.shutdown`), `scripts/broker/server.mjs` (`CRASH_SHUTDOWN_MS`), `scripts/broker/supervisor.mjs` (`shutdown`), `scripts/workers/acp-client.mjs` (`close`), `scripts/workers/pool.mjs` (`onExit`)
+- **Tests:** `tests/broker-kill-tree.test.mjs`, `tests/broker-supervisor.test.mjs`, `tests/broker-idle.test.mjs`, `tests/broker-pool.test.mjs`, `tests/broker-protocol.test.mjs`, `tests/headless-cli.test.mjs`, `tests/review-tools-server.test.mjs`, `tests/session-start.test.mjs`, `tests/update-cli.test.mjs`, `tests/workers-acp-client.test.mjs`, `tests/workers-pool.test.mjs`
 - **Tracker:** AGYSWM-252, AGYSWM-196; follow-ups AGYSWM-254, AGYSWM-256
