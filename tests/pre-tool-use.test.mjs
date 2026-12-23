@@ -1180,6 +1180,8 @@ for (const [command, decision] of [
   ["Remove-Item -Recurse `\n 'a'2>&1 C:\\", "deny"],
   ["git reset (Join-Path a b) \"x\"2>&1 --hard", "deny"],
   ["git push origin (x) 'feat'2>&1 +main", "deny"],
+  ["git clean -n> -f", "force_ask"],
+  ["git push origin x > -f", "force_ask"],
 ]) {
   test(`evaluateCommand with a redirection ${JSON.stringify(command)} is ${decision}`, () => {
     assert.equal(evaluateCommand(command)?.decision ?? null, decision);
@@ -1337,6 +1339,7 @@ for (const [label, command] of [
   ["braces glued to parentheses", `git commit -m ${"a${x}(b)".repeat(65_000)}`],
   ["redirections", `git status ${"2>x <y ".repeat(60_000)}`],
   ["redirection signs", `git status ${">".repeat(300_000)}`],
+  ["a redirection after a long word", `echo ${"a".repeat(800_000)} >x`],
   ["open braces of a file number", `git status ${"{a".repeat(150_000)}`],
   ["unclosed variable braces", `git commit -m ${"a${x".repeat(130_000)}`],
   ["closed variable braces", `git commit -m ${"${x}".repeat(130_000)}`],
