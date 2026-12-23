@@ -1330,8 +1330,8 @@ function startCopiedDaemon(t) {
   const iso = isolatedEnv();
   const original = iso.dirs.brokerData;
   const copy = path.join(iso.dirs.root, "copy");
-  t.after(() => {
-    for (const dir of [copy, original]) killIfOwn(readDaemonInfo(dir)?.pid, iso.dirs.root);
+  t.after(async () => {
+    for (const dir of [copy, original]) await stopDaemon(dir);
     iso.cleanup();
   });
   const started = runNode(BIN, ["status"], { env: iso.env, timeoutMs: 30_000 });
