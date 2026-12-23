@@ -180,7 +180,7 @@ function buildProjectNotices(cwd, onboardingDone) {
 }
 
 function killChild(child) {
-  if (process.platform === "win32" && child.pid) {
+  if (process.platform === "win32" && child.pid && child.exitCode === null && child.signalCode === null) {
     spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
       stdio: "ignore",
       timeout: 1000,
