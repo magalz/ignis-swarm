@@ -42,7 +42,7 @@ Assign the **Standard Coding Tier** for everything else:
 - Phase 4 and Phase 0 reviewers follow their configured chain (Section 4).
 
 `PreToolUse` checks `swarm` calls (ADR-043):
-- `add` without `model` is refused, except for a worker named `monitor` or `@monitor`. With `fork`, pass the coordinator's model.
+- `add` without `model`, or with `inherit`, is refused, except for a worker named `monitor` or `@monitor`. With `fork`, pass the coordinator's model.
 - `add` and `model` refuse, for a verifier or reviewer, Helium, Hydrogen, `pro`, `flash` and every other model that reviews refuse. So a verifier cannot be forked from a coordinator on Helium or Hydrogen: add it without `fork`.
 - **The name decides.** A leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped. The worker is a verifier or reviewer when the first part of what remains is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or the last part is `verifier`, `reviewer` or `auditor`. Name coding workers after their task (`worker-...`, `impl-...`) and verifiers `verifier-N`.
 - Phase 4 reviewer names keep their own, stricter rules (ADR-006, ADR-026).

@@ -23,16 +23,16 @@ Without a named model, a worker runs on the coordinator's model. In 27 local swa
 
 ## Decision
 `PreToolUse` on `swarm` (`evaluateSwarm`):
-- `add` without `model` is refused, with `fork` too, and the reason names the models. A worker named `monitor` or `@monitor` is exempt.
+- `add` without `model` is refused, with `fork` too, and the reason names the models. `inherit` names no model. A worker named `monitor` or `@monitor` is exempt.
 - `add` and `model` refuse, for a verifier or reviewer, every model that reviews refuse (ADR-026).
 - A name is a verifier or reviewer when, after a leading `@`, a plugin prefix and trailing numbers (`-2`, `-t1`) are dropped, its first part is `verifier`, `reviewer`, `auditor`, `rev` or `review`, or its last part is `verifier`, `reviewer` or `auditor`.
 - Phase 4 reviewer names keep their own, stricter rules (ADR-006, ADR-026).
 
 ## Consequences
 - A verifier or reviewer cannot be forked from a coordinator on a refused model.
-- The rule reads names, so a verifier with another name is not recognized.
-- It does not check that the account lists the model.
-- When the hook cannot load its gate, ordinary workers pass, as before.
+- The rule reads names. A verifier with another name (`verifier2`, `verify-slice`) is not recognized, and a coding worker named `fix-blind-reviewer` counts as a reviewer.
+- It does not check that the model exists or that the account lists it.
+- When the hook cannot load its gate, every worker without a Phase 4 reviewer name passes, verifiers too.
 
 ## Verification & Links
 - **Code / Contracts:** `hooks/subagent-gate.mjs` (`evaluateSwarm`, `evaluateWorkerModel`, `isVerifierName`), `hooks/pre-tool-use.mjs` (`evaluate`)
