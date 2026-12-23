@@ -400,6 +400,37 @@ test("install returns manual_required when agy CLI is missing", (t) => {
   assert.equal(data.manualCommand, `agy plugin install ${PLUGIN_REPO_URL}`);
 });
 
+test("install stops before agy and says what to do when it cannot confirm a daemon that does not answer", async (t) => {
+  const iso = isolatedEnv();
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  const { agyCmd, logFile } = createFakeAgy(iso.dirs.root, {
+    pluginRoot,
+    listJson: [{ name: "ignis-swarm", source: "antigravity" }],
+    afterInstallPluginJson: JSON.stringify({ name: "ignis-swarm", version: "1.5.0" }),
+  });
+  const old = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", BROKER_ENTRY, "daemon"], { stdio: "ignore", windowsHide: true });
+  t.after(() => {
+    old.kill("SIGKILL");
+    iso.cleanup();
+  });
+  await once(old, "spawn");
+  const registration = path.join(iso.dirs.brokerData, "daemon.json");
+  fs.writeFileSync(registration, JSON.stringify({ pid: old.pid, port: 1, token: "old-token", version: "0.0.1" }));
+
+  const res = await runNodeAsync(UPDATE_CLI, ["install", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
+    timeoutMs: 30_000,
+  });
+  assert.equal(res.status, 1, res.stdout);
+  const data = JSON.parse(res.stdout);
+  assert.equal(data.status, "daemon_stop_failed");
+  assert.match(data.error, new RegExp(`cannot confirm that pid ${old.pid} `));
+  assert.ok(data.error.includes(registration), data.error);
+  assert.equal(data.manualCommand, `agy plugin install ${PLUGIN_REPO_URL}`);
+  assert.equal(readAgyCalls(logFile).length, 1, "agy was asked to install");
+  assert.equal(old.exitCode === null && old.signalCode === null, true, "the unconfirmed process was ended");
+});
+
 test("install stops live broker daemon, runs from os.tmpdir() with GitHub target, and updates state", async (t) => {
   const iso = isolatedEnv();
   t.after(() => iso.cleanup());

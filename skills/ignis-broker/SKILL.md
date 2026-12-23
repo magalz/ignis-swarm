@@ -34,7 +34,7 @@ node "<broker-cli>" call <server> <tool> --args '{"key":"value"}'
 - If a local config or local backend fails, the broker automatically falls back to the global definition and attaches `_meta`:
   - `fallbackFrom: "local"` + `localError` → inform the user that local config/backend failed and global fallback was used.
   - `truncated: true` + `spillPath` → read targeted line ranges from `spillPath` with `read_file` instead of re-running with `full: true` unless needed.
-- A config change lets in-flight calls finish before the affected servers restart. `restart` stops busy servers at once. `stop` waits for the daemon to exit and fails, naming the pid, if it survives.
+- A config change lets in-flight calls finish before the affected servers restart. `restart` stops busy servers at once. `stop` waits for the daemon to exit and fails, naming the pid, if it survives, or if it cannot confirm that the process is the daemon (it is then left running; follow the message).
 
 ## 3. Discovery, Registration & Onboarding CLI
 For guided interactive setup of MCP servers, issue tracker opt-in, Memtrace, and review routing, run **`/ignis-onboarding`**.

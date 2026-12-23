@@ -641,4 +641,26 @@ describe("handleWorkerToolCall unified routing", () => {
     assert.equal(cancelledRev.state, "cancelled");
     assert.equal(cancelledRev.capabilities.cancel, false);
   });
+
+  it("offers cancel for a DeepSeek worker with a running turn and not for one that is starting", async () => {
+    const home = makeTempDir();
+    try {
+      const aggregator = new BoardAggregator({
+        workerPool: createFakeWorkerPool({
+          workers: ["starting", "working"].map((state) => ({ id: state, state, isolation: "shared", cwd: home })),
+        }),
+        home,
+        dataDir: home,
+        brainDir: path.join(home, "brain"),
+        env: {},
+      });
+      const { workers } = await aggregator.snapshot({});
+      assert.deepEqual(
+        workers.map(({ state, capabilities }) => [state, capabilities.cancel, capabilities.stop]),
+        [["starting", false, true], ["working", true, true]],
+      );
+    } finally {
+      removeTree(home);
+    }
+  });
 });
