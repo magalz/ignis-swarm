@@ -1021,15 +1021,37 @@ for (const action of ["shutdown", "restart"]) {
       const pooled = [...sup.pool.values()];
 
       answerLate();
-      await within(connecting, "the late connect");
+      await within(Promise.allSettled([connecting]), "the late connect");
 
-      assert.equal(server.counts["notifications/initialized"], action === "restart" ? 2 : 1);
+      assert.equal(server.counts["notifications/initialized"], action === "restart" ? 1 : undefined);
       assert.equal(pooled.length, action === "restart" ? 1 : 0);
       assert.equal(sup.pool.size, pooled.length);
       for (const entry of sup.pool.values()) {
         assert.ok(entry === pooled[0], "the late connection replaced the new one");
         assert.equal(entry.inFlight, 0);
       }
+    } finally {
+      await stop(sup);
+    }
+  });
+}
+
+for (const action of ["shutdown", "restart"]) {
+  test(`a ${action} during an http connect ends its request at once`, async (t) => {
+    let closed = null;
+    const server = await startHttpMcp(t, "global", (res, msg) => {
+      if (msg.method !== "initialize" || closed !== null) return false;
+      closed = false;
+      res.on("close", () => (closed = true));
+      return true;
+    });
+    const { sup, repo } = httpSupervisor(t, { global: { url: server.url } });
+    try {
+      const outcome = Promise.allSettled([sup.call({ server: "demo", tool: "echo", arguments: {}, cwd: repo })]);
+      await waitUntil("the connect", () => closed === false);
+      await within(sup[action](), `the ${action}`);
+      await waitUntil("the request to end", () => closed, 3000);
+      await within(outcome, "the caller");
     } finally {
       await stop(sup);
     }
