@@ -270,7 +270,7 @@ test("plugin.json version, BROKER_VERSION, README.md, issue template, and worker
 
 test("every image of README.md states its width and height, so that Antigravity draws the badges in line", () => {
   const readme = readRepoFile("README.md");
-  const images = readme.match(/<img\b[^>]*>/g) ?? [];
+  const images = readme.match(/<img\b(?:"[^"]*"|[^">])*>/g) ?? [];
 
   assert.ok(images.length > 0, "README.md must have images");
   assert.deepEqual(
