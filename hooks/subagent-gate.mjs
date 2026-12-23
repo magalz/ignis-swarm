@@ -4,6 +4,7 @@ import { reviewChainHash, reviewGateDecision } from "../scripts/broker/review-st
 import { isPlainObject, isQuotablePath, pluginScript } from "../scripts/lib/common.mjs";
 import { gitEnv } from "../scripts/lib/git-changes.mjs";
 import {
+  DEFAULT_WORKER_MODELS,
   extractSwarmHandoffSegment,
   formatChainSummary,
   isDisallowedReviewModel,
@@ -12,6 +13,11 @@ import {
 
 const BLIND_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:blind-edge-hunter|blind-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
 const ACCEPTANCE_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
+const MONITOR_RE = /^@?monitor$/i;
+const WORKER_PREFIX_RE = /^@?(?:[a-z0-9._-]+[/:])?/;
+const NUMBER_PART_RE = /^[a-z]?\d+$/;
+const VERIFIER_FIRST_PARTS = new Set(["verifier", "reviewer", "auditor", "rev", "review"]);
+const VERIFIER_LAST_PARTS = new Set(["verifier", "reviewer", "auditor"]);
 const UNREADABLE_TYPE = "could not read the subagent type; refusing un-routed Phase 4 review";
 const UNREADABLE_ONBOARDING =
   "Blocked by ignis-swarm: onboarding.json is unreadable, so the Phase 4 review chain is unknown. Run /ignis-onboarding.";
@@ -36,6 +42,12 @@ export function matchSwarmWorkerRole(name) {
   if (BLIND_SWARM_RE.test(trimmed)) return "blind";
   if (ACCEPTANCE_SWARM_RE.test(trimmed)) return "acceptance";
   return null;
+}
+
+function isVerifierName(name) {
+  const parts = name.toLowerCase().replace(WORKER_PREFIX_RE, "").split(/[-_.]+/).filter(Boolean);
+  while (NUMBER_PART_RE.test(parts.at(-1) ?? "")) parts.pop();
+  return VERIFIER_FIRST_PARTS.has(parts[0]) || VERIFIER_LAST_PARTS.has(parts.at(-1));
 }
 
 function deny(reason) {
@@ -131,6 +143,25 @@ export function evaluateSubagent(payload) {
   );
 }
 
+function evaluateWorkerModel(action, args, requestedModel) {
+  const name = typeof args.name === "string" ? args.name.trim() : "";
+  const { coding, mechanical, verifier, fallback } = DEFAULT_WORKER_MODELS;
+  const forked = action === "add" && isForked(args.fork);
+  const namesModel = requestedModel !== "" && requestedModel.toLowerCase() !== "inherit";
+  if (action === "add" && !namesModel && !MONITOR_RE.test(name)) {
+    const forkHint = forked ? " With `fork`, pass the coordinator's model." : "";
+    return deny(
+      `Blocked by ignis-swarm: a swarm worker needs an explicit \`model\`. Use "${coding}" for coding, "${mechanical}" for mechanical work, "${verifier}" to verify or review. On an account without Helium, use "${fallback}".${forkHint}`,
+    );
+  }
+  if (isVerifierName(name) && isDisallowedReviewModel(requestedModel)) {
+    return deny(
+      `Blocked by ignis-swarm: model "${requestedModel}" is refused for a verifier or reviewer. Use "${verifier}".${forked ? " Add it again without `fork`." : ""}`,
+    );
+  }
+  return null;
+}
+
 export function evaluateSwarm(payload) {
   const args = payload?.toolCall?.args;
   if (!isPlainObject(args)) return null;
@@ -146,7 +177,7 @@ export function evaluateSwarm(payload) {
   }
 
   const role = matchSwarmWorkerRole(args.name);
-  if (!role) return null;
+  if (!role) return evaluateWorkerModel(action, args, requestedModel);
 
   if (action === "add" && isForked(args.fork)) {
     return deny(
