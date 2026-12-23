@@ -1041,6 +1041,61 @@ describe("WorkerPool with a worker that is starting", () => {
   }));
 });
 
+const isWithoutTurn = (state) => (err) =>
+  err instanceof WorkerError && err.kind === "conflict" && err.message.includes("no turn to cancel") && err.message.includes(`"${state}"`);
+
+describe("WorkerPool cancel of a worker without a turn", () => {
+  for (const [state, end] of [
+    ["waiting", (h) => h.acp.clients.get("w1").resolvePrompt({ stopReason: "end_turn", usage: null, text: "" })],
+    ["error", (h) => h.acp.clients.get("w1").rejectPrompt(new Error("turn failed"))],
+    ["stopped", (h) => h.pool.stop({ id: "w1" })],
+  ]) {
+    it(`refuses the cancel of a worker that is ${state} in the pool and in both tools, and records no request`, withDir(makeEnabledDir, async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      await end(h);
+      await nextTick();
+      const before = await h.pool.status({ id: "w1" });
+      assert.equal(before.state, state);
+
+      await assert.rejects(h.pool.cancel({ id: "w1" }), isWithoutTurn(state));
+      await assert.rejects(handleWorkerToolCall(h.pool, "worker_cancel", { id: "w1" }), isWithoutTurn(state));
+      await assert.rejects(
+        handleWorkerToolCall(h.pool, "worker_ui_action", { action: "cancel", id: "w1" }),
+        isWithoutTurn(state),
+      );
+      assert.deepEqual(await h.pool.status({ id: "w1" }), before);
+      assert.equal(h.acp.clients.get("w1").cancelled, 0);
+      await h.pool.shutdown();
+    }));
+  }
+
+  it("either cancels or refuses when the turn ends in the same moment, and the worker stays usable", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const client = h.acp.clients.get("w1");
+    const outcomes = new Set();
+    for (let steps = 0; steps <= 8; steps += 1) {
+      client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" });
+      for (let i = 0; i < steps; i += 1) await null;
+      const { state } = await h.pool.status({ id: "w1", includeEvents: false });
+      const requests = async () =>
+        (await h.pool.status({ id: "w1" })).events.filter((ev) => ev.data.event === "cancel_requested").length;
+      const before = await requests();
+      const outcome = await h.pool.cancel({ id: "w1" }).then(() => "cancelled", (err) => {
+        assert.ok(isWithoutTurn("waiting")(err), `after ${steps} steps, seen as ${state}: ${err}`);
+        return "refused";
+      });
+      outcomes.add(outcome);
+      assert.equal((await requests()) - before, outcome === "cancelled" ? 1 : 0);
+      await nextTick();
+      assert.equal((await h.pool.send({ id: "w1", message: "More" })).state, "working");
+    }
+    assert.deepEqual([...outcomes], ["cancelled", "refused"]);
+    await h.pool.shutdown();
+  }));
+});
+
 function holdClose(client) {
   let release;
   const held = new Promise((resolve) => {

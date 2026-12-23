@@ -648,6 +648,23 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     }
   });
 
+  it("ends a cancel without a turn with exit code 1 and the reason, also with --json", async () => {
+    const reason = 'Worker "w1" has no turn to cancel in state "waiting"';
+    const daemon = await startMockBrokerDaemon(() => ({ status: 409, payload: { error: reason } }));
+    try {
+      for (const extra of [[], ["--json"]]) {
+        const res = await runCliSubprocess(["cancel", "--id", "w1", ...extra], { env: daemon.env });
+        assert.equal(res.code, 1);
+        assert.equal(res.stdout, "");
+        assert.equal(res.stderr.trim(), `error: HTTP 409: ${JSON.stringify({ error: reason })}`);
+      }
+      const help = await runCliSubprocess(["--help"]);
+      assert.match(help.stdout, /cancel .*fails when no turn is running/);
+    } finally {
+      await daemon.close();
+    }
+  });
+
   it("validates arguments before contacting the daemon and prints help", async () => {
     const helpRes = await runCliSubprocess(["--help"]);
     assert.equal(helpRes.code, 0, helpRes.stderr);

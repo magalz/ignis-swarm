@@ -1656,6 +1656,21 @@ for (const action of ["send", "cancel", "stop"]) {
   });
 }
 
+test("offers Cancel Turn for a DeepSeek worker without capabilities only while its turn runs", async () => {
+  const panel = await bootReadyPanel();
+  const cancelBtn = panel.document.getElementById("btn-cancel");
+  for (const state of ["working", "starting", "waiting", "error", "stopped"]) {
+    const snapshot = makeSampleSnapshot();
+    snapshot.workers[0].state = state;
+    panel.deliverFromHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: snapshot },
+    });
+    assert.equal(cancelBtn.disabled, state !== "working", state);
+  }
+});
+
 test("clears the typed text only after the send worked", async () => {
   const panel = await bootReadyPanel();
   panel.input.value = "  focus on the parser ";
