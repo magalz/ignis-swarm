@@ -28,19 +28,23 @@ const authorizationPattern = (quote) =>
 const AUTHORIZATION = authorizationPattern(`["']`);
 const ESCAPED_AUTHORIZATION = authorizationPattern(ESCAPED_QUOTE);
 const AUTHORIZATION_CREDENTIAL = new RegExp(
-  String.raw`(\bauthorization(?:${ESCAPED_QUOTE})?\s*[:=]\s*(?:${ESCAPED_QUOTE})?\[REDACTED\][ \t]+(?:${AUTHORIZATION_SCHEME}\s+)?)(?!--|${AUTHORIZATION_SCHEME}\s)${VALUE_AHEAD}[^\s"']*[^\s"'\\` + "`]",
+  String.raw`(\bauthorization(?:${ESCAPED_QUOTE})?\s*[:=]\s*(?:${ESCAPED_QUOTE})?\[REDACTED\][ \t]+(?:${AUTHORIZATION_SCHEME}\s+)?)(?!-|${AUTHORIZATION_SCHEME}\s)${VALUE_AHEAD}[^\s"']*[^\s"'\\` + "`]",
   "gi"
 );
 const SECRET_KEY = new RegExp(`(?:${FLAG}|${ASSIGNMENT})${VALUE_AHEAD}`, "gi");
 const OTHER_SECRET_KEYS = [
   String.raw`${KEY_NAME}(?:${ESCAPED_QUOTE})?\s*\]\s*=+\s*`,
-  String.raw`\bsetx(?:\.exe)?\s+(?:\/m\s+)?(?:${ESCAPED_QUOTE})?${KEY_NAME}(?:${ESCAPED_QUOTE})?\s+(?!=\s*\[REDACTED\])(?:=\s*)?`,
-  String.raw`(?<![\w.-])-(?=[\w.-]*${SECRET_KEYWORD})[\w.-]+\s+(?![:=]\s*\[REDACTED\])(?:[:=]\s*)?(?!-)`,
-  String.raw`\slogin(?=\s)(?:"[^"]*"|'[^']*'|(?!login\s)[^"';&|\r\n])*?\s-p(?:\s*=\s*|\s+|(?!=|assw))`,
+  String.raw`\bsetx(?:\.exe)?\s+(?:\/m\s+)?(?:${ESCAPED_QUOTE})?${KEY_NAME}(?:${ESCAPED_QUOTE})?\s+(?!=)`,
+  String.raw`(?<![\w.-])-(?=[\w.-]*${SECRET_KEYWORD})[\w.-]+\s+(?![:=-])`,
+  String.raw`\slogin(?=\s)(?:"[^"]*"|'[^']*'|[\\\x60]\r?\n|(?!login\s)[^"';&|\r\n])*?(?<=\s)-p(?:\s*=\s*|(?:\s|[\\\x60]\r?\n)+|(?!=|assw))`,
 ].map((key) => new RegExp(key + VALUE_AHEAD, "gi"));
 const OBJECT_SECRET_KEY = new RegExp(`authorization|${SECRET_KEYWORD}`, "i");
+const CONNECTION_FIELD =
+  String.raw`(?<![\w.-])(?:server|host|data source|database|initial catalog|user(?: id)?|uid|driver|provider|endpoint)[ \t]*=`;
+const CONNECTION_VALUE = String.raw`(?:(?!${CONNECTION_FIELD})[^;&|"'\r\n])*`;
+const CONNECTION_PASSWORD = String.raw`${CONNECTION_FIELD}${CONNECTION_VALUE}(?:;[ \t\w.-]+=${CONNECTION_VALUE})*?;[ \t]*(?:password|pwd)[ \t]*=[ \t]*`;
 const SPACED_VALUE = new RegExp(
-  String.raw`((?:;\s*(?:password|pwd)\s*=\s*|\s(?:-[fd]|--(?:form|data|field|raw-field)[\w-]*)[\s=]+["']${KEY_NAME}=)\[REDACTED\])[^;&"']+`,
+  String.raw`((?:${CONNECTION_PASSWORD}|\s(?:-[fd]|--(?:form|data|field|raw-field)[\w-]*)[\s=]+["']${KEY_NAME}=)\[REDACTED\])[ \t][^;&|"'\r\n]*[^;&|"'\s]`,
   "gi"
 );
 const JOINED_SHELL_QUOTES = /(\[REDACTED\])(?:(?:\\'|"'")'[^']*(?:'|$))+/g;
