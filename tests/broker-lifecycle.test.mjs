@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { acquireLock, ensureDaemon, isPidAlive, probeHealth, readDaemonInfo, stopDaemon } from "../scripts/broker/lifecycle.mjs";
 import { truncateContentBlocks } from "../scripts/broker/spill.mjs";
-import { isolatedEnv, killIfOwn, mkTemp, runNode } from "./helpers.mjs";
+import { describeRun, isolatedEnv, killIfOwn, mkTemp, runNode } from "./helpers.mjs";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "ignis-broker.mjs");
 const POSIX = process.platform !== "win32";
@@ -642,15 +642,23 @@ test("a broker daemon whose --data-dir only starts with this data dir counts as 
 // Without a UTF-8 locale ps replaces characters outside ASCII: the daemon must be recognized all the same (AGYSWM-261).
 if (POSIX) process.env.LC_ALL = "C";
 
-/** Start a daemon that never answers in the new folder `name`; its command line names the folder `owner`, or none when `oldVersion` is set. */
-async function startMuteDaemonIn(t, name, { owner = name, oldVersion = false, source = MUTE_DAEMON } = {}) {
+/** Start a daemon that never answers in the new folder `name`; its command line names the folder `owner`, or none when `oldVersion` is set. `joined` writes --data-dir=<dir>, `quoted` --data-dir="<dir>" as a Windows shell passes it on. */
+async function startMuteDaemonIn(t, name, { owner = name, oldVersion = false, joined = false, quoted = false, source = MUTE_DAEMON } = {}) {
   const iso = isolatedEnv();
   const dataDir = path.join(iso.dirs.root, name);
   fs.mkdirSync(dataDir, { recursive: true });
   const script = path.join(iso.dirs.root, "mute-daemon.mjs");
   fs.writeFileSync(script, source);
-  const args = brokerArgs(path.join(iso.dirs.root, owner)).slice(0, oldVersion ? 2 : undefined);
-  const child = spawn(process.execPath, [script, dataDir, ...args], { stdio: "ignore", windowsHide: true });
+  const folder = path.join(iso.dirs.root, owner);
+  const args = joined ? [BIN, "daemon", `--data-dir=${folder}`] : brokerArgs(folder).slice(0, oldVersion ? 2 : undefined);
+  const child = quoted
+    ? spawn(process.execPath, [`"${script}" "${dataDir}" "${BIN}" daemon --data-dir="${folder}"`], {
+        argv0: `"${process.execPath}"`,
+        stdio: "ignore",
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      })
+    : spawn(process.execPath, [script, dataDir, ...args], { stdio: "ignore", windowsHide: true });
   t.after(async () => {
     await endChild(child);
     killIfOwn(readDaemonInfo(dataDir)?.pid, iso.dirs.root);
@@ -726,6 +734,28 @@ test("stop with a process that does not answer or is not confirmed", { concurren
       const daemon = await startMuteDaemonIn(t, "data", { oldVersion: true, source: OBEDIENT_MUTE_DAEMON });
       assert.equal(await stopDaemon(daemon.dataDir), true);
       await assertEnded(daemon);
+    })
+  );
+
+  for (const [name, options, skip] of [
+    ["data", { joined: true }, false],
+    ["data dir", { joined: true }, false],
+    ["日本", { joined: true }, false],
+    ["data dir", { quoted: true }, POSIX && "only Windows passes the quotes on"],
+  ]) {
+    runs.push(
+      t.test(`stopDaemon ends the hung daemon of the folder ${name} started with ${JSON.stringify(options)}`, { skip }, async (t) => {
+        const daemon = await startMuteDaemonIn(t, name, options);
+        assert.equal(await stopDaemon(daemon.dataDir), true);
+        await assertEnded(daemon);
+      })
+    );
+  }
+  runs.push(
+    t.test("a daemon started with --data-dir=<another folder> is not taken for the one of this folder", async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data", { owner: "data2", joined: true });
+      assert.equal(await stopDaemon(daemon.dataDir), false);
+      assertStale(daemon);
     })
   );
 
@@ -1577,4 +1607,111 @@ test("an empty folder name in daemon.json counts as none", async (t) => {
   recordFolder(dataDir, "");
   assert.equal(await stopDaemon(dataDir), true);
   await waitFor(() => !isRunning(child), 5000, "the hung daemon to exit");
+});
+
+const CRASH_ON_TRIGGER = `
+import fs from "node:fs";
+setInterval(() => {
+  if (fs.existsSync(process.env.CRASH_TRIGGER)) throw new Error("crash-boom data=" + process.env.IGNIS_BROKER_DATA + ";");
+}, 50).unref();
+`;
+
+for (const [name, flag] of [
+  ["--data-dir <dir>", (dir) => ["--data-dir", dir]],
+  ["--data-dir=<dir>", (dir) => [`--data-dir=${dir}`]],
+]) {
+  test(`daemon ${name} keeps its files there and leaves the folder of the environment alone`, async (t) => {
+    const iso = isolatedEnv();
+    const root = fs.realpathSync.native(iso.dirs.root);
+    const dataDir = path.join(root, "chosen data");
+    const trigger = path.join(root, "go");
+    const child = spawn(process.execPath, [BIN, "daemon", ...flag(dataDir)], {
+      cwd: root,
+      env: { ...iso.env, CRASH_TRIGGER: trigger, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(CRASH_ON_TRIGGER)}` },
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    t.after(async () => {
+      await endChild(child);
+      iso.cleanup();
+    });
+    const { brokerHome, brokerData } = iso.dirs;
+    await waitFor(() => readDaemonInfo(dataDir) ?? readDaemonInfo(brokerData), 15_000, "daemon.json");
+    assert.equal(readDaemonInfo(dataDir)?.pid, child.pid, "daemon.json is not in the folder of --data-dir");
+    fs.writeFileSync(trigger, "1");
+    await waitFor(() => !isRunning(child), 15_000, "the crash of the daemon");
+    const log = fs.readFileSync(path.join(dataDir, "daemon.log"), "utf8");
+    assert.ok(log.includes(`crash-boom data=${dataDir};`), log);
+    assert.deepEqual([...fs.readdirSync(brokerHome), ...fs.readdirSync(brokerData)], []);
+  });
+}
+
+test("ignis-broker stop ends a daemon that was started by hand with --data-dir", async (t) => {
+  const iso = isolatedEnv();
+  const dataDir = path.join(iso.dirs.root, "chosen");
+  const child = spawn(process.execPath, [BIN, "daemon", "--data-dir", dataDir], { env: iso.env, stdio: "ignore", windowsHide: true });
+  t.after(async () => {
+    await endChild(child);
+    iso.cleanup();
+  });
+  await waitFor(() => readDaemonInfo(dataDir) ?? readDaemonInfo(iso.dirs.brokerData), 15_000, "daemon.json");
+  const res = await runAsync([BIN, "stop"], { env: { ...iso.env, IGNIS_BROKER_DATA: dataDir } });
+  assert.match(res.stdout, /daemon stopped/, res.stderr);
+  await waitFor(() => !isRunning(child), 5000, "the end of the daemon");
+});
+
+test("status and stop --data-dir act on that folder and leave the daemon of the environment running", async (t) => {
+  const iso = isolatedEnv();
+  const other = path.join(iso.dirs.root, "other");
+  t.after(() => {
+    stopDaemonFor({ env: { ...iso.env, IGNIS_BROKER_DATA: other }, dataDir: other });
+    iso.cleanup();
+  });
+  const run = async (...args) => {
+    const res = await runAsync([BIN, ...args], { env: iso.env });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+  await run("status");
+  const mine = readDaemonInfo(iso.dirs.brokerData).pid;
+  await run("status", "--data-dir", other);
+  const theirs = readDaemonInfo(other)?.pid;
+  assert.ok(theirs, "no daemon was started for the folder of --data-dir");
+  assert.match(await run("stop", "--data-dir", other), /daemon stopped/);
+  await waitForEnd(theirs);
+  assert.equal(isPidAlive(mine), true, "stop --data-dir ended the daemon of the environment");
+  assert.equal(readDaemonInfo(iso.dirs.brokerData)?.pid, mine);
+});
+
+for (const args of [
+  ["daemon", "--data-dir"],
+  ["daemon", "--data-dir", ""],
+  ["daemon", "--data-dir", " "],
+  ["daemon", "--data-dir="],
+  ["daemon", "--data-dir", "--port", "0"],
+  ["daemon", "--data-dir", "relative"],
+  ["status", "--data-dir=relative"],
+  ["onboarding", "--skip", "--data-dir", "relative"],
+]) {
+  test(`${JSON.stringify(args)} is refused, starts nothing and writes nothing`, (t) => {
+    const iso = isolatedEnv();
+    t.after(iso.cleanup);
+    const before = fs.readdirSync(iso.dirs.root);
+    const res = runNode(BIN, args, { env: iso.env, cwd: iso.dirs.root, timeoutMs: 5000 });
+    assert.equal(res.status, 1, describeRun(res));
+    assert.match(res.stderr, /--data-dir needs an absolute folder/);
+    assert.deepEqual([...fs.readdirSync(iso.dirs.brokerHome), ...fs.readdirSync(iso.dirs.brokerData)], []);
+    assert.deepEqual(fs.readdirSync(iso.dirs.root), before);
+  });
+}
+
+test("stop with a --data-dir that is refused stops nothing", async (t) => {
+  const { iso, child } = await startMuteDaemonIn(t, "broker-data");
+  for (const args of [["--data-dir"], ["--data-dir", "broker-data"]]) {
+    const res = await runAsync([BIN, "stop", ...args], { env: iso.env, cwd: iso.dirs.root });
+    assert.equal(res.status, 1, res.stdout);
+    assert.match(res.stderr, /--data-dir needs an absolute folder/);
+  }
+  assert.equal(isRunning(child), true);
+  assert.equal(readDaemonInfo(iso.dirs.brokerData)?.pid, child.pid);
 });

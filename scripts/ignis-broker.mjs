@@ -440,6 +440,13 @@ async function main() {
   const [cmd, ...rest] = argv;
   const { positional, flags } = parseFlags(rest);
   const home = brokerHome();
+  const chosen = flags["data-dir"];
+  if (chosen !== undefined) {
+    if (typeof chosen !== "string" || !path.isAbsolute(chosen)) {
+      throw new Error("--data-dir needs an absolute folder, as in --data-dir <absolute path>");
+    }
+    process.env.IGNIS_BROKER_DATA = path.resolve(chosen);
+  }
   const dataDir = brokerDataDir(home);
   const cwd = typeof flags.cwd === "string" ? flags.cwd : process.cwd();
   const asJson = Boolean(flags.json);
