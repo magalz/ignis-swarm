@@ -548,9 +548,11 @@ function viewOf(repo) {
   };
 }
 
-test("a second initGitRepo with the same files starts no git process and equals the first", (t) => {
+test("a second initGitRepo with the same files starts no git process and equals the first", async (t) => {
   const root = mk(t);
   const first = initGitRepo(path.join(root, "first"), { files: SAME_FILES });
+  // Git may compare whole seconds: only then do the files of the copy have other times than its index.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
   const sameBytes = Object.fromEntries(
     Object.entries(SAME_FILES)
       .reverse()

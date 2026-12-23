@@ -1,6 +1,7 @@
 // Shared test helpers. Importing this module has no side effects.
 // Not a test file: `node --test tests/*.test.mjs` does not run it.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -262,7 +263,7 @@ function copyTree(from, to) {
 
 let templates;
 
-/** The .git folders that initGitRepo copies: one without a commit, one with an empty initial commit. Made once per process and removed when it ends. */
+/** The .git folders that initGitRepo copies: one without a commit, and in `committed` one per templateKey. They are removed when the process ends. */
 function gitTemplates() {
   if (templates) return templates;
   const root = mkTemp("ignis-git-template-");
@@ -270,14 +271,19 @@ function gitTemplates() {
   const gitConfig = path.join(root, "gitconfig");
   fs.writeFileSync(gitConfig, ISOLATED_GIT_CONFIG);
   const env = { ...withoutStrippedEnv(process.env), GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
-  const [unborn, born] = ["unborn", "born"].map((name) => path.join(root, name));
-  fs.mkdirSync(unborn);
-  runGit(unborn, ["init", "--initial-branch=main"], { env });
-  fs.appendFileSync(path.join(unborn, ".git", "config"), REPO_GIT_CONFIG);
-  copyTree(unborn, born);
-  runGit(born, ["commit", "--allow-empty", "-m", "initial commit"], { env });
-  templates = { unborn: path.join(unborn, ".git"), born: path.join(born, ".git") };
+  runGit(root, ["init", "--initial-branch=main"], { env });
+  const unborn = path.join(root, ".git");
+  fs.appendFileSync(path.join(unborn, "config"), REPO_GIT_CONFIG);
+  templates = { root, unborn, committed: new Map() };
   return templates;
+}
+
+/** What decides the commit of `files`: the paths, the exact bytes, and the global git config, which can convert or ignore files. */
+function templateKey(files, env = process.env) {
+  const config = env.GIT_CONFIG_GLOBAL;
+  const settings = fs.existsSync(config ?? "") ? fs.readFileSync(config, "utf8") : [config, env.HOME, env.USERPROFILE];
+  const contents = Object.entries(files).map(([relPath, content]) => [relPath, createHash("sha256").update(content).digest("hex")]);
+  return JSON.stringify([settings, env.GIT_CONFIG_NOSYSTEM, contents.sort(([a], [b]) => (a < b ? -1 : 1))]);
 }
 
 /**
@@ -286,25 +292,34 @@ function gitTemplates() {
  * carries its own identity and commit.gpgsign=false, so it commits even when
  * `env` is not isolated. Automatic maintenance is off (maintenance.auto=false,
  * gc.auto=0), so a commit starts no extra git process. The .git folder is a copy
- * of a template; git runs only to commit content, or when `env` sets git
- * variables of its own. Throws when `dir` is already a repository.
+ * of a template; git runs only for the first repository with these files, when
+ * `dir` already holds something, or when `env` sets git variables of its own.
+ * Repositories with the same files have the same commit id, and the index of a copy
+ * holds other file times: `git diff-index` and `git diff-files` need a
+ * `git update-index -q --refresh` first. Throws when `dir` is already a repository.
  */
 export function initGitRepo(dir, { env, commit = true, files = {} } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const ownGitEnv = Object.keys(env ?? {}).some((key) => /^GIT_/i.test(key) && STRIPPED_ENV.test(key));
-  const copyCommit = commit && !ownGitEnv && Object.keys(files).length === 0 && fs.readdirSync(dir).length === 0;
-  const { unborn, born } = gitTemplates();
+  const key = commit && !ownGitEnv && fs.readdirSync(dir).length === 0 ? templateKey(files, env) : null;
+  const { root, unborn, committed } = gitTemplates();
+  const template = committed.get(key);
   const gitDir = path.join(dir, ".git");
   fs.mkdirSync(gitDir);
-  copyTree(copyCommit ? born : unborn, gitDir);
+  copyTree(template ?? unborn, gitDir);
   for (const [relPath, content] of Object.entries(files)) {
     const target = path.join(dir, relPath);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
   }
-  if (commit && !copyCommit) {
+  if (commit && !template) {
     runGit(dir, ["add", "-A"], { env });
     runGit(dir, ["commit", "--allow-empty", "-m", "initial commit"], { env });
+    if (key) {
+      const copy = path.join(root, String(committed.size));
+      copyTree(gitDir, copy);
+      committed.set(key, copy);
+    }
   }
   return dir;
 }
