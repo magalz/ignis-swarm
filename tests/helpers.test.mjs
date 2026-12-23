@@ -294,6 +294,38 @@ test("killIfOwn kills nothing and warns when the command line cannot be read", a
   assert.match(warnings[0], new RegExp(`command line of pid ${child.pid}\\b`));
 });
 
+/** Start the real daemon of `iso` and return its pid. It ends with the test. */
+function startDaemon(t, iso) {
+  const res = runNode(BROKER_ENTRY, ["status"], { env: iso.env, timeoutMs: 30_000 });
+  assert.equal(res.status, 0, describeRun(res));
+  const { pid } = JSON.parse(fs.readFileSync(path.join(iso.dirs.brokerData, "daemon.json"), "utf8"));
+  t.after(() => {
+    killIfOwn(pid, iso.dirs.brokerData);
+    iso.cleanup();
+  });
+  return pid;
+}
+
+test("isolatedEnv cleanup stops a daemon that stops normally without asking for its command line", (t) => {
+  const iso = isolatedEnv();
+  const pid = startDaemon(t, iso);
+  for (const key of Object.keys(iso.env)) if (key.toUpperCase() === "PATH") iso.env[key] = "";
+  const { warnings } = withoutQuery(t, () => iso.cleanup());
+  assert.equal(isPidAlive(pid), false, "the daemon is stopped");
+  assert.deepEqual(warnings, []);
+});
+
+test("isolatedEnv cleanup leaves alone the daemon of another data folder that its env points at", (t) => {
+  const other = isolatedEnv();
+  const pid = startDaemon(t, other);
+  const iso = isolatedEnv({ IGNIS_BROKER_DATA: other.dirs.brokerData });
+  fs.writeFileSync(path.join(iso.dirs.brokerData, "daemon.json"), JSON.stringify({ pid }));
+
+  iso.cleanup();
+
+  assert.equal(isPidAlive(pid), true, "the daemon of another test must survive cleanup");
+});
+
 test("describeRun shows the status, the signal, stdout and stderr of a failed child", (t) => {
   const script = path.join(mk(t), "fail.mjs");
   fs.writeFileSync(script, 'process.stdout.write("some output"); process.stderr.write("some error"); process.exitCode = 3;');
@@ -450,15 +482,124 @@ test("initGitRepo records automatic maintenance off in the repository itself whe
   assert.match(settings, /^gc\.auto=0$/m);
 });
 
-test("initGitRepo starts exactly three git processes for a repository with a commit", (t) => {
+/** The number of git processes that `fn` starts: git writes one trace file per process. */
+function countGitProcesses(t, fn) {
   const traceDir = mk(t, "ignis-trace-");
-  const iso = isolatedEnv({ GIT_TRACE2_EVENT: traceDir });
-  try {
-    initGitRepo(path.join(iso.dirs.root, "repo"), { env: iso.env, files: { "a.txt": "hello\n" } });
-    assert.equal(fs.readdirSync(traceDir).length, 3, "init, add and commit: git writes one trace file per process");
-  } finally {
-    iso.cleanup();
+  withProcessEnv({ GIT_TRACE2_EVENT: traceDir }, fn);
+  return fs.readdirSync(traceDir).length;
+}
+
+test("a second initGitRepo without files starts no git process and gives everything the first one gives", (t) => {
+  const root = mk(t);
+  initGitRepo(path.join(root, "first"));
+  const born = path.join(root, "jos\u00e9 born");
+  const unborn = path.join(root, "unborn");
+
+  assert.equal(countGitProcesses(t, () => initGitRepo(born)), 0);
+  assert.equal(countGitProcesses(t, () => initGitRepo(unborn, { commit: false })), 0);
+
+  assert.equal(runGit(born, ["log", "--format=%an <%ae> %s"]), "Ignis Test <ignis-test@example.invalid> initial commit");
+  assert.equal(runGit(born, ["status", "--porcelain"]), "");
+  assert.equal(runGit(unborn, ["rev-list", "--all", "--count"]), "0");
+  for (const repo of [born, unborn]) {
+    assert.equal(runGit(repo, ["symbolic-ref", "HEAD"]), "refs/heads/main");
+    const settings = runGit(repo, ["config", "--local", "--list"]).split("\n");
+    for (const line of ["user.name=Ignis Test", "user.email=ignis-test@example.invalid", "commit.gpgsign=false", "maintenance.auto=false", "gc.auto=0"]) {
+      assert.ok(settings.includes(line), `${line} is in the repository's own config`);
+    }
+    runGit(repo, ["fsck", "--strict"]);
   }
+});
+
+test("initGitRepo with files starts at most two git processes and commits the files", (t) => {
+  const root = mk(t);
+  initGitRepo(path.join(root, "first"));
+  const repo = path.join(root, "repo");
+  const count = countGitProcesses(t, () => initGitRepo(repo, { files: { "a.txt": "one\n", "src/b.txt": "two\n" } }));
+  assert.equal(count, 2, "add and commit");
+  assert.equal(runGit(repo, ["ls-tree", "-r", "--name-only", "HEAD"]), "a.txt\nsrc/b.txt");
+  assert.equal(runGit(repo, ["rev-list", "--count", "HEAD"]), "1");
+  assert.equal(runGit(repo, ["status", "--porcelain"]), "");
+  fs.writeFileSync(path.join(repo, "a.txt"), "eno\n");
+  assert.equal(runGit(repo, ["diff", "--name-only"]), "a.txt", "git sees an edit of the same size made at once");
+});
+
+test("initGitRepo gives the .git folder that git init gives, except for the settings it adds", (t) => {
+  const root = mk(t);
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const fresh = path.join(root, "fresh");
+  fs.mkdirSync(fresh);
+  runGit(fresh, ["init", "--initial-branch=main"], { env: iso.env });
+  const repo = initGitRepo(path.join(root, "repo"), { env: iso.env, commit: false });
+  const contents = (dir) =>
+    fs
+      .readdirSync(path.join(dir, ".git"), { recursive: true })
+      .sort()
+      .map((name) => {
+        const file = path.join(dir, ".git", name);
+        const stat = fs.statSync(file);
+        return { name, mode: stat.mode, text: stat.isFile() && name !== "config" ? fs.readFileSync(file, "utf8") : null };
+      });
+  assert.deepEqual(contents(repo), contents(fresh));
+  const config = (dir) => fs.readFileSync(path.join(dir, ".git", "config"), "utf8");
+  assert.ok(config(repo).startsWith(config(fresh)));
+});
+
+test("a commit, a hook and a setting in one repository of initGitRepo do not change another", (t) => {
+  const root = mk(t);
+  const [one, two] = ["one", "two"].map((name) => initGitRepo(path.join(root, name)));
+  const before = runGit(two, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(one, "new.txt"), "new\n");
+  runGit(one, ["add", "-A"]);
+  runGit(one, ["commit", "-m", "second"]);
+  runGit(one, ["config", "user.name", "Changed"]);
+  fs.writeFileSync(path.join(one, ".git", "hooks", "pre-commit"), "exit 1\n");
+  assert.equal(runGit(two, ["rev-parse", "HEAD"]), before);
+  for (const repo of [two, initGitRepo(path.join(root, "three"))]) {
+    assert.equal(runGit(repo, ["rev-list", "--all", "--count"]), "1");
+    assert.equal(runGit(repo, ["config", "user.name"]), "Ignis Test");
+    assert.equal(runGit(repo, ["status", "--porcelain"]), "");
+    assert.equal(fs.existsSync(path.join(repo, ".git", "hooks", "pre-commit")), false);
+  }
+});
+
+test("initGitRepo commits the files that are already in the folder", (t) => {
+  const repo = mk(t);
+  fs.writeFileSync(path.join(repo, "present.txt"), "here\n");
+  initGitRepo(repo);
+  assert.equal(runGit(repo, ["ls-tree", "-r", "--name-only", "HEAD"]), "present.txt");
+});
+
+test("initGitRepo commits with the identity and the date that the given env sets", (t) => {
+  const iso = isolatedEnv({ GIT_AUTHOR_NAME: "Env Author", GIT_AUTHOR_DATE: "2001-02-03T04:05:06Z" });
+  t.after(() => iso.cleanup());
+  const repo = initGitRepo(path.join(iso.dirs.root, "repo"), { env: iso.env });
+  assert.equal(runGit(repo, ["log", "--format=%an %ad", "--date=short"]), "Env Author 2001-02-03");
+});
+
+test("initGitRepo leaves nothing in the temp folder when the test process ends, also after a failed test", (t) => {
+  const dir = mk(t);
+  const temp = path.join(dir, "temp");
+  fs.mkdirSync(temp);
+  const seen = path.join(dir, "seen.json");
+  const script = path.join(dir, "fails.mjs");
+  fs.writeFileSync(
+    script,
+    `import test from "node:test";
+import fs from "node:fs";
+import { initGitRepo } from ${JSON.stringify(new URL("./helpers.mjs", import.meta.url).href)};
+test("fails", () => {
+  initGitRepo(${JSON.stringify(path.join(dir, "repo"))});
+  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(fs.readdirSync(${JSON.stringify(temp)})));
+  throw new Error("on purpose");
+});
+`
+  );
+  const res = runNode(script, [], { env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, NODE_TEST_CONTEXT: undefined }, timeoutMs: 60_000 });
+  assert.equal(res.status, 1, describeRun(res));
+  assert.equal(JSON.parse(fs.readFileSync(seen, "utf8")).length, 1, "one template folder while the test runs");
+  assert.deepEqual(fs.readdirSync(temp), []);
 });
 
 test("runGit throws with the command and its stderr when git fails", () => {
