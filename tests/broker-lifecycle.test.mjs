@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
@@ -158,6 +159,16 @@ async function waitFor(check, timeoutMs, what) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+const isRunning = (child) => child.exitCode === null && child.signalCode === null;
+
+/** Kill `child` and wait for its exit: until then its number counts as alive on Linux and macOS, and the cleanup would stop it again. */
+async function endChild(child) {
+  if (!child || !isRunning(child)) return;
+  const exited = once(child, "exit");
+  child.kill("SIGKILL");
+  await exited;
+}
+
 function startFakeDaemon(root, dataDir, version) {
   const script = path.join(root, "fake-daemon.mjs");
   fs.writeFileSync(script, FAKE_DAEMON);
@@ -222,8 +233,8 @@ test("stopDaemon kills a daemon that ignores the shutdown request", async (t) =>
   const iso = isolatedEnv();
   const dataDir = iso.dirs.brokerData;
   const child = startFakeDaemon(iso.dirs.root, dataDir, BROKER_VERSION);
-  t.after(() => {
-    child.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
@@ -237,8 +248,8 @@ test("ensureDaemon kills an old-version daemon that ignores shutdown and starts 
   const iso = isolatedEnv();
   const dataDir = iso.dirs.brokerData;
   const old = startFakeDaemon(iso.dirs.root, dataDir, "0.0.1");
-  t.after(() => {
-    old.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(old);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
@@ -284,8 +295,8 @@ test("stopDaemon lets a cooperative daemon finish its slow cleanup before escala
   const marker = path.join(iso.dirs.root, "cleaned.txt");
   fs.writeFileSync(script, SLOW_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, marker, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    child.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     iso.cleanup();
   });
   await waitFor(() => readDaemonInfo(dataDir), 10_000, "slow daemon.json");
@@ -328,9 +339,9 @@ test("stopDaemon throws and keeps daemon.json when the pid survives every kill",
   const dataDir = iso.dirs.brokerData;
   const child = startFakeDaemon(iso.dirs.root, dataDir, BROKER_VERSION);
   let unpin = () => {};
-  t.after(() => {
+  t.after(async () => {
     unpin();
-    child.kill("SIGKILL");
+    await endChild(child);
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
@@ -343,8 +354,8 @@ test("ignis-broker stop exits non-zero and names the pid when the daemon cannot 
   const iso = isolatedEnv();
   const dataDir = iso.dirs.brokerData;
   const child = startFakeDaemon(iso.dirs.root, dataDir, BROKER_VERSION);
-  t.after(() => {
-    child.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "fake daemon.json");
@@ -373,8 +384,8 @@ test("ensureDaemon kills a hung daemon that no longer answers health before it s
   const script = path.join(iso.dirs.root, "mute-daemon.mjs");
   fs.writeFileSync(script, MUTE_DAEMON);
   const hung = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    hung.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(hung);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
@@ -393,9 +404,9 @@ test("ensureDaemon throws instead of spawning a second daemon when the hung pid 
   fs.writeFileSync(script, MUTE_DAEMON);
   const hung = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   let unpin = () => {};
-  t.after(() => {
+  t.after(async () => {
     unpin();
-    hung.kill("SIGKILL");
+    await endChild(hung);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
@@ -414,8 +425,8 @@ test("stopDaemon escalates from SIGTERM to SIGKILL for a daemon that traps SIGTE
   fs.writeFileSync(script, TERM_IGNORING_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore" });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
-  t.after(() => {
-    child.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     iso.cleanup();
   });
   const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "term daemon.json");
@@ -431,8 +442,8 @@ test("ensureDaemon never kills an unrelated live pid recorded in daemon.json and
   const script = path.join(iso.dirs.root, "decoy-mute.mjs");
   fs.writeFileSync(script, MUTE_DAEMON);
   const decoy = spawn(process.execPath, [script, dataDir], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    decoy.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(decoy);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
@@ -486,8 +497,8 @@ test("ensureDaemon refuses to spawn when it cannot confirm what the hung pid is"
   const script = path.join(iso.dirs.root, "mute-daemon.mjs");
   fs.writeFileSync(script, MUTE_DAEMON);
   const hung = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore" });
-  t.after(() => {
-    hung.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(hung);
     iso.cleanup();
   });
   const oldInfo = await waitFor(() => readDaemonInfo(dataDir), 10_000, "mute daemon.json");
@@ -523,8 +534,8 @@ test("ensureDaemon does not drop daemon.json while a pid that answers ok:false i
   const script = path.join(iso.dirs.root, "not-ok-daemon.mjs");
   fs.writeFileSync(script, NOT_OK_DAEMON);
   const sick = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    sick.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(sick);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
@@ -551,8 +562,8 @@ test("the win32 hard kill takes the daemon's child process down too", { skip: PO
   fs.writeFileSync(script, TREE_DAEMON);
   const daemon = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   let kidPid;
-  t.after(() => {
-    daemon.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(daemon);
     killIfOwn(kidPid, dataDir);
     iso.cleanup();
   });
@@ -612,8 +623,8 @@ test("a broker daemon whose --data-dir only starts with this data dir counts as 
     stdio: "ignore",
     windowsHide: true,
   });
-  t.after(() => {
-    decoy.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(decoy);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
@@ -637,8 +648,8 @@ async function startMuteDaemonIn(t, name, { owner = name, oldVersion = false, so
   fs.writeFileSync(script, source);
   const args = brokerArgs(path.join(iso.dirs.root, owner)).slice(0, oldVersion ? 2 : undefined);
   const child = spawn(process.execPath, [script, dataDir, ...args], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    child.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     killIfOwn(readDaemonInfo(dataDir)?.pid, iso.dirs.root);
     iso.cleanup();
   });
@@ -646,8 +657,6 @@ async function startMuteDaemonIn(t, name, { owner = name, oldVersion = false, so
   assert.equal(info.pid, child.pid);
   return { iso, dataDir, child };
 }
-
-const isRunning = (child) => child.exitCode === null && child.signalCode === null;
 
 // "é" is in the usual console code pages of Western Windows, "日本" is not.
 const ACCENTED = ["José", "日本"];
@@ -787,8 +796,8 @@ test("stop with a process that does not answer or is not confirmed", { concurren
       const script = path.join(iso.dirs.root, "decoy-daemon.mjs");
       fs.writeFileSync(script, FAKE_DAEMON);
       const decoy = spawn(process.execPath, [script, dataDir, BROKER_VERSION], { stdio: "ignore", windowsHide: true });
-      t.after(() => {
-        decoy.kill("SIGKILL");
+      t.after(async () => {
+        await endChild(decoy);
         iso.cleanup();
       });
       const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "decoy daemon.json");
@@ -802,8 +811,8 @@ test("stop with a process that does not answer or is not confirmed", { concurren
       const script = path.join(iso.dirs.root, "decoy-mute.mjs");
       fs.writeFileSync(script, MUTE_DAEMON);
       const decoy = spawn(process.execPath, [script, dataDir], { stdio: "ignore", windowsHide: true });
-      t.after(() => {
-        decoy.kill("SIGKILL");
+      t.after(async () => {
+        await endChild(decoy);
         iso.cleanup();
       });
       const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "decoy daemon.json");
@@ -817,8 +826,8 @@ test("stop with a process that does not answer or is not confirmed", { concurren
       const script = path.join(iso.dirs.root, "old-daemon.mjs");
       fs.writeFileSync(script, MUTE_DAEMON);
       const old = spawn(process.execPath, [script, dataDir, BIN, "daemon"], { stdio: "ignore", windowsHide: true });
-      t.after(() => {
-        old.kill("SIGKILL");
+      t.after(async () => {
+        await endChild(old);
         killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
         iso.cleanup();
       });
@@ -841,8 +850,8 @@ test("stop with a process that does not answer or is not confirmed", { concurren
       const script = path.join(iso.dirs.root, "spaced-daemon.mjs");
       fs.writeFileSync(script, FAKE_DAEMON);
       const child = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
-      t.after(() => {
-        child.kill("SIGKILL");
+      t.after(async () => {
+        await endChild(child);
         iso.cleanup();
       });
       const info = await waitFor(() => readDaemonInfo(dataDir), 10_000, "spaced daemon.json");
@@ -1046,8 +1055,8 @@ function startSlowDaemon(t) {
   const marker = path.join(iso.dirs.root, "cleaned.txt");
   fs.writeFileSync(script, SLOW_DAEMON);
   const child = spawn(process.execPath, [script, dataDir, marker, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
-  t.after(() => {
-    child.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
@@ -1084,8 +1093,8 @@ test("stopDaemon waits for a start in progress and then stops the daemon it regi
   const iso = isolatedEnv();
   const dataDir = iso.dirs.brokerData;
   let child;
-  t.after(() => {
-    child?.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     iso.cleanup();
   });
   const release = await acquireLock(path.join(dataDir, "daemon.lock"));
@@ -1127,8 +1136,8 @@ function isolatedNewer(t) {
   const iso = isolatedEnv();
   const dataDir = iso.dirs.brokerData;
   let child;
-  t.after(() => {
-    child?.kill("SIGKILL");
+  t.after(async () => {
+    await endChild(child);
     killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
     iso.cleanup();
   });
