@@ -7,8 +7,8 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { endChildTree, killProcessTree } from "../scripts/broker/adapters.mjs";
-import { isPidAlive, stopDaemon, writeDaemonInfoAtomic } from "../scripts/broker/lifecycle.mjs";
-import { killIfOwn, mk, mkTemp, runNode, waitUntil } from "./helpers.mjs";
+import { ensureDaemon, isPidAlive, stopDaemon, writeDaemonInfoAtomic } from "../scripts/broker/lifecycle.mjs";
+import { BROKER_ENTRY, isolatedEnv, killIfOwn, mk, mkTemp, runNode, waitUntil } from "./helpers.mjs";
 
 const ADAPTERS_URL = pathToFileURL(path.resolve(import.meta.dirname, "..", "scripts", "broker", "adapters.mjs")).href;
 
@@ -183,20 +183,60 @@ test("killProcessTree resolves to true for a child that runs and for one that ha
   if (!WIN) assert.equal(await killProcessTree(child.pid), true);
 });
 
+/** A daemon of the folder `dir` that answers nothing, recorded in its daemon.json. */
+async function startSilentDaemon(t, dir) {
+  const script = path.join(dir, "ignis-broker.mjs");
+  fs.writeFileSync(script, `process.stdout.write("ready"); ${FOREVER}`);
+  const daemon = childProcess.spawn(process.execPath, [script, "daemon", `--data-dir=${dir}`], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const exited = once(daemon, "exit");
+  t.after(async () => {
+    daemon.kill("SIGKILL");
+    await exited;
+  });
+  await once(daemon.stdout, "data");
+  writeDaemonInfoAtomic(dir, { pid: daemon.pid });
+  return daemon;
+}
+
+const taskkillFailed = (pid) => ({ message: `taskkill could not end ignis-broker daemon pid ${pid}: it or a server that it started may still run` });
+
+for (const ends of [false, true]) {
+  test(`ensureDaemon ${ends ? "starts a new daemon" : "ends with an error"} when taskkill failed and the old one ${ends ? "ended meanwhile" : "still runs"}`, { skip: !WIN }, async (t) => {
+    const iso = isolatedEnv();
+    t.after(() => iso.cleanup());
+    const dir = iso.dirs.brokerData;
+    const old = await startSilentDaemon(t, dir);
+    replaceTaskkill(t, exitsWith(1), { onStart: () => ends && old.kill("SIGKILL") });
+    const call = ensureDaemon(iso.dirs.brokerHome, dir, BROKER_ENTRY);
+    if (!ends) return assert.rejects(call, taskkillFailed(old.pid));
+    const { pid } = await call;
+    assert.notEqual(pid, old.pid);
+    assert.equal(isPidAlive(pid), true);
+  });
+}
+
+for (const [when, refusedCall] of [["the first signal", 1], ["the question whether it still runs", 2], ["the last signal", 3]]) {
+  test(`killProcessTree resolves to false when the system refuses ${when}`, { skip: WIN }, async (t) => {
+    const child = { pid: 4242 };
+    let asked = 0;
+    let last;
+    t.mock.method(process, "kill", (pid, signal) => {
+      if (pid < 0) {
+        if (signal !== last) asked += 1;
+        last = signal;
+      }
+      if (asked >= refusedCall) throw Object.assign(new Error("refused"), { code: "EPERM" });
+      return true;
+    });
+    assert.equal(await killProcessTree(child.pid), false);
+  });
+}
+
 for (const ends of [false, true]) {
   test(`stopDaemon reports no success when taskkill failed and the daemon ${ends ? "ended meanwhile" : "still runs"}`, { skip: !WIN }, async (t) => {
     const dir = mk(t, "ignis-stop-");
-    const script = path.join(dir, "ignis-broker.mjs");
-    fs.writeFileSync(script, `process.stdout.write("ready"); ${FOREVER}`);
-    const daemon = childProcess.spawn(process.execPath, [script, "daemon", `--data-dir=${dir}`], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-    const exited = once(daemon, "exit");
-    t.after(async () => {
-      daemon.kill("SIGKILL");
-      await exited;
-    });
-    await once(daemon.stdout, "data");
-    writeDaemonInfoAtomic(dir, { pid: daemon.pid });
+    const daemon = await startSilentDaemon(t, dir);
     replaceTaskkill(t, exitsWith(1), { onStart: () => ends && daemon.kill("SIGKILL") });
-    await assert.rejects(stopDaemon(dir), { message: `taskkill could not end ignis-broker daemon pid ${daemon.pid}: it or a server that it started may still run` });
+    await assert.rejects(stopDaemon(dir), taskkillFailed(daemon.pid));
   });
 }

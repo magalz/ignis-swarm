@@ -217,6 +217,7 @@ for (const [what, folder, sent] of [
   ["a name between percent signs", "ignis-proto-", ["%IGNIS_PCT%", "a %IGNIS_PCT% b", "%IGNIS_PCT:~0,3%", "%cd%", "^%IGNIS_PCT^%", "x & echo %IGNIS_PCT%"]],
   ["percent signs that name nothing, or a name only together with the next argument", "ignis-proto-", ["100%", "%", "%%", "%%IGNIS_PCT%%", "a%20b%20c", "!IGNIS_PCT!", "%IGNIS", "PCT%"]],
   ["a trailing backslash", "ignis-proto-", ["C:\\my dir\\", "next", "C:\\dir\\", "C:\\my dir\\\\", "\\\\server\\my share\\a b", "\\", "", "%IGNIS_PCT%\\"]],
+  ["an argument with an equals sign when its own folder has one too", "ignis-a=b-", ["k=v", "k = v", "--data-dir=C:/x"]],
   ["an argument when its own folder has a name between percent signs", "ignis %IGNIS_PCT% ", ["next"]],
 ]) {
   test(`a .cmd that is no shim receives unchanged ${what}`, ONLY_WINDOWS, () => {
