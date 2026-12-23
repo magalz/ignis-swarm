@@ -265,6 +265,18 @@ test("readProjectState reads a missing project.json as null without creating the
   assert.equal(fs.existsSync(path.join(dir, WORKSPACE_STATE_DIR)), false);
 });
 
+test("readProjectState reads a file with a BOM and writeProjectState writes none", (t) => {
+  const dir = mkTemp("ignis-project-bom-");
+  t.after(() => removeTree(dir));
+  fs.mkdirSync(path.join(dir, WORKSPACE_STATE_DIR));
+  const file = projectStatePath(dir);
+  fs.writeFileSync(file, `﻿${JSON.stringify(sampleState())}`);
+
+  assert.deepEqual(readProjectState(dir).state, sampleState());
+  writeProjectState(dir, { setup: "skipped" });
+  assert.equal(fs.readFileSync(file, "utf8")[0], "{");
+});
+
 test("readProjectState names the file on invalid JSON without echoing the content", (t) => {
   const dir = mkTemp("ignis-project-bad-json-");
   t.after(() => removeTree(dir));

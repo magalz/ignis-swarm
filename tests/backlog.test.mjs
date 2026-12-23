@@ -325,6 +325,18 @@ test("a corrupt backlog makes add throw with the file path and leaves the bytes 
   assert.throws(() => countOpenBacklogItems(dir), (err) => err instanceof Error && err.message.includes(file));
 });
 
+test("readBacklog reads a file with a BOM and addBacklogItem writes none", (t) => {
+  const dir = mkTemp("ignis-backlog-bom-");
+  t.after(() => removeTree(dir));
+  fs.mkdirSync(stateDirFor(dir));
+  const file = backlogPathFor(dir);
+  fs.writeFileSync(file, `﻿${JSON.stringify(sampleBacklog())}`);
+
+  assert.deepEqual(readBacklog(dir).backlog, sampleBacklog());
+  assert.equal(addBacklogItem(dir, { title: "Next", source: "plan" }).id, "B-2");
+  assert.equal(fs.readFileSync(file, "utf8")[0], "{");
+});
+
 test("readBacklog names the file and refuses invalid content without rewriting it", (t) => {
   const dir = mkTemp("ignis-backlog-invalid-");
   t.after(() => removeTree(dir));
