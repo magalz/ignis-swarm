@@ -2,7 +2,8 @@ import { evaluateCommand } from "./command-rules.mjs";
 import { readStdin } from "./lib.mjs";
 
 const REVIEWER_NAME_RE =
-  /(?:^|[/:])(?:blind-edge-hunter|blind-reviewer|acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
+  /(?:^@?|[/:])(?:blind-edge-hunter|blind-reviewer|acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
+const ALL_WORKERS_RE = /^@?all$/i;
 const GATE_FAILED = {
   decision: "deny",
   reason:
@@ -59,7 +60,7 @@ function subagentMayBeReviewer(args) {
 function swarmMayTouchReviewer(args) {
   const action = readableText(args?.action).toLowerCase();
   if (action && action !== "add" && action !== "model") return false;
-  if (action !== "add" && readableText(args?.name).toLowerCase() === "all") return true;
+  if (action !== "add" && ALL_WORKERS_RE.test(readableText(args?.name))) return true;
   return mayStartReviewer([args?.name]);
 }
 

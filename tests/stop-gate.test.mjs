@@ -26,9 +26,9 @@ function sandbox(t) {
 /**
  * Add a preload to NODE_OPTIONS of `box`: in the hook, `answer` is the body of the function that answers a git call.
  * It can use command, args, options, fs, native (the real spawnSync) and timedOut (the result of a git that did not
- * answer in time). A preload that is added later gets the call first.
+ * answer in time), and what `setup` declares. A preload that is added later gets the call first.
  */
-function withGitPreload(box, name, answer) {
+function withGitPreload(box, name, answer, setup = "") {
   const file = path.join(box.root, `${name}.mjs`);
   fs.writeFileSync(
     file,
@@ -40,6 +40,7 @@ const timedOut = () => {
   const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
   return { error, status: null, signal: "SIGTERM", stdout: "", stderr: "" };
 };
+${setup}
 childProcess.spawnSync = (command, args, options) => {
   if (command !== "git") return native(command, args, options);
   ${answer}
@@ -68,13 +69,24 @@ function limitsOfLastRun({ root }) {
   return calls.map((line) => JSON.parse(line));
 }
 
-/** Run the hook; its git calls get 30 s, so that the speed of the machine does not decide the result, and the limit that the hook set goes to GIT_CALLS. */
-function runStopGate(box, cwd, extra = {}) {
+/**
+ * Run the hook; its git calls get 30 s, so that the speed of the machine does not decide the result, and the limit that
+ * the hook set goes to GIT_CALLS. The clock of the hook stands at `startMs` and moves only with a git call: by the ms
+ * that `gitMs` names for the first of its keys that is an argument of the call, or by the limit when that is shorter,
+ * and then the call times out.
+ */
+function runStopGate(box, cwd, extra = {}, { startMs = 0, gitMs = {} } = {}) {
   const calls = path.join(box.root, GIT_CALLS);
   fs.writeFileSync(calls, "");
   const patient = `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(options.timeout ?? null) + "\\n");
+  const needed = gitMs[Object.keys(gitMs).find((arg) => args.includes(arg))] ?? 0;
+  clock += Math.min(needed, options.timeout);
+  if (needed > options.timeout) return timedOut();
   return native(command, args, { ...options, timeout: 30_000 });`;
-  const { root, env } = withGitPreload(box, "patient-git", patient);
+  const clock = `const gitMs = ${JSON.stringify(gitMs)};
+let clock = ${startMs};
+performance.now = () => clock;`;
+  const { root, env } = withGitPreload(box, "patient-git", patient, clock);
   const res = runNode(HOOK, [], {
     input: JSON.stringify({ cwd, terminationReason: "NO_TOOL_CALL", ...extra }),
     env,
@@ -378,6 +390,59 @@ test("stop-gate still blocks when the user input only contains the headless-revi
   assert.match(out.reason, /src\/lib\.js: detected focused test/);
 });
 
+const MAIN_IDS = { conversationId: "conv-main", rootConversationId: "conv-main" };
+const WORKER_IDS = { conversationId: "conv-worker", rootConversationId: "conv-main" };
+
+/** A repository with an ADR file that is not in the INDEX and a focused test in a tracked file. */
+function repoWithBothIssues(t) {
+  const { box, repoDir } = repoWithUnindexedAdr(t);
+  append(repoDir, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+  return { box, repoDir };
+}
+
+function assertJudged({ out, stderr }, label) {
+  assert.equal(out.decision, "continue", label);
+  assert.match(out.reason, /ADR-001-cache\.md/, label);
+  assert.match(out.reason, /src\/lib\.js: detected focused test/, label);
+  assert.equal(stderr, "", label);
+}
+
+for (const [name, extra] of [
+  ["whose conversation is not the root conversation", WORKER_IDS],
+  ["whose conversation is not the root conversation, on a loop-break attempt", { ...WORKER_IDS, executionNum: 2 }],
+  ["with isSubagent", { isSubagent: true }],
+  ["with subagent", { subagent: true }],
+  ["with a parentConversationId", { parentConversationId: "conv-main" }],
+]) {
+  test(`stop-gate lets the turn of a subagent end without git: a payload ${name}`, (t) => {
+    const { box, repoDir } = repoWithBothIssues(t);
+    assert.deepEqual(runStopGate(box, repoDir, extra), { out: {}, stderr: "" });
+    assert.deepEqual(limitsOfLastRun(box), []);
+  });
+}
+
+test("stop-gate judges the main session on the changes in the folder it shares with a subagent", (t) => {
+  const { box, repoDir } = repoWithBothIssues(t);
+  assert.deepEqual(runStopGate(box, repoDir, WORKER_IDS), { out: {}, stderr: "" });
+  assertJudged(runStopGate(box, repoDir, MAIN_IDS));
+  assert.ok(limitsOfLastRun(box).length > 0, "the main session is judged with git");
+});
+
+test("stop-gate judges a payload unless both conversation ids are non-empty strings", (t) => {
+  const { box, repoDir } = repoWithBothIssues(t);
+  for (const ids of [
+    { conversationId: "conv-main" },
+    { rootConversationId: "conv-main" },
+    { conversationId: "conv-main", rootConversationId: "" },
+    { conversationId: "", rootConversationId: "conv-main" },
+    { conversationId: "conv-main", rootConversationId: null },
+    { conversationId: "conv-main", rootConversationId: 7 },
+    { conversationId: 7, rootConversationId: "conv-main" },
+  ]) {
+    assertJudged(runStopGate(box, repoDir, ids), JSON.stringify(ids));
+  }
+});
+
 test("stop-gate starts at most 7 git processes, and 6 on a branch with an upstream", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box);
@@ -479,6 +544,62 @@ test("stop-gate limits each git call: 1500 ms for the root, 1000 ms for the base
   fs.writeFileSync(path.join(repo, "new.js"), LIB);
   assert.deepEqual(runStopGate(box, repo).out, {});
   assert.deepEqual(limitsOfLastRun(box), [1500, 1000, 1000, 2500, 2500, 2500, 2500, 2500]);
+});
+
+const ALMOST_LATE = { "--show-toplevel": 1400, "merge-base": 900, "core.quotePath=false": 2400 };
+const ONE_SECOND_EACH = { "merge-base": 1000, "core.quotePath=false": 1000 };
+
+test("stop-gate stops its git calls 6 s after its start when each needs almost its full limit", (t) => {
+  const box = sandbox(t);
+  const repo = initGitRepo(path.join(box.root, "repo"), { env: box.env, commit: false });
+  fs.writeFileSync(path.join(repo, "new.test.js"), `it${ONLY}('focused', () => {});\n`);
+  const { out, stderr } = runStopGate(box, repo, {}, { gitMs: ALMOST_LATE });
+  assert.deepEqual(limitsOfLastRun(box), [1500, 1000, 1000, 2500, 400]);
+  assert.deepEqual(out, {});
+  assert.match(stderr, /^ignis-swarm stop-gate: git rev-parse --git-path index: .*ETIMEDOUT\n$/);
+});
+
+test("stop-gate counts the time before its first git call", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  append(repo, "src/lib.js", `it${ONLY}('focused', () => {});\n`);
+  const { out } = runStopGate(box, repo, {}, { startMs: 5100.5 });
+  assert.deepEqual(limitsOfLastRun(box), [899, 899, 899, 899, 899, 899]);
+  assert.match(out.reason, /src\/lib\.js: detected focused test/);
+});
+
+test("stop-gate starts no git when no time is left, and lets the turn end", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box);
+  fs.writeFileSync(path.join(repo, "new.test.js"), `it${ONLY}('focused', () => {});\n`);
+
+  const atDiff = runStopGate(box, repo, {}, { gitMs: ONE_SECOND_EACH });
+  assert.deepEqual(limitsOfLastRun(box), [1500, 1000, 1000, 2500, 2000, 1000]);
+  assert.deepEqual(atDiff.out, {});
+  assert.equal(atDiff.stderr, "ignis-swarm stop-gate: git diff: not started, no time is left\n");
+
+  const atBase = runStopGate(box, repo, {}, { startMs: 5000, gitMs: ONE_SECOND_EACH });
+  assert.deepEqual(limitsOfLastRun(box), [1000]);
+  assert.deepEqual(atBase.out, {});
+  assert.equal(
+    atBase.stderr,
+    "ignis-swarm stop-gate: git merge-base HEAD @{upstream}: not started, no time is left\n" +
+      "ignis-swarm stop-gate: git ls-files: not started, no time is left\n"
+  );
+});
+
+test("stop-gate still asks to continue because of the ADR INDEX when no time is left for git", (t) => {
+  const { box, repoDir } = repoWithUnindexedAdr(t);
+  for (const [startMs, limits, action] of [
+    [0, [1500, 1000, 1000, 2500, 2000, 1000], "diff"],
+    [6000, [], "rev-parse --show-toplevel"],
+  ]) {
+    const { out, stderr } = runStopGate(box, repoDir, {}, { startMs, gitMs: ONE_SECOND_EACH });
+    assert.deepEqual(limitsOfLastRun(box), limits);
+    assert.equal(out.decision, "continue");
+    assert.match(out.reason, /ADR-001-cache\.md/);
+    assert.equal(stderr, `ignis-swarm stop-gate: git ${action}: not started, no time is left\n`);
+  }
 });
 
 test("runStopGate reads the verdict of the hook also when each git call needs longer than the limits of the hook", (t) => {

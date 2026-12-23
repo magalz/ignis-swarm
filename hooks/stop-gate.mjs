@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import "../scripts/lib/program-lookup.mjs";
-import { isHeadlessReviewSession, readStdin, resolveWorkspace } from "./lib.mjs";
-import { collectChanges, gitEnv, gitToplevel } from "../scripts/lib/git-changes.mjs";
+import { isHeadlessReviewSession, isSubagentPayload, readStdin, resolveWorkspace } from "./lib.mjs";
+import { collectChanges, gitEnv, gitToplevel, spawnGit } from "../scripts/lib/git-changes.mjs";
 
 const TOO_LARGE_REASON =
   "ignis-swarm stop-gate: the working diff is larger than 64 MB and could not be scanned for test shortcuts; review it manually.";
 const MAX_BLOCKS_PER_TURN = 2;
+const GIT_DEADLINE_MS = 6000;
 const TEST_CALLEE = "(?:it|test|describe|context|suite|specify)";
 
 function checkDecisionIndexes(cwd) {
@@ -59,8 +59,8 @@ const UNKNOWN_REVISION = 128;
 function resolveBase(root, env) {
   let unanswered = null;
   for (const target of ["@{upstream}", "origin/HEAD"]) {
-    const options = { cwd: root, env, encoding: "utf8", timeout: 1000, windowsHide: true };
-    const res = spawnSync("git", ["merge-base", "HEAD", target], options);
+    const options = { cwd: root, env, encoding: "utf8", timeoutMs: 1000, deadline: GIT_DEADLINE_MS };
+    const res = spawnGit(["merge-base", "HEAD", target], options);
     if (!res.error && res.status === 0) return res.stdout.trim() || "HEAD";
     if (res.error) unanswered ??= `git merge-base HEAD ${target}: ${res.error.message}`;
     else if (res.status !== UNKNOWN_REVISION) break;
@@ -104,9 +104,14 @@ function scanDiff(diffText) {
   return findings;
 }
 
+function isOutsideRootConversation(payload) {
+  const ids = [payload?.conversationId, payload?.rootConversationId];
+  return ids.every((id) => typeof id === "string" && id !== "") && ids[0] !== ids[1];
+}
+
 function main() {
   const payload = readStdin();
-  if (isHeadlessReviewSession(payload)) {
+  if (isHeadlessReviewSession(payload) || isSubagentPayload(payload) || isOutsideRootConversation(payload)) {
     process.stdout.write(JSON.stringify({}));
     return;
   }
@@ -127,12 +132,18 @@ function main() {
   }
 
   const env = gitEnv();
-  const top = gitToplevel(cwd, { env, timeoutMs: 1500 });
+  const top = gitToplevel(cwd, { env, timeoutMs: 1500, deadline: GIT_DEADLINE_MS });
   const issues = checkDecisionIndexes(top.root ?? cwd);
   let tooLarge = false;
 
   if (top.root) {
-    const changes = collectChanges(top.root, { base: resolveBase(top.root, env), unified: 0, timeoutMs: 2500, env });
+    const changes = collectChanges(top.root, {
+      base: resolveBase(top.root, env),
+      unified: 0,
+      timeoutMs: 2500,
+      deadline: GIT_DEADLINE_MS,
+      env,
+    });
     if (changes.error?.code === "too_large") {
       tooLarge = true;
     } else if (changes.error) {

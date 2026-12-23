@@ -632,6 +632,14 @@ test("project state writers refuse a repository that tracks state or where git f
     assert.deepEqual(fs.readFileSync(statePath(repo)), before);
     assert.equal(fs.existsSync(path.join(repo, ".agents")), false);
 
+    fs.writeFileSync(statePath(repo), "{ not json");
+    for (const args of [["mark-fresh"], ["write-brief", "--file", briefFile, "--location", "shared"]]) {
+      const malformed = cli(iso, [...args, "--cwd", repo]);
+      assert.equal(malformed.status, 1, malformed.stderr);
+      assert.match(malformed.stderr, trackedPattern, args[0]);
+    }
+    fs.writeFileSync(statePath(repo), before);
+
     const gitFailed = path.join(iso.dirs.root, "git-failed");
     fs.mkdirSync(gitFailed, { recursive: true });
     const missingGitDir = path.join(iso.dirs.root, "missing-gitdir").replaceAll("\\", "/");
@@ -640,6 +648,52 @@ test("project state writers refuse a repository that tracks state or where git f
     assert.equal(failed.status, 1, failed.stderr);
     assert.match(failed.stderr, trackedPattern);
     assert.equal(fs.existsSync(statePath(gitFailed)), false);
+  });
+});
+
+for (const [label, text] of [
+  ["well-formed", JSON.stringify(TRACKED_STATE)],
+  ["malformed", "{ broken"],
+]) {
+  test(`status answers refused for a ${label} project.json that git tracks`, () => {
+    withIso((iso) => {
+      const repo = makeRepo(iso, "repo", { ".ignis-swarm/project.json": text });
+      const status = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+      assert.deepEqual(status, {
+        root: path.resolve(repo),
+        setup: "pending",
+        brief: null,
+        stale: null,
+        trackers: [],
+        trackerSource: "refused",
+        backlog: { destination: "local", tracker: null, open: null },
+      });
+    });
+  });
+}
+
+test("status answers refused for a malformed project.json when git fails", () => {
+  withIso((iso) => {
+    const repo = path.join(iso.dirs.root, "git-failed");
+    fs.mkdirSync(path.dirname(statePath(repo)), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git"), "gitdir: missing-gitdir\n");
+    fs.writeFileSync(statePath(repo), "{ broken");
+    const status = cliJson(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(status.trackerSource, "refused");
+    assert.equal(status.setup, "pending");
+    assert.equal(status.brief, null);
+    assert.equal(status.backlog.open, null);
+  });
+});
+
+test("status fails on a malformed project.json that git does not track", () => {
+  withIso((iso) => {
+    const repo = makeRepo(iso, "repo", { "package.json": "{}" });
+    fs.mkdirSync(path.dirname(statePath(repo)));
+    fs.writeFileSync(statePath(repo), "{ broken");
+    const res = cli(iso, ["status", "--cwd", repo, "--json"]);
+    assert.equal(res.status, 1, res.stdout);
+    assert.equal(res.stderr.trim(), `${statePath(repo)}: invalid JSON`);
   });
 });
 

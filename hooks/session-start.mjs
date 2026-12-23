@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import "../scripts/lib/program-lookup.mjs";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
-import { brokerDataDir, brokerHome, resolveConfig } from "../scripts/broker/config.mjs";
+import { brokerDataDir, brokerHome, discoverLocalConfig, resolveConfig } from "../scripts/broker/config.mjs";
 import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import {
   loadOnboardingWithDiagnostics,
@@ -52,6 +52,8 @@ export const CHECKS_DEADLINE_MS = 3500;
 const MEMTRACE_TIMEOUT_MS = 3000;
 const BROKER_TIMEOUT_MS = 2500;
 const MAX_CHILD_OUTPUT = 1024 * 1024;
+const WINDOWS = process.platform === "win32";
+export const END_GROUP_WITH_HOOK = '( ( read -r line <&3 || kill -KILL -$$ ) >/dev/null 2>&1 & ); exec "$@" 3<&-';
 
 const runningChildren = new Set();
 
@@ -86,9 +88,10 @@ function findActivePlanHint(cwd) {
 }
 
 function findDecisionIndexHint(cwd) {
-  const found = [];
-  if (fs.existsSync(path.join(cwd, "docs", "adr", "INDEX.md"))) found.push("docs/adr/INDEX.md");
-  if (fs.existsSync(path.join(cwd, "docs", "bdr", "INDEX.md"))) found.push("docs/bdr/INDEX.md");
+  const toRoot = path.relative(cwd, resolveWorkspaceRoot(cwd)).replaceAll(path.sep, "/");
+  const found = [...new Set([toRoot && `${toRoot}/`, ""])]
+    .flatMap((prefix) => [`${prefix}docs/adr/INDEX.md`, `${prefix}docs/bdr/INDEX.md`])
+    .filter((index) => fs.existsSync(`${cwd}/${index}`));
   if (found.length === 0) return null;
   return `[ignis-swarm] Decision indexes detected (${found.join(", ")}). Check relevant ADRs/BDRs before planning or modifying architecture.`;
 }
@@ -180,14 +183,19 @@ function buildProjectNotices(cwd, onboardingDone) {
 }
 
 function killChild(child) {
-  if (process.platform === "win32" && child.pid && child.exitCode === null && child.signalCode === null) {
+  const running = child.pid && child.exitCode === null && child.signalCode === null;
+  if (running && WINDOWS) {
     spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
       stdio: "ignore",
       timeout: 1000,
       windowsHide: true,
     });
+  } else if (running) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {}
   }
-  child.kill();
+  child.kill("SIGKILL");
   child.stdout?.destroy();
   child.stderr?.destroy();
   child.unref();
@@ -202,10 +210,14 @@ function runCommand(resolved, cwd, timeoutMs) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(resolved.command, resolved.args, {
+      const [command, args] = WINDOWS
+        ? [resolved.command, resolved.args]
+        : ["/bin/sh", ["-c", END_GROUP_WITH_HOOK, "sh", resolved.command, ...resolved.args]];
+      child = spawn(command, args, {
         cwd,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe", ...(WINDOWS ? [] : ["pipe"])],
         windowsHide: true,
+        detached: !WINDOWS,
         ...resolved.options,
       });
     } catch (error) {
@@ -237,6 +249,8 @@ function runCommand(resolved, cwd, timeoutMs) {
     child.stderr.on("data", (chunk) => {
       if (stderr.length < MAX_CHILD_OUTPUT) stderr += chunk;
     });
+    child.stdio[3]?.on("error", () => {});
+    child.on("exit", () => child.stdio[3]?.end("ended\n"));
     child.on("error", (error) => finish(error, null));
     child.on("close", (status) => finish(null, status));
   });
@@ -245,7 +259,8 @@ function runCommand(resolved, cwd, timeoutMs) {
 async function checkBrokerWarning(cwd, home, dataDir) {
   const explicitCmd = (process.env.IGNIS_BROKER_CMD || "").trim();
   const hasGlobalConfig = fs.existsSync(path.join(home, "servers.json"));
-  const hasLocalConfig = fs.existsSync(path.join(cwd, ".agents", "ignis-broker.json"));
+  const hasLocalConfig =
+    fs.existsSync(path.join(cwd, ".agents", "ignis-broker.json")) || discoverLocalConfig(cwd) !== null;
 
   if (!explicitCmd && !hasGlobalConfig && !hasLocalConfig) {
     return null;

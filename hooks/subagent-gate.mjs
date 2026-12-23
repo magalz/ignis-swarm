@@ -11,9 +11,10 @@ import {
   resolveEffectiveChain,
 } from "../scripts/lib/review-chain.mjs";
 
-const BLIND_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:blind-edge-hunter|blind-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
-const ACCEPTANCE_SWARM_RE = /^(?:[a-z0-9._-]+[/:])?(?:acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
+const BLIND_SWARM_RE = /^@?(?:[a-z0-9._-]+[/:])?(?:blind-edge-hunter|blind-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
+const ACCEPTANCE_SWARM_RE = /^@?(?:[a-z0-9._-]+[/:])?(?:acceptance-auditor|acceptance-reviewer)(?:[-_][a-z0-9_-]+)?$/i;
 const MONITOR_RE = /^@?monitor$/i;
+const ALL_WORKERS_RE = /^@?all$/i;
 const WORKER_PREFIX_RE = /^@?(?:[a-z0-9._-]+[/:])?/;
 const NUMBER_PART_RE = /^[a-z]?\d+$/;
 const CODING_FIRST_PARTS = new Set(["worker", "impl"]);
@@ -27,7 +28,7 @@ const RUN_FROM_FOLDER = "Run a command that has no `--cwd` from the repository f
 
 export function matchSubagentRole(typeName) {
   if (typeof typeName !== "string") return null;
-  const norm = typeName.trim().toLowerCase();
+  const norm = typeName.trim().toLowerCase().replace(/^@/, "");
   if (norm === "blind-edge-hunter" || norm.endsWith(":blind-edge-hunter") || norm.endsWith("/blind-edge-hunter")) {
     return "blind";
   }
@@ -172,7 +173,7 @@ export function evaluateSwarm(payload) {
   if (action !== "add" && action !== "model") return null;
 
   const requestedModel = typeof args.model === "string" ? args.model.trim() : "";
-  if (action === "model" && typeof args.name === "string" && args.name.trim().toLowerCase() === "all") {
+  if (action === "model" && typeof args.name === "string" && ALL_WORKERS_RE.test(args.name.trim())) {
     if (!isDisallowedReviewModel(requestedModel)) return null;
     return deny(
       `Blocked by ignis-swarm: switching all workers to "${requestedModel}" would also switch live Phase 4 reviewers. ${ACCEPTED_MODELS} Switch the other workers one by one.`,
