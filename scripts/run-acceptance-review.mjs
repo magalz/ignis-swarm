@@ -421,7 +421,16 @@ export function snapshotWorkingTree(root, { env, maxBytes } = {}) {
   const sha = headSha(root, { env: resolvedEnv });
   const statusRes = spawnSync(
     "git",
-    ["-c", "core.quotePath=false", "status", "--porcelain=v1", "-uall", "--ignore-submodules=none"],
+    [
+      "-c",
+      "core.quotePath=false",
+      "-c",
+      "status.showUntrackedFiles=all",
+      "status",
+      "--porcelain=v1",
+      "-uall",
+      "--ignore-submodules=none",
+    ],
     {
       cwd: root,
       env: { ...resolvedEnv, LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" },

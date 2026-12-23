@@ -14,6 +14,7 @@ export const DIFF_FLAGS = [
   "--no-color",
   "--no-ext-diff",
   "--no-textconv",
+  "--submodule=short",
   "--ignore-submodules=untracked",
   "--src-prefix=a/",
   "--dst-prefix=b/",
