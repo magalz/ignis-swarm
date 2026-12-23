@@ -8,7 +8,7 @@ import { McpStdioAdapter } from "../scripts/broker/adapters.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
-import { describeRun, isolatedEnv, killIfOwn, mkTemp, runNode, writeMockStdioServer } from "./helpers.mjs";
+import { describeRun, isolatedEnv, killIfOwn, mkTemp, writeMockStdioServer } from "./helpers.mjs";
 
 const rand = () => String(Math.floor(Math.random() * 1e9)).padStart(9, "0");
 const mkSecret = (label) => "sec" + "ret-" + label + "-" + rand();
@@ -567,7 +567,14 @@ ${before}
 ${end}
 `
   );
-  const res = runNode(harness, [iso.dirs.brokerHome, iso.dirs.brokerData], { env: { ...iso.env, ...env }, timeoutMs: 30_000 });
+  // SIGKILL: a daemon that is blocked in a read never handles SIGTERM.
+  const res = spawnSync(process.execPath, [harness, iso.dirs.brokerHome, iso.dirs.brokerData], {
+    env: { ...iso.env, ...env },
+    encoding: "utf8",
+    timeout: 20_000,
+    killSignal: "SIGKILL",
+    windowsHide: true,
+  });
   assert.equal(res.status, 1, describeRun(res));
   return fs.readFileSync(logFile, "utf8");
 }
