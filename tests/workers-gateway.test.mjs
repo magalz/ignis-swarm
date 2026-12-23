@@ -837,6 +837,30 @@ async function withGateway({ respond, options = {} }, run) {
   }
 }
 
+describe("DeepSeekGateway end of a streamed answer", () => {
+  it("fails the read of the client when the upstream breaks after the first piece", async () => {
+    const respond = (res) => {
+      writeSseDeltas(res, [{ content: "Half an ans" }]);
+      setTimeout(() => res.destroy(), 50);
+    };
+    await withGateway({ respond }, async ({ send }) => {
+      const res = await send({ stream: true, messages: FIRST_TURN });
+      assert.equal(res.status, 200);
+      await assert.rejects(res.text(), { name: "TypeError" });
+    });
+  });
+
+  it("gives the client the whole answer when the upstream ends normally", async () => {
+    const respond = (res) => answerSse(res, [{ content: "Half an ans" }, { content: "wer" }]);
+    await withGateway({ respond }, async ({ send }) => {
+      const res = await send({ stream: true, messages: FIRST_TURN });
+      const text = await res.text();
+      assert.match(text, /Half an ans[^]*wer/);
+      assert.ok(text.endsWith("data: [DONE]\n\n"));
+    });
+  });
+});
+
 describe("DeepSeekGateway reasoning of every assistant message", () => {
   const answers = {
     streamed: (res) =>
@@ -1121,8 +1145,9 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
         writeSseDeltas(res, [{ reasoning_content: "Half a thou" }, { content: "Partial", tool_calls: [toolCall] }]);
         finish(res);
       };
-      await withGateway({ respond }, async ({ gw, ask }) => {
-        await ask({ stream: true, tools: TOOLS, messages: FIRST_TURN });
+      await withGateway({ respond }, async ({ gw, ask, send }) => {
+        const cut = await send({ stream: true, tools: TOOLS, messages: FIRST_TURN });
+        await cut.text().catch(() => {});
         const seen = await ask({
           tools: TOOLS,
           messages: [{ role: "assistant", content: "Partial", tool_calls: [{ id: "call_cut" }] }],

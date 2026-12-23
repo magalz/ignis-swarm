@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +9,7 @@ import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
+import { removeWorktree } from "../scripts/workers/worktree.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -73,6 +76,7 @@ function makeFakeWorktreeOps(tracker = {}) {
   tracker.removed = [];
   tracker.existing = new Set();
   tracker.nextDiff = null;
+  tracker.inUse = false;
 
   return {
     createWorktree({ dataDir, repoRoot, workerId }) {
@@ -117,7 +121,9 @@ function makeFakeWorktreeOps(tracker = {}) {
     },
     removeWorktree({ worktreePath }) {
       tracker.removed.push(worktreePath);
+      if (tracker.inUse) return false;
       tracker.existing.delete(worktreePath);
+      return true;
     },
   };
 }
@@ -931,6 +937,135 @@ describe("WorkerPool saved settings", () => {
       await h.pool.shutdown();
     },
   ));
+});
+
+const isStillInUse = (worktreePath) => (err) =>
+  err instanceof WorkerError &&
+  err.kind === "conflict" &&
+  /removal.*failed/i.test(err.message) &&
+  err.message.includes(worktreePath);
+
+async function occupyWorktree(worktreePath) {
+  if (process.platform !== "win32") {
+    let busy = true;
+    return {
+      removeWorktree: (options) => {
+        if (!busy) return removeWorktree(options);
+        for (const name of fs.readdirSync(worktreePath)) {
+          if (name !== ".git") fs.rmSync(path.join(worktreePath, name), { recursive: true });
+        }
+        return false;
+      },
+      release: async () => {
+        busy = false;
+      },
+    };
+  }
+  const user = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+    cwd: worktreePath,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await once(user, "spawn");
+  return {
+    removeWorktree,
+    release: async () => {
+      if (user.exitCode !== null || user.signalCode !== null) return;
+      const ended = once(user, "exit");
+      user.kill();
+      await ended;
+    },
+  };
+}
+
+describe("WorkerPool worktree removal", () => {
+  it("says that a worktree in use stays, applies nothing from it, and removes it when stop is repeated", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const repo = path.join(tmp, "repo");
+      const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true });
+      fs.mkdirSync(repo);
+      git("init", "--quiet");
+      fs.writeFileSync(path.join(repo, "kept.txt"), "kept\n");
+      git("add", ".");
+      git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "initial");
+
+      let occupant = null;
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: makeFakeGatewayFactory(),
+        acpFactory: makeFakeAcpFactory(),
+        worktreeOps: { removeWorktree: (options) => occupant.removeWorktree(options) },
+      });
+      try {
+        const { cwd: worktreePath } = await pool.spawn({ id: "w1", task: "Work", cwd: repo });
+        occupant = await occupyWorktree(worktreePath);
+
+        const failed = await pool.stop({ id: "w1", removeWorktree: true });
+        assert.equal(failed.worktreeRemoved, false);
+        assert.ok(failed.worktreeError.includes(worktreePath), failed.worktreeError);
+        assert.match(failed.worktreeError, /still in use.*stop.*again/);
+        assert.equal(fs.existsSync(worktreePath), true);
+
+        await assert.rejects(pool.diff({ id: "w1", mode: "apply" }), isStillInUse(worktreePath));
+        assert.equal(git("status", "--porcelain"), "");
+        assert.equal(fs.readFileSync(path.join(repo, "kept.txt"), "utf8"), "kept\n");
+
+        await occupant.release();
+        const removed = await pool.stop({ id: "w1", removeWorktree: true });
+        assert.equal(removed.worktreeRemoved, true);
+        assert.equal("worktreeError" in removed, false);
+        assert.equal(fs.existsSync(worktreePath), false);
+      } finally {
+        await occupant?.release();
+        await pool.shutdown();
+      }
+    },
+  ));
+
+  it("gives no diff in any form and keeps the ID taken after a removal that failed", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const { cwd: worktreePath } = await h.spawn("w1", { isolation: "worktree" });
+      h.worktrees.inUse = true;
+      await h.pool.stop({ id: "w1", removeWorktree: true });
+
+      for (const mode of ["diff", "check", "apply"]) {
+        await assert.rejects(h.pool.diff({ id: "w1", mode }), isStillInUse(worktreePath));
+      }
+      assert.equal((await h.pool.status({ id: "w1", includeDiff: true })).diff, null);
+      assert.equal((await h.pool.status({ includeDiff: true })).workers[0].diff, null);
+      assert.equal((await h.pool.snapshot({ selectedId: "w1" })).selected.diff, null);
+      assert.deepEqual([h.worktrees.applied, h.worktrees.diffed], [[], []]);
+      for (const isolation of ["worktree", "shared"]) {
+        await assert.rejects(
+          h.spawn("w1", { isolation }),
+          (err) => err instanceof WorkerError && err.kind === "conflict" && /still exists/.test(err.message),
+        );
+      }
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("gives a worktreeError only for a removal that was asked and failed", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("shared");
+    await h.spawn("w1", { isolation: "worktree" });
+    h.worktrees.inUse = true;
+
+    const shared = await h.pool.stop({ id: "shared", removeWorktree: true });
+    assert.deepEqual([shared.worktreeRemoved, "worktreeError" in shared], [false, false]);
+    const kept = await h.pool.stop({ id: "w1" });
+    assert.deepEqual([kept.worktreeRemoved, "worktreeError" in kept], [false, false]);
+    assert.equal((await h.pool.diff({ id: "w1" })).ok, true);
+
+    assert.equal((await h.pool.stop({ id: "w1", removeWorktree: true })).worktreeRemoved, false);
+    assert.equal("worktreeError" in (await h.pool.stop({ id: "w1" })), false);
+    await h.pool.shutdown();
+  }));
 });
 
 describe("WorkerPool cost", () => {
