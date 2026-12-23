@@ -998,3 +998,45 @@ test("a newly marked file without any text is an error that names the file", () 
     assert.equal(result.diff, "");
   });
 });
+
+test("collectChanges gives each git call what is left until the deadline, and starts none after it", () => {
+  withRepo({ commit: false }, ({ dir, env }) => {
+    write(dir, ".gitattributes", "*.js -diff\n");
+    write(dir, "a.js", "first\n");
+    const collectUntil = (options) => {
+      const limits = [];
+      const realNow = performance.now;
+      let clock = 1000;
+      performance.now = () => clock;
+      try {
+        const result = withSpawn(
+          (native, command, args, spawnOptions) => {
+            limits.push(spawnOptions.timeout);
+            clock += 100;
+            return native(command, args, { ...spawnOptions, timeout: 30_000 });
+          },
+          () => collectChanges(dir, { env, ...options })
+        );
+        return { result, limits };
+      } finally {
+        performance.now = realNow;
+      }
+    };
+
+    const full = collectUntil({});
+    assert.equal(full.result.error, null);
+    assert.ok(full.limits.length >= 8, `${full.limits.length} git calls`);
+    assert.deepEqual(full.limits, full.limits.map(() => 30_000));
+    for (let calls = 0; calls <= full.limits.length; calls += 1) {
+      const { result, limits } = collectUntil({ timeoutMs: 250, deadline: 1000 + calls * 100 });
+      assert.deepEqual(limits, Array.from({ length: calls }, (_, i) => Math.min(250, (calls - i) * 100)));
+      if (calls === full.limits.length) {
+        assert.deepEqual(result, full.result);
+      } else {
+        assert.equal(result.error?.code, "timeout");
+        assert.match(result.error.message, /^git .*: not started, no time is left$/);
+        assert.equal(result.diff, "");
+      }
+    }
+  });
+});

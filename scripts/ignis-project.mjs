@@ -279,8 +279,9 @@ function cmdWriteBrief(flags) {
     throw new Error("write-brief --location must be shared or local");
   }
   const text = readBoundedFile(path.resolve(flags.file), MAX_BRIEF_BYTES, "brief file");
-  const { root } = readProjectState(cwd);
+  const root = resolveWorkspaceRoot(cwd);
   assertStateWritable(root);
+  readProjectState(cwd);
   const files = computeFingerprint(root);
   const written = writeBrief(cwd, text, { location: flags.location });
   const state = writeProjectState(cwd, {
@@ -300,11 +301,11 @@ function cmdWriteBrief(flags) {
 
 function cmdMarkFresh(flags) {
   const cwd = resolveCwd(flags);
+  assertStateWritable(resolveWorkspaceRoot(cwd));
   const current = readProjectState(cwd);
   if (current.state === null) {
     throw new Error("project setup has not run here; use write-brief first");
   }
-  assertStateWritable(current.root);
   const state = writeProjectState(cwd, {
     fingerprint: { recordedAt: new Date().toISOString(), files: computeFingerprint(current.root) },
   });
@@ -318,32 +319,30 @@ function cmdMarkFresh(flags) {
 
 function cmdStatus(flags) {
   const cwd = resolveCwd(flags);
-  const current = readProjectState(cwd);
-  const resolved = resolveProjectTrackers({
-    state: current.state,
-    globalTrackers: readGlobalTrackers(),
-    trackedFiles: listTrackedStateFiles(current.root),
-  });
+  const root = resolveWorkspaceRoot(cwd);
+  const trackedFiles = listTrackedStateFiles(root);
+  const state = trackedFiles?.length === 0 ? readProjectState(cwd).state : null;
+  const resolved = resolveProjectTrackers({ state, globalTrackers: readGlobalTrackers(), trackedFiles });
 
   let brief = null;
   let stale = null;
   if (resolved.trackerSource !== "refused") {
-    const location = current.state?.brief?.location ?? null;
+    const location = state?.brief?.location ?? null;
     const relPath = location === null ? SHARED_BRIEF_PATH : briefPathFor(location);
     brief = {
       location,
       path: relPath,
-      exists: briefExists(current.root, relPath),
-      tracked: isBriefTracked(current.root, relPath),
+      exists: briefExists(root, relPath),
+      tracked: isBriefTracked(root, relPath),
     };
-    if (current.state?.fingerprint) {
-      stale = compareFingerprint(current.root, current.state.fingerprint.files);
+    if (state?.fingerprint) {
+      stale = compareFingerprint(root, state.fingerprint.files);
     }
   }
 
   const open = resolved.trackerSource === "refused" ? null : countOpenBacklogItems(cwd);
   const payload = {
-    root: current.root,
+    root,
     setup: resolved.setup,
     brief,
     stale,

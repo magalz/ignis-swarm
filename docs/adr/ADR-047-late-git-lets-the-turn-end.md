@@ -4,8 +4,8 @@ title: "The Stop Gate Lets the Turn End When Git Is Late"
 status: accepted
 date: 2026-12-23
 superseded_by: null
-issues: [AGYSWM-108]
-scope: [hooks/stop-gate.mjs, tests/stop-gate.test.mjs]
+issues: [AGYSWM-108, AGYSWM-262]
+scope: [hooks/stop-gate.mjs, scripts/lib/git-changes.mjs, tests/stop-gate.test.mjs, tests/git-changes.test.mjs]
 ---
 
 # ADR-047: The Stop Gate Lets the Turn End When Git Is Late
@@ -26,10 +26,10 @@ The stop gate gives each of its git calls a time limit: 1.5 s to find the reposi
 
 ## Consequences
 - On a slow machine a shortcut in the diff can pass the gate. The reviews of phase 4 read the whole diff with longer limits.
-- The limits count per call. Together they can exceed the 8 s that `hooks.json` gives the hook (AGYSWM-262).
+- The limits count per call, and all git calls together end 6 s after the start of the process (AGYSWM-262). Each call gets the smaller of its limit and the time left; with no time left git is not started, which counts as a late git. The other 2 s of the 8 s that `hooks.json` gives the hook are for removing the temporary index, scanning the diff and writing the answer. That work has no limit of its own.
 - `tests/stop-gate.test.mjs` gives the git calls of the hook 30 s, so the speed of the machine does not decide its result. One test in `tests/program-lookup.test.mjs` still depends on it (AGYSWM-264). One test checks the limits that the hook itself sets, and the tests of a late git use a stand-in.
 
 ## Verification & Links
-- **Code / Contracts:** `hooks/stop-gate.mjs` (`resolveBase`, `main`), `scripts/lib/git-changes.mjs` (`gitToplevel`, `collectChanges`)
-- **Tests:** `tests/stop-gate.test.mjs`
-- **Tracker:** AGYSWM-108; follow-ups AGYSWM-262, AGYSWM-264
+- **Code / Contracts:** `hooks/stop-gate.mjs` (`resolveBase`, `main`), `scripts/lib/git-changes.mjs` (`spawnGit`, `gitToplevel`, `collectChanges`)
+- **Tests:** `tests/stop-gate.test.mjs`, `tests/git-changes.test.mjs`
+- **Tracker:** AGYSWM-108, AGYSWM-262; follow-up AGYSWM-264

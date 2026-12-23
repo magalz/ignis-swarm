@@ -32,6 +32,7 @@ export function isHeadlessReviewSession(payload) {
 }
 
 export function isInteractiveUserSession(payload) {
+  if (process.env.IGNIS_SWARM_WORKER === "1") return false;
   if (isSubagentPayload(payload) || isHeadlessReviewSession(payload)) return false;
   if (typeof payload?.lastUserInput === "string" && payload.lastUserInput.trim().length > 0) {
     return true;

@@ -108,6 +108,11 @@ test("detectProject reports stack facts for a committed repository", (t) => {
   assert.ok(project.keyFiles.includes("pnpm-lock.yaml"), JSON.stringify(project.keyFiles));
 });
 
+test("detectProject lists the scripts of a package.json with a BOM", (t) => {
+  const root = makeRoot(t, { "package.json": `\uFEFF${JSON.stringify({ scripts: { test: "node --test" } })}` });
+  assert.deepEqual(detectProject(root).packageScripts, ["test"]);
+});
+
 test("detectProject reports an empty git repository with no tracked files", (t) => {
   const base = mkTemp("ignis-project-detect-empty-");
   t.after(() => removeTree(base));

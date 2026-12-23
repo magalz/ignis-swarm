@@ -25,14 +25,22 @@ export const DIFF_FLAGS = [
   "--dst-prefix=b/",
 ];
 
-function git(cwd, args, { env, timeoutMs, input, maxBuffer, extraEnv } = {}) {
-  return spawnSync("git", ["-c", "core.quotePath=false", ...args], {
+export function spawnGit(args, { timeoutMs, deadline = Infinity, ...options }) {
+  const leftMs = Math.floor(deadline - performance.now());
+  if (leftMs < 1) {
+    return { error: Object.assign(new Error("not started, no time is left"), { code: "ETIMEDOUT" }), status: null };
+  }
+  return spawnSync("git", args, { ...options, timeout: Math.min(timeoutMs, leftMs), windowsHide: true });
+}
+
+function git(cwd, args, { env, timeoutMs, deadline, input, maxBuffer, extraEnv } = {}) {
+  return spawnGit(["-c", "core.quotePath=false", ...args], {
     cwd,
     env: { ...(env ?? process.env), LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0", ...extraEnv },
     input,
-    timeout: timeoutMs,
+    timeoutMs,
+    deadline,
     maxBuffer,
-    windowsHide: true,
   });
 }
 
@@ -71,8 +79,8 @@ function removeDir(dir) {
   }
 }
 
-function readPathAndHead(cwd, query, { env, timeoutMs }) {
-  const res = git(cwd, ["rev-parse", ...query, "--verify", "-q", "HEAD"], { env, timeoutMs });
+function readPathAndHead(cwd, query, limits) {
+  const res = git(cwd, ["rev-parse", ...query, "--verify", "-q", "HEAD"], limits);
   const unborn = !res.error && res.status === 1;
   const error = unborn ? null : failure(res, `rev-parse ${query.join(" ")}`);
   if (error) return { res, error };
@@ -244,8 +252,8 @@ export function gitEnv(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !target.test(key)));
 }
 
-export function gitToplevel(cwd, { env, timeoutMs = 10_000 } = {}) {
-  const res = git(cwd, ["rev-parse", "--show-toplevel"], { env, timeoutMs });
+export function gitToplevel(cwd, { env, timeoutMs = 10_000, deadline } = {}) {
+  const res = git(cwd, ["rev-parse", "--show-toplevel"], { env, timeoutMs, deadline });
   const error = failure(res, "rev-parse --show-toplevel");
   if (error) return toplevelError(res, error);
   const top = outputText(res);
@@ -266,7 +274,8 @@ export function headSha(root, { env } = {}) {
   return outputText(res);
 }
 
-export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAULT_MAX_BYTES, env, timeoutMs = 30_000 } = {}) {
+export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAULT_MAX_BYTES, env, timeoutMs = 30_000, deadline } = {}) {
+  const limits = { env, timeoutMs, deadline };
   const result = { diff: "", bytes: 0, nestedRepos: [], error: null };
   const invalid = invalidOptions(base, unified, maxBytes);
   if (invalid) {
@@ -276,7 +285,7 @@ export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAUL
   const maxBuffer = maxBytes + BUFFER_SLACK;
   let scratch = null;
   try {
-    const listed = git(root, ["ls-files", "--others", "--exclude-standard", "-z"], { env, timeoutMs, maxBuffer });
+    const listed = git(root, ["ls-files", "--others", "--exclude-standard", "-z"], { ...limits, maxBuffer });
     const listFailure = failure(listed, "ls-files");
     if (listFailure) {
       result.error = listFailure;
@@ -288,14 +297,14 @@ export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAUL
       .filter((entry) => entry[entry.length - 1] === SLASH)
       .map((entry) => entry.toString("utf8", 0, entry.length - 1));
 
-    const located = readPathAndHead(root, ["--git-path", "index"], { env, timeoutMs });
+    const located = readPathAndHead(root, ["--git-path", "index"], limits);
     if (located.error) {
       result.error = located.error;
       return result;
     }
     let baseRev = base;
     if (base === "HEAD" && located.sha === "unborn") {
-      const tree = git(root, ["hash-object", "-t", "tree", "--stdin"], { env, timeoutMs, input: "" });
+      const tree = git(root, ["hash-object", "-t", "tree", "--stdin"], { ...limits, input: "" });
       const treeFailure = failure(tree, "hash-object");
       if (treeFailure) {
         result.error = treeFailure;
@@ -315,8 +324,7 @@ export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAUL
     const indexEnv = { GIT_INDEX_FILE: indexCopy };
     if (entries.length > 0) {
       const added = git(root, ["add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"], {
-        env,
-        timeoutMs,
+        ...limits,
         input: Buffer.concat(entries.flatMap((entry) => [entry, NUL])),
         extraEnv: { ...indexEnv, GIT_LITERAL_PATHSPECS: "1" },
       });
@@ -328,13 +336,12 @@ export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAUL
     }
 
     const diffOptions = unified === undefined ? [] : [`--unified=${unified}`];
-    const runDiff = (options, { gitOptions = [], paths = [], ...limits } = {}) =>
+    const runDiff = (options, { gitOptions = [], paths = [], ...overrides } = {}) =>
       git(root, [...gitOptions, "diff", ...DIFF_FLAGS, ...options, baseRev, "--", ...paths], {
-        env,
-        timeoutMs,
+        ...limits,
         maxBuffer,
         extraEnv: { ...indexEnv, GIT_LITERAL_PATHSPECS: "0" },
-        ...limits,
+        ...overrides,
       });
     const diffed = runDiff(diffOptions);
     const diffFailure = failure(diffed, "diff");

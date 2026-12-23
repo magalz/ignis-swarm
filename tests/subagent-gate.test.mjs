@@ -410,6 +410,51 @@ for (const action of ["add", "model"]) {
   }
 }
 
+const withoutAt = ({ raw }) => raw.replaceAll("@", "");
+
+for (const [, name] of [...REVIEWER_SWARM_NAMES, ["blind", "Blind-Edge-Hunter-2"]]) {
+  test(`swarm decides on @${name} as on ${name}`, (t) => {
+    const { swarmGate } = setup(t);
+    for (const rest of [
+      { action: "add" },
+      { action: "add", model: "pro" },
+      { action: "add", model: "gemini-4-neon-high" },
+      { action: "add", model: "claude-opus-5-5-medium" },
+      { action: "add", model: "claude-opus-5-5-medium", fork: true },
+      { action: "model", model: "pro" },
+      { action: "model", model: "gemini-4-neon-high" },
+    ]) {
+      const decide = (spelled) => swarmGate({ args: { ...rest, name: spelled }, reviewRouting: CHAIN_AGY_CLAUDE_AGY });
+      const plain = decide(name);
+      assert.equal(withoutAt(decide(`@${name}`)), plain.raw, JSON.stringify(rest));
+      if (rest.model === "pro") assert.equal(plain.out.decision, "deny");
+    }
+  });
+}
+
+for (const name of ["blind-edge-hunter", "acceptance-auditor", "ignis-swarm:blind-edge-hunter", "ignis-swarm/acceptance-auditor", "blind-edge-hunter-2"]) {
+  test(`invoke_subagent decides on @${name} as on ${name}`, (t) => {
+    const { invoke } = setup(t);
+    for (const rest of [{}, { Model: "pro" }]) {
+      const decide = (TypeName) => invoke({ args: { ...rest, TypeName } }).raw;
+      assert.equal(decide(`@${name}`), decide(name), JSON.stringify(rest));
+    }
+  });
+}
+
+test("a name with an at sign that is no reviewer keeps its decision", (t) => {
+  const { invoke, swarmGate } = setup(t);
+  for (const name of ["@explorer", "@verifier-2", "x@blind-edge-hunter"]) {
+    assert.equal(invoke({ args: { TypeName: name, Model: "pro" } }).raw, NO_OPINION_STDOUT, name);
+    assert.equal(swarmGate({ args: { action: "add", name, model: "gemini-4-neon-high" } }).raw, NO_OPINION_STDOUT, name);
+  }
+  for (const name of ["@explorer", "x@blind-edge-hunter"]) {
+    assert.equal(swarmGate({ args: { action: "add", name, model: "pro" } }).raw, NO_OPINION_STDOUT, name);
+  }
+  const { out } = swarmGate({ args: { action: "add", name: "@verifier-2", model: "pro" } });
+  assert.match(out.reason, /"@verifier-2" is the name of a verifier or reviewer/);
+});
+
 test("swarm denies reviewer under unconfigured reviewRouting pointing to /ignis-onboarding", (t) => {
   const { swarmGate } = setup(t);
   const { out } = swarmGate({
@@ -771,7 +816,7 @@ for (const name of ["blind-edge-hunter", "ignis-swarm:acceptance-auditor"]) {
   }
 }
 
-for (const name of ["all", "ALL", "  All "]) {
+for (const name of ["all", "ALL", "  All ", "@all", " @ALL "]) {
   for (const model of ["pro", "gemini-hydrogen", "gemini-3-flash"]) {
     test(`swarm model denies name=${JSON.stringify(name)} with the refused model ${model}`, (t) => {
       const { out } = setup(t).swarmGate({ args: { action: "model", name, model } });
@@ -789,6 +834,10 @@ for (const args of [
   { action: "add", name: "worker-auth", model: "pro", fork: "coordinator" },
   { action: "add", name: "all", model: "pro" },
   { action: "model", name: "worker-all", model: "pro" },
+  { action: "model", name: "allison", model: "pro" },
+  { action: "model", name: "@allison", model: "pro" },
+  { action: "model", name: "x@all", model: "pro" },
+  { action: "add", name: "@all", model: "pro" },
 ]) {
   test(`swarm still has no opinion on the ordinary worker call ${JSON.stringify(args)}`, (t) => {
     assert.equal(setup(t).swarmGate({ args }).raw, NO_OPINION_STDOUT);
