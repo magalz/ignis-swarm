@@ -805,11 +805,11 @@ test("stop with a process that does not answer", { concurrency: 6 }, async (t) =
   }
 
   runs.push(
-    t.test("stopDaemon asks ps when /proc cannot be read", onlyOnLinux, async (t) => {
-      const daemon = await startMuteDaemonIn(t, "data dir");
+    t.test("stopDaemon fails and names the pid when /proc cannot be read", onlyOnLinux, async (t) => {
+      const daemon = await startMuteDaemonIn(t, "data");
       mockCommandLine(daemon.child.pid, () => denyRead("EACCES"));
-      assert.equal(await stopDaemon(daemon.dataDir), true);
-      await assertEnded(daemon);
+      await assert.rejects(stopDaemon(daemon.dataDir), new RegExp(`cannot confirm that pid ${daemon.child.pid} `));
+      assertLeft(daemon);
     }),
     t.test("a daemon that ends while its command line is read counts as stopped", onlyOnLinux, async (t) => {
       const daemon = await startMuteDaemonIn(t, "data");
