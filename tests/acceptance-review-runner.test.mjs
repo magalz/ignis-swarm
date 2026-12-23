@@ -29,6 +29,8 @@ const NO_TOOLS_REASON = "the review tools server did not start, so the reviewer 
 const CLAUDE_STEP = { provider: "claude", model: "opus", effort: "medium" };
 const CODEX_STEP = { provider: "codex", model: "gpt-5.4", effort: null };
 
+const IGNORING_GITMODULES = '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n';
+
 const HYBRID_CHAIN = [
   { provider: "claude", model: "opus", effort: "medium" },
   { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
@@ -1146,6 +1148,45 @@ spawnSync("git", ["commit", "-m", "unauthorized commit"], { cwd: process.cwd(), 
       assert.match(snap2.porcelain, /extra\.txt/);
       assert.notEqual(snap2.diffHash, snap1.diffHash);
     });
+  });
+
+  it("snapshotWorkingTree notices a new untracked file in a submodule that .gitmodules ignores", async () => {
+    await withFixture(async ({ iso, repo }) => {
+      const sub = path.join(repo, "sub");
+      initGitRepo(sub, { env: iso.env, files: { "inner.txt": "one\n" } });
+      fs.writeFileSync(path.join(repo, ".gitmodules"), IGNORING_GITMODULES, "utf8");
+      runGit(repo, ["add", "--force", ".gitmodules", "sub"], { env: iso.env });
+      runGit(repo, ["commit", "-m", "record sub"], { env: iso.env });
+      const before = snapshotWorkingTree(repo, { env: iso.env });
+      assert.equal(before.porcelain, "");
+
+      fs.writeFileSync(path.join(sub, "loose.txt"), "loose\n", "utf8");
+
+      assert.notDeepEqual(snapshotWorkingTree(repo, { env: iso.env }), before);
+    });
+  });
+
+  it("names a submodule that the reviewer moved in a commit when .gitmodules ignores it", async () => {
+    await withFixture(
+      async ({ iso, repo, shimDir, run }) => {
+        const recordSub = (hash) => [
+          ["update-index", "--add", "--cacheinfo", `160000,${hash.repeat(40)},sub`],
+          ["commit", "-m", "record sub"],
+        ];
+        fs.mkdirSync(path.join(repo, "sub"));
+        fs.writeFileSync(path.join(repo, ".gitmodules"), IGNORING_GITMODULES, "utf8");
+        for (const args of [["add", ".gitmodules"], ...recordSub("a")]) runGit(repo, args, { env: iso.env });
+        const mutator = createMutatingShim(
+          shimDir,
+          "claude-moves-sub",
+          `for (const args of ${JSON.stringify(recordSub("b"))}) spawnSync("git", args, { stdio: "ignore", windowsHide: true });`
+        );
+        const out = parseOut(run(["--base", "base-ref", "--cwd", repo, "--json"], { IGNIS_CLAUDE_CMD: mutator }));
+        assert.equal(out.mutatedWorkingTree, true);
+        assert.deepEqual(out.mutatedPaths, ["sub"]);
+      },
+      { routing: chainRouting([CLAUDE_STEP]) }
+    );
   });
 
   it("returns blocked cleanly and persists blocked when before-review snapshotWorkingTree fails", async () => {
