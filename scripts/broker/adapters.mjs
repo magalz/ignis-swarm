@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { readLines } from "../lib/json-lines.mjs";
-import "../lib/program-lookup.mjs";
+import { entryFolder, splitSearchPath } from "../lib/program-lookup.mjs";
 import { BROKER_VERSION, safeUrl } from "./config.mjs";
 
 const PROTOCOL_VERSION = "2025-06-18";
@@ -49,10 +49,7 @@ export function resolveWindowsExecutable(command, env = process.env) {
   }
 
   const pathVar = env?.PATH || env?.Path || "";
-  const dirs = pathVar
-    .split(path.delimiter)
-    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
-    .filter(Boolean);
+  const dirs = splitSearchPath(pathVar).map(entryFolder).filter(Boolean);
 
   for (const dir of dirs) {
     if (hasExt) {
