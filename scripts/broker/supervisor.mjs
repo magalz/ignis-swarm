@@ -120,7 +120,7 @@ export class Supervisor {
         requestTimeoutMs,
         redact: cfg,
       });
-      await pending.adapter._connect();
+      await pending.adapter.connect(pending.cancel.signal);
       return pending.adapter;
     }
 
@@ -134,6 +134,7 @@ export class Supervisor {
         startupTimeoutMs,
         requestTimeoutMs,
         redact: cfg,
+        signal: pending.cancel.signal,
       });
     }
 
@@ -238,22 +239,20 @@ export class Supervisor {
   }
 
   _startConnect(keyInfo, candidate, defaults, cwd, configDigest) {
-    const pending = { ...keyInfo, redact: candidate.config, adapter: null, leases: 1, cancelled: false };
+    const cancel = new AbortController();
+    const pending = { ...keyInfo, redact: candidate.config, adapter: null, leases: 1, cancel };
     const cancellation = new Promise((resolve) => {
-      pending.cancel = () => {
-        pending.cancelled = true;
-        resolve(null);
-      };
+      cancel.signal.addEventListener("abort", () => resolve(null));
     });
     pending.connecting = (async () => {
       try {
         if (candidate.config.perWorkspace) {
           await this._evictLruWorkspaceIfNeeded(defaults.maxWorkspaceInstances, keyInfo);
-          if (pending.cancelled) return null;
+          if (cancel.signal.aborted) return null;
         }
 
         const adapter = await this._connectCandidate(candidate, defaults, cwd, pending);
-        if (pending.cancelled) return null;
+        if (cancel.signal.aborted) return null;
         const entry = {
           ...keyInfo,
           adapter,
@@ -277,13 +276,11 @@ export class Supervisor {
 
   _cancelConnect(pending) {
     this.pendingConnects.delete(pending.key);
-    pending.cancel();
+    pending.cancel.abort(new BrokerError("transport", "the connect was cancelled"));
     const { key, server, source, scope, redact, adapter, connecting } = pending;
     const shutdown = async (options) => {
       if (!adapter) return;
-      const ended = adapter.shutdown(options);
-      adapter._failAll(new BrokerError("transport", "the connect was cancelled"));
-      await Promise.all([ended, connecting.catch(() => {})]);
+      await Promise.all([adapter.shutdown(options), connecting.catch(() => {})]);
     };
     return { key, server, source, scope, redact, inFlight: 0, adapter: { shutdown } };
   }

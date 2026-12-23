@@ -336,11 +336,12 @@ export class McpStdioAdapter extends McpAdapterBase {
 
   static async start(opts) {
     const adapter = new McpStdioAdapter(opts);
-    await adapter._connect();
+    await adapter.connect();
     return adapter;
   }
 
-  async _connect() {
+  async connect(signal) {
+    signal?.addEventListener("abort", () => this._failAll(signal.reason));
     const mergedEnv = mergeEnv(process.env, this.env);
     const resolved = resolvePlatformCommand(this.command, this.args, mergedEnv);
     try {
@@ -604,7 +605,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     this.alive = true;
   }
 
-  static async connect(opts) {
+  static async connect({ signal, ...opts }) {
     const adapter = new McpHttpAdapter(opts);
     try {
       await adapter._request(
@@ -614,9 +615,10 @@ export class McpHttpAdapter extends McpAdapterBase {
           capabilities: {},
           clientInfo: { name: "ignis-broker", version: BROKER_VERSION },
         },
-        adapter.startupTimeoutMs
+        adapter.startupTimeoutMs,
+        signal
       );
-      await adapter._notify("notifications/initialized", {}, adapter.startupTimeoutMs);
+      await adapter._notify("notifications/initialized", {}, adapter.startupTimeoutMs, signal);
     } catch (err) {
       adapter.alive = false;
       throw adapter._err("startup", `HTTP MCP initialize failed: ${err.message}`);
@@ -624,7 +626,8 @@ export class McpHttpAdapter extends McpAdapterBase {
     return adapter;
   }
 
-  async _notify(method, params, timeoutMs) {
+  async _notify(method, params, timeoutMs, cancel) {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const headers = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
@@ -636,13 +639,14 @@ export class McpHttpAdapter extends McpAdapterBase {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       });
     } catch {}
   }
 
-  async _request(method, params, timeoutMs) {
+  async _request(method, params, timeoutMs, cancel) {
     const id = this.nextId++;
+    const timeout = AbortSignal.timeout(timeoutMs);
     const headers = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
@@ -650,8 +654,8 @@ export class McpHttpAdapter extends McpAdapterBase {
       ...(this.sessionId ? { "Mcp-Session-Id": this.sessionId } : {}),
     };
 
-    const throwIfTimeout = (err) => {
-      if (err?.name !== "TimeoutError" && err?.name !== "AbortError") return;
+    const throwIfTimeout = () => {
+      if (!timeout.aborted) return;
       if (method !== "initialize") {
         void this._notify("notifications/cancelled", { requestId: id, reason: "timeout" }, 5000);
       }
@@ -670,10 +674,10 @@ export class McpHttpAdapter extends McpAdapterBase {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       });
     } catch (err) {
-      throwIfTimeout(err);
+      throwIfTimeout();
       this.alive = false;
       throw this._err("transport", `HTTP request failed: ${err.message}`, NOT_CONNECTED_CODES.has(err.cause?.code));
     }
@@ -697,7 +701,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     try {
       text = await resp.text();
     } catch (err) {
-      throwIfTimeout(err);
+      throwIfTimeout();
       this.alive = false;
       throw badResponse("incomplete");
     }
