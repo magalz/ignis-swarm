@@ -14,7 +14,7 @@ import {
   reviewStatePath,
 } from "./broker/review-state.mjs";
 import { isMainModule } from "./lib/common.mjs";
-import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead } from "./lib/git-changes.mjs";
+import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead, nestedReposNote } from "./lib/git-changes.mjs";
 import {
   DEFAULT_SMOKE_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
@@ -224,7 +224,7 @@ function extractGitDiff(base, cwd) {
       changes.error.code === "too_large" ? `diff is larger than ${limit} bytes` : changes.error.message;
     return { failure: `${changes.error.code}: ${detail}`, snapshot };
   }
-  return { diff: changes.diff, bytes: changes.bytes, snapshot };
+  return { diff: changes.diff, bytes: changes.bytes, note: nestedReposNote(changes.nestedRepos), snapshot };
 }
 
 function reviewStatus(result) {
@@ -660,7 +660,7 @@ function resolveBlindExecution(rawOpts) {
     };
   }
 
-  if (extracted.bytes === 0) {
+  if (extracted.bytes === 0 && !extracted.note) {
     return {
       earlyResult: withState(
         extracted.snapshot,
@@ -691,19 +691,20 @@ function resolveBlindExecution(rawOpts) {
     startIndex: opts.startIndex,
   });
 
-  return { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted };
+  const reviewInput = extracted.note + extracted.diff;
+  return { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted, reviewInput };
 }
 
 export function runBlindReview(rawOpts) {
   const resolved = resolveBlindExecution(rawOpts);
   if (resolved.earlyResult) return resolved.earlyResult;
-  const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted } = resolved;
+  const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted, reviewInput } = resolved;
 
   const chainResult = executeFallbackChain({
     steps,
     executionContext: opts.executionContext,
     startIndex: opts.startIndex,
-    invokeStep: (step) => invokeBlindStep(step, extracted.diff, opts),
+    invokeStep: (step) => invokeBlindStep(step, reviewInput, opts),
   });
 
   return finalizeBlindReview(
@@ -720,7 +721,7 @@ export function runBlindReview(rawOpts) {
 export async function runBlindReviewAsync(rawOpts) {
   const resolved = resolveBlindExecution(rawOpts);
   if (resolved.earlyResult) return resolved.earlyResult;
-  const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted } = resolved;
+  const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted, reviewInput } = resolved;
 
   const startedAtMs = Date.now();
   const abortController = new AbortController();
@@ -755,7 +756,7 @@ export async function runBlindReviewAsync(rawOpts) {
         }
       },
       invokeStep: (step, _idx, { signal }) =>
-        invokeBlindStepAsync(step, extracted.diff, opts, {
+        invokeBlindStepAsync(step, reviewInput, opts, {
           signal,
           onSpawn: (pid) => recorder.setChildPid(pid),
           onChunk: (stream, text) => recorder.pushStream(stream, text),

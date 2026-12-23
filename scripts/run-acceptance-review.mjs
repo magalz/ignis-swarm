@@ -15,7 +15,14 @@ import {
   reviewStatePath,
 } from "./broker/review-state.mjs";
 import { isMainModule } from "./lib/common.mjs";
-import { collectChanges, gitEnv, gitToplevel, gitToplevelAndHead, headSha } from "./lib/git-changes.mjs";
+import {
+  collectChanges,
+  gitEnv,
+  gitToplevel,
+  gitToplevelAndHead,
+  headSha,
+  nestedReposNote,
+} from "./lib/git-changes.mjs";
 import {
   DEFAULT_SMOKE_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
@@ -282,7 +289,7 @@ function extractGitDiff(base, cwd, env) {
       changes.error.code === "too_large" ? `diff is larger than ${limit} bytes` : changes.error.message;
     return { failure: `${changes.error.code}: ${detail}`, snapshot };
   }
-  return { diff: changes.diff, bytes: changes.bytes, snapshot };
+  return { diff: changes.diff, bytes: changes.bytes, note: nestedReposNote(changes.nestedRepos), snapshot };
 }
 
 function readInputFile(filePath, limit, label) {
@@ -572,7 +579,7 @@ function resolveEffectiveSteps(opts, configuredSteps) {
   });
 }
 
-function buildReviewPayload({ base, planPath, planText, diff, diffBytes }) {
+function buildReviewPayload({ base, planPath, planText, note, diff, diffBytes }) {
   const parts = [
     `Base ref: ${base}`,
     `Plan file: ${planPath ?? "(none — audit against diff, tests, and docs/adr/ & docs/bdr/)"}`,
@@ -581,7 +588,7 @@ function buildReviewPayload({ base, planPath, planText, diff, diffBytes }) {
     parts.push(`--- BEGIN PLAN ---\n${planText}\n--- END PLAN ---`);
   }
   parts.push(
-    `--- BEGIN UNIFIED DIFF (${diffBytes} bytes) ---\n${diffBytes > 0 ? diff : "(empty diff)"}\n--- END UNIFIED DIFF ---`
+    `${note}--- BEGIN UNIFIED DIFF (${diffBytes} bytes) ---\n${diffBytes > 0 ? diff : "(empty diff)"}\n--- END UNIFIED DIFF ---`
   );
   return parts.join("\n\n");
 }
@@ -1096,7 +1103,7 @@ function resolveAcceptanceExecution(rawOpts) {
     };
   }
 
-  if (extracted.bytes === 0 && plan.planPath === null) {
+  if (extracted.bytes === 0 && !extracted.note && plan.planPath === null) {
     return {
       earlyResult: withState(
         extracted.snapshot,
@@ -1134,6 +1141,7 @@ function resolveAcceptanceExecution(rawOpts) {
     base: opts.base,
     planPath: plan.planPath,
     planText: plan.planText,
+    note: extracted.note,
     diff: extracted.diff,
     diffBytes: extracted.bytes,
   });
