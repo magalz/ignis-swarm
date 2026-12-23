@@ -64,4 +64,4 @@ Enable/disable preference stays in `~/.ignis-broker/onboarding.json`; ephemeral 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/update-check.mjs`, `scripts/ignis-update.mjs`, `scripts/broker/onboarding.mjs`, `hooks/session-start.mjs`, `hooks/command-rules.mjs`, `skills/ignis-onboarding/SKILL.md`, `rules/AGENTS.md`, `README.md`, `SECURITY.md`
 - **Tests:** `tests/update-check.test.mjs`, `tests/update-cli.test.mjs`, `tests/onboarding-cli.test.mjs`, `tests/session-start.test.mjs`, `tests/pre-tool-use.test.mjs`, `tests/project-setup-docs.test.mjs`, `tests/doc-contracts.test.mjs`
-- **Tracker:** AGYSWM-139; subtasks AGYSWM-140, AGYSWM-141, AGYSWM-142, AGYSWM-143, AGYSWM-144, AGYSWM-145, AGYSWM-146
+- **Tracker:** AGYSWM-139; subtasks AGYSWM-140, AGYSWM-141, AGYSWM-142, AGYSWM-143, AGYSWM-144, AGYSWM-145, AGYSWM-146; follow-up AGYSWM-194

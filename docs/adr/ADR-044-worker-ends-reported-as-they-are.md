@@ -17,8 +17,8 @@ Three ends were reported wrongly. A prompt stayed pending after `agy` exited, be
 
 ## Decision
 - **Exit of `agy`:** the client waits 2 s for the pipes to close, because the last answer can still be in them. Then it fails the prompt and reports the exit once. Output that arrives later is ignored.
-- **Removal of a worktree:** `worktreeRemoved` says what is on disk. When the removal fails, the worker keeps the reason in `worktreeError`, and the stop with `removeWorktree` can be repeated. The result of a stop, `worker_status`, the snapshots and the panel read this one field. It stays, also through a stop that does not ask for the removal, until a stop removes the folder or finds it gone; then it is null.
-- **After a failed removal** the worker gives no diff in any mode. Part of its files may be gone, and `apply` would delete them in the user's repository. Its ID stays taken until the removal succeeds.
+- **Removal of a worktree:** `worktreeRemoved` says what is on disk. When the removal fails, the worker keeps the reason in `worktreeError`, and the stop with `removeWorktree` can be repeated. The result of a stop, `worker_status`, the snapshots and the panel read this one field. It stays, also through a stop that does not ask for the removal, until a stop with `removeWorktree` removes the folder or finds it gone; then it is null.
+- **After a failed removal** the worker gives no diff in any mode. Part of its files may be gone, and `apply` would delete them in the user's repository. Its ID stays taken until the removal succeeds. The broker forgets a stopped worker when its daemon ends; after that, the user deletes the folder and runs `git worktree prune` in the repository. `git worktree remove` does not work there: the failed removal has already deleted git's record of the worktree.
 - **Broken stream:** when DeepSeek fails after the headers were sent, the gateway breaks the connection to `agy` instead of ending it.
 
 ## Rejected

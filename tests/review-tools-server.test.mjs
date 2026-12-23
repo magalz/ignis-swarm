@@ -7,7 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { readReviewToolsReport, writeReviewToolsFiles } from "../scripts/lib/review-tools.mjs";
-import { initGitRepo, isolatedEnv, killIfOwn, mk, runGit, waitUntil } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, mk, pathKey, plant, runGit, waitUntil } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const LIMIT = 50_000;
@@ -77,16 +77,6 @@ function start(t, { repo, env, servers, cwd = repo }, checks = []) {
   };
   return { child, exited, lines, raw, request, call, reportPath, report: () => readReviewToolsReport(reportPath) };
 }
-
-const WHOAMI = WIN && path.join(process.env.SystemRoot, "System32", "whoami.exe");
-
-/** A program in `dir` that does something else than the real one of that name. */
-function plant(dir, name) {
-  if (WIN) fs.copyFileSync(WHOAMI, path.join(dir, `${name}.exe`));
-  else fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
-}
-
-const pathKey = (env) => Object.keys(env).find((name) => name.toUpperCase() === "PATH");
 
 function putFirstInPath(env, ...dirs) {
   env[pathKey(env)] = [...dirs, env[pathKey(env)]].join(path.delimiter);
@@ -597,6 +587,19 @@ test("git is taken from a quoted folder of PATH", { skip: process.platform !== "
   const folders = ctx.env[key].split(path.delimiter).filter(Boolean);
   ctx.env[key] = folders.map((dir) => `"${dir.replaceAll('"', "")}"`).join(path.delimiter);
   assert.match((await start(t, ctx).call("git_log", {})).text, /initial commit/);
+});
+
+test("a quoted folder of PATH with a semicolon is one folder for git", { skip: !WIN && "quotes in PATH exist only on Windows" }, async (t) => {
+  const answers = [];
+  for (const [name, quote] of [["tools", ""], ["my;tools", '"']]) {
+    const ctx = setup(t);
+    const dir = path.join(mk(t), name);
+    plant(dir, "git");
+    ctx.env[pathKey(ctx.env)] = quote + dir + quote;
+    answers.push((await start(t, ctx).call("git_log", {})).text);
+  }
+  assert.doesNotMatch(answers[0], /PATH/);
+  assert.equal(answers[1], answers[0]);
 });
 
 test("git is refused when PATH has no folder outside the repository", async (t) => {

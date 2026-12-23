@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { initGitRepo, isolatedEnv, killIfOwn, mk, runGit, runNode, waitUntil } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, mk, pathKey, plant, runGit, runNode, waitUntil } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const ONLY_WINDOWS = { skip: !WIN && "only Windows looks a program up in the working folder" };
@@ -21,16 +21,6 @@ function childEnv(t) {
   return Object.fromEntries(Object.entries(iso.env).filter(([key]) => key.toUpperCase() !== LOOKUP_VARIABLE));
 }
 
-/** `name` in `dir`, doing something else than the real program of that name: on Windows a copy of whoami.exe. */
-function plant(dir, name) {
-  fs.mkdirSync(dir, { recursive: true });
-  if (!WIN) {
-    fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
-    return;
-  }
-  fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "whoami.exe"), path.join(dir, `${name}.exe`));
-}
-
 /** Run `source` as a module in its own process, with `cwd` as working folder, and return what it printed. */
 function runSource(t, source, { cwd, env }) {
   const file = path.join(mk(t), "driver.mjs");
@@ -39,8 +29,6 @@ function runSource(t, source, { cwd, env }) {
   assert.equal(res.status, 0, res.stderr);
   return res.stdout.trim();
 }
-
-const pathKey = (env) => Object.keys(env).find((key) => key.toUpperCase() === "PATH");
 
 function repoWithPlantedGit(t, dir = ".") {
   const env = childEnv(t);

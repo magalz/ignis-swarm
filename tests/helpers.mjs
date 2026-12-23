@@ -244,6 +244,18 @@ export function isolatedEnv(overrides = {}) {
   };
 }
 
+/** `name` in `dir`, doing something else than the real program of that name: on Windows a copy of whoami.exe. */
+export function plant(dir, name) {
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform === "win32") {
+    fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "whoami.exe"), path.join(dir, `${name}.exe`));
+    return;
+  }
+  fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho planted\n", { mode: 0o755 });
+}
+
+export const pathKey = (env) => Object.keys(env).find((key) => key.toUpperCase() === "PATH");
+
 /**
  * Run git in `cwd`; returns trimmed stdout and throws with the command and stderr on any failure.
  * Without `env`, git inherits process.env minus the variables that would aim it at another repository.

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
-import { EMPTY_SEARCH_PATH, entryFolder } from "./lib/program-lookup.mjs";
+import { EMPTY_SEARCH_PATH, entryFolder, splitSearchPath } from "./lib/program-lookup.mjs";
 import { endChildTree, killProcessTree, resolvePlatformCommand } from "./broker/adapters.mjs";
 import { BROKER_VERSION } from "./broker/config.mjs";
 import { CONTROL_CHARS_RE, boundedEcho, isPlainObject } from "./lib/common.mjs";
@@ -63,7 +63,7 @@ function gitSearchPath() {
     const relative = path.relative(realRoot, real);
     return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
   };
-  return (process.env.PATH ?? "").split(path.delimiter).map(entryFolder).filter(isOutside).join(path.delimiter);
+  return splitSearchPath(process.env.PATH ?? "").filter((entry) => isOutside(entryFolder(entry))).join(path.delimiter);
 }
 
 function signalProcessGroup(pid, signal) {
