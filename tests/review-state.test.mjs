@@ -782,3 +782,47 @@ test("normalizeWorkspaceKey resolves relative paths, follows links and falls bac
   const expected = path.resolve(missing);
   assert.equal(normalizeWorkspaceKey(missing), process.platform === "win32" ? expected.toLowerCase() : expected);
 });
+
+test("a commit between the lookups of two folders of one root leaves the root missing", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a", { files: { "sub/a.txt": "one\n" } });
+  s.record(repo, "swarm_handoff");
+  const dirs = [repo, path.join(repo, "sub")];
+  assert.equal(s.gate(dirs).allow, true);
+
+  const original = childProcess.spawnSync;
+  let calls = 0;
+  t.mock.method(childProcess, "spawnSync", (...args) => {
+    const result = original(...args);
+    calls += 1;
+    if (calls === 1) original("git", ["commit", "--allow-empty", "-m", "second commit"], { cwd: repo, env: s.env, windowsHide: true });
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const recorded = readReviewState(s.dataDir, repo).headSha;
+  const decision = s.gate(dirs);
+  assert.notEqual(headSha(repo, { env: s.env }), recorded, "the commit landed");
+  assert.equal(decision.allow, false);
+  assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(repo)]);
+});
+
+test("a folder whose core.worktree is another repository is compared with the HEAD of that repository", (t) => {
+  const s = setup(t);
+  const target = s.repo("target");
+  const pointing = path.join(s.base, "pointing");
+  runGit(s.base, ["clone", target, pointing], { env: s.env });
+  runGit(pointing, ["config", "core.worktree", target], { env: s.env });
+  s.record(target, "swarm_handoff");
+  assert.equal(s.gate([pointing]).allow, true);
+
+  runGit(target, ["commit", "--allow-empty", "-m", "second commit"], { env: s.env });
+  for (const dirs of [[pointing], [pointing, target], [target, pointing]]) {
+    const decision = s.gate(dirs);
+    assert.equal(decision.allow, false);
+    assert.deepEqual(s.keys(decision.missing), [normalizeWorkspaceKey(target)]);
+  }
+});

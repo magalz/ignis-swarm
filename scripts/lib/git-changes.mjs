@@ -43,8 +43,8 @@ function failure(res, action) {
   return null;
 }
 
-function firstLine(res) {
-  return res.stdout.toString("utf8").replace(/\r?\n[\s\S]*$/, "");
+function outputText(res) {
+  return res.stdout.toString("utf8").replace(/\r?\n$/, "");
 }
 
 function splitNul(buffer) {
@@ -66,11 +66,23 @@ function removeDir(dir) {
   }
 }
 
-function readHead(root, env, timeoutMs) {
-  const res = git(root, ["rev-parse", "--verify", "-q", "HEAD"], { env, timeoutMs });
-  if (!res.error && res.status === 0) return { sha: firstLine(res) };
-  if (!res.error && res.status === 1) return { unborn: true };
-  return { error: failure(res, "rev-parse --verify HEAD") };
+function readPathAndHead(cwd, query, { env, timeoutMs }) {
+  const res = git(cwd, ["rev-parse", ...query, "--verify", "-q", "HEAD"], { env, timeoutMs });
+  const unborn = !res.error && res.status === 1;
+  const error = unborn ? null : failure(res, `rev-parse ${query.join(" ")}`);
+  if (error) return { res, error };
+  const lines = outputText(res).split("\n");
+  const sha = unborn ? "unborn" : lines.pop();
+  const found = lines.join("\n");
+  if (!found) return { res, error: { code: "git_failed", message: `git rev-parse ${query.join(" ")} printed no path` } };
+  return { res, found, sha };
+}
+
+function toplevelError(res, error) {
+  if (!res.error && res.status !== 0 && /not a git repository/i.test(res.stderr?.toString("utf8") ?? "")) {
+    return { notGit: true };
+  }
+  return { error: res.error?.code === "ENOENT" ? { ...error, code: "ENOENT" } : error };
 }
 
 function invalidOptions(base, unified, maxBytes) {
@@ -93,22 +105,24 @@ export function gitEnv(env = process.env) {
 
 export function gitToplevel(cwd, { env, timeoutMs = 10_000 } = {}) {
   const res = git(cwd, ["rev-parse", "--show-toplevel"], { env, timeoutMs });
-  if (!res.error && res.status !== 0 && /not a git repository/i.test(res.stderr?.toString("utf8") ?? "")) {
-    return { notGit: true };
-  }
   const error = failure(res, "rev-parse --show-toplevel");
-  if (error) {
-    return { error: res.error?.code === "ENOENT" ? { ...error, code: "ENOENT" } : error };
-  }
-  const top = firstLine(res);
+  if (error) return toplevelError(res, error);
+  const top = outputText(res);
   if (!top) return { error: { code: "git_failed", message: "git rev-parse --show-toplevel printed no path" } };
   return { root: path.resolve(top) };
 }
 
+export function gitToplevelAndHead(cwd, { env, timeoutMs = 10_000 } = {}) {
+  const { res, error, found, sha } = readPathAndHead(cwd, ["--show-toplevel"], { env, timeoutMs });
+  return error ? toplevelError(res, error) : { root: path.resolve(found), headSha: sha };
+}
+
 export function headSha(root, { env } = {}) {
-  const head = readHead(root, env, 10_000);
-  if (head.error) throw new Error(head.error.message);
-  return head.unborn ? "unborn" : head.sha;
+  const res = git(root, ["rev-parse", "--verify", "-q", "HEAD"], { env, timeoutMs: 10_000 });
+  if (!res.error && res.status === 1) return "unborn";
+  const error = failure(res, "rev-parse --verify HEAD");
+  if (error) throw new Error(error.message);
+  return outputText(res);
 }
 
 export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAULT_MAX_BYTES, env, timeoutMs = 30_000 } = {}) {
@@ -129,33 +143,25 @@ export function collectChanges(root, { base = "HEAD", unified, maxBytes = DEFAUL
     }
     const entries = splitNul(listed.stdout).filter((entry) => entry[entry.length - 1] !== SLASH);
 
+    const located = readPathAndHead(root, ["--git-path", "index"], { env, timeoutMs });
+    if (located.error) {
+      result.error = located.error;
+      return result;
+    }
     let baseRev = base;
-    if (base === "HEAD") {
-      const head = readHead(root, env, timeoutMs);
-      if (head.error) {
-        result.error = head.error;
+    if (base === "HEAD" && located.sha === "unborn") {
+      const tree = git(root, ["hash-object", "-t", "tree", "--stdin"], { env, timeoutMs, input: "" });
+      const treeFailure = failure(tree, "hash-object");
+      if (treeFailure) {
+        result.error = treeFailure;
         return result;
       }
-      if (head.unborn) {
-        const tree = git(root, ["hash-object", "-t", "tree", "--stdin"], { env, timeoutMs, input: "" });
-        const treeFailure = failure(tree, "hash-object");
-        if (treeFailure) {
-          result.error = treeFailure;
-          return result;
-        }
-        baseRev = firstLine(tree);
-      }
+      baseRev = outputText(tree);
     }
 
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-git-index-"));
     const indexCopy = path.join(scratch, "index");
-    const located = git(root, ["rev-parse", "--git-path", "index"], { env, timeoutMs });
-    const locateFailure = failure(located, "rev-parse --git-path index");
-    if (locateFailure) {
-      result.error = locateFailure;
-      return result;
-    }
-    const realIndex = path.resolve(root, firstLine(located));
+    const realIndex = path.resolve(root, located.found);
     if (fs.existsSync(realIndex)) {
       const stat = fs.statSync(realIndex);
       fs.copyFileSync(realIndex, indexCopy);

@@ -54,16 +54,16 @@ const BANNED_DIFF_PATTERNS = [
   { name: "Unresolved TODO/FIXME in new code", regex: /(\/\/|#|\/\*)\s*(TODO|FIXME)\b/ },
 ];
 
-function gitText(root, args, env) {
-  const res = spawnSync("git", args, { cwd: root, env, encoding: "utf8", timeout: 1000, windowsHide: true });
-  return res.error || res.status !== 0 ? "" : res.stdout.trim();
-}
+const UNKNOWN_REVISION = 128;
 
 function resolveBase(root, env) {
-  const upstream = gitText(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], env);
-  const target = upstream || (gitText(root, ["rev-parse", "--verify", "-q", "origin/HEAD"], env) ? "origin/HEAD" : "");
-  const mergeBase = target ? gitText(root, ["merge-base", "HEAD", target], env) : "";
-  return mergeBase || "HEAD";
+  for (const target of ["@{upstream}", "origin/HEAD"]) {
+    const options = { cwd: root, env, encoding: "utf8", timeout: 1000, windowsHide: true };
+    const res = spawnSync("git", ["merge-base", "HEAD", target], options);
+    if (!res.error && res.status === 0) return res.stdout.trim() || "HEAD";
+    if (!res.error && res.status !== UNKNOWN_REVISION) return "HEAD";
+  }
+  return "HEAD";
 }
 
 function scanDiff(diffText) {
