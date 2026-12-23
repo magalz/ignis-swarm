@@ -30,7 +30,7 @@ scope: [scripts/lib/review-chain.mjs, scripts/broker/onboarding.mjs, scripts/ign
 
 Every other name is allowed, so Claude, Codex and GPT models pass.
 
-Carbon stays a choice with a cost notice (`reviewModelNotice`). A save that leaves a Carbon model in a stored chain prints the notice in the `notices` array of the `ignis-broker onboarding` save output. `onboarding --probe` lists Carbon models apart, in `agy.geminiCarbonModels`.
+Carbon stays a choice with a cost notice (`reviewModelNotice`). A save that leaves a Carbon model in a stored chain prints the notice in the `notices` array of the `ignis-broker onboarding` save output. `onboarding --probe` lists Carbon models apart, in `agy.geminiCarbonModels`, and Helium models, which are for workers, in `agy.geminiHeliumModels` (ADR-042).
 
 ## Consequences
 - A new allowed Gemini family needs a code change.
