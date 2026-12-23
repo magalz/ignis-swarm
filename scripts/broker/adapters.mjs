@@ -18,8 +18,19 @@ function isFile(filePath) {
   }
 }
 
+function mergeEnv(base, own) {
+  if (process.platform !== "win32") return { ...base, ...own };
+  const byName = new Map();
+  for (const entry of [...Object.entries(base), ...Object.entries(own)]) byName.set(entry[0].toUpperCase(), entry);
+  return Object.fromEntries(byName.values());
+}
+
+function windowsEnvValue(env, name) {
+  return env?.[name] ?? Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
+}
+
 function getWindowsPathExts(env) {
-  const raw = env?.PATHEXT || env?.PathExt || "";
+  const raw = windowsEnvValue(env, "PATHEXT") || "";
   const parsed = raw
     .split(";")
     .map((ext) => ext.trim().toLowerCase())
@@ -48,7 +59,7 @@ export function resolveWindowsExecutable(command, env = process.env) {
     return command;
   }
 
-  const pathVar = env?.PATH || env?.Path || "";
+  const pathVar = windowsEnvValue(env, "PATH") || "";
   const dirs = splitSearchPath(pathVar).map(entryFolder).filter(Boolean);
 
   for (const dir of dirs) {
@@ -126,7 +137,7 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
         throw new BrokerError("protocol", "double quotes are not allowed in Windows batch arguments");
       }
     }
-    const comspec = env?.ComSpec || env?.COMSPEC || "cmd.exe";
+    const comspec = windowsEnvValue(env, "COMSPEC") || "cmd.exe";
     const cmdLine = `"${[quoteWindowsCmdArg(resolved), ...safeArgs.map(quoteWindowsCmdArg)].join(" ")}"`;
     return {
       command: comspec,
@@ -322,7 +333,7 @@ export class McpStdioAdapter extends McpAdapterBase {
   }
 
   async _connect() {
-    const mergedEnv = { ...process.env, ...this.env };
+    const mergedEnv = mergeEnv(process.env, this.env);
     const resolved = resolvePlatformCommand(this.command, this.args, mergedEnv);
     try {
       this.proc = spawn(resolved.command, resolved.args, {
