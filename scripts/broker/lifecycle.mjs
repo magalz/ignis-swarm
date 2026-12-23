@@ -309,7 +309,9 @@ async function waitUntilGone(pid, ms) {
 
 async function killAndWait(pid) {
   if (process.platform === "win32") {
-    await killProcessTree(pid);
+    if (!(await killProcessTree(pid))) {
+      throw new Error(`taskkill could not end ignis-broker daemon pid ${pid}: it or a server that it started may still run`);
+    }
     return waitUntilGone(pid, KILL_WAIT_MS);
   }
   try {

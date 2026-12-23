@@ -176,6 +176,7 @@ export class BrokerError extends Error {
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
 const STDIN_CLOSE_GRACE_MS = 1500;
+const TASKKILL_NO_PROCESS = 128;
 
 function signalTree(pid, signal) {
   try {
@@ -185,13 +186,15 @@ function signalTree(pid, signal) {
   try {
     process.kill(pid, signal);
     return true;
-  } catch {
+  } catch (err) {
+    if (err?.code === "EPERM") return null;
     return false;
   }
 }
 
+/** Ends the process `pid` and its tree. Resolves to false when that failed; a process that does not exist is no failure. */
 export function killProcessTree(pid) {
-  if (!pid) return Promise.resolve();
+  if (!pid) return Promise.resolve(true);
   if (process.platform === "win32") {
     return new Promise((resolve) => {
       try {
@@ -200,24 +203,24 @@ export function killProcessTree(pid) {
           windowsHide: true,
           timeout: KILL_TIMEOUT_MS,
         });
-        killer.on("error", () => resolve());
-        killer.on("exit", () => resolve());
+        killer.on("error", () => resolve(false));
+        killer.on("exit", (code) => resolve(code === 0 || code === TASKKILL_NO_PROCESS));
       } catch {
-        resolve();
+        resolve(false);
       }
     });
   }
-  if (!signalTree(pid, "SIGTERM")) return Promise.resolve();
+  const signalled = signalTree(pid, "SIGTERM");
+  if (!signalled) return Promise.resolve(signalled === false);
   return new Promise((resolve) => {
     const deadline = Date.now() + KILL_GRACE_MS;
     const poll = setInterval(() => {
       if (!signalTree(pid, 0)) {
         clearInterval(poll);
-        resolve();
+        resolve(true);
       } else if (Date.now() >= deadline) {
         clearInterval(poll);
-        signalTree(pid, "SIGKILL");
-        resolve();
+        resolve(signalTree(pid, "SIGKILL") !== null);
       }
     }, 50);
   });
