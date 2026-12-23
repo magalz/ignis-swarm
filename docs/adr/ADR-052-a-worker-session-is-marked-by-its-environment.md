@@ -25,7 +25,7 @@ A DeepSeek worker is a session of `agy acp`, so the hooks of the installed plugi
 - Leaving the notices in and telling the worker to ignore them: this costs tokens in each worker and does not always work.
 
 ## Consequences
-- A worker does not see the notices about memtrace, the broker, the active plan and the backlog. A subagent does not see them either.
+- A worker does not see the notices about memtrace, the broker, updates, the project setup and its state, the active plan, the backlog and the workers. A subagent does not see them either.
 - A user who sets the variable for their own session loses these notices, also the one about a broker config that is not trusted. Such a config is still not loaded.
 
 ## Verification & Links

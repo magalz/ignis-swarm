@@ -20,17 +20,18 @@ That denial also covered for the bash reading, which joins all lines before it l
 ## Decision
 - **On Windows nothing changes.** A lone `\` is the root there for `Remove-Item`, and for the `rm.exe` of Git too. Neither the options nor the name of the command can tell a continuation from a target.
 - **On Linux and macOS a lone `\` at a line end is not a target of `rm` and `rmdir`**, because there it is never the root for them.
-- **This holds only for a command without quotes, `#`, `<`, `^`, `$`, braces, backticks, carriage returns and any other backslash.** bash does not continue a line that ends in CRLF: it ends the command there. An expansion can be empty and leave only the root. A lone brace is an argument for bash, and the guard reads it as the start or end of a block. In a command without all of these the joined lines are exactly what the shell runs, so the bash reading sees every target. The payload of `bash -c` is a command of its own and is judged in the same way.
+- **This holds only for a command made of plain words:** ASCII letters, digits, spaces, tabs, line ends and `_ . , : ; = @ % + / & ( ) > -`, without `..` and without any other backslash. There the joined lines are what the shell runs, and each target is written out in full. With any other character the denial stays: a quote, a comment, a here-document or a CRLF can change which lines are joined, and an expansion, a pattern, `~` or a pipe can bring a target that is not in the text.
 
 ## Rejected
+- A list of the characters that make the reading uncertain: each review and each measurement found another one.
 - Deciding by the options that PowerShell refuses, such as `-rf`: cmd and PowerShell can start a native `rm` that accepts them.
 - Joining lines inside the scanner: a larger change to the part every rule depends on, for a rare false denial.
 
 ## Consequences
-- Still denied by mistake: any continued deletion on Windows, and on the other systems one in a command with a character named above. Writing the deletion on one line avoids it.
+- Still denied by mistake: any continued deletion on Windows, and on the other systems one in a command with any other character than those above. Writing the deletion on one line avoids it.
 - From Linux or macOS a command handed to a Windows shell (WSL, `ssh`) is judged by the rule of Linux and macOS.
 
 ## Verification & Links
-- **Code / Contracts:** `hooks/command-rules.mjs` (`NOT_JUST_JOINED_LINES`, `deletesRoot`)
+- **Code / Contracts:** `hooks/command-rules.mjs` (`NOT_PLAIN_WORDS`, `deletesRoot`)
 - **Tests:** `tests/pre-tool-use.test.mjs`. Before the merge, 4,000 generated commands that the rule newly allows, made of pieces that include CRLF, expansions and braces, also ran in a real bash with a stand-in `rm`: none reached the root, and no recursive one reached the home folder.
 - **Tracker:** AGYSWM-290
