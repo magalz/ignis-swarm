@@ -120,7 +120,10 @@ test("endChildTree starts no taskkill for a child whose exit is not delivered ye
   while (isPidAlive(child.pid) && Date.now() < deadline) block(25);
   block(200);
   assert.equal(child.exitCode, null, "the exit was delivered too early for this test");
-  await endChildTree(child);
+  // The timer of the wait is due before the event loop can deliver the exit.
+  const ended = endChildTree(child);
+  block(50);
+  await ended;
   assert.equal(taskkills(), 0);
 });
 
