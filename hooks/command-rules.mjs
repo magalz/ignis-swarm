@@ -20,6 +20,9 @@ const HOME_NAME = /^(?:~(?!\*)|\$(?:env:)?(?:HOME|USERPROFILE)|\$\{(?:HOME|USERP
 const CMD_HOME_NAME = /^%USERPROFILE%/i;
 const HOME_ENDING = /^(?:[\\/]+(?:\.|\.?\*)?|\*)?$/;
 const HOMES_TARGET = /^(?:\/home|\/Users|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss])(?:[\\/]+\*?)?$/;
+const OTHER_USER_HOME = /^~[A-Za-z_][\w.-]*(?:\/+(?:\.?\*)?)?$/;
+const REPEATED_SEPARATORS = /([\\/])[\\/]*(?:\.(?:[\\/]+|$))*/g;
+const NETWORK_SHARE = /^[\\/]{2}[^\\/]/;
 const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
@@ -615,6 +618,11 @@ function deletesHome(target, homeName) {
   return (name !== null && HOME_ENDING.test(target.slice(name[0].length))) || HOMES_TARGET.test(target) || isHomeDirectory(target);
 }
 
+function spellings(path) {
+  const kept = process.platform === "win32" && NETWORK_SHARE.test(path) ? 1 : 0;
+  return [path, path.slice(0, kept) + path.slice(kept).replace(REPEATED_SEPARATORS, "$1")];
+}
+
 function deletesTarget(target, recursive) {
   return ROOT_TARGET.test(target) || (recursive && (target === "*" || deletesHome(target, HOME_NAME)));
 }
@@ -628,8 +636,9 @@ function posixRm(args) {
   const recursive =
     hasLongOption(longs, "--recursive", 3) || clusters.some((cluster) => RM_CLUSTER.test(cluster) && /[rR]/.test(cluster));
   return recursive && (
-    positionals.some((target) => deletesTarget(gitBashPath(target), true)) ||
-    args.some(({ text }) => deletesHome(gitBashPath(text), HOME_NAME))
+    positionals.flatMap(spellings).some((target) => deletesTarget(gitBashPath(target), true)) ||
+    args.some(({ text, quoted }) =>
+      spellings(text).some((target) => deletesHome(gitBashPath(target), HOME_NAME) || (!quoted && OTHER_USER_HOME.test(target))))
   );
 }
 
@@ -667,13 +676,14 @@ function powershellRemove(args) {
     }
     if (parameter[2]) addTargets(value);
   }
-  return targets.some((target) => deletesTarget(target, recursive));
+  return targets.flatMap(spellings).some((target) => deletesTarget(target, recursive));
 }
 
 function cmdDelete(args) {
   const isSwitch = ({ text }) => CMD_SWITCHES.test(text);
   const recursive = args.some((word) => isSwitch(word) && /\/s/i.test(word.text));
-  return recursive && args.some((word) => !isSwitch(word) && (CMD_TARGET.test(word.text) || deletesHome(word.text, CMD_HOME_NAME)));
+  return recursive && args.some((word) =>
+    !isSwitch(word) && spellings(word.text).some((target) => CMD_TARGET.test(target) || deletesHome(target, CMD_HOME_NAME)));
 }
 
 function deletesRoot(names, args) {
