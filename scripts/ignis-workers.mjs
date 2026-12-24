@@ -10,11 +10,15 @@ import {
   DEEPSEEK_MODELS,
   VALID_DIFF_MODES,
   resolveDeepSeekApiKey,
+  validateModelId,
   validatePermissionAndIsolation,
+  validateWorkerEffort,
   validateWorkerId,
-  validateWorkerModel,
+  validateWorkerProvider,
 } from "./workers/constants.mjs";
 import { DeepSeekGateway, normalizeUpstreamBaseUrl } from "./workers/deepseek-gateway.mjs";
+import { runKeyCommand } from "./workers/provider-keys.mjs";
+import { modelLines, readProviderModels } from "./workers/provider-models.mjs";
 
 const BROKER_ENTRY_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "ignis-broker.mjs");
 
@@ -22,6 +26,7 @@ const MAX_NAMED_SUBMODULES = 20;
 
 const BOOLEAN_FLAGS = new Set([
   "json",
+  "check",
   "dry-run",
   "diff",
   "no-sandbox",
@@ -236,8 +241,11 @@ async function cmdStatus({ home, dataDir, flags, asJson }) {
 async function cmdSpawn({ home, dataDir, flags, cwd, asJson }) {
   const id = validateWorkerId(requireStringFlag(flags, "id"));
   const task = requireStringFlag(flags, "task");
-  const model =
-    flags.model !== undefined ? validateWorkerModel(requireStringFlag(flags, "model")) : undefined;
+  const provider =
+    flags.provider !== undefined ? validateWorkerProvider(requireStringFlag(flags, "provider")) : undefined;
+  const model = flags.model !== undefined ? validateModelId(requireStringFlag(flags, "model")) : undefined;
+  const effort =
+    flags.effort !== undefined ? validateWorkerEffort(requireStringFlag(flags, "effort")) : undefined;
   const isolation = flags.isolation !== undefined ? requireStringFlag(flags, "isolation") : "worktree";
   const permissionMode =
     flags["permission-mode"] !== undefined ? requireStringFlag(flags, "permission-mode") : "accept-edits";
@@ -249,7 +257,9 @@ async function cmdSpawn({ home, dataDir, flags, cwd, asJson }) {
   const res = await postWorkerDaemon(home, dataDir, "/v1/workers/spawn", {
     id,
     task,
+    provider,
     model,
+    effort,
     cwd: targetCwd,
     isolation,
     permissionMode,
@@ -333,6 +343,17 @@ async function cmdStop({ home, dataDir, flags, asJson }) {
   printOutput(res, asJson, [`stopped ${id}${wt}`]);
 }
 
+function cmdKey({ home, dataDir, positional, flags }) {
+  return runKeyCommand({ home, dataDir, positional, flags, terminal: process, env: process.env });
+}
+
+async function cmdModels({ home, flags, asJson }) {
+  const provider = flags.provider !== undefined ? requireStringFlag(flags, "provider") : undefined;
+  const providers = await readProviderModels({ home, env: process.env, provider });
+  printOutput({ providers }, asJson, modelLines(providers));
+  if (providers.every(({ models }) => models.length === 0)) process.exitCode = 1;
+}
+
 const COMMANDS = {
   gateway: cmdGateway,
   status: cmdStatus,
@@ -341,18 +362,24 @@ const COMMANDS = {
   cancel: cmdCancel,
   diff: cmdDiff,
   stop: cmdStop,
+  key: cmdKey,
+  models: cmdModels,
 };
 
 const USAGE_TEXT = [
-  "ignis-workers — standalone DeepSeek gateway and worker pool CLI",
+  "ignis-workers — worker pool CLI and standalone DeepSeek gateway",
   "Commands:",
   "  gateway [--port 0] [--dry-run] [--json]",
   "  status  [--id <id>] [--diff] [--json]",
-  "  spawn   --id <id> --task <text> [--model <model>] [--cwd <dir>] [--isolation worktree|shared] [--permission-mode accept-edits|sandbox|full] [--no-sandbox] [--wait] [--json]",
+  "  spawn   --id <id> --task <text> [--provider <provider>] [--model <model>] [--effort <level>] [--cwd <dir>] [--isolation worktree|shared] [--permission-mode accept-edits|sandbox|full] [--no-sandbox] [--wait] [--json]",
   "  send    --id <id> --message <text> [--wait] [--json]",
   "  cancel  --id <id> [--json]   (fails when no turn is running)",
   "  diff    --id <id> [--mode diff|check|apply] [--json]",
   "  stop    --id <id> [--remove-worktree] [--json]",
+  "  key     set <provider>   (asks for the key; only in a terminal of your own)",
+  "  key     status [<provider>] [--check] [--json]",
+  "  key     remove <provider>",
+  "  models  [--provider <provider>] [--json]   (the models of every provider with a key)",
 ].join("\n");
 
 export async function runCli(argv = process.argv.slice(2)) {

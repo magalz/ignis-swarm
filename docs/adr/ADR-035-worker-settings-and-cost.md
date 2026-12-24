@@ -23,8 +23,8 @@ The broker did not read the `workers` section of `onboarding.json`. A worker sta
 - The settings of `/ignis-onboarding` are read at each spawn.
 - No file means off. A file that cannot be loaded refuses the spawn; it does not fall back to the defaults.
 - Only the spawn is gated. A running worker can always be read and stopped; a cancel needs a running turn (ADR-049).
-- The saved model and sandbox apply when the caller names none. The saved maximum of workers always applies. A worker that is starting counts once.
-- The DeepSeek key is read at each spawn too. A changed key goes to the running gateway, which uses it for the next request of every worker; the gateway is not restarted, and the old keys stay redacted.
+- The saved provider, model, effort and sandbox apply when the caller names none (ADR-058 has the rules). The saved maximum of workers always applies. A worker that is starting counts once.
+- The key of the worker's provider is read at each spawn too. A changed key goes to the running gateway, which uses it for the next request of every worker of that provider; the gateway is not restarted, and the old keys stay redacted.
 - Each turn is priced when it ends, at the rate of that moment, and added to the worker's cost. A turn that still runs is priced at the rate of the read.
 - The numbers of a running turn come from `_meta.antigravity.turnUsage` of the `usage_update` messages, or from `usage` when that is absent. An update with neither changes nothing.
 - `inputTokens` of Antigravity does not include cached tokens; `prompt_tokens` of DeepSeek does. The estimate prices cached tokens apart from the other input tokens.
@@ -37,6 +37,6 @@ The broker did not read the `workers` section of `onboarding.json`. A worker sta
 - The cost is an estimate, not a bill.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/workers/pool.mjs` (`#requireEnabledSettings`, `#commitTurnUsage`, `spawn`), `scripts/workers/mcp-tools.mjs` (`validateSpawnInput`), `scripts/workers/constants.mjs` (`estimateCostUsd`), `scripts/broker/onboarding.mjs` (`loadOnboardingState`)
+- **Code / Contracts:** `scripts/workers/pool.mjs` (`#requireEnabledSettings`, `#commitTurnUsage`, `spawn`), `scripts/workers/mcp-tools.mjs` (`validateSpawnInput`), `scripts/workers/constants.mjs` (`estimateCostUsd`, `addCostUsd`, `sumWorkerCosts`), `scripts/workers/providers/index.mjs`, `scripts/broker/onboarding.mjs` (`loadOnboardingState`)
 - **Tests:** `tests/workers-pool.test.mjs`, `tests/workers-constants.test.mjs`, `tests/onboarding-cli.test.mjs`
 - **Tracker:** AGYSWM-204, AGYSWM-213, AGYSWM-219

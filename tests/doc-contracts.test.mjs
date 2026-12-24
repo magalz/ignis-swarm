@@ -5,6 +5,7 @@ import path from "node:path";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
 import { DEFAULT_WORKER_MODELS } from "../scripts/lib/review-chain.mjs";
+import { PROVIDERS } from "../scripts/workers/providers/index.mjs";
 import { validateManifest } from "../scripts/lib/workspace-state.mjs";
 import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
 import { extractFencedBlocks } from "./helpers.mjs";
@@ -228,6 +229,32 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
     assert.equal(parsed.workers?.defaultModel, "deepseek-flash");
     assert.equal(parsed.workers?.maxWorkers, 4);
     assert.equal(parsed.workers?.sandbox, true);
+  }
+});
+
+test("every skill stays below the 24,000 bytes that Antigravity loads, also with Windows line ends", () => {
+  const folders = fs.readdirSync(path.join(ROOT, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  for (const { name } of folders) {
+    const content = readRepoFile("skills", name, "SKILL.md").replace(/\r?\n/g, "\r\n");
+    const bytes = Buffer.byteLength(content, "utf8");
+    assert.ok(bytes < 24_000, `skills/${name}/SKILL.md has ${bytes} bytes; move details to its references folder`);
+  }
+});
+
+test("skills/ignis-onboarding asks for the worker provider, model and effort, and sends a missing key to a terminal", () => {
+  const content = readRepoFile("skills", "ignis-onboarding", "SKILL.md");
+  const question = content.slice(content.indexOf("**Q7"), content.indexOf("### Batch 2"));
+  for (const anchor of [
+    ...[...PROVIDERS.values()].map(({ id, label }) => `${label} (\`${id}\`)`),
+    "workers.keys",
+    'ignis-workers.mjs" models --provider <id>',
+    'ignis-workers.mjs" key set <id>',
+    "no worker can start",
+    "Never ask for the key in the chat",
+    "not tested with a real account",
+    "API access",
+  ]) {
+    assert.ok(question.includes(anchor), `Q7 of skills/ignis-onboarding/SKILL.md must contain: ${anchor}`);
   }
 });
 
@@ -718,13 +745,13 @@ test("skills/ignis-swarm/SKILL.md Phase 1 requires unconditional worker_board au
   for (const anchor of ["Est. USD", "estimatedCostUsd: null"]) {
     assert.ok(
       skill.includes(anchor),
-      `skills/ignis-swarm/SKILL.md missing DeepSeek-only cost anchor: ${anchor}`
+      `skills/ignis-swarm/SKILL.md missing cost anchor: ${anchor}`
     );
   }
   assert.match(
     skill,
-    /exclusively to DeepSeek/i,
-    "skills/ignis-swarm/SKILL.md must state Est. USD applies exclusively to DeepSeek agents"
+    /shown for plugin workers only/i,
+    "skills/ignis-swarm/SKILL.md must state that Est. USD is shown for plugin workers only"
   );
 });
 
@@ -781,8 +808,8 @@ test("model-routing.md and README.md document unified Mission Control and DeepSe
     );
     assert.match(
       content,
-      /exclusively to DeepSeek/i,
-      `${label} must state Est. USD applies exclusively to DeepSeek Direct API agents`
+      /shown for plugin workers only/i,
+      `${label} must state that Est. USD is shown for plugin workers only`
     );
   }
 });

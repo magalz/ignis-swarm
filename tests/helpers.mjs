@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -503,6 +504,24 @@ export function writeOnboardingState(dataDir, state = {}) {
   const file = path.join(dataDir, "onboarding.json");
   fs.writeFileSync(file, JSON.stringify(merged, null, 2), "utf8");
   return file;
+}
+
+/** A provider on loopback: `answerOf(url)` gives { status, json, headers }, or { raw } for a body as it is, or "hang". It ends with the test. */
+export async function listServer(t, answerOf) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+    const answer = answerOf(req.url);
+    if (answer === "hang") return;
+    res.writeHead(answer.status ?? 200, { "Content-Type": "application/json", ...answer.headers });
+    res.end(answer.raw ?? JSON.stringify(answer.json ?? {}));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return { requests, url: `http://127.0.0.1:${server.address().port}` };
 }
 
 export function addNestedRepo({ repo, iso }) {

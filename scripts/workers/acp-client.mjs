@@ -8,7 +8,7 @@ import "../lib/program-lookup.mjs";
 import {
   buildWorkerChildEnv,
   redactSecretValues,
-  validateWorkerModel,
+  validateModelId,
   VALID_PERMISSION_MODES,
 } from "./constants.mjs";
 import { BROKER_VERSION } from "../broker/config.mjs";
@@ -23,6 +23,12 @@ const READ_KINDS = new Set(["read", "search"]);
 const WRITE_KINDS = new Set(["edit", "write", "delete", "move"]);
 const EXECUTE_KINDS = new Set(["execute", "bash", "shell", "terminal"]);
 const NETWORK_KINDS = new Set(["fetch", "network", "web", "http"]);
+const SETUP_UPDATES = new Set([
+  "config_option_update",
+  "current_mode_update",
+  "available_commands_update",
+  "session_info_update",
+]);
 const PATH_INPUT_KEYS = new Set([
   "path",
   "paths",
@@ -326,7 +332,7 @@ export class AcpWorkerClient {
     onEvent = () => {},
     onExit = () => {},
   } = {}) {
-    validateWorkerModel(model);
+    validateModelId(model);
     if (typeof permissionMode !== "string" || !VALID_PERMISSION_MODES.has(permissionMode)) {
       throw new Error(`Invalid permission mode: ${String(permissionMode)}`);
     }
@@ -443,6 +449,7 @@ export class AcpWorkerClient {
   _handleSessionUpdate(params) {
     const update = params?.update && typeof params.update === "object" ? params.update : params || {};
     const kind = update.sessionUpdate ?? update.type;
+    if (SETUP_UPDATES.has(kind)) return;
 
     if (kind === "agent_thought_chunk") {
       this._emit("thought", { text: extractText(update.content ?? update) });

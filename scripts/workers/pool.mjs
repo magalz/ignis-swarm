@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
@@ -8,18 +9,24 @@ import {
   MAX_SNAPSHOT_BYTES,
   VALID_DIFF_MODES,
   WorkerError,
+  addCostUsd,
   boundSnapshotPayload,
   estimateCostUsd,
   redactSecretValues,
-  resolveDeepSeekApiKey,
   splitRedactedText,
+  sumWorkerCosts,
+  trimArrayTailToFit,
   truncateUtf8,
   validatePermissionAndIsolation,
+  validateModelId,
+  validateWorkerEffort,
   validateWorkerId,
-  validateWorkerModel,
+  validateWorkerProvider,
 } from "./constants.mjs";
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import { DIFF_CACHE_TTL_MS } from "./native-swarm.mjs";
+import { chooseWorkerModel, findWorkerModel, listProviderModels, requireProviderKey } from "./provider-models.mjs";
+import { providerOf } from "./providers/index.mjs";
 import {
   applyWorktreeDiff,
   capNestedRepos,
@@ -32,18 +39,13 @@ const ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
+const MAX_STATUS_EVENTS_BYTES = 64 * 1024;
 const MASKED_HELD_CHARS = 8;
-const MISSING_KEY_ERROR =
-  "DEEPSEEK_API_KEY not configured in environment or ~/.ignis-broker/.env";
-const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /ignis-onboarding";
+const WORKERS_OFF_ERROR = "Plugin workers are turned off; turn them on with /ignis-onboarding";
 
 function nonNegativeInt(value) {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
-}
-
-function roundUsd(value) {
-  return Math.round(value * 1_000_000) / 1_000_000;
 }
 
 function zeroUsage() {
@@ -113,11 +115,13 @@ export class WorkerPool {
   #gatewayFactory;
   #acpFactory;
   #worktreeOps;
+  #listModels;
   #gateway = null;
   #gatewayStartPromise = null;
   #gatewayInfo = null;
-  #apiKey = null;
-  #usedApiKeys = new Set();
+  #providerKeys = new Map();
+  #keyReads = 0;
+  #usedSecrets = new Set();
   #workers = new Map();
   #pendingSpawns = new Set();
   #closings = new Set();
@@ -129,6 +133,7 @@ export class WorkerPool {
     gatewayFactory,
     acpFactory,
     worktreeOps,
+    listModels = listProviderModels,
     env,
     now = () => new Date(),
   } = {}) {
@@ -136,6 +141,7 @@ export class WorkerPool {
     this.#dataDir = typeof dataDir === "string" && dataDir.trim() ? dataDir : brokerDataDir(this.#home);
     this.#env = env;
     this.#now = now;
+    this.#listModels = listModels;
     this.#gatewayFactory =
       typeof gatewayFactory === "function"
         ? gatewayFactory
@@ -153,20 +159,13 @@ export class WorkerPool {
     };
   }
 
-  #secrets() {
-    const list = [...this.#usedApiKeys];
-    if (this.#gatewayInfo?.token) list.push(this.#gatewayInfo.token);
-    return list;
-  }
-
   #redact(text) {
-    return redactSecretValues(String(text ?? ""), this.#secrets());
+    return redactSecretValues(String(text ?? ""), this.#usedSecrets);
   }
 
   #redactEnded(text) {
-    const secrets = this.#secrets();
-    const { shown, held } = splitRedactedText(String(text ?? ""), secrets);
-    return shown + endHeldText(held, secrets);
+    const { shown, held } = splitRedactedText(String(text ?? ""), this.#usedSecrets);
+    return shown + endHeldText(held, this.#usedSecrets);
   }
 
   #activeCount() {
@@ -212,12 +211,8 @@ export class WorkerPool {
     return settings;
   }
 
-  async #ensureGateway(apiKey) {
-    const changed = apiKey !== this.#apiKey;
-    this.#apiKey = apiKey;
-    this.#usedApiKeys.add(apiKey);
+  async #ensureGateway() {
     if (this.#gateway && this.#gatewayInfo) {
-      if (changed) this.#gateway.setApiKey(apiKey);
       return this.#gatewayInfo;
     }
     if (this.#gatewayStartPromise) {
@@ -225,11 +220,10 @@ export class WorkerPool {
     }
     this.#gatewayStartPromise = (async () => {
       try {
-        const gw = this.#gatewayFactory({ apiKey });
+        const gw = this.#gatewayFactory({});
         const info = await gw.start();
         if (this.#shuttingDown) await gw.close();
         this.#requireNotShuttingDown();
-        if (this.#apiKey !== apiKey) gw.setApiKey(this.#apiKey);
         this.#gateway = gw;
         this.#gatewayInfo = info;
         return info;
@@ -244,13 +238,30 @@ export class WorkerPool {
     return this.#gatewayStartPromise;
   }
 
+  #openRoute({ provider, spec, effort }) {
+    const { token } = this.#gateway.addRoute({
+      provider,
+      spec,
+      effort,
+      apiKey: this.#providerKeys.get(provider).apiKey,
+      sessionId: crypto.randomUUID(),
+    });
+    this.#usedSecrets.add(token);
+    return token;
+  }
+
+  #closeRoute(token) {
+    this.#gateway?.removeRoute(token);
+  }
+
   #pushEvent(worker, type, data) {
     worker.eventSeq += 1;
     const event = {
+      id: worker.eventSeq,
       seq: worker.eventSeq,
       ts: new Date().toISOString(),
       type: String(type || "info"),
-      data: sanitizeValue(data ?? {}, this.#secrets()),
+      data: sanitizeValue(data ?? {}, this.#usedSecrets),
     };
     worker.events.push(event);
     if (worker.events.length > MAX_EVENTS_PER_WORKER) {
@@ -259,17 +270,45 @@ export class WorkerPool {
     worker.updatedAt = event.ts;
   }
 
+  #shownEvent({ id, seq, ts, type, data }) {
+    return { id, seq, ts, type, data: sanitizeValue(data, this.#usedSecrets, MAX_EVENT_STRING_BYTES) };
+  }
+
   #pushText(worker, type, data) {
-    const { shown, held } = splitRedactedText(worker.heldText[type] + data.text, this.#secrets());
+    const { shown, held } = splitRedactedText(worker.heldText[type] + data.text, this.#usedSecrets);
     worker.heldText[type] = held;
-    if (shown) this.#pushEvent(worker, type, { ...data, text: shown });
+    this.#appendText(worker, type, { ...data, text: shown });
+  }
+
+  #appendText(worker, type, data) {
+    let rest = data.text;
+    while (rest) {
+      const last = worker.events.at(-1);
+      const open = last?.type === type && last.id === worker.openTextId ? last : null;
+      const room = MAX_EVENT_STRING_BYTES - Buffer.byteLength(open?.data.text ?? "", "utf8");
+      const part = truncateUtf8(rest.slice(0, room), room);
+      rest = rest.slice(part.length);
+      if (open && part) this.#growEvent(worker, open, part);
+      else if (part) {
+        this.#pushEvent(worker, type, { ...data, text: part });
+        worker.openTextId = worker.eventSeq;
+      } else worker.openTextId = null;
+    }
+  }
+
+  #growEvent(worker, event, text) {
+    worker.eventSeq += 1;
+    const data = { ...event.data, text: this.#redact(event.data.text + text) };
+    worker.events[worker.events.length - 1] = { ...event, seq: worker.eventSeq, data };
+    worker.updatedAt = new Date().toISOString();
   }
 
   #releaseHeldText(worker) {
     for (const [type, held] of Object.entries(worker.heldText)) {
       worker.heldText[type] = "";
-      if (held) this.#pushEvent(worker, type, { text: endHeldText(held, this.#secrets()) });
+      this.#appendText(worker, type, { text: endHeldText(held, this.#usedSecrets) });
     }
+    worker.openTextId = null;
   }
 
   #failWorker(worker, message) {
@@ -278,27 +317,31 @@ export class WorkerPool {
     this.#pushEvent(worker, "error", { message });
   }
 
+  #turnCost(worker, turnUsage) {
+    const now = this.#now();
+    return estimateCostUsd(worker.spec, turnUsage, now, providerOf(worker.provider).priceFactor(now));
+  }
+
   #workerUsage(worker) {
     const combined = addUsage(worker.committedUsage, worker.currentTurnUsage);
     return {
       ...combined,
-      estimatedCostUsd: roundUsd(
-        worker.committedCostUsd +
-          estimateCostUsd(worker.model, worker.currentTurnUsage, this.#now()),
-      ),
+      estimatedCostUsd: addCostUsd(worker.committedCostUsd, this.#turnCost(worker, worker.currentTurnUsage)),
     };
   }
 
   #commitTurnUsage(worker, turnUsage) {
     worker.committedUsage = addUsage(worker.committedUsage, turnUsage);
-    worker.committedCostUsd += estimateCostUsd(worker.model, turnUsage, this.#now());
+    worker.committedCostUsd = addCostUsd(worker.committedCostUsd, this.#turnCost(worker, turnUsage));
     worker.currentTurnUsage = null;
   }
 
   #workerSummary(worker) {
     return {
       id: worker.id,
+      provider: worker.provider,
       model: worker.model,
+      effort: worker.effort,
       state: worker.state,
       isolation: worker.isolation,
       permissionMode: worker.permissionMode,
@@ -341,7 +384,7 @@ export class WorkerPool {
     let cachedReadTokens = 0;
     let outputTokens = 0;
     let totalTokens = 0;
-    let estimatedCostUsd = 0;
+    const costs = [];
 
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) active += 1;
@@ -352,7 +395,7 @@ export class WorkerPool {
       cachedReadTokens += usage.cachedReadTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
-      estimatedCostUsd += usage.estimatedCostUsd;
+      costs.push(usage.estimatedCostUsd);
     }
 
     return {
@@ -363,7 +406,7 @@ export class WorkerPool {
       cachedReadTokens,
       outputTokens,
       totalTokens,
-      estimatedCostUsd: roundUsd(estimatedCostUsd),
+      ...sumWorkerCosts(costs),
     };
   }
 
@@ -461,7 +504,9 @@ export class WorkerPool {
   async spawn({
     id,
     task,
+    provider: requestedProvider,
     model: requestedModel,
+    effort: requestedEffort,
     cwd,
     isolation = "worktree",
     permissionMode = "accept-edits",
@@ -469,7 +514,9 @@ export class WorkerPool {
     wait = false,
   } = {}) {
     validateWorkerId(id);
-    if (requestedModel !== undefined) validateWorkerModel(requestedModel);
+    if (requestedProvider !== undefined) validateWorkerProvider(requestedProvider);
+    if (requestedModel !== undefined) validateModelId(requestedModel);
+    if (requestedEffort !== undefined) validateWorkerEffort(requestedEffort);
     validatePermissionAndIsolation(permissionMode, isolation);
     if (typeof task !== "string" || !task.trim()) {
       throw new WorkerError("validation", "Worker task must be a non-empty string");
@@ -477,13 +524,16 @@ export class WorkerPool {
 
     this.#requireNotShuttingDown();
     const settings = this.#requireEnabledSettings();
-    const model = requestedModel ?? settings.defaultModel;
+    const choice = chooseWorkerModel(
+      { provider: requestedProvider, model: requestedModel, effort: requestedEffort },
+      settings,
+    );
+    const { provider } = choice;
     const sandbox = requestedSandbox ?? settings.sandbox;
-
-    const apiKey = resolveDeepSeekApiKey(this.#home, this.#env ?? process.env);
-    if (!apiKey) {
-      throw new WorkerError("config", MISSING_KEY_ERROR);
-    }
+    const env = this.#env ?? process.env;
+    const apiKey = requireProviderKey(provider, this.#home, env);
+    this.#keyReads += 1;
+    const keyRead = this.#keyReads;
 
     if (this.#pendingSpawns.has(id)) {
       throw new WorkerError("conflict", `Worker "${id}" is already starting`);
@@ -518,10 +568,19 @@ export class WorkerPool {
 
     let worker;
     let client;
+    let routeToken = null;
     this.#pendingSpawns.add(id);
     try {
-      const gwInfo = await this.#ensureGateway(apiKey);
+      this.#usedSecrets.add(apiKey);
+      const { spec, effort } = await findWorkerModel(choice, this.#listModels, { apiKey, env });
       this.#requireNotShuttingDown();
+      if (keyRead > (this.#providerKeys.get(provider)?.keyRead ?? 0)) {
+        this.#providerKeys.set(provider, { apiKey, keyRead });
+      }
+      const gwInfo = await this.#ensureGateway();
+      this.#requireNotShuttingDown();
+      this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider).apiKey);
+      routeToken = this.#openRoute({ provider, spec, effort });
       const targetCwd = path.resolve(cwd || process.cwd());
 
       let workerCwd = targetCwd;
@@ -544,7 +603,10 @@ export class WorkerPool {
       const now = new Date().toISOString();
       worker = {
         id,
-        model,
+        provider,
+        model: spec.id,
+        spec,
+        effort,
         state: "starting",
         isolation,
         permissionMode,
@@ -567,17 +629,19 @@ export class WorkerPool {
         lastResponsePreview: "",
         eventSeq: 0,
         events: [],
+        openTextId: null,
         heldText: { thought: "", message: "" },
         client: null,
         activeTurn: null,
+        routeToken,
       };
 
       client = this.#acpFactory({
         workerId: id,
         cwd: workerCwd,
-        model,
+        model: spec.id,
         gatewayUrl: gwInfo.url,
-        gatewayToken: gwInfo.token,
+        gatewayToken: routeToken,
         permissionMode,
         sandbox,
         onEvent: (ev) => {
@@ -595,6 +659,7 @@ export class WorkerPool {
           this.#pushEvent(worker, ev.type, ev.data);
         },
         onExit: (info) => {
+          this.#closeRoute(routeToken);
           worker.shownDiff = null;
           this.#releaseHeldText(worker);
           if (worker.state === "stopped" || (worker.state === "error" && !info?.error)) return;
@@ -613,6 +678,9 @@ export class WorkerPool {
 
       worker.client = client;
       this.#workers.set(id, worker);
+    } catch (err) {
+      if (routeToken) this.#closeRoute(routeToken);
+      throw err;
     } finally {
       this.#pendingSpawns.delete(id);
     }
@@ -623,6 +691,7 @@ export class WorkerPool {
       if (worker.client === client) {
         const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
         this.#failWorker(worker, safeMsg);
+        this.#closeRoute(routeToken);
         try {
           await client.close();
         } catch {}
@@ -683,7 +752,10 @@ export class WorkerPool {
       const worker = this.#requireWorker(id);
       const out = this.#workerSummary(worker);
       if (includeEvents) {
-        out.events = worker.events.map((ev) => ({ ...ev }));
+        const kept = { events: worker.events.map((ev) => this.#shownEvent(ev)) };
+        trimArrayTailToFit(kept, kept, "events", MAX_STATUS_EVENTS_BYTES);
+        out.events = kept.events;
+        out.eventsLeftOut = worker.events.length - kept.events.length;
       }
       if (includeDiff) {
         out.diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
@@ -745,6 +817,7 @@ export class WorkerPool {
 
   async #stopWorker({ id, removeWorktree: shouldRemove = false } = {}) {
     const worker = this.#requireWorker(id);
+    this.#closeRoute(worker.routeToken);
     worker.state = "stopped";
     worker.updatedAt = new Date().toISOString();
 
@@ -794,13 +867,7 @@ export class WorkerPool {
     let selected = null;
     if (resolvedSelectedId !== null) {
       const worker = this.#workers.get(resolvedSelectedId);
-      const secrets = this.#secrets();
-      const recentEvents = worker.events.slice(-MAX_SNAPSHOT_EVENTS).map((ev) => ({
-        seq: ev.seq,
-        ts: ev.ts,
-        type: ev.type,
-        data: sanitizeValue(ev.data, secrets, MAX_EVENT_STRING_BYTES),
-      }));
+      const recentEvents = worker.events.slice(-MAX_SNAPSHOT_EVENTS).map((ev) => this.#shownEvent(ev));
       const diff = this.#getSnapshotDiff(worker);
       selected = {
         id: worker.id,
@@ -828,6 +895,7 @@ export class WorkerPool {
     this.#shuttingDown = true;
     if (this.#gatewayStartPromise) this.#trackClosing(this.#gatewayStartPromise);
     for (const worker of this.#workers.values()) {
+      this.#closeRoute(worker.routeToken);
       if (ACTIVE_STATES.has(worker.state)) {
         worker.state = "stopped";
         worker.updatedAt = new Date().toISOString();

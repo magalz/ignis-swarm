@@ -9,6 +9,7 @@ import { isPidAlive, readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../scripts/workers/constants.mjs";
 import { validateSpawnInput, workerToolsCatalog } from "../scripts/workers/mcp-tools.mjs";
+import { READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
 import { isolatedEnv, mkTemp, removeTree } from "./helpers.mjs";
 
@@ -57,6 +58,11 @@ async function startMockDeepSeekSseServer(expectedApiKey) {
     if (auth !== `Bearer ${expectedApiKey}`) {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: { message: "bad key" } }));
+      return;
+    }
+    if (req.method === "GET") {
+      res.writeHead(503);
+      res.end();
       return;
     }
     const body = JSON.parse(raw || "{}");
@@ -353,7 +359,6 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   });
   assert.equal(nonGitRes.status, 400);
 
-  assert.deepEqual(toolMap.get("worker_spawn").inputSchema.properties.model.enum, ["deepseek-flash", "deepseek-v4-pro"]);
   for (const model of ["deepseek-chat", "deepseek-reasoner"]) {
     const retiredResp = await mcpRpc(info, 52, "tools/call", {
       name: "worker_spawn",
@@ -808,9 +813,24 @@ test("validateSpawnInput passes model and sandbox only when the caller gave them
   }
   assert.throws(() => validateSpawnInput({ ...base, sandbox: "yes" }), /"sandbox" must be a boolean/);
   assert.throws(() => validateSpawnInput({ ...base, model: null }), /Invalid worker model/);
+  assert.deepEqual([omitted.provider, omitted.effort], [undefined, undefined]);
+  const other = validateSpawnInput({ ...base, provider: "openrouter", model: "maker/any:free", effort: "xhigh" });
+  assert.deepEqual([other.provider, other.model, other.effort], ["openrouter", "maker/any:free", "xhigh"]);
+  for (const provider of ["nobody", "constructor", null, 7]) {
+    assert.throws(() => validateSpawnInput({ ...base, provider }), /nknown provider/);
+  }
+  for (const effort of ["", "a b", "x".repeat(33), null, 7]) {
+    assert.throws(() => validateSpawnInput({ ...base, effort }), /Invalid effort/);
+  }
 
   const { properties } = workerToolsCatalog().find((tool) => tool.name === "worker_spawn").inputSchema;
   assert.match(properties.model.description, /\/ignis-onboarding/);
+  assert.equal(properties.model.enum, undefined);
+  assert.deepEqual(properties.provider?.enum, [...READY_PROVIDER_IDS]);
+  assert.equal(properties.effort?.type, "string");
+  for (const name of ["worker_spawn", "worker_send", "worker_cancel"]) {
+    assert.doesNotMatch(workerToolsCatalog().find((tool) => tool.name === name).description, /DeepSeek/);
+  }
   assert.match(properties.sandbox.description, /\/ignis-onboarding/);
 });
 

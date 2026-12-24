@@ -24,6 +24,9 @@ During `/swarm` waves, users on Google AI Pro/Ultra Antigravity sessions may wan
 ## Decision
 
 ### 1. Loopback Gateway Shim (`scripts/workers/deepseek-gateway.mjs`)
+
+Since ADR-058 the gateway serves several providers, with one route and one token per worker.
+
 - Binds exclusively to `127.0.0.1:0` with timing-safe Bearer token authentication and a `16 MiB` request body cap.
 - Serves `/v1/models` returning `deepseek-chat` (`131072` context / `8192` max output) first, followed by `deepseek-reasoner` (`131072` context / `65536` max output), satisfying `agy v1.5.20` model selection requirements.
 - Translates `max_completion_tokens` to clamped `max_tokens` and strips unsupported sampling/penalty parameters for `deepseek-reasoner`.

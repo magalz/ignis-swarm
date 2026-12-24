@@ -88,7 +88,7 @@ The wizard probes your environment (with secrets redacted), briefs you neutrally
 4. **Antigravity Plan Tier (`executionModes.paidPlan`, Q4)** — Record whether the paid modes (`/boost`, `/teamwork`) are available: `true` means they are available, `false` means they are not available on the user's plan, and `null` means the plan tier is not recorded.
 5. **Opt-In Phase 0 Plan Review (`planReview`, Q5 + Q8–Q9)** — Configure optional 1-pass pre-proposal plan review via `scripts/run-plan-review.mjs` (`disabled`, `native_subagent`, or `chain` with `fallbackChain` reusing Phase 4 or a separate preset/custom chain; default `effort: "medium"`, bounded 512 KiB plan input, Claude `--tools ""`, Codex isolated empty temp `cwd`, and `agy` deny-all `--settings`). Q8–Q9 picks `agy` slugs and external CLI backend when Q5 uses a chain. Legacy `headless_always` and v1.2.x stored strategies remain read-compatible.
 6. **Opt-In Update Alerts (`updateAlerts`, Q6)** — Optionally check for newer `ignis-swarm` releases at session start (off by default, at most once every 24 hours via a bounded `HEAD` redirect check; no network request when off). Manage alerts or upgrade with `scripts/ignis-update.mjs`.
-7. **Opt-In DeepSeek ACP Workers (`workers`, Q7)** — Optionally enable DeepSeek Direct API workers (`deepseek-flash`, `deepseek-v4-pro`) running over unmodified `agy acp` with your own `DEEPSEEK_API_KEY` (off by default, zero OAuth extraction).
+7. **Opt-In Worker Providers (`workers`, Q7)**: optionally run coding workers on DeepSeek, OpenRouter, OpenCode or Command Code, with your own key, over unmodified `agy acp` (off by default, zero OAuth extraction). See [Worker providers](#worker-providers).
 
 Issue trackers and the backlog are no longer global: the wizard ends by checking the project's setup status and offering `ignis-project-setup` when setup is pending.
 
@@ -215,18 +215,67 @@ How the broker behaves:
 - **Lifecycle.** `stop` ends the daemon, also one that hangs, waits for it and fails, naming its pid, if it survives. It also fails when it cannot confirm that the registered process is the daemon, and then leaves that process running and says what to do. The daemon is started with `--data-dir <dir>`, and the broker hard-kills only a daemon that serves the same data dir. Every `ignis-broker` command takes `--data-dir <dir>` (or `--data-dir=<dir>`), which wins over `IGNIS_BROKER_DATA`: `stop --data-dir <dir>` stops the daemon of that folder. The folder must be an absolute path; otherwise the command is refused, and nothing is started or stopped. A daemon started by an older version has no `--data-dir`: it is asked to shut down, and if it ignores that, end it by hand once. An explicit `restart` stops busy servers at once. A config change lets in-flight calls finish first. The daemon exits after `idleTimeoutSecs` (default 900) without traffic.
 - **Errors mask known secrets.** In errors the broker returns, including fallback errors, expanded `${VAR}` values, header values, URL credentials and query values, and every stdio `env` value are replaced with `***` when they are 4 or more characters long. `import-mcp --dry-run`, `trust` and `onboarding --probe` print server configs with every `env` and header value as `***REDACTED***` and URLs without credentials or query; `discover-mcp` prints only server names and flags.
 
-### Unified Ignis Workers Mission Control & Opt-In DeepSeek ACP Workers
-The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`), opened automatically via `worker_board` in `/swarm` Phase 1 (even when DeepSeek workers are disabled or `DEEPSEEK_API_KEY` is unset). It brings three execution sources into one zero-external-URL, zero-`innerHTML` `aux_pane`:
+### Unified Ignis Workers Mission Control & Opt-In ACP Workers
+The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`), opened automatically via `worker_board` in `/swarm` Phase 1 (also when plugin workers are off or no provider key is set). It brings three execution sources into one zero-external-URL, zero-`innerHTML` `aux_pane`:
 
 - **Native `/swarm` (read-only observer):** Tracks the active swarm roster, board messages, per-member token usage, and read-only worktree diffs for `share`/`branch` workers without mutating host swarm state.
-- **Opt-in DeepSeek Direct API ACP workers:** When enabled via `/ignis-onboarding` (Q7) with your own `DEEPSEEK_API_KEY`, dispatches `deepseek-flash` and `deepseek-v4-pro` workers over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through a `127.0.0.1` loopback gateway with per-run ephemeral Bearer auth).
+- **Opt-in ACP workers on your own provider key:** When enabled via `/ignis-onboarding` (Q7), dispatches workers on the provider and model you choose over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through a `127.0.0.1` loopback gateway with an ephemeral Bearer token per worker). See [Worker providers](#worker-providers).
 - **Level 2 external/chain reviewers (`claude`, `codex`, `agy`):** Shows live streaming output, fallback-chain attempts, and cooperative cancel controls for active plan, blind, and acceptance review runs.
-- **Saved worker settings:** DeepSeek workers are off until you turn them on in `/ignis-onboarding` (Q7); until then a spawn is refused. The saved settings are read at each spawn, so a change needs no restart. A spawn that names no `model` or `sandbox` uses the saved ones, and the saved `maxWorkers` limits how many are open at once; a worker that waits for a message counts until `worker_stop`. A changed `DEEPSEEK_API_KEY` in `~/.ignis-broker/.env` is used from the next spawn, without a restart. A key in the environment of the broker daemon wins over that file, and changing it needs a restart of the daemon.
+- **Saved worker settings:** Plugin workers are off until you turn them on in `/ignis-onboarding` (Q7); until then a spawn is refused. The saved settings are read at each spawn, so a change needs no restart. A spawn that names no `model` or `sandbox` uses the saved ones (the saved model only when it also names no other provider), and the saved effort goes with the saved model. The saved `maxWorkers` limits how many are open at once; a worker that waits for a message counts until `worker_stop`. A changed key in `~/.ignis-broker/.env` is used from the next spawn of that provider, without a restart. A key in the environment of the broker daemon wins over that file, and changing it needs a restart of the daemon.
 - **Worker permissions:** outside `permissionMode: "full"`, a worker's requests to read, search or write outside its workspace are refused. A refusal can end the turn; when there is no other answer, the result says what was refused, and the next `worker_send` continues. These checks have limits: see [SECURITY.md](SECURITY.md).
-- **Worker MCP tools (`ignis-swarm_broker`):** `worker_board`, `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`. `worker_cancel` ends a running turn; it fails when no turn is running. To end the worker itself, use `worker_stop`.
+- **Worker MCP tools (`ignis-swarm_broker`):** `worker_board`, `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`. `worker_cancel` ends a running turn; it fails when no turn is running. To end the worker itself, use `worker_stop`. `worker_status` of one worker gives its newest events, up to 64 KB; `eventsLeftOut` counts the older ones it left out.
 - **Removing a worktree:** apply the diff first, and read what the answer leaves out: `submodulesNotApplied` names submodules whose change was not applied, and `nestedRepos` names new folders that are git repositories of their own. Both exist only in the worktree, so save them first. When `worker_stop` with `removeWorktree: true` answers a `worktreeError` that is not null, the folder is still there, mostly because a program still uses it: end that program and repeat that stop. Repeat it also after deleting the folder by hand. Until then the worker gives no diff, and its ID stays taken. The Diff tab of the panel shows the same reason and a button, Retry removal, that repeats that stop. It deletes the folder with all changes in it that were not applied. The broker forgets its workers when its daemon ends, and then their folders stay. After a failed removal, take what you still need from the folder, delete it by hand and run `git worktree prune` in the repository. In any other case the folder can hold the only copy of the worker's changes: look at `git status --ignored` and `git log` in it, save what you need (commits on a branch), and then run `git worktree remove --force <folder>` in the repository.
-- **Standalone CLI (`scripts/ignis-workers.mjs`):** Run `node scripts/ignis-workers.mjs <gateway|status|spawn|send|cancel|diff|stop>` directly from any terminal.
-- **DeepSeek-only API cost transparency:** `Est. USD` applies exclusively to DeepSeek Direct API agents (estimates from published token rates, not billing invoices). The cost is added turn by turn, at twice the rate in DeepSeek's peak hours (01-04 and 06-10 UTC, Monday to Friday). Native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost. See [SECURITY.md](SECURITY.md) for isolation, observer, and cancellation boundaries.
+- **Standalone CLI (`scripts/ignis-workers.mjs`):** Run `node "<plugin-root>/scripts/ignis-workers.mjs" <gateway|status|spawn|send|cancel|diff|stop|key|models>` from any terminal. `gateway` serves DeepSeek only.
+- **API cost transparency:** `Est. USD` is shown for plugin workers only, as an estimate from published token rates, not a billing invoice. A worker whose model has no known price shows `no estimate`, and a total that includes one reads `at least $...`. The cost is added turn by turn; the double rate of peak hours (01-04 and 06-10 UTC, Monday to Friday) applies exclusively to DeepSeek. Native `/swarm` workers and external/chain reviewers always report `estimatedCostUsd: null` and never render USD cost. See [SECURITY.md](SECURITY.md) for keys, isolation, observer, and cancellation boundaries.
+
+### Worker providers
+
+Plugin workers are coding workers that run on a model you pay for yourself. They are optional and off by default. Turn them on in `/ignis-onboarding` (Q7). The Phase 0 and Phase 4 reviewers never run on these providers.
+
+`ignis-workers` is not a command on your `PATH`. Run the script of the installed plugin, where `<plugin-root>` is the plugin folder, normally `~/.gemini/config/plugins/ignis-swarm` (`%USERPROFILE%\.gemini\config\plugins\ignis-swarm` on Windows). Onboarding shows the command with the full path.
+
+**1. Save a key.** Run this in a terminal of your own, and never paste a key into a chat:
+
+```bash
+node "<plugin-root>/scripts/ignis-workers.mjs" key set <provider>   # deepseek, openrouter, opencode or commandcode
+node "<plugin-root>/scripts/ignis-workers.mjs" key status --check
+node "<plugin-root>/scripts/ignis-workers.mjs" key remove <provider>
+```
+
+The key is not shown while you type it. It is checked with the provider and saved in `~/.ignis-broker/.env`; if the check gets no answer, you are asked whether to save it anyway. An environment variable with the same name (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`, `COMMANDCODE_API_KEY`) wins over the file. For OpenCode and Command Code the check sends one very small chat request, which the provider may bill.
+
+**2. List the models.** This asks every provider that has a key, or the one you name:
+
+```bash
+node "<plugin-root>/scripts/ignis-workers.mjs" models [--provider <provider>]
+```
+
+Each line shows the model id, its context and output limits, its effort levels and its price per 1M tokens. When a DeepSeek list cannot be read, the two built-in models are shown.
+
+**3. Start a worker.** Ask the agent, or call `worker_spawn` with `provider`, `model` and `effort`. From a terminal:
+
+```bash
+node "<plugin-root>/scripts/ignis-workers.mjs" spawn --id <id> --task "<text>" --provider <provider> --model <model> --effort <level>
+```
+
+- Without `provider`, `deepseek-flash` and `deepseek-v4-pro` run on DeepSeek, and every other model runs on the provider saved in onboarding. No provider is ever searched for a model.
+- `effort` must be one of the levels of the model. A model without known levels takes none.
+
+**What each provider needs, and what was tested** (24 December 2026):
+
+| Provider | What you need | What was tested |
+| :--- | :--- | :--- |
+| DeepSeek (`deepseek`) | A key and balance | Real workers ran two turns (`deepseek-flash`, effort `low`). |
+| Command Code (`commandcode`) | A key and a plan with API access | Real workers ran two turns (`deepseek/deepseek-v4-flash-fast`; `gpt-6-luna` with effort `low`; `z-ai/glm-5.3-flash` without effort). |
+| OpenRouter (`openrouter`) | A key and credit | Not tested with a real account: only its public model list and the refusal of a wrong key. |
+| OpenCode (`opencode`) | A key and balance | No whole turn was tested, for lack of balance: only the address, the model list and the key check. |
+
+- **Command Code** needs a plan with API access. A model above your plan is refused with a message that says so. Claude models there, and Anthropic as a provider, are not offered yet.
+- **OpenCode**'s free models work only inside OpenCode, so they are not offered.
+- **OpenRouter** and **OpenCode** list only models that can use tools.
+- The key is your own: the provider bills you and its terms apply.
+
+**What `no estimate` means.** The plugin does not know the price of that model; the provider still bills you. DeepSeek estimates cover the two built-in models, from a table in the plugin. The other providers' estimates come from their model lists, and a model has none when its price is not st
 
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |

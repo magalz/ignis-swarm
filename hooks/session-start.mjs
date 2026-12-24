@@ -10,7 +10,7 @@ import {
   loadOnboardingWithDiagnostics,
   probeMcpsAndClis,
 } from "../scripts/broker/onboarding.mjs";
-import { isMainModule, isQuotablePath, pluginScript } from "../scripts/lib/common.mjs";
+import { isMainModule, isQuotablePath, pluginScript, workersCommand } from "../scripts/lib/common.mjs";
 import { formatChainSummary, resolveEffectiveChain, validateFallbackChain } from "../scripts/lib/review-chain.mjs";
 import { readActiveManifest, resolveWorkspaceRoot, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
 import { PROJECT_STATE_FILE, listTrackedStateFiles, readProjectState } from "../scripts/lib/project-state.mjs";
@@ -28,7 +28,13 @@ import {
   shouldRefreshCache,
   writeUpdateState,
 } from "../scripts/lib/update-check.mjs";
-import { DEFAULT_MAX_WORKERS, DEFAULT_WORKER_MODEL, resolveDeepSeekApiKey } from "../scripts/workers/constants.mjs";
+import {
+  DEFAULT_MAX_WORKERS,
+  DEFAULT_WORKER_MODEL,
+  VALID_WORKER_MODELS,
+  resolveProviderKey,
+} from "../scripts/workers/constants.mjs";
+import { providerOf } from "../scripts/workers/providers/index.mjs";
 import { isHeadlessReviewSession, isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -402,17 +408,32 @@ function buildReviewRoutingNotice(routing, legacyStrategy = null) {
 
 export function buildWorkersNotice(workers, env = process.env, homeDir = brokerHome()) {
   if (workers?.enabled !== true) return null;
-  const hasKey = resolveDeepSeekApiKey(homeDir, env) !== null;
-  const deepseekKey = hasKey ? "set" : "missing";
+  const savedProvider = workers.provider ?? null;
   const defaultModel =
     typeof workers.defaultModel === "string" && workers.defaultModel.trim()
       ? workers.defaultModel.trim()
-      : DEFAULT_WORKER_MODEL;
+      : savedProvider === null || savedProvider === "deepseek"
+        ? DEFAULT_WORKER_MODEL
+        : "none";
   const maxWorkers =
     Number.isInteger(workers.maxWorkers) && workers.maxWorkers >= 1
       ? workers.maxWorkers
       : DEFAULT_MAX_WORKERS;
-  return `[ignis-swarm][Workers] enabled (deepseekKey=${deepseekKey}, defaultModel=${defaultModel}, maxWorkers=${maxWorkers}). Unified board tool: \`worker_board\`.`;
+  const details = `defaultModel=${defaultModel}, maxWorkers=${maxWorkers}`;
+  const board = "Unified board tool: `worker_board`.";
+  const provider = savedProvider ?? (VALID_WORKER_MODELS.has(defaultModel) ? "deepseek" : null);
+  if (provider === null) {
+    return `[ignis-swarm][Workers] enabled (provider=none, ${details}). No provider is saved for this model; tell the user to choose one with /ignis-onboarding. ${board}`;
+  }
+  const { label } = providerOf(provider);
+  if (resolveProviderKey(provider, homeDir, env) !== null) {
+    return `[ignis-swarm][Workers] enabled (provider=${label}, key=set, ${details}). ${board}`;
+  }
+  return (
+    `[ignis-swarm][Workers] enabled (provider=${label}, key=missing, ${details}). ` +
+    `No worker can start until the ${label} key is set. Show the user this command for a terminal of their own, and never ask for the key in the chat: ` +
+    `${workersCommand(`key set ${provider}`)}. ${board}`
+  );
 }
 
 async function checkMemtraceStatus(cwd) {

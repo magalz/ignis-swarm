@@ -1,27 +1,14 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
+import { PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
 
-export const DEEPSEEK_MODELS = Object.freeze({
-  "deepseek-flash": Object.freeze({
-    id: "deepseek-flash",
-    contextWindow: 1_000_000,
-    maxOutputTokens: 384_000,
-    estInputUsdPer1M: 0.15,
-    estCacheHitUsdPer1M: 0.003,
-    estOutputUsdPer1M: 0.60,
-  }),
-  "deepseek-v4-pro": Object.freeze({
-    id: "deepseek-v4-pro",
-    contextWindow: 1_000_000,
-    maxOutputTokens: 384_000,
-    estInputUsdPer1M: 0.66,
-    estCacheHitUsdPer1M: 0.022,
-    estOutputUsdPer1M: 1.98,
-  }),
-});
+export const DEEPSEEK_MODELS = Object.freeze(
+  Object.fromEntries(providerOf("deepseek").builtinModels.map((spec) => [spec.id, spec])),
+);
 
 export const DEFAULT_WORKER_MODEL = "deepseek-flash";
-export const PEAK_PRICE_FACTOR = 2;
 
+export const MODEL_ID_RE = /^[~A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,127}$/;
+export const EFFORT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const NATIVE_MEMBER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -112,14 +99,30 @@ export function validateWorkerId(id) {
   return id;
 }
 
-export function validateWorkerModel(model) {
-  if (typeof model !== "string" || !VALID_WORKER_MODELS.has(model)) {
-    throw new WorkerError(
-      "validation",
-      `Invalid worker model: ${String(model)} (accepted models: ${[...VALID_WORKER_MODELS].join(", ")})`,
-    );
+export function validateModelId(model) {
+  if (typeof model !== "string" || !MODEL_ID_RE.test(model)) {
+    throw new WorkerError("validation", `Invalid worker model: ${String(model)}`);
   }
   return model;
+}
+
+export function validateWorkerProvider(provider, providers = PROVIDERS) {
+  const entry = providers.get(provider);
+  if (!entry) {
+    const ready = [...providers.values()].filter((known) => known.ready).map((known) => known.id);
+    throw new WorkerError("validation", `Unknown provider: ${String(provider)} (accepted providers: ${ready.join(", ")})`);
+  }
+  if (!entry.ready) {
+    throw new WorkerError("validation", `${entry.label} is not ready to be used by workers yet`);
+  }
+  return provider;
+}
+
+export function validateWorkerEffort(effort) {
+  if (typeof effort !== "string" || !EFFORT_RE.test(effort)) {
+    throw new WorkerError("validation", `Invalid effort: ${String(effort)}`);
+  }
+  return effort;
 }
 
 export function validatePermissionAndIsolation(permissionMode, isolation) {
@@ -242,15 +245,14 @@ export function truncateUtf8(text, maxBytes) {
   return truncateUtf8Buffer(buf, limit);
 }
 
-export function isPeakHour(at) {
-  const day = at.getUTCDay();
-  const hour = at.getUTCHours();
-  return day >= 1 && day <= 5 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10));
+function roundUsd(value) {
+  return Math.round(value * 1_000_000) / 1_000_000;
 }
 
-export function estimateCostUsd(model, usage, at = new Date()) {
-  const spec = DEEPSEEK_MODELS[model];
-  if (!spec || !usage || typeof usage !== "object") return 0;
+export function estimateCostUsd(spec, usage, at, priceFactor = 1) {
+  const prices = spec?.prices;
+  if (!prices) return null;
+  if (!usage || typeof usage !== "object") return 0;
 
   const cachedInput = nonNegativeNumber(usage.cachedReadTokens ?? usage.prompt_cache_hit_tokens);
   const uncachedInput = nonNegativeNumber(
@@ -259,28 +261,45 @@ export function estimateCostUsd(model, usage, at = new Date()) {
   const outputTokens = nonNegativeNumber(usage.outputTokens ?? usage.completion_tokens);
 
   const cost =
-    ((uncachedInput * spec.estInputUsdPer1M +
-      cachedInput * spec.estCacheHitUsdPer1M +
-      outputTokens * spec.estOutputUsdPer1M) *
-      (isPeakHour(at) ? PEAK_PRICE_FACTOR : 1)) /
+    ((uncachedInput * prices.inputUsdPer1M +
+      cachedInput * (prices.cachedReadUsdPer1M ?? prices.inputUsdPer1M) +
+      outputTokens * prices.outputUsdPer1M) *
+      priceFactor) /
     1_000_000;
 
-  return Math.round(cost * 1_000_000) / 1_000_000;
+  return roundUsd(cost);
 }
 
-export function resolveDeepSeekApiKey(home = brokerHome(), env = process.env) {
-  if (env && typeof env.DEEPSEEK_API_KEY === "string") {
-    const trimmed = env.DEEPSEEK_API_KEY.trim();
+export function addCostUsd(a, b) {
+  return a === null || b === null ? null : roundUsd(a + b);
+}
+
+export function sumWorkerCosts(costs) {
+  const known = costs.filter((cost) => cost !== null);
+  return {
+    estimatedCostUsd: known.length === 0 && costs.length > 0 ? null : known.reduce(addCostUsd, 0),
+    costIncomplete: known.length < costs.length,
+  };
+}
+
+export function resolveProviderKey(providerId, home = brokerHome(), env = process.env) {
+  const { keyName } = providerOf(providerId);
+  if (env && typeof env[keyName] === "string") {
+    const trimmed = env[keyName].trim();
     if (trimmed) return trimmed;
   }
   if (typeof home === "string" && home.trim()) {
-    const fromDotenv = loadDotenv(home).get("DEEPSEEK_API_KEY");
+    const fromDotenv = loadDotenv(home).get(keyName);
     if (typeof fromDotenv === "string") {
       const trimmed = fromDotenv.trim();
       if (trimmed) return trimmed;
     }
   }
   return null;
+}
+
+export function resolveDeepSeekApiKey(home, env) {
+  return resolveProviderKey("deepseek", home, env);
 }
 
 export function buildWorkerChildEnv({ baseEnv = process.env, gatewayUrl, gatewayToken } = {}) {
@@ -315,8 +334,8 @@ export function collectBrokerSecrets(home = brokerHome(), env = process.env, ext
       }
     } catch {}
   }
-  if (env && typeof env.DEEPSEEK_API_KEY === "string") {
-    const trimmed = env.DEEPSEEK_API_KEY.trim();
+  for (const name of PROVIDER_KEY_NAMES) {
+    const trimmed = typeof env?.[name] === "string" ? env[name].trim() : "";
     if (trimmed.length > 0) {
       secrets.add(trimmed);
     }
@@ -402,7 +421,7 @@ function jsonByteLength(obj) {
   return Buffer.byteLength(JSON.stringify(obj), "utf8");
 }
 
-function trimArrayTailToFit(payload, container, key, limit) {
+export function trimArrayTailToFit(payload, container, key, limit) {
   if (!container || !Array.isArray(container[key]) || container[key].length === 0) {
     return false;
   }

@@ -1,14 +1,20 @@
-import { brokerDataDir, brokerHome, loadDotenv } from "../broker/config.mjs";
+import { brokerDataDir, brokerHome } from "../broker/config.mjs";
+import { loadOnboardingState } from "../broker/onboarding.mjs";
+import { workersCommand } from "../lib/common.mjs";
 import {
   MAX_SNAPSHOT_BYTES,
   WorkerError,
   boundSnapshotPayload,
+  collectBrokerSecrets,
   parseBoardItemId,
+  resolveProviderKey,
+  sumWorkerCosts,
   validateBoardItemId,
   validateSourceFilter,
   validateSwarmId,
 } from "./constants.mjs";
 import { readNativeSwarmSnapshot } from "./native-swarm.mjs";
+import { PROVIDERS, READY_PROVIDER_IDS } from "./providers/index.mjs";
 import { readReviewRunsSnapshot } from "./review-runs.mjs";
 
 const DEEPSEEK_ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
@@ -20,13 +26,8 @@ function nonNegativeInt(value) {
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
 }
 
-function nonNegativeUsd(value) {
-  const num = Number(value);
-  return Number.isFinite(num) && num > 0 ? num : 0;
-}
-
-function roundUsd(value) {
-  return Math.round(value * 1_000_000) / 1_000_000;
+function knownUsd(value) {
+  return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function idleGateway() {
@@ -69,7 +70,7 @@ function normalizeDeepSeekWorker(worker) {
     cachedReadTokens: nonNegativeInt(rawUsage.cachedReadTokens),
     outputTokens: nonNegativeInt(rawUsage.outputTokens),
     totalTokens: nonNegativeInt(rawUsage.totalTokens),
-    estimatedCostUsd: roundUsd(nonNegativeUsd(rawUsage.estimatedCostUsd)),
+    estimatedCostUsd: knownUsd(rawUsage.estimatedCostUsd),
   };
   const baseCaps = deepSeekCapabilities(worker);
   const capabilities =
@@ -83,6 +84,8 @@ function normalizeDeepSeekWorker(worker) {
         }
       : baseCaps;
 
+  const provider = typeof worker?.provider === "string" && worker.provider ? worker.provider : "deepseek";
+
   return {
     ...worker,
     displayName:
@@ -91,7 +94,8 @@ function normalizeDeepSeekWorker(worker) {
         : worker?.id ?? "",
     source: "deepseek",
     role: typeof worker?.role === "string" && worker.role ? worker.role : "worker",
-    provider: typeof worker?.provider === "string" && worker.provider ? worker.provider : "deepseek",
+    provider,
+    providerLabel: PROVIDERS.get(provider)?.label ?? provider,
     threadTitle: worker?.threadTitle ?? null,
     taskSummary: worker?.taskSummary ?? null,
     usage,
@@ -142,7 +146,6 @@ function computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers) {
   let cachedReadTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
-  let estimatedCostUsd = 0;
 
   for (const w of deepseekWorkers) {
     if (DEEPSEEK_ACTIVE_STATES.has(w.state)) active += 1;
@@ -152,7 +155,6 @@ function computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers) {
     cachedReadTokens += nonNegativeInt(w.usage?.cachedReadTokens);
     outputTokens += nonNegativeInt(w.usage?.outputTokens);
     totalTokens += nonNegativeInt(w.usage?.totalTokens);
-    estimatedCostUsd += nonNegativeUsd(w.usage?.estimatedCostUsd);
   }
 
   let allActive = 0;
@@ -174,7 +176,7 @@ function computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers) {
     cachedReadTokens,
     outputTokens,
     totalTokens,
-    estimatedCostUsd: roundUsd(estimatedCostUsd),
+    ...sumWorkerCosts(deepseekWorkers.map((w) => w.usage.estimatedCostUsd)),
     allActive,
     allWorking,
     allWaiting,
@@ -245,22 +247,22 @@ export class BoardAggregator {
   }
 
   #collectSecrets(env) {
-    const secrets = new Set();
+    return collectBrokerSecrets(this.#home, env).filter((value) => value.length >= 4);
+  }
+
+  #readWorkersSetup(env) {
+    let settings;
     try {
-      const dotenv = loadDotenv(this.#home);
-      for (const value of dotenv.values()) {
-        if (typeof value === "string" && value.length >= 4) {
-          secrets.add(value);
-        }
-      }
-    } catch {}
-    if (env && typeof env.DEEPSEEK_API_KEY === "string") {
-      const trimmed = env.DEEPSEEK_API_KEY.trim();
-      if (trimmed.length >= 4) {
-        secrets.add(trimmed);
-      }
+      settings = loadOnboardingState(this.#dataDir).workers;
+    } catch {
+      return { workersSetup: null, workersProvider: null, workersKeyCommand: null };
     }
-    return [...secrets];
+    const workersProvider = settings.provider;
+    if (settings.enabled !== true) return { workersSetup: "off", workersProvider, workersKeyCommand: null };
+    const usable = workersProvider === null ? READY_PROVIDER_IDS : [workersProvider];
+    const hasKey = usable.some((id) => resolveProviderKey(id, this.#home, env) !== null);
+    if (hasKey) return { workersSetup: "ready", workersProvider, workersKeyCommand: null };
+    return { workersSetup: "missing_key", workersProvider, workersKeyCommand: workersCommand(`key set ${workersProvider ?? "<provider>"}`) };
   }
 
   async #readDeepSeekSlice(selectedId) {
@@ -399,6 +401,7 @@ export class BoardAggregator {
       version: 1,
       generatedAt: new Date(nowMs).toISOString(),
       gateway: normalizeGateway(dsSnap?.gateway),
+      ...this.#readWorkersSetup(env),
       totals: computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers),
       swarm: nativeSnap?.swarm ?? null,
       selectedId: resolvedSelectedId,

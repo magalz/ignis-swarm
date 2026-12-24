@@ -23,6 +23,9 @@ import {
   storedLegacyReviewRoutingStrategy,
 } from "../scripts/broker/onboarding.mjs";
 import { resolveEffectiveChain } from "../scripts/lib/review-chain.mjs";
+import { DEEPSEEK_MODELS } from "../scripts/workers/constants.mjs";
+import { chooseWorkerModel, findWorkerModel } from "../scripts/workers/provider-models.mjs";
+import { PROVIDER_KEY_NAMES, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const T = { timeoutMs: 30_000 };
@@ -512,6 +515,7 @@ const REJECTED = [
   ["trackers entry with an unknown kind", { trackers: [{ kind: "nope" }] }, /trackers\[0\]\.kind.*one of/],
   ["reviewRouting.headlessBackend not a known backend", { reviewRouting: { headlessBackend: "gemini" } }, /reviewRouting\.headlessBackend.*one of/],
   ["reviewRouting.strategy not a known strategy", { reviewRouting: { strategy: "sometimes" } }, /reviewRouting\.strategy.*one of/],
+  ["reviewRouting unknown nested key", { reviewRouting: { effort: "high", efort: "low" } }, /unknown key reviewRouting\.efort \(known keys: strategy, /],
   ["brokerManagedServers not an array of strings", { brokerManagedServers: ["a", 3] }, /brokerManagedServers.*array of strings/],
   ["brokerManagedServers a plain string", { brokerManagedServers: "linear" }, /brokerManagedServers.*array of strings/],
   ["completed not a boolean", { completed: "true" }, /completed.*boolean/],
@@ -533,9 +537,14 @@ const REJECTED = [
   ["updateAlerts unknown nested key", { updateAlerts: { enabled: true, extra: 1 } }, /unknown key.*updateAlerts\.extra/],
   ["workers not an object", { workers: true }, /workers.*object/],
   ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
-  ["workers.provider not deepseek", { workers: { provider: "openai" } }, /workers\.provider.*deepseek/],
-  ["workers.defaultModel not a valid worker model", { workers: { defaultModel: "gpt-4" } }, /workers\.defaultModel.*one of/],
-  ["workers.defaultModel a retired model", { workers: { defaultModel: "deepseek-chat" } }, /workers\.defaultModel.*one of: deepseek-flash, deepseek-v4-pro/],
+  ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode/],
+  ["workers.defaultModel not a model id", { workers: { defaultModel: "a b" } }, /workers\.defaultModel must be a model id/],
+  ["workers.defaultModel null", { workers: { defaultModel: null } }, /workers\.defaultModel must be a model id/],
+  ["workers.defaultModel a retired model", { workers: { defaultModel: "deepseek-chat" } }, /workers\.defaultModel "deepseek-chat" is retired.*deepseek-flash, deepseek-v4-pro/],
+  ["workers.defaultEffort not a plain word", { workers: { defaultEffort: "very high" } }, /workers\.defaultEffort must be/],
+  ["workers.defaultEffort not a string", { workers: { defaultEffort: 3 } }, /workers\.defaultEffort must be/],
+  ["a new workers.provider without a model", { workers: { provider: "openrouter" } }, /workers\.defaultModel.*openrouter/],
+  ["a new workers.provider with an effort and no model", { workers: { provider: "opencode", defaultEffort: "low" } }, /workers\.defaultModel.*opencode/],
   ["workers.maxWorkers above limit", { workers: { maxWorkers: 9 } }, /workers\.maxWorkers/],
   ["workers.maxWorkers below 1", { workers: { maxWorkers: 0 } }, /workers\.maxWorkers/],
   ["workers.maxWorkers non-integer", { workers: { maxWorkers: 2.5 } }, /workers\.maxWorkers/],
@@ -1370,7 +1379,7 @@ test("parseOnboardingInput rejects invalid workers values and unknown keys", () 
     /workers\.maxWorkers/
   );
   assert.throws(
-    () => parseOnboardingInput(JSON.stringify({ workers: { defaultModel: "gpt-4" } })),
+    () => parseOnboardingInput(JSON.stringify({ workers: { defaultModel: "gpt 4" } })),
     /workers\.defaultModel/
   );
   assert.throws(
@@ -1383,7 +1392,97 @@ test("parseOnboardingInput rejects invalid workers values and unknown keys", () 
   );
 });
 
-test("loadOnboardingState normalizes invalid stored workers fields back to defaults", () => {
+test("the saved worker provider, model and effort load as they are for every provider", () => {
+  const load = (workers) => {
+    let loaded;
+    withIso((iso) => {
+      fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+      fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, workers }));
+      const { provider, defaultModel, defaultEffort } = loadOnboardingState(iso.dirs.brokerData).workers;
+      loaded = [provider, defaultModel, defaultEffort];
+    });
+    return loaded;
+  };
+  const saved = { provider: "openrouter", defaultModel: "maker/any:free", defaultEffort: "low" };
+  assert.deepEqual(load(saved), ["openrouter", "maker/any:free", "low"]);
+  assert.deepEqual(load({ ...saved, defaultModel: "a b", defaultEffort: "a b" }), ["openrouter", null, undefined]);
+  assert.deepEqual(load({ ...saved, defaultModel: "a b" }), ["openrouter", null, undefined]);
+  assert.deepEqual(load({ ...saved, defaultModel: "deepseek-chat" }), ["openrouter", "deepseek-chat", "low"]);
+  assert.deepEqual(load({ ...saved, provider: "deepseek" }), ["deepseek", "maker/any:free", "low"]);
+  assert.deepEqual(load({ ...saved, provider: "deepseek", defaultModel: "deepseek-chat" }), ["deepseek", "deepseek-flash", undefined]);
+  assert.deepEqual(load({ ...saved, provider: "deepseek", defaultModel: "a b" }), ["deepseek", "deepseek-flash", undefined]);
+  assert.deepEqual(load({ enabled: true }), [null, "deepseek-flash", undefined]);
+});
+
+const OPENROUTER_WORKERS = {
+  enabled: true,
+  provider: "openrouter",
+  defaultModel: "~maker/any:free",
+  defaultEffort: "low",
+  maxWorkers: 3,
+  sandbox: false,
+};
+
+for (const provider of READY_PROVIDER_IDS) {
+  test(`onboarding --save keeps a model id and an effort for workers on ${provider}, without a key`, () => {
+    withIso((iso) => {
+      const workers = { ...OPENROUTER_WORKERS, provider };
+      assert.deepEqual(onbJson(iso, ["--save", JSON.stringify({ workers })]).workers, workers);
+      assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).workers, workers);
+    });
+  });
+}
+
+test("a save of another section keeps the worker settings, a provider of none included", () => {
+  for (const [stored, expected] of [
+    [KEPT_WORKERS, KEPT_WORKERS],
+    [OPENROUTER_WORKERS, OPENROUTER_WORKERS],
+    [{ ...KEPT_WORKERS, defaultModel: "deepseek-later" }, { ...KEPT_WORKERS, defaultModel: "deepseek-later" }],
+    [{ ...KEPT_WORKERS, provider: "openai" }, { ...KEPT_WORKERS, provider: null }],
+  ]) {
+    withIso((iso) => {
+      const file = writeOnboardingState(iso.dirs.brokerData, { workers: stored });
+      for (const enabled of [true, false]) saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled } });
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).workers, expected);
+    });
+  }
+});
+
+test("a new worker model without an effort drops the old effort, and null clears it", () => {
+  const save = (iso, workers) =>
+    saveOnboardingInput(iso.dirs.brokerData, parseOnboardingInput(JSON.stringify({ workers }))).workers;
+  for (const [patch, effort] of [
+    [{ maxWorkers: 2 }, "low"],
+    [{ provider: "openrouter", defaultModel: "~maker/any:free" }, "low"],
+    [{ defaultModel: "maker/other" }, undefined],
+    [{ provider: "opencode", defaultModel: "~maker/any:free" }, undefined],
+    [{ defaultModel: "maker/other", defaultEffort: "high" }, "high"],
+    [{ defaultEffort: null }, undefined],
+  ]) {
+    withIso((iso) => {
+      save(iso, OPENROUTER_WORKERS);
+      const saved = save(iso, patch);
+      assert.equal(saved.defaultEffort, effort, JSON.stringify(patch));
+      assert.equal(saved.defaultModel, patch.defaultModel ?? OPENROUTER_WORKERS.defaultModel);
+    });
+  }
+});
+
+test("a saved model that its provider does not list stays saved, and a spawn on it is refused by name", async () => {
+  const listModels = async () => ({ models: Object.values(DEEPSEEK_MODELS), source: "live", error: null });
+  for (const provider of ["deepseek", "openrouter"]) {
+    const iso = isolatedEnv();
+    try {
+      writeOnboardingState(iso.dirs.brokerData, { workers: { ...KEPT_WORKERS, provider, defaultModel: "gone-model" } });
+      const choice = chooseWorkerModel({}, loadOnboardingState(iso.dirs.brokerData).workers);
+      await assert.rejects(findWorkerModel(choice, listModels, {}), /has no model "gone-model"/);
+    } finally {
+      iso.cleanup();
+    }
+  }
+});
+
+test("loadOnboardingState normalizes invalid stored workers fields back to defaults, and an unknown provider to none", () => {
   withIso((iso) => {
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
     fs.writeFileSync(
@@ -1403,8 +1502,8 @@ test("loadOnboardingState normalizes invalid stored workers fields back to defau
     const state = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(state.workers, {
       enabled: false,
-      provider: "deepseek",
-      defaultModel: "deepseek-flash",
+      provider: null,
+      defaultModel: "gpt-4",
       maxWorkers: 4,
       sandbox: true,
     });
@@ -1448,7 +1547,7 @@ test("a stored retired worker model maps to deepseek-flash and deepseek-v4-pro s
     ["deepseek-reasoner", "deepseek-flash"],
     ["deepseek-chat", "deepseek-flash"],
     ["deepseek-v4-pro", "deepseek-v4-pro"],
-    ["constructor", "deepseek-flash"],
+    ["constructor", "constructor"],
   ]) {
     withIso((iso) => {
       fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
@@ -1518,16 +1617,21 @@ test("only the onboarding input reader mentions reasoningModel in scripts, hooks
   assert.deepEqual(mentions, ["scripts/broker/onboarding.mjs"]);
 });
 
+const withoutProviderKeys = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_KEY_NAMES.includes(name.toUpperCase())));
+
 test("onboarding --probe reports clis.agy and workers.deepseekKeySet false when unset", () => {
   withIso((iso) => {
     const emptyBin = path.join(iso.dirs.root, "empty-bin-agy");
     fs.mkdirSync(emptyBin);
     const mcpPath = writeMcpConfig(iso, {});
-    const env = { ...iso.env, PATH: emptyBin };
-    delete env.DEEPSEEK_API_KEY;
+    const env = withoutProviderKeys({ ...iso.env, PATH: emptyBin });
     const probed = cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env });
     assert.deepEqual(probed.clis.agy, { available: false, path: null });
-    assert.deepEqual(probed.workers, { deepseekKeySet: false });
+    assert.deepEqual(probed.workers, {
+      deepseekKeySet: false,
+      keys: { deepseek: false, openrouter: false, opencode: false, commandcode: false },
+    });
   });
 });
 
@@ -1536,13 +1640,16 @@ test("onboarding --probe reports workers.deepseekKeySet true from env without le
     const secret = ["sk", "ds", "env", String(process.pid), String(Date.now())].join("-");
     const mcpPath = writeMcpConfig(iso, {});
     const res = cli(iso, ["onboarding", "--probe", "--from", mcpPath], {
-      env: { ...noAgyEnv(iso), DEEPSEEK_API_KEY: secret },
+      env: { ...withoutProviderKeys(noAgyEnv(iso)), DEEPSEEK_API_KEY: secret, OPENCODE_API_KEY: secret },
     });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stdout.includes(secret), false);
     assert.equal(res.stderr.includes(secret), false);
     const probed = JSON.parse(res.stdout);
-    assert.deepEqual(probed.workers, { deepseekKeySet: true });
+    assert.deepEqual(probed.workers, {
+      deepseekKeySet: true,
+      keys: { deepseek: true, openrouter: false, opencode: true, commandcode: false },
+    });
     assert.equal(typeof probed.clis.agy.available, "boolean");
   });
 });
@@ -1552,14 +1659,16 @@ test("onboarding --probe reports workers.deepseekKeySet true from brokerHome .en
     const secret = ["sk", "ds", "dotenv", String(process.pid), String(Date.now())].join("-");
     fs.writeFileSync(path.join(iso.dirs.brokerHome, ".env"), `DEEPSEEK_API_KEY=${secret}\n`);
     const mcpPath = writeMcpConfig(iso, {});
-    const env = noAgyEnv(iso);
-    delete env.DEEPSEEK_API_KEY;
+    const env = withoutProviderKeys(noAgyEnv(iso));
     const res = cli(iso, ["onboarding", "--probe", "--from", mcpPath], { env });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stdout.includes(secret), false);
     assert.equal(res.stderr.includes(secret), false);
     const probed = JSON.parse(res.stdout);
-    assert.deepEqual(probed.workers, { deepseekKeySet: true });
+    assert.deepEqual(probed.workers, {
+      deepseekKeySet: true,
+      keys: { deepseek: true, openrouter: false, opencode: false, commandcode: false },
+    });
   });
 });
 
@@ -2890,6 +2999,24 @@ test("a save over damaged review fields works and leaves a file without warnings
       assert.deepEqual(loadOnboardingWithDiagnostics(iso.dirs.brokerData).warnings, []);
     });
   }
+});
+
+test("onboarding --save of another section works on a file with an unknown reviewRouting key", () => {
+  withIso((iso) => {
+    const file = writeOnboardingState(iso.dirs.brokerData, {
+      reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP], effort: "high", efort: "low" },
+    });
+    onbJson(iso, ["--save", JSON.stringify({ memtrace: { enabled: true } })]);
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(stored.memtrace, { enabled: true });
+    assert.deepEqual(stored.reviewRouting, {
+      strategy: "chain",
+      fallbackChain: [NEON_STEP],
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "high",
+    });
+  });
 });
 
 test("a refused save does not blame a damaged review field for a missing chain", () => {

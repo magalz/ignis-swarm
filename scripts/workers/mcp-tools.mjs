@@ -9,17 +9,19 @@ import {
   VALID_PERMISSION_MODES,
   VALID_SOURCE_FILTERS,
   VALID_UI_ACTIONS,
-  VALID_WORKER_MODELS,
   WORKERS_UI_URI,
   WorkerError,
   parseBoardItemId,
   validateBoardItemId,
+  validateModelId,
   validatePermissionAndIsolation,
   validateSourceFilter,
   validateSwarmId,
+  validateWorkerEffort,
   validateWorkerId,
-  validateWorkerModel,
+  validateWorkerProvider,
 } from "./constants.mjs";
+import { READY_PROVIDER_IDS } from "./providers/index.mjs";
 import { cancelReviewRun } from "./review-runs.mjs";
 
 function badInput(message) {
@@ -63,8 +65,10 @@ export function validateSpawnInput(rawArgs) {
   const args = asObject(rawArgs);
   const id = runValidator(() => validateWorkerId(args.id));
   const task = requireNonEmptyString(args, "task");
-  const model =
-    args.model === undefined ? undefined : runValidator(() => validateWorkerModel(args.model));
+  const optional = (value, validate) => (value === undefined ? undefined : runValidator(() => validate(value)));
+  const provider = optional(args.provider, (value) => validateWorkerProvider(value));
+  const model = optional(args.model, validateModelId);
+  const effort = optional(args.effort, validateWorkerEffort);
   const isolation = args.isolation === undefined ? "worktree" : args.isolation;
   const permissionMode = args.permissionMode === undefined ? "accept-edits" : args.permissionMode;
   runValidator(() => validatePermissionAndIsolation(permissionMode, isolation));
@@ -100,7 +104,9 @@ export function validateSpawnInput(rawArgs) {
   return {
     id,
     task,
+    provider,
     model,
+    effort,
     cwd: targetCwd,
     isolation,
     permissionMode,
@@ -260,16 +266,27 @@ export function workerToolsCatalog() {
     {
       name: "worker_spawn",
       description:
-        "Spawn a new DeepSeek ACP worker in an isolated git worktree or shared directory and send its initial task.",
+        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task.",
       inputSchema: {
         type: "object",
         properties: {
           id: { type: "string", description: "Unique worker identifier." },
           task: { type: "string", description: "Initial task prompt for the worker." },
+          provider: {
+            type: "string",
+            enum: [...READY_PROVIDER_IDS],
+            description:
+              "Provider of the model. Defaults to deepseek for deepseek-flash and deepseek-v4-pro, and to the provider saved in /ignis-onboarding for every other model.",
+          },
           model: {
             type: "string",
-            enum: [...VALID_WORKER_MODELS],
-            description: "DeepSeek model ID. Defaults to the model saved in /ignis-onboarding.",
+            description:
+              "Model ID as the provider writes it; the command \"models\" of scripts/ignis-workers.mjs in the plugin lists them. Defaults to the model saved in /ignis-onboarding.",
+          },
+          effort: {
+            type: "string",
+            description:
+              "Reasoning effort, one of the levels of the model. Without it, the saved effort goes with the saved model, and another model uses its own default.",
           },
           cwd: { type: "string", description: "Workspace or repository directory path." },
           isolation: {
@@ -296,7 +313,7 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_send",
-      description: "Send a follow-up message to a waiting DeepSeek ACP worker.",
+      description: "Send a follow-up message to a waiting ACP worker.",
       inputSchema: {
         type: "object",
         properties: {
@@ -309,7 +326,7 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_cancel",
-      description: "Cancel the currently running turn on an active DeepSeek ACP worker. Fails when no turn is running.",
+      description: "Cancel the currently running turn on an active ACP worker. Fails when no turn is running.",
       inputSchema: {
         type: "object",
         properties: {

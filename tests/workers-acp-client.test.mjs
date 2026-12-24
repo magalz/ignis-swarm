@@ -396,13 +396,18 @@ describe("AcpWorkerClient", () => {
   before(prepareMock);
   after(removeMock);
 
+  it("accepts the model id of another provider", () => {
+    const client = new AcpWorkerClient({ workerId: "w1", cwd: tmpRoot, model: "z-ai/glm-5:free" });
+    assert.equal(client.model, "z-ai/glm-5:free");
+  });
+
   it("validates model and permissionMode in constructor", () => {
     assert.throws(
       () =>
         new AcpWorkerClient({
           workerId: "w1",
           cwd: tmpRoot,
-          model: "gpt-4o",
+          model: "--gpt-4o",
           gatewayUrl: "http://127.0.0.1:4000/v1",
           gatewayToken: "tok-1234",
         }),
@@ -1825,6 +1830,20 @@ describe("AcpWorkerClient values of the wrong type", () => {
     });
   }
 
+  it("gives no event for the setup of the session, and still one for an update it does not know", () => {
+    const { events, receive } = makeUnstartedClient();
+    for (const update of [
+      { sessionUpdate: "config_option_update", configOptions: [{ id: "model", currentValue: "deepseek-flash" }] },
+      { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" },
+      { sessionUpdate: "available_commands_update", availableCommands: [{ name: "goal" }] },
+      { sessionUpdate: "session_info_update", title: "Create a note" },
+      { sessionUpdate: "plan", entries: [] },
+    ]) {
+      receive({ method: "session/update", params: { update } });
+    }
+    assert.deepEqual(events.map(({ data }) => data.sessionUpdate), ["plan"]);
+  });
+
   for (const [name, open, close] of [
     ["lists", "[", "]"],
     ["objects", '{"content":', "}"],
@@ -1904,6 +1923,9 @@ describe("AcpWorkerClient usage updates", () => {
       gatewayFactory: () => ({
         start: async () => ({ url: "http://127.0.0.1:41234/v1", token: "gw-tok-pool" }),
         close: async () => {},
+        addRoute: () => ({ token: "gw-tok-route" }),
+        removeRoute: () => {},
+        setProviderKey: () => {},
       }),
       acpFactory: (options) => new AcpWorkerClient({ ...options, agyCmd: mockScriptPath }),
     });
@@ -2062,6 +2084,9 @@ describe("AcpWorkerClient while agy leaves the start without an answer", () => {
       gatewayFactory: () => ({
         start: async () => ({ url: "http://127.0.0.1:41234/v1", token: "gw-tok-pool" }),
         close: async () => {},
+        addRoute: () => ({ token: "gw-tok-route" }),
+        removeRoute: () => {},
+        setProviderKey: () => {},
       }),
       acpFactory: (options) => {
         const client = new AcpWorkerClient({ ...options, agyCmd: mockScriptPath, ...clientOptions });

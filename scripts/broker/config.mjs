@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isPlainObject, isQuotablePath, writePrivateFileAtomic } from "../lib/common.mjs";
+import { isPlainObject, isQuotablePath, lstatOrNull, writePrivateFileAtomic } from "../lib/common.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
 
 export const BROKER_VERSION = "1.6.1";
@@ -559,26 +559,47 @@ export function prepareSecrets(home, servers) {
   return ext;
 }
 
+function readDotenvLines(envPath) {
+  const raw = fs.existsSync(envPath) ? fs.readFileSync(envPath, "latin1") : "";
+  return { eol: raw.includes("\r\n") ? "\r\n" : "\n", lines: raw.match(/[^\n]*\n|[^\n]+/g) ?? [] };
+}
+
+function dotenvLineKey(rawLine) {
+  const line = Buffer.from(rawLine, "latin1").toString("utf8");
+  const eq = line.indexOf("=");
+  return eq <= 0 || line.trim().startsWith("#") ? null : line.slice(0, eq).trim();
+}
+
+function writeDotenvLines(envPath, lines) {
+  const linked = lstatOrNull(envPath)?.isSymbolicLink() && fs.existsSync(envPath);
+  writePrivateFileAtomic(linked ? fs.realpathSync(envPath) : envPath, Buffer.from(lines.join(""), "latin1"));
+}
+
 export function writeDotenvSecrets(home, secrets) {
   if (secrets.size === 0) return [];
   const envPath = path.join(home, ".env");
-  const raw = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
-  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
-  const lines = raw === "" ? [] : raw.split(/\r?\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const { eol, lines } = readDotenvLines(envPath);
   const pending = new Map(secrets);
-  const rendered = (key, value) => `${key}="${value}"`;
+  const rendered = (key, end) => Buffer.from(`${key}="${secrets.get(key)}"`, "utf8").toString("latin1") + end;
   const updated = lines.map((line) => {
-    const eq = line.indexOf("=");
-    if (eq <= 0 || line.trim().startsWith("#")) return line;
-    const key = line.slice(0, eq).trim();
+    const key = dotenvLineKey(line);
     if (!secrets.has(key)) return line;
     pending.delete(key);
-    return rendered(key, secrets.get(key));
+    return rendered(key, /\r?\n$/.exec(line)?.[0] ?? eol);
   });
-  for (const [key, value] of pending) updated.push(rendered(key, value));
-  writePrivateFileAtomic(envPath, updated.join(eol) + eol);
+  if (pending.size > 0 && updated.length > 0 && !updated.at(-1).endsWith("\n")) updated.push(eol);
+  for (const key of pending.keys()) updated.push(rendered(key, eol));
+  writeDotenvLines(envPath, updated);
   return [...secrets.keys()];
+}
+
+export function removeDotenvSecret(home, key) {
+  const envPath = path.join(home, ".env");
+  const { lines } = readDotenvLines(envPath);
+  const kept = lines.filter((line) => dotenvLineKey(line) !== key);
+  if (kept.length === lines.length) return false;
+  writeDotenvLines(envPath, kept);
+  return true;
 }
 
 export function storeImportedServers(home, servers, mergeOptions) {

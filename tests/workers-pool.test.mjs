@@ -7,13 +7,16 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { pluginScript } from "../scripts/lib/common.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
-import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
+import { DEEPSEEK_MODELS, MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
+import { listProviderModels } from "../scripts/workers/provider-models.mjs";
+import { providerOf } from "../scripts/workers/providers/index.mjs";
 import { removeWorktree } from "../scripts/workers/worktree.mjs";
-import { describeRun, killIfOwn, removeTree, runNode, waitUntil } from "./helpers.mjs";
+import { describeRun, killIfOwn, listServer, removeTree, runNode, waitUntil } from "./helpers.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -34,6 +37,9 @@ function makeFakeGatewayFactory(tracker = {}) {
   tracker.started = 0;
   tracker.closed = 0;
   tracker.instances = [];
+  tracker.added = [];
+  tracker.routes = new Map();
+  tracker.keys = [];
 
   return (opts) => {
     tracker.created += 1;
@@ -43,7 +49,19 @@ function makeFakeGatewayFactory(tracker = {}) {
       opts,
       url: "http://127.0.0.1:43210",
       port: 43210,
-      token: "gw-secret-token-123456",
+      token: "gw-main-token-000000",
+      addRoute(route) {
+        const token = `gw-secret-token-${123_456 + tracker.added.length}`;
+        tracker.added.push({ token, ...route });
+        tracker.routes.set(token, route);
+        return { token };
+      },
+      removeRoute(token) {
+        tracker.routes.delete(token);
+      },
+      setProviderKey(provider, apiKey) {
+        tracker.keys.push([provider, apiKey]);
+      },
       async start() {
         tracker.started += 1;
         running = true;
@@ -410,7 +428,7 @@ describe("WorkerPool", () => {
         (err) => err instanceof WorkerError && err.kind === "validation",
       );
       await assert.rejects(
-        () => pool.spawn({ id: "w1", task: "x", model: "gpt-4", cwd: tmp }),
+        () => pool.spawn({ id: "w1", task: "x", model: "-gpt-4", cwd: tmp }),
         (err) => err instanceof WorkerError && err.kind === "validation" && /Invalid worker model/.test(err.message),
       );
       await assert.rejects(
@@ -741,7 +759,12 @@ const PEAK_COST = 1.506;
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 
-function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory } = {}) {
+const noList = async () => assert.fail("the model list was asked for");
+const TWO_KEYS = { DEEPSEEK_API_KEY: "sk-test", OPENROUTER_API_KEY: "sk-openrouter" };
+const WITHOUT_PRICES = { ...DEEPSEEK_MODELS["deepseek-v4-pro"], id: "maker/no-prices", prices: null };
+const listOf = (...models) => async () => ({ models, source: "live", error: null });
+
+function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory, listModels = noList } = {}) {
   const gateway = {};
   const worktrees = {};
   const acp = {};
@@ -754,6 +777,7 @@ function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gate
     env,
     now,
     gatewayFactory: gatewayFactory ?? fakeGatewayFactory,
+    listModels,
     worktreeOps: makeFakeWorktreeOps(worktrees),
     acpFactory: (opts) => {
       const client = acpFactory(opts);
@@ -800,7 +824,7 @@ const isLimitError = (limit) => (err) =>
   err instanceof WorkerError && err.kind === "conflict" && err.message.includes(`(${limit})`);
 
 describe("WorkerPool saved settings", () => {
-  const offPattern = /turned off.*\/ignis-onboarding/;
+  const offPattern = /^Plugin workers are turned off.*\/ignis-onboarding/;
   const unreadablePattern = /cannot be read.*\/ignis-onboarding/;
   for (const [label, prepare, pattern] of [
     ["there is no onboarding.json", () => {}, offPattern],
@@ -946,6 +970,169 @@ describe("WorkerPool saved settings", () => {
   ));
 });
 
+const listedModel = (id, reasoning) => ({
+  id,
+  supported_parameters: ["tools"],
+  architecture: { output_modalities: ["text"] },
+  reasoning,
+});
+const LISTED = {
+  data: [
+    listedModel("maker/levels", { supported_efforts: ["low", "high"], default_effort: "high" }),
+    listedModel("maker/no-default", { supported_efforts: ["low"] }),
+    listedModel("maker/no-levels"),
+  ],
+};
+
+describe("WorkerPool provider, model and effort of a spawn", () => {
+  const savedOpenRouter = { maxWorkers: 8, provider: "openrouter", defaultModel: "maker/levels", defaultEffort: "low" };
+
+  const withProvider = (saved, run, answer = { json: LISTED }) => async (t) => {
+    const server = await listServer(t, () => answer);
+    const listed = [];
+    const listModels = (id, options) => {
+      listed.push(id);
+      return listProviderModels(id, { ...options, entryOf: (name) => ({ ...providerOf(name), baseUrl: server.url, baseUrlEnv: null }) });
+    };
+    const tmp = makeEnabledDir(saved);
+    try {
+      const h = makePoolHarness(tmp, { env: TWO_KEYS, listModels });
+      await run({ ...h, tmp, server, listed });
+      await h.pool.shutdown();
+    } finally {
+      removeTree(tmp);
+    }
+  };
+  const chosen = ({ provider, model, effort }) => [provider, model, effort];
+  const refused = async (h, request, pattern) => {
+    await assert.rejects(h.spawn("refused", { isolation: "worktree", ...request }), (err) => {
+      assert.ok(err instanceof WorkerError, err.stack);
+      assert.match(err.message, pattern);
+      assert.ok(err.message.length < 400, err.message);
+      return true;
+    });
+    assert.deepEqual([h.worktrees.created, h.acp.spawnCount, h.gateway.added], [[], 0, []]);
+    assert.equal(h.pool.hasActiveWorkers(), false);
+  };
+
+  for (const [label, saved] of [["DeepSeek", { maxWorkers: 8 }], ["another provider", savedOpenRouter]]) {
+    it(`runs a built-in model on DeepSeek without asking for the list when ${label} is saved`, withProvider(saved, async (h) => {
+      for (const model of ["deepseek-flash", "deepseek-v4-pro"]) {
+        assert.deepEqual(chosen(await h.spawn(model, { model })), ["deepseek", model, null]);
+        assert.deepEqual(chosen(await h.spawn(`${model}-2`, { model, provider: "deepseek", effort: "max" })), ["deepseek", model, "max"]);
+      }
+      assert.deepEqual(h.listed, []);
+    }));
+  }
+
+  it("uses the saved provider for another model, and the saved effort only with the saved model", withProvider(savedOpenRouter, async (h) => {
+    assert.deepEqual(chosen(await h.spawn("w1", { model: "maker/no-default" })), ["openrouter", "maker/no-default", null]);
+    assert.deepEqual(chosen(await h.spawn("w2", { model: "maker/levels" })), ["openrouter", "maker/levels", "high"]);
+    assert.deepEqual(chosen(await h.spawn("w3")), ["openrouter", "maker/levels", "low"]);
+    assert.deepEqual(chosen(await h.spawn("w4", { provider: "openrouter" })), ["openrouter", "maker/levels", "low"]);
+    assert.deepEqual(chosen(await h.spawn("w5", { effort: "high" })), ["openrouter", "maker/levels", "high"]);
+    assert.deepEqual([...new Set(h.listed)], ["openrouter"]);
+    assert.equal(h.server.requests.length, 1);
+    assert.equal(h.acp.clients.get("w1").opts.model, "maker/no-default");
+    assert.deepEqual(h.gateway.added.map((route) => [route.provider, route.spec.id, route.effort]).slice(0, 3), [
+      ["openrouter", "maker/no-default", null],
+      ["openrouter", "maker/levels", "high"],
+      ["openrouter", "maker/levels", "low"],
+    ]);
+  }));
+
+  it("uses the provider of the request before the saved one, and sends no effort for a model without levels", withProvider({}, async (h) => {
+    const spawned = await h.spawn("w1", { provider: "openrouter", model: "maker/no-levels" });
+    assert.deepEqual(chosen(spawned), ["openrouter", "maker/no-levels", null]);
+  }));
+
+  it("keeps the saved provider for a saved model that has the name of a built-in one", withProvider(
+    { provider: "openrouter", defaultModel: "deepseek-flash" },
+    async (h) => {
+      assert.deepEqual(chosen(await h.spawn("w1")), ["openrouter", "deepseek-flash", null]);
+      assert.deepEqual(chosen(await h.spawn("w2", { model: "deepseek-flash" })), ["deepseek", "deepseek-flash", null]);
+      assert.deepEqual(h.listed, ["openrouter"]);
+    },
+    { json: { data: [listedModel("deepseek-flash")] } },
+  ));
+
+  it("asks for the provider of another model when none is saved, and lists nothing", withProvider({}, async (h) => {
+    fs.writeFileSync(path.join(h.tmp, "onboarding.json"), JSON.stringify({ version: 1, workers: { enabled: true } }));
+    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode, commandcode/);
+    assert.deepEqual(h.listed, []);
+    assert.deepEqual(chosen(await h.spawn("w1")), ["deepseek", "deepseek-flash", null]);
+  }));
+
+  it("asks for a model when the provider of the request is not the saved one", withProvider({}, async (h) => {
+    await refused(h, { provider: "openrouter" }, /model.*node ".*ignis-workers\.mjs" models --provider openrouter/);
+    assert.deepEqual(h.listed, []);
+  }));
+
+  it("never looks for a model at another provider than the chosen one", withProvider({}, async (h) => {
+    await refused(h, { model: "maker/other" }, /DeepSeek has no model "maker\/other".*node ".*ignis-workers\.mjs" models --provider deepseek/);
+    assert.deepEqual(h.listed, ["deepseek"]);
+  }, { json: { data: [{ id: "deepseek-flash" }] } }));
+
+  for (const [label, request, pattern] of [
+    ["an effort that a listed model does not have", { provider: "openrouter", model: "maker/levels", effort: "max" }, /"max".*low, high/],
+    ["an effort that a built-in model does not have", { model: "deepseek-flash", effort: "medium" }, /"medium".*low, high, max/],
+    ["any effort for a model without known levels", { provider: "openrouter", model: "maker/no-levels", effort: "low" }, /no known effort levels/],
+    ["a model that the provider does not have", { provider: "openrouter", model: "maker/gone" }, /OpenRouter has no model "maker\/gone".*node ".*ignis-workers\.mjs" models --provider openrouter/],
+    ["an unknown provider", { provider: "nobody", model: "maker/levels" }, /nknown provider/],
+  ]) {
+    it(`refuses ${label} before the worktree and the route are made`, withProvider({}, (h) => refused(h, request, pattern)));
+  }
+
+  it("says that the list cannot be read, and the built-in models still start", withProvider({}, async (h) => {
+    await refused(h, { provider: "openrouter", model: "maker/levels" }, /list of OpenRouter could not be read.*HTTP 503/);
+    await refused(
+      h,
+      { provider: "deepseek", model: "deepseek-new" },
+      /deepseek-new.*deepseek-flash, deepseek-v4-pro.*list of DeepSeek could not be read.*HTTP 503/,
+    );
+    assert.deepEqual(chosen(await h.spawn("w1", { model: "deepseek-flash" })), ["deepseek", "deepseek-flash", null]);
+  }, { status: 503, json: { error: "text of the provider" } }));
+
+  it("reserves the ID and the place before the list is there, and gives them free when it fails", withDir(
+    () => makeEnabledDir({ maxWorkers: 1 }),
+    async (tmp) => {
+      const waiting = [];
+      const h = makePoolHarness(tmp, {
+        env: TWO_KEYS,
+        listModels: () => new Promise((resolve, reject) => waiting.push({ resolve, reject })),
+      });
+      const request = { provider: "openrouter", model: WITHOUT_PRICES.id };
+      const first = h.spawn("w1", request);
+      first.catch(() => {});
+      await nextTick();
+      assert.equal(waiting.length, 1);
+      await assert.rejects(h.spawn("w1", request), /already starting/);
+      await assert.rejects(h.spawn("w2", { model: "deepseek-flash" }), isLimitError(1));
+      waiting[0].reject(new WorkerError("config", "no list"));
+      await assert.rejects(first, /no list/);
+
+      const second = h.spawn("w1", request);
+      await nextTick();
+      waiting[1].resolve({ models: [WITHOUT_PRICES], source: "live", error: null });
+      assert.equal((await second).model, WITHOUT_PRICES.id);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("starts nothing when the broker stops during the wait for the list", withDir(makeEnabledDir, async (tmp) => {
+    let answer;
+    const h = makePoolHarness(tmp, { env: TWO_KEYS, listModels: () => new Promise((resolve) => (answer = resolve)) });
+    const pending = h.spawn("w1", { provider: "openrouter", model: WITHOUT_PRICES.id });
+    pending.catch(() => {});
+    await nextTick();
+    await h.pool.shutdown();
+    assert.equal(typeof answer, "function");
+    answer({ models: [WITHOUT_PRICES], source: "live", error: null });
+    await assert.rejects(pending, /broker is stopping/);
+    assert.deepEqual([h.gateway.created, h.acp.spawnCount], [0, 0]);
+  }));
+});
+
 const isStoppedWhileStarting = (err) =>
   err instanceof WorkerError && err.kind === "conflict" && /stopped while it was starting/.test(err.message);
 
@@ -1042,6 +1229,130 @@ describe("WorkerPool with a worker that is starting", () => {
   }));
 });
 
+describe("WorkerPool gateway routes", () => {
+  const tokenOf = (h, id) => h.acp.clients.get(id).opts.gatewayToken;
+  const openTokens = (h) => [...h.gateway.routes.keys()];
+
+  it("gives each worker a route of its own with its provider, model, effort and key", withDir(makeEnabledDir, async (tmp) => {
+    const spec = WITHOUT_PRICES;
+    const h = makePoolHarness(tmp, {
+      env: { DEEPSEEK_API_KEY: "sk-deepseek", OPENROUTER_API_KEY: "sk-openrouter" },
+      listModels: listOf(spec),
+    });
+    await h.spawn("w1");
+    await h.spawnHeld("held-1", { provider: "openrouter", model: spec.id });
+    assert.deepEqual(
+      h.gateway.added.map((route) => [route.provider, route.spec.id, route.effort, route.apiKey]),
+      [["deepseek", "deepseek-flash", null, "sk-deepseek"], ["openrouter", spec.id, "high", "sk-openrouter"]],
+    );
+    const [first, second] = h.gateway.added;
+    assert.match(first.sessionId, /^[0-9a-f-]{36}$/);
+    assert.notEqual(first.sessionId, second.sessionId);
+    assert.deepEqual([tokenOf(h, "w1"), tokenOf(h, "held-1")], [first.token, second.token]);
+    assert.deepEqual(h.gateway.keys, [["deepseek", "sk-deepseek"], ["openrouter", "sk-openrouter"]]);
+    assert.equal(h.gateway.instances[0].opts.apiKey, undefined);
+    await h.pool.shutdown();
+  }));
+
+  it("asks for the key of the provider of the worker", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await assert.rejects(h.spawn("w1", { provider: "openrouter", model: "maker/any" }), {
+      name: "WorkerError",
+      message:
+        `OPENROUTER_API_KEY not configured in environment or ~/.ignis-broker/.env; save it with: node "${pluginScript("ignis-workers.mjs")}" key set openrouter`,
+    });
+    assert.equal(h.gateway.created, 0);
+  }));
+
+  it("removes the route at a stop, before the process has ended, and lets other workers start meanwhile", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      await h.spawn("w2");
+      const old = h.acp.clients.get("w1");
+      const release = holdClose(old);
+      const stopping = h.pool.stop({ id: "w1" });
+      assert.deepEqual(openTokens(h), [tokenOf(h, "w2")]);
+
+      await h.spawn("w3");
+      await h.spawn("w1");
+      const open = ["w2", "w3", "w1"].map((id) => tokenOf(h, id));
+      assert.deepEqual(openTokens(h), open);
+      release();
+      await stopping;
+      old.triggerExit({ code: 1, signal: null, error: new Error("late exit") });
+      assert.deepEqual(openTokens(h), open);
+      await h.pool.shutdown();
+    },
+  ));
+
+  for (const [label, info] of [
+    ["with an error", { code: 1, signal: null, error: new Error("crash") }],
+    ["with code 0", { code: 0, signal: null, error: null }],
+  ]) {
+    it(`removes the route when the process exits ${label}, and keeps its token masked`, withDir(makeEnabledDir, async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      await h.spawn("w2");
+      h.acp.clients.get("w1").triggerExit(info);
+      assert.deepEqual(openTokens(h), [tokenOf(h, "w2")]);
+      h.acp.clients.get("w2").emit("tool_call", { title: `${tokenOf(h, "w1")} ${tokenOf(h, "w2")}` });
+      assert.equal((await h.pool.status({ id: "w2" })).events.at(-1).data.title, "*** ***");
+      await h.pool.shutdown();
+    }));
+  }
+
+  it("removes the route when the start fails, before the process has ended", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const held = await h.spawnHeld("held-1");
+    assert.equal(openTokens(h).length, 1);
+    const release = holdClose(held.client);
+    held.fail(new Error("initialize timed out"));
+    await nextTick();
+    assert.deepEqual(openTokens(h), []);
+    release();
+    await assert.rejects(held.pending, /initialize timed out/);
+    await h.pool.shutdown();
+  }));
+
+  it("removes the route of every worker at a shutdown, before its process has ended", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    await h.spawn("w2");
+    const releases = ["w1", "w2"].map((id) => holdClose(h.acp.clients.get(id)));
+    const shutdown = h.pool.shutdown();
+    const open = openTokens(h);
+    for (const release of releases) release();
+    await shutdown;
+    assert.deepEqual(open, []);
+  }));
+
+  const fail = () => {
+    throw new Error("cannot be made");
+  };
+  for (const [part, options] of [
+    ["client", { acpFactory: fail }],
+    ["worktree", { worktreeOps: { createWorktree: fail } }],
+  ]) {
+    it(`leaves no route when the ${part} of the worker cannot be made`, withDir(makeEnabledDir, async (tmp) => {
+      const gateway = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: makeFakeGatewayFactory(gateway),
+        worktreeOps: makeFakeWorktreeOps(),
+        acpFactory: makeFakeAcpFactory(),
+        ...options,
+      });
+      await assert.rejects(pool.spawn({ id: "w1", task: "Work", cwd: tmp }), /cannot be made/);
+      assert.deepEqual([gateway.added.length, gateway.routes.size], [1, 0]);
+      await pool.shutdown();
+    }));
+  }
+});
+
 const isWithoutTurn = (state) => (err) =>
   err instanceof WorkerError && err.kind === "conflict" && err.message.includes("no turn to cancel") && err.message.includes(`"${state}"`);
 
@@ -1125,7 +1436,13 @@ const pool = new WorkerPool({
   home: dir,
   dataDir: dir,
   env: { DEEPSEEK_API_KEY: "test-key" },
-  gatewayFactory: () => ({ start: async () => ({ url: "http://127.0.0.1:1/v1", token: "gw-token" }), close: async () => {} }),
+  gatewayFactory: () => ({
+    start: async () => ({ url: "http://127.0.0.1:1/v1", token: "gw-token" }),
+    close: async () => {},
+    addRoute: () => ({ token: "gw-route-token" }),
+    removeRoute: () => {},
+    setProviderKey: () => {},
+  }),
   acpFactory: (options) => new AcpWorkerClient({ ...options, agyCmd: path.join(dir, "agy.mjs") }),
 });
 process.on("uncaughtException", async (err) => {
@@ -1257,6 +1574,7 @@ describe("WorkerPool shutdown while a worker is ending", () => {
       },
     });
     const refused = assert.rejects(h.spawn("w1", { isolation: "worktree" }), isBrokerStopping);
+    await nextTick();
     const shutdown = h.pool.shutdown();
     assert.equal(await hasSettled(shutdown), false);
     gatewayStarts();
@@ -1503,6 +1821,58 @@ describe("WorkerPool worktree removal", () => {
 });
 
 describe("WorkerPool cost", () => {
+  const withoutPrices = { env: TWO_KEYS, now: () => OFF_PEAK, listModels: listOf(WITHOUT_PRICES) };
+
+  it("names the provider and no effort in the summary, and has complete totals of 0 without workers", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const { totals } = await h.pool.status();
+      assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [0, false]);
+      const spawned = await h.spawn("w1");
+      assert.deepEqual([spawned.provider, spawned.effort], ["deepseek", null]);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("keeps the cost of a worker without known prices null before, during and after a turn", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp, withoutPrices);
+      await h.spawn("w1", { provider: "openrouter", model: WITHOUT_PRICES.id });
+      const client = h.acp.clients.get("w1");
+      assert.equal(await h.cost("w1"), null);
+      client.emit("usage", MILLION_TOKENS_USAGE);
+      assert.equal(await h.cost("w1"), null);
+      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+      await nextTick();
+      const { usage } = await h.pool.status({ id: "w1" });
+      assert.deepEqual([usage.estimatedCostUsd, usage.totalTokens], [null, MILLION_TOKENS_USAGE.totalTokens]);
+      const { totals } = await h.pool.status();
+      assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [null, true]);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("sums the known costs and marks the totals incomplete when one worker has no known prices", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp, withoutPrices);
+      for (const [id, request] of [
+        ["known", { model: "deepseek-flash" }],
+        ["unknown", { provider: "openrouter", model: WITHOUT_PRICES.id }],
+      ]) {
+        await h.spawn(id, request);
+        h.acp.clients.get(id).resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+        await nextTick();
+      }
+      for (const { totals } of [await h.pool.status(), await h.pool.snapshot()]) {
+        assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [OFF_PEAK_COST, true]);
+      }
+      await h.pool.shutdown();
+    },
+  ));
+
   it("prices each turn at the rate of the moment it ends and keeps the sum when the clock moves on", withDir(
     makeEnabledDir,
     async (tmp) => {
@@ -1607,6 +1977,35 @@ async function startStream(tmp) {
 }
 
 describe("WorkerPool streamed text", () => {
+  it("gives the newest events of a long run in a status, and says how many are left out", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    assert.equal((await s.pool.status({ id: "w1" })).eventsLeftOut, 0);
+    for (let turn = 0; turn < 40; turn += 1) {
+      s.client.emit("thought", { text: `${turn} `.padEnd(4000, "x") + "\n" });
+      s.client.emit("tool_call", { turn });
+    }
+    const status = await s.pool.status({ id: "w1" });
+    const kept = (await s.pool.snapshot({ selectedId: "w1" })).selected.events;
+    assert.ok(Buffer.byteLength(JSON.stringify(status.events), "utf8") <= 64 * 1024);
+    assert.ok(status.events.length > 20);
+    assert.deepEqual(status.events.at(-1).data, { turn: 39 });
+    assert.deepEqual(status.events.map(({ seq }) => seq), kept.slice(-status.events.length).map(({ seq }) => seq));
+    assert.ok(status.eventsLeftOut > 0);
+    assert.equal(status.eventsLeftOut + status.events.length >= 80, true);
+    assert.equal("eventsLeftOut" in (await s.pool.status({ id: "w1", includeEvents: false })), false);
+  }));
+
+  it("shortens a long text inside an event, so that it does not push the events out of a status", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("tool_call", { title: "before" });
+    s.client.emit("tool_update", { rawOutput: "x".repeat(200 * 1024) });
+    const { events, eventsLeftOut } = await s.pool.status({ id: "w1" });
+    assert.deepEqual([events.length, eventsLeftOut], [2, 0]);
+    assert.equal(events[0].data.title, "before");
+    assert.ok(Buffer.byteLength(events[1].data.rawOutput, "utf8") <= 5000);
+    await s.pool.shutdown();
+  }));
+
   for (const size of [1, 7, 8]) {
     for (const type of ["message", "thought"]) {
       it(`never shows a secret that arrives in ${type} pieces of ${size}`, withDir(makeEnabledDir, async (tmp) => {
@@ -1705,6 +2104,103 @@ describe("WorkerPool streamed text", () => {
   }));
 });
 
+describe("WorkerPool feed", () => {
+  const rows = (events) => events.map((ev) => [ev.type, ev.data.text ?? ev.data.title]);
+  const stream = (s, type, text, size = 5) => {
+    for (const piece of inPieces(text, size)) s.client.emit(type, { text: piece });
+  };
+
+  it("joins the consecutive pieces of one kind into one event, around a tool call in its place", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    stream(s, "thought", "First I read the file.");
+    s.client.emit("tool_call", { title: "read" });
+    stream(s, "thought", "Now I know enough.");
+    stream(s, "message", "The file is fine.");
+    const expected = [
+      ["thought", "First I read the file."],
+      ["tool_call", "read"],
+      ["thought", "Now I know enough."],
+      ["message", "The file is fine."],
+    ];
+    assert.deepEqual(rows(await s.events()), expected);
+    assert.deepEqual(rows((await s.pool.snapshot({ selectedId: "w1" })).selected.events), expected);
+    await s.pool.shutdown();
+  }));
+
+  it("keeps the earlier tool calls of the turn behind a long thought, in events of at most 4 KB", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    const long = "Então, 1 é 1. 😀 ".repeat(1500);
+    s.client.emit("tool_call", { title: "read" });
+    for (const piece of long.match(/[^]{1,7}/gu)) s.client.emit("thought", { text: piece });
+    s.client.emit("message", { text: long });
+    for (const events of [await s.events(), (await s.pool.snapshot({ selectedId: "w1" })).selected.events]) {
+      assert.deepEqual(rows(events)[0], ["tool_call", "read"]);
+      for (const type of ["thought", "message"]) {
+        const texts = events.filter((ev) => ev.type === type).map((ev) => ev.data.text);
+        assert.equal(texts.join(""), long);
+        assert.equal(texts.length, Math.ceil(Buffer.byteLength(long) / 4096));
+        assert.ok(texts.every((text) => Buffer.byteLength(text) <= 4096));
+      }
+    }
+    await s.pool.shutdown();
+  }));
+
+  it("masks a secret split across pieces in the joined text", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    stream(s, "thought", `the key ${STREAMED_SECRET} is set`);
+    assert.deepEqual(rows(await s.events()), [["thought", "the key *** is set"]]);
+    await s.pool.shutdown();
+  }));
+
+  it("starts a new event with each turn, so that a secret split by the end of a turn is not joined", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("message", { text: `one ${STREAMED_SECRET.slice(0, 7)}` });
+    s.client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" });
+    await nextTick();
+    await s.pool.send({ id: "w1", message: "More" });
+    s.client.emit("message", { text: `${STREAMED_SECRET.slice(7)} two` });
+    const texts = rows(await s.events()).map(([, text]) => text);
+    assert.deepEqual(texts, [`one ${STREAMED_SECRET.slice(0, 7)}`, `${STREAMED_SECRET.slice(7)} two`]);
+    await s.pool.shutdown();
+  }));
+
+  it("gives a reader that asks after the last number all text once, also while the text grows", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    const seen = new Map();
+    let last = 0;
+    const read = async () => {
+      const events = await s.events();
+      const seqs = events.map((ev) => ev.seq);
+      assert.deepEqual(seqs, [...new Set(seqs)].sort((a, b) => a - b));
+      const fresh = events.filter((ev) => ev.seq > last);
+      for (const ev of fresh) seen.set(ev.id, ev);
+      last = seqs.at(-1) ?? last;
+      return fresh;
+    };
+    for (const [n, piece] of inPieces("I look at the parser and then at its tests. ".repeat(250), 50).entries()) {
+      s.client.emit("thought", { text: piece });
+      if (n % 3 === 0) assert.equal((await read()).length > 0, true, "the running text is not in the feed");
+      if (n === 100) s.client.emit("tool_call", { title: "read" });
+    }
+    await read();
+    assert.deepEqual(await read(), []);
+    assert.deepEqual(rows([...seen.values()]), rows(await s.events()));
+    assert.equal(await s.text("thought"), "I look at the parser and then at its tests. ".repeat(250));
+    assert.equal(seen.size, (await s.events()).length);
+    await s.pool.shutdown();
+  }));
+
+  it("does not change an event that was already given out", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("thought", { text: "one" });
+    const [given] = await s.events();
+    s.client.emit("thought", { text: " two" });
+    assert.equal(given.data.text, "one");
+    assert.deepEqual(rows(await s.events()), [["thought", "one two"]]);
+    await s.pool.shutdown();
+  }));
+});
+
 describe("WorkerPool with a changed API key", () => {
   it("masks a complete short key at the end of a turn, in the events and in the response", withDir(makeEnabledDir, async (tmp) => {
     const h = makePoolHarness(tmp, { env: { DEEPSEEK_API_KEY: "abcabc" } });
@@ -1722,12 +2218,13 @@ describe("WorkerPool with a changed API key", () => {
   const secondKey = `${firstKey}-second`;
   const saveKey = (dir, key) => fs.writeFileSync(path.join(dir, ".env"), key ? `DEEPSEEK_API_KEY=${key}\n` : "");
 
-  function makeKeyHarness(tmp, beforeStart = async () => {}) {
+  function makeKeyHarness(tmp, beforeStart = async () => {}, listModels = noList) {
     const seen = [];
     let created = 0;
     saveKey(tmp, firstKey);
     const h = makePoolHarness(tmp, {
       env: {},
+      listModels,
       gatewayFactory: (opts) => {
         created += 1;
         const gateway = new DeepSeekGateway({
@@ -1812,6 +2309,49 @@ describe("WorkerPool with a changed API key", () => {
       await h.pool.shutdown();
     }
   }));
+
+  const listed = { models: [WITHOUT_PRICES], source: "live", error: null };
+  for (const [label, finish, expected] of [
+    ["keeps the key in use when the spawn with a newer key is refused", async ({ older, newer, spawns }) => {
+      newer.reject(new WorkerError("config", "the key was refused"));
+      await assert.rejects(spawns.newer, /the key was refused/);
+      older.resolve(listed);
+      await spawns.older;
+    }, firstKey],
+    ["keeps the newest key when a spawn with an older one ends later", async ({ older, newer, spawns }) => {
+      newer.resolve(listed);
+      await spawns.newer;
+      older.resolve(listed);
+      await spawns.older;
+    }, secondKey],
+  ]) {
+    it(label, withDir(() => makeEnabledDir({ maxWorkers: 3 }), async (tmp) => {
+      const waiting = [];
+      const h = makeKeyHarness(tmp, undefined, () => new Promise((resolve, reject) => waiting.push({ resolve, reject })));
+      const save = (key) => fs.writeFileSync(path.join(tmp, ".env"), `OPENROUTER_API_KEY=${key}\n`);
+      const startHeld = (id) => {
+        const spawned = h.spawn(id, { provider: "openrouter", model: WITHOUT_PRICES.id });
+        spawned.catch(() => {});
+        return spawned;
+      };
+      try {
+        save(firstKey);
+        const first = startHeld("w1");
+        await nextTick();
+        waiting[0].resolve(listed);
+        await first;
+        const spawns = { older: startHeld("w2") };
+        save(secondKey);
+        spawns.newer = startHeld("w3");
+        await nextTick();
+        await finish({ older: waiting[1], newer: waiting[2], spawns });
+        assert.equal(await h.keyUsedBy("w1"), expected);
+        assert.equal(await h.keyUsedBy("w2"), expected);
+      } finally {
+        await h.pool.shutdown();
+      }
+    }));
+  }
 
   for (const [label, id, kind, prepare] of [
     ["workers are off", "w2", "config", (dir) => saveWorkerSettings(dir, { enabled: false })],
