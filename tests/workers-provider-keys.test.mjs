@@ -205,6 +205,15 @@ for (const [name, damage] of [
   });
 }
 
+test("an error event while raw mode is turned on leaves the input paused and asks for nothing", async (t) => {
+  const { run } = await setup(t);
+  const damage = ({ stdin }) => (stdin.setRawMode = (on) => on && stdin.emit("error", new Error("EIO")));
+  const res = await run(["set", "deepseek"], { damage });
+  assert.match(res.error ?? "", /nothing was changed/i);
+  assert.equal(res.terminal.stdin.isPaused(), true);
+  assert.equal(res.text, "\n");
+});
+
 for (const events of [["close"], ["error", "end", "close"]]) {
   test(`a terminal that is gone (${events.join(", ")}) ends key set once`, async (t) => {
     const { run, file } = await setup(t);

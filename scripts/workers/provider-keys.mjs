@@ -9,6 +9,9 @@ import { PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "./providers/index.
 
 const KEY_CHECK_TIMEOUT_MS = 15_000;
 const PASTE_SETTLE_MS = 50;
+const PASTE_MARK_RE = /\x1b\[20[01]~$/;
+const END_EVENTS = ["end", "close", "error"];
+const YES_NO_RE = /^(?:yes|ye|y|no|n)/i;
 const KEY_RE = /^[\x21\x23-\x26\x28-\x5f\x61-\x7e]+$/;
 const USAGE = "usage: ignis-workers key set <provider> | key status [<provider>] [--check] [--json] | key remove <provider>";
 const ALLOWED_FLAGS = { set: [], status: ["check", "json"], remove: [] };
@@ -41,23 +44,41 @@ function parseKeyCommand(positional, flags, entryOf) {
   return { cmd, entries: [entry] };
 }
 
-function readHidden({ stdin, stdout }, prompt) {
+function attempt(action) {
+  try {
+    action();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readLine({ stdin, stdout }, prompt, visible = null) {
   return new Promise((resolve) => {
     const decoder = new StringDecoder("utf8");
     const wasRaw = Boolean(stdin.isRaw);
     let typed = "";
+    let shown = "";
     let settle = null;
+    let done = false;
     const finish = (value) => {
+      if (done) return;
+      done = true;
       clearTimeout(settle);
       stdin.off("data", onData);
-      stdin.off("end", onEnd);
-      stdin.off("error", onEnd);
-      stdin.pause();
-      stdin.setRawMode(wasRaw);
-      stdout.write("\n");
+      for (const event of END_EVENTS) stdin.off(event, onEnd);
+      attempt(() => stdin.pause());
+      attempt(() => stdin.setRawMode(wasRaw));
+      attempt(() => stdout.write("\n"));
       resolve(value);
     };
     const onEnd = () => finish(null);
+    const show = () => {
+      const next = visible?.exec(typed)?.[0] ?? "";
+      const change = next.startsWith(shown) ? next.slice(shown.length) : "\b \b".repeat(shown.length) + next;
+      shown = next;
+      if (change) stdout.write(change);
+    };
     const onData = (chunk) => {
       clearTimeout(settle);
       for (const char of decoder.write(chunk)) {
@@ -66,16 +87,20 @@ function readHidden({ stdin, stdout }, prompt) {
           return;
         }
         if (char === "\x7f" || char === "\b") typed = [...typed].slice(0, -1).join("");
-        else typed += char;
+        else typed = (typed + char).replace(PASTE_MARK_RE, "");
       }
-      if (/[\r\n]$/.test(typed)) settle = setTimeout(() => finish(typed.trim()), PASTE_SETTLE_MS);
+      if (!attempt(show)) finish(null);
+      else if (/[\r\n]$/.test(typed)) settle = setTimeout(() => finish(typed.trim()), PASTE_SETTLE_MS);
     };
-    stdin.on("data", onData);
-    stdin.on("end", onEnd);
-    stdin.on("error", onEnd);
-    stdin.setRawMode(true);
-    stdout.write(prompt);
-    stdin.resume();
+    const ready = attempt(() => {
+      for (const event of END_EVENTS) stdin.on(event, onEnd);
+      stdin.on("data", onData);
+      stdin.setRawMode(true);
+      if (done) return;
+      stdout.write(prompt);
+      stdin.resume();
+    });
+    if (!ready || stdin.destroyed) finish(null);
   });
 }
 
@@ -125,7 +150,7 @@ async function setKey({ entry, home, dataDir, terminal, env, say }) {
     );
   }
   const baseUrl = providerBaseUrl(entry, env);
-  const key = await readHidden(terminal, `${entry.label} key (it is not shown while you type; Ctrl+C leaves): `);
+  const key = await readLine(terminal, `${entry.label} key (it is not shown while you type; Ctrl+C leaves): `);
   if (!key) throw new Error("no key was given; nothing was changed");
   if (!KEY_RE.test(key)) {
     throw new Error("the key has a space, a quote, a line break or another character that no key has; it was not saved");
@@ -135,7 +160,8 @@ async function setKey({ entry, home, dataDir, terminal, env, say }) {
   const result = await checkProviderKey(entry, key, baseUrl);
   if (result === "refused") throw new Error(`${entry.label} refused the key; it was not saved and nothing was changed`);
   if (result === "unavailable") {
-    const answer = await readHidden(terminal, `${entry.label}: ${CHECK_TEXT.unavailable}. Save without checking? [y/N] `);
+    const question = `${entry.label}: ${CHECK_TEXT.unavailable}. Save without checking? [y/N] `;
+    const answer = await readLine(terminal, question, YES_NO_RE);
     if (!/^y(es)?$/i.test(answer ?? "")) throw new Error("the key was not saved; nothing was changed");
   }
 

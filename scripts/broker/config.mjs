@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isPlainObject, isQuotablePath, writePrivateFileAtomic } from "../lib/common.mjs";
+import { isPlainObject, isQuotablePath, lstatOrNull, writePrivateFileAtomic } from "../lib/common.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
 
 export const BROKER_VERSION = "1.6.1";
@@ -571,7 +571,8 @@ function dotenvLineKey(rawLine) {
 }
 
 function writeDotenvLines(envPath, lines) {
-  writePrivateFileAtomic(envPath, Buffer.from(lines.join(""), "latin1"));
+  const linked = lstatOrNull(envPath)?.isSymbolicLink() && fs.existsSync(envPath);
+  writePrivateFileAtomic(linked ? fs.realpathSync(envPath) : envPath, Buffer.from(lines.join(""), "latin1"));
 }
 
 export function writeDotenvSecrets(home, secrets) {
