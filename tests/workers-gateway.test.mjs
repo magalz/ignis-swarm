@@ -1615,7 +1615,7 @@ describe("DeepSeekGateway errors inside an answer of 200", () => {
     id: "c",
     error: { code, message: "raw sk-other-2222 for acc-77", metadata: { raw: "acc-77" } },
     metadata: { workspace: "acc-77" },
-    choices: [{ index: 0, delta: { content: "" }, finish_reason: "error" }],
+    choices: [{ index: 0, delta: { content: "" }, finish_reason: "error", error: { code, message: "for acc-77" } }],
   });
   const standIn = {
     explainError: ({ status, json }) => (status === 429 && json?.error ? RATE_SENTENCE : null),
