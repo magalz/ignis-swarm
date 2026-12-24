@@ -567,8 +567,9 @@ export function createReviewRunRecorder({
     let cut = pending.length - heldLength;
     if (heldLength > 0) {
       let lineStart = lineStartBefore(pending, cut);
-      while (lineStart > 0 && cutsSecret(pending, lineStart, secretList)) lineStart = lineStartBefore(pending, lineStart - 1);
-      if (pending.length - lineStart <= MAX_SCANNED_CHARS) cut = lineStart;
+      const canHold = () => pending.length - lineStart <= MAX_SCANNED_CHARS;
+      while (lineStart > 0 && canHold() && cutsSecret(pending, lineStart, secretList)) lineStart = lineStartBefore(pending, lineStart - 1);
+      if (canHold()) cut = lineStart;
     }
     heldText[streamName] = pending.slice(cut);
     if (cut === 0) return;

@@ -102,7 +102,11 @@ const CMD_DELETE = new Set(["del", "erase", "rd", "rmdir"]);
 const EXPRESSION_COMMANDS = new Set(["iex", "invoke-expression"]);
 const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const EXEC_END = new Set([";", "+", "\\"]);
-const SH_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+const SH_COMMAND_FLAG = /^-[A-Za-z0-9]*c[A-Za-z0-9]*$/;
+const SH_SHORT_OPTIONS = /^[-+][A-Za-z0-9]*$/;
+const SH_LONG_OPTION = /^[-+]-(?:[A-Za-z_][\w-]*(?:=[\w-]+)?)?$/;
+const SH_OPTION_NAME = /^\w[\w-]*$/;
+const SH_OPTIONS_END = new Set(["-", "--", "+-"]);
 const CMD_FLAG = /^\/[ck]$/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WIDE_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=/s;
@@ -431,6 +435,26 @@ function isPowerShellFlag({ cmp }, full) {
   return cmp.length >= 2 && full.startsWith(cmp.toLowerCase());
 }
 
+function isShellOption({ cmp, quoted }) {
+  return SH_SHORT_OPTIONS.test(cmp) || SH_LONG_OPTION.test(cmp) || (!quoted && cmp.startsWith("-"));
+}
+
+function optionNamesAfter({ cmp }) {
+  if (cmp === "--option") return 1;
+  return SH_SHORT_OPTIONS.test(cmp) ? cmp.replace(/[^o]/gi, "").length : 0;
+}
+
+function shellScript(rest, flag) {
+  let at = flag;
+  let option;
+  do {
+    option = rest[at];
+    at += 1;
+    for (let left = optionNamesAfter(option); left > 0 && SH_OPTION_NAME.test(rest[at]?.cmp ?? ""); left -= 1) at += 1;
+  } while (!SH_OPTIONS_END.has(option.cmp) && at < rest.length && isShellOption(rest[at]));
+  return rest[at]?.text ?? null;
+}
+
 function shellPayload(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
@@ -440,13 +464,7 @@ function shellPayload(words, start) {
   }
   if (names.some((name) => SH_FAMILY.has(name))) {
     const flag = rest.findIndex((word) => SH_COMMAND_FLAG.test(word.cmp));
-    if (flag === -1) return null;
-    let at = flag + 1;
-    while (at < rest.length && !rest[at].quoted && rest[at].cmp.startsWith("-")) {
-      at += 1;
-      if (rest[at - 1].cmp === "--") break;
-    }
-    return rest[at]?.text ?? null;
+    return flag === -1 ? null : shellScript(rest, flag);
   }
   if (names.some((name) => POWERSHELL.has(name))) {
     const flag = rest.findIndex((word) => isPowerShellFlag(word, "-command"));
