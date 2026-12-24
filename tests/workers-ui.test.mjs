@@ -281,6 +281,9 @@ function createMockDom(html) {
       if (!docListeners.has(type)) docListeners.set(type, []);
       docListeners.get(type).push(fn);
     },
+    dispatchEvent: (event) => {
+      for (const fn of docListeners.get(event.type) || []) fn(event);
+    },
     write: () => {
       throw new Error("XSS policy violation: document.write is forbidden");
     },
@@ -369,12 +372,14 @@ function bootPanelSandbox() {
 
   vm.runInNewContext(scriptCode, sandbox, { filename: "workers-panel.inline.js" });
 
-  function deliverFromHost(data) {
+  function deliverFrom(source, data) {
     const list = winListeners.get("message") || [];
     for (const fn of list) {
-      fn({ data: structuredClone(data), source: windowObj.parent });
+      fn({ data: structuredClone(data), source });
     }
   }
+
+  const deliverFromHost = (data) => deliverFrom(windowObj.parent, data);
 
   function tickIntervals() {
     for (const entry of [...intervals.values()]) {
@@ -420,6 +425,7 @@ function bootPanelSandbox() {
     document,
     byId,
     postedMessages,
+    deliverFrom,
     deliverFromHost,
     tickIntervals,
     advanceTime,
@@ -1872,4 +1878,346 @@ test("names at most 20 nested repositories and counts the others, also those tha
   assert.match(await show({ nestedRepos }), /"repo-19" and 2 more\.$/);
   assert.match(await show({ nestedRepos: nestedRepos.slice(0, 20), nestedReposMore: 7 }), /"repo-19" and 7 more\.$/);
   assert.equal(await show({}), undefined);
+});
+
+function setPageHidden(panel, hidden) {
+  panel.document.hidden = hidden;
+  panel.document.dispatchEvent({ type: "visibilitychange" });
+}
+
+test("a hidden page does not poll, and a page shown again asks at once and polls on", async () => {
+  const panel = await bootReadyPanel();
+  setPageHidden(panel, true);
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 1);
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.snapshotCalls().length, 1);
+
+  assert.equal(panel.intervals.size, 1);
+  panel.tickIntervals();
+  assert.equal(panel.snapshotCalls().length, 2);
+});
+
+test("a page shown again gets a new snapshot also when an older one is still on its way", async () => {
+  const panel = await bootReadyPanel();
+  panel.tickIntervals();
+  setPageHidden(panel, true);
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 1, "only one snapshot at a time");
+
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.snapshotCalls().length, 2);
+});
+
+test("a page shown again stays quiet while the switch is off, and the switch does not start a hidden page", async () => {
+  const panel = await bootReadyPanel();
+  const togglePoll = panel.document.getElementById("toggle-poll");
+  const setSwitch = (checked) => {
+    togglePoll.checked = checked;
+    togglePoll.dispatchEvent({ type: "change" });
+  };
+  setSwitch(false);
+  setPageHidden(panel, true);
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 0);
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, true);
+  setSwitch(true);
+  assert.equal(panel.intervals.size, 0);
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 1);
+  assert.equal(panel.intervals.size, 1);
+});
+
+test("a page that is hidden at the start polls only after it is shown, and not before the host has answered", async () => {
+  const panel = bootPanelSandbox();
+  const snapshotCalls = () => panel.postedMessages.filter((m) => m.msg.params?.name === "worker_ui_snapshot");
+  setPageHidden(panel, true);
+  setPageHidden(panel, false);
+  assert.equal(snapshotCalls().length, 0);
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, true);
+  panel.completeHandshake();
+  await flushPromises();
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, false);
+  assert.equal(snapshotCalls().length, 1);
+  assert.equal(panel.intervals.size, 1);
+});
+
+test("ignores every message that does not come from the parent window", async () => {
+  const panel = await bootReadyPanel();
+  panel.tickIntervals();
+  const callId = panel.snapshotCalls()[0].id;
+  const sent = panel.postedMessages.length;
+  const before = panel.document.body.textContent;
+  const empty = makeSampleSnapshot({ workers: [], selected: null });
+
+  for (const source of [undefined, null, { postMessage() {} }]) {
+    for (const message of [
+      { id: 901, method: "ping" },
+      { id: 902, method: "unknown" },
+      { id: callId, result: { structuredContent: empty } },
+      { method: "ui/notifications/tool-result", params: { structuredContent: empty } },
+      { method: "ui/notifications/tool-input", params: { arguments: { selectedId: "w-beta", sourceFilter: "native" } } },
+      { method: "ui/notifications/host-context-changed", params: { theme: "light" } },
+    ]) {
+      panel.deliverFrom(source, { jsonrpc: "2.0", ...message });
+    }
+  }
+  await flushPromises();
+
+  assert.equal(panel.postedMessages.length, sent, "no answer");
+  assert.equal(panel.document.body.textContent, before);
+  assert.equal(panel.document.documentElement.dataset.theme, "dark");
+
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: makeSampleSnapshot() });
+  panel.tickIntervals();
+  const next = panel.snapshotCalls()[1];
+  assert.deepEqual(next.params.arguments, { sourceFilter: "all", selectedId: "w-alpha" });
+});
+
+function makeRemovalSnapshot(worker) {
+  const snapshot = makeSampleSnapshot();
+  Object.assign(snapshot.workers[0], { state: "stopped", worktreeError: REMOVAL_ERROR }, worker);
+  snapshot.selected.diff = null;
+  return snapshot;
+}
+
+async function bootRemovalPanel(worker) {
+  const panel = await bootReadyPanel();
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeRemovalSnapshot(worker) },
+  });
+  return {
+    ...panel,
+    diffText: () => panel.document.getElementById("pane-diff").textContent,
+    retryBtn: () => panel.document.querySelector(".diff-retry-removal"),
+  };
+}
+
+const NO_STOP = { send: false, cancel: false, stop: false, applyDiff: false, openFiles: true };
+
+test("offers Retry removal with its advice and its warning for a stopped worker whose folder is still there", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  assert.equal(panel.retryBtn().textContent, "Retry removal");
+  assert.ok(panel.diffText().startsWith(REMOVAL_ERROR), panel.diffText());
+  assert.match(panel.diffText(), /A program may still be using the folder: end it and try again\./);
+  assert.match(panel.diffText(), /deletes the folder with all changes in it that were not applied/);
+});
+
+test("offers no Retry removal without a failed removal, for a running worker or for another source", async () => {
+  for (const worker of [{ worktreeError: null }, { state: "working" }, { source: "native" }, { source: "reviewer" }]) {
+    const panel = await bootRemovalPanel(worker);
+    assert.equal(panel.retryBtn(), null, JSON.stringify(worker));
+    assert.doesNotMatch(panel.diffText(), /try again/);
+  }
+});
+
+test("Retry removal repeats the stop with removeWorktree once, and the reason disappears when it works", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  const button = panel.retryBtn();
+  button.click();
+  button.click();
+  assert.equal(panel.retryBtn().disabled, true);
+  panel.retryBtn().click();
+  assert.deepEqual(
+    panel.actionCalls().map((call) => call.params.arguments),
+    [{ action: "stop", id: "w-alpha", sourceFilter: "all", removeWorktree: true }],
+  );
+
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeRemovalSnapshot({ worktreeError: null }) });
+  assert.equal(panel.retryBtn(), null);
+  assert.equal(panel.diffText(), "No file changes yet.");
+  assert.equal(panel.banner.classList.contains("error"), false);
+});
+
+test("Retry removal shows the new reason when the folder is still in use, and can be repeated", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  panel.retryBtn().click();
+  const reason = "The worktree at /repo/.worktrees/w-alpha could not be removed: another reason";
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeRemovalSnapshot({ worktreeError: reason }) });
+
+  assert.ok(panel.diffText().startsWith(reason), panel.diffText());
+  assert.equal(panel.banner.classList.contains("error"), true);
+  assert.equal(panel.banner.textContent, "Action 'stop' failed for w-alpha: " + reason);
+  assert.equal(panel.retryBtn().disabled, false);
+
+  panel.retryBtn().click();
+  assert.equal(panel.actionCalls().length, 2);
+});
+
+test("Retry removal shows the message of a refused call and keeps the reason and the button", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  panel.retryBtn().click();
+  await panel.answer(panel.actionCalls()[0], toolError("Worker not found: w-alpha"));
+  assert.equal(panel.banner.textContent, "Action 'stop' failed for w-alpha: Worker not found: w-alpha");
+  assert.ok(panel.diffText().startsWith(REMOVAL_ERROR));
+  assert.equal(panel.retryBtn().disabled, false);
+});
+
+function withTimeZone(t, zone) {
+  const before = process.env.TZ;
+  t.after(() => {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  });
+  process.env.TZ = zone;
+}
+
+for (const [zone, updated, worker, board] of [
+  ["America/Fortaleza", "22:05:09", "21:30:05", "23:15:00"],
+  ["Asia/Kolkata", "06:35:09", "06:00:05", "07:45:00"],
+  ["UTC", "01:05:09", "00:30:05", "02:15:00"],
+]) {
+  test("shows every time of the panel in local time: " + zone, async (t) => {
+    withTimeZone(t, zone);
+    const panel = await bootReadyPanel();
+    const snapshot = makeSampleSnapshot({ generatedAt: "2026-12-10T01:05:09.000Z" });
+    snapshot.selected.events = [
+      { seq: 1, ts: "2026-12-10T00:30:05.000Z", type: "info" },
+      { seq: 2, ts: "2026-12-10Tbroken", type: "info" },
+    ];
+    snapshot.swarm = {
+      id: "s1",
+      boardMessages: [
+        { seq: 1, agent: "w1", text: "zone given", time: "2026-12-10T02:15:00+00:00" },
+        { seq: 2, agent: "w1", text: "already local", time: "2026-12-10 15:31:15" },
+        { seq: 3, agent: "w1", text: "no time" },
+      ],
+    };
+    panel.deliverFromHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: snapshot },
+    });
+
+    const times = (id) =>
+      panel.document.getElementById(id).querySelectorAll(".event-ts").map((node) => node.textContent);
+    assert.equal(panel.document.getElementById("snapshot-updated").textContent, updated);
+    assert.deepEqual(times("pane-feed"), [worker, "broken"]);
+    assert.deepEqual(times("pane-board"), [board, "2026-12-10 15:31:15", ""]);
+  });
+}
+
+async function showAnswer(text, mutate = () => {}) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  snapshot.workers = [{ ...snapshot.workers[0], lastResponsePreview: text }];
+  mutate(snapshot);
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: snapshot },
+  });
+  const inside = (node) => ({
+    text: node.textContent,
+    links: node.querySelectorAll("[title]").map((link) => [link.textContent, link.getAttribute("title")]),
+    clickable: node.querySelectorAll("a").length + node.querySelectorAll("[href]").length,
+  });
+  return { ...panel, inside, preview: inside(panel.document.querySelector(".worker-preview")) };
+}
+
+test("shows a Markdown link of the last answer as its label, with the address as the tooltip only", async () => {
+  const file = "file:///C:/Repos/demo/count.mjs";
+  for (const [answer, text, links] of [
+    ["Wrote [count.mjs](" + file + ").", "Wrote count.mjs.", [["count.mjs", file]]],
+    ["[a](x.y) and [b](#top), [c](docs/z)", "a and b, c", [["a", "x.y"], ["b", "#top"], ["c", "docs/z"]]],
+    ["[a](x(1).mjs)", "a", [["a", "x(1).mjs"]]],
+    ["[a](<C:/My Files/x.mjs>)", "a", [["a", "C:/My Files/x.mjs"]]],
+    ['[a](x.y "a title")', "a", [["a", "x.y"]]],
+    ["[list[0]](x.y)", "list[0]", [["list[0]", "x.y"]]],
+    ["[open [a](x.y)", "[open a", [["a", "x.y"]]],
+    ["([a](x.y))", "(a)", [["a", "x.y"]]],
+    ["[`a.mjs`](x.y)", "`a.mjs`", [["`a.mjs`", "x.y"]]],
+    ["one ` and [a](x.y)", "one ` and a", [["a", "x.y"]]],
+    ["`` one ` and [a](x.y)", "`` one ` and a", [["a", "x.y"]]],
+    ["`[c](x.y)` [a](x.y) `[c](x.y)`", "`[c](x.y)` a `[c](x.y)`", [["a", "x.y"]]],
+    ["one ` here\n\n[a](x.y)\n\nand ` there", "one ` here\n\na\n\nand ` there", [["a", "x.y"]]],
+    ["\\`[a](x.y)`", "\\`a`", [["a", "x.y"]]],
+    ["[<b>bold</b>](javascript:alert(1))", "<b>bold</b>", [["<b>bold</b>", "javascript:alert(1)"]]],
+  ]) {
+    const { preview, document } = await showAnswer(answer);
+    assert.deepEqual(preview, { text, links, clickable: 0 }, answer);
+    assert.equal(document.querySelectorAll("b").length, 0);
+  }
+});
+
+test("leaves a text that is not a complete link as it is", async () => {
+  for (const answer of [
+    "plain", "[a]", "[a] (x.y)", "[a](x.y", "[a](x.y(1)", "[a]()", "[](x.y)", "a](x.y)", "[a](see the notes.)",
+    "[a\nb](x.y)", "[a](x.y\nz)", "\\[a](x.y)", "[a][b]", "](", "[[[", ")](",
+    "arr[i](x)", "arr[i](x.y)", "_[i](x.y)", "f2[i](x.y)", "ação[i](x.y)", "m[0][i](x.y)", "get()[i](x.y)",
+    "[i](x)", "[i](<x y>)", '[i](x "a.b")', "[done](yes)",
+    "`[a](x.y)`", "``[a](x.y) ` [b](x.y)``", "`a\\` `[a](x.y)`", "[a](x.y `)`", "[a `](x.y)`",
+    "```js\nconst a = 1;\n\n[a](x.y)\n```",
+  ]) {
+    assert.deepEqual((await showAnswer(answer)).preview, { text: answer, links: [], clickable: 0 }, answer);
+  }
+});
+
+test("shows links as labels on the board, in the feed of a native worker and in the answer of a reviewer", async () => {
+  const answer = "See [count.mjs](file:///C:/count.mjs).";
+  const { document, inside } = await showAnswer("x", (snapshot) => {
+    snapshot.selected.events = [{ seq: 1, agent: "w1", text: answer }];
+    snapshot.swarm = { id: "s1", boardMessages: [{ seq: 1, agent: "w1", text: answer }] };
+  });
+  const expected = { text: "See count.mjs.", links: [["count.mjs", "file:///C:/count.mjs"]], clickable: 0 };
+  assert.deepEqual(document.querySelectorAll(".event-body").map(inside), [expected, expected]);
+
+  const reviewer = await showAnswer("x", (snapshot) => {
+    snapshot.workers[0].source = "reviewer";
+    snapshot.selected.review = { role: "blind", outputPreview: answer };
+  });
+  assert.deepEqual(reviewer.inside(reviewer.document.querySelector(".review-preview")), expected);
+});
+
+test("does not change a diff that contains a link", async () => {
+  const line = "+See [count.mjs](file:///C:/count.mjs).";
+  const { document } = await showAnswer("x", (snapshot) => {
+    snapshot.selected.diff.patch = line;
+  });
+  assert.equal(document.querySelector(".diff-line").textContent, line);
+});
+
+test("shows a link with a label or an address of more than 2,048 characters as it is written", async () => {
+  const longest = "x.".repeat(1_024);
+  for (const [label, address] of [["a", longest + "y"], [longest + "y", "x.y"]]) {
+    const { preview } = await showAnswer(`[${label}](${address})`);
+    assert.equal(preview.text, `[${label}](${address})`);
+  }
+  assert.equal((await showAnswer(`[${longest}](${longest})`)).preview.text, longest);
+});
+
+test("reads a very long answer without delay", async () => {
+  const size = 100_000;
+  for (const answer of [
+    "[".repeat(size),
+    "](".repeat(size),
+    "[a](".repeat(size),
+    "[".repeat(size) + "](".repeat(size),
+    "[a](x. ".repeat(size) + ")".repeat(size),
+    "(".repeat(size) + "[a](" + ")".repeat(size),
+    "[a](x".repeat(size) + ")".repeat(size),
+    "[a](x ".repeat(size) + " ".repeat(size) + ")".repeat(size),
+    "[".repeat(size) + " ".repeat(size) + "](x.y)".repeat(size),
+    "`".repeat(size) + "[".repeat(size) + "](",
+    "`[".repeat(size) + "](",
+    "`` ` ".repeat(size) + "[a](x.y)",
+    "[a](x.y) " + "\n ".repeat(size),
+    "[a](x.y)" + "\n".repeat(size),
+    Array.from({ length: 440 }, (_, i) => "`".repeat(i + 1)).join(" ") + "[a](x.y)",
+  ]) {
+    const started = performance.now();
+    const { preview } = await showAnswer(answer);
+    assert.ok(performance.now() - started < 2_000, answer.slice(0, 8));
+    assert.ok(preview.text.length > 0);
+  }
 });
