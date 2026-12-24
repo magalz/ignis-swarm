@@ -9,6 +9,7 @@ import { runAcceptanceReview, runAcceptanceReviewAsync } from "../scripts/run-ac
 import { runBlindReview, runBlindReviewAsync } from "../scripts/run-blind-review.mjs";
 import { runPlanReview, runPlanReviewAsync } from "../scripts/run-plan-review.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
+import { MAX_REVIEW_RUNS, REVIEW_RUN_TTL_MS } from "../scripts/workers/constants.mjs";
 import { cancelReviewRun, readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
@@ -384,6 +385,55 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
       });
     });
   });
+});
+
+describe("review runners: records of earlier reviews", () => {
+  for (const [role, runner] of [
+    ["plan", PLAN_RUNNER],
+    ["blind", BLIND_RUNNER],
+    ["acceptance", ACCEPTANCE_RUNNER],
+  ]) {
+    it(`a ${role} review removes old records and keeps those of reviews that run`, async () => {
+      await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+        const chain = { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] };
+        writeOnboardingState(dataDir, { planReview: chain, reviewRouting: chain });
+        const runsDir = path.join(dataDir, "review-runs");
+        fs.mkdirSync(path.join(runsDir, "blind-folder.json"), { recursive: true });
+        fs.writeFileSync(path.join(runsDir, "blind-broken.json"), "{", "utf8");
+        const writeRecord = (runId, ageMs, fields) => {
+          const at = new Date(Date.now() - ageMs).toISOString();
+          const record = { runId, role: "blind", state: "passed", startedAt: at, updatedAt: at, ...fields };
+          fs.writeFileSync(path.join(runsDir, `${runId}.json`), JSON.stringify(record), "utf8");
+        };
+        writeRecord("blind-running", REVIEW_RUN_TTL_MS * 3, { state: "running", runnerPid: process.pid });
+        writeRecord("blind-expired", REVIEW_RUN_TTL_MS + 60_000);
+        for (let i = 0; i < MAX_REVIEW_RUNS; i += 1) {
+          writeRecord(`blind-done-${String(i).padStart(2, "0")}`, (i + 1) * 60_000);
+        }
+
+        const args =
+          role === "plan"
+            ? ["--plan", planPath, "--cwd", repo, "--json"]
+            : ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"].filter(
+                (arg) => role === "acceptance" || (arg !== "--plan" && arg !== planPath)
+              );
+        const res = runNode(runner, args, {
+          env: { ...iso.env, IGNIS_CLAUDE_CMD: createFastVerdictShim(shimDir, "fast-claude") },
+          timeoutMs: 30_000,
+        });
+        assert.equal(res.status, 0, res.stderr);
+        assert.equal(JSON.parse(res.stdout).verdict, "PASS");
+
+        const names = fs.readdirSync(runsDir).map((name) => path.basename(name, ".json"));
+        const done = names.filter((name) => name.startsWith("blind-done-")).sort();
+        assert.equal(names.includes("blind-running"), true);
+        assert.equal(names.includes("blind-expired"), false);
+        assert.equal(done.length, MAX_REVIEW_RUNS - 2);
+        assert.equal(done.at(-1), `blind-done-${MAX_REVIEW_RUNS - 3}`);
+        assert.equal(names.length, MAX_REVIEW_RUNS + 2);
+      });
+    });
+  }
 });
 
 describe("review runners: a step handed to a swarm worker", () => {
