@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pause } from "./common.mjs";
-import "./program-lookup.mjs";
+import { spawnSyncWithInput } from "./spawn-input.mjs";
 
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const BUFFER_SLACK = 1024;
@@ -33,7 +32,7 @@ export function spawnGit(args, { timeoutMs, deadline = Infinity, ...options }) {
   if (leftMs < 1) {
     return { error: Object.assign(new Error("not started, no time is left"), { code: "ETIMEDOUT" }), status: null };
   }
-  return spawnSync("git", args, { ...options, timeout: Math.min(timeoutMs, leftMs), windowsHide: true });
+  return spawnSyncWithInput("git", args, { ...options, timeout: Math.min(timeoutMs, leftMs), windowsHide: true });
 }
 
 function git(cwd, args, { env, timeoutMs, deadline, input, maxBuffer, extraEnv } = {}) {
