@@ -1045,6 +1045,16 @@ describe("WorkerPool provider, model and effort of a spawn", () => {
     assert.deepEqual(chosen(spawned), ["openrouter", "maker/no-levels", null]);
   }));
 
+  it("keeps the saved provider for a saved model that has the name of a built-in one", withProvider(
+    { provider: "openrouter", defaultModel: "deepseek-flash" },
+    async (h) => {
+      assert.deepEqual(chosen(await h.spawn("w1")), ["openrouter", "deepseek-flash", null]);
+      assert.deepEqual(chosen(await h.spawn("w2", { model: "deepseek-flash" })), ["deepseek", "deepseek-flash", null]);
+      assert.deepEqual(h.listed, ["openrouter"]);
+    },
+    { json: { data: [listedModel("deepseek-flash")] } },
+  ));
+
   it("asks for the provider of another model when none is saved, and lists nothing", withProvider({}, async (h) => {
     fs.writeFileSync(path.join(h.tmp, "onboarding.json"), JSON.stringify({ version: 1, workers: { enabled: true } }));
     await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode/);
@@ -1563,6 +1573,7 @@ describe("WorkerPool shutdown while a worker is ending", () => {
       },
     });
     const refused = assert.rejects(h.spawn("w1", { isolation: "worktree" }), isBrokerStopping);
+    await nextTick();
     const shutdown = h.pool.shutdown();
     assert.equal(await hasSettled(shutdown), false);
     gatewayStarts();

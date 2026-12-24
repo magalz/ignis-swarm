@@ -4,7 +4,6 @@ import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
 import {
-  DEEPSEEK_MODELS,
   MAX_DIFF_PREVIEW_BYTES,
   MAX_EVENTS_PER_WORKER,
   MAX_SNAPSHOT_BYTES,
@@ -14,16 +13,18 @@ import {
   boundSnapshotPayload,
   estimateCostUsd,
   redactSecretValues,
-  resolveProviderKey,
   splitRedactedText,
   sumWorkerCosts,
   truncateUtf8,
   validatePermissionAndIsolation,
+  validateModelId,
+  validateWorkerEffort,
   validateWorkerId,
-  validateWorkerModel,
+  validateWorkerProvider,
 } from "./constants.mjs";
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import { DIFF_CACHE_TTL_MS } from "./native-swarm.mjs";
+import { chooseWorkerModel, findWorkerModel, listProviderModels, requireProviderKey } from "./provider-models.mjs";
 import { providerOf } from "./providers/index.mjs";
 import {
   applyWorktreeDiff,
@@ -43,10 +44,6 @@ const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /i
 function nonNegativeInt(value) {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
-}
-
-function resolveBuiltinModel(model) {
-  return { provider: "deepseek", spec: DEEPSEEK_MODELS[model], effort: null };
 }
 
 function zeroUsage() {
@@ -116,7 +113,7 @@ export class WorkerPool {
   #gatewayFactory;
   #acpFactory;
   #worktreeOps;
-  #resolveModel;
+  #listModels;
   #gateway = null;
   #gatewayStartPromise = null;
   #gatewayInfo = null;
@@ -133,7 +130,7 @@ export class WorkerPool {
     gatewayFactory,
     acpFactory,
     worktreeOps,
-    resolveModel = resolveBuiltinModel,
+    listModels = listProviderModels,
     env,
     now = () => new Date(),
   } = {}) {
@@ -141,7 +138,7 @@ export class WorkerPool {
     this.#dataDir = typeof dataDir === "string" && dataDir.trim() ? dataDir : brokerDataDir(this.#home);
     this.#env = env;
     this.#now = now;
-    this.#resolveModel = resolveModel;
+    this.#listModels = listModels;
     this.#gatewayFactory =
       typeof gatewayFactory === "function"
         ? gatewayFactory
@@ -475,7 +472,9 @@ export class WorkerPool {
   async spawn({
     id,
     task,
+    provider: requestedProvider,
     model: requestedModel,
+    effort: requestedEffort,
     cwd,
     isolation = "worktree",
     permissionMode = "accept-edits",
@@ -483,7 +482,9 @@ export class WorkerPool {
     wait = false,
   } = {}) {
     validateWorkerId(id);
-    if (requestedModel !== undefined) validateWorkerModel(requestedModel);
+    if (requestedProvider !== undefined) validateWorkerProvider(requestedProvider);
+    if (requestedModel !== undefined) validateModelId(requestedModel);
+    if (requestedEffort !== undefined) validateWorkerEffort(requestedEffort);
     validatePermissionAndIsolation(permissionMode, isolation);
     if (typeof task !== "string" || !task.trim()) {
       throw new WorkerError("validation", "Worker task must be a non-empty string");
@@ -491,17 +492,14 @@ export class WorkerPool {
 
     this.#requireNotShuttingDown();
     const settings = this.#requireEnabledSettings();
-    const model = requestedModel ?? settings.defaultModel;
-    const { provider, spec, effort } = this.#resolveModel(model);
+    const choice = chooseWorkerModel(
+      { provider: requestedProvider, model: requestedModel, effort: requestedEffort },
+      settings,
+    );
+    const { provider } = choice;
     const sandbox = requestedSandbox ?? settings.sandbox;
-
-    const apiKey = resolveProviderKey(provider, this.#home, this.#env ?? process.env);
-    if (!apiKey) {
-      throw new WorkerError(
-        "config",
-        `${providerOf(provider).keyName} not configured in environment or ~/.ignis-broker/.env`,
-      );
-    }
+    const env = this.#env ?? process.env;
+    const apiKey = requireProviderKey(provider, this.#home, env);
 
     if (this.#pendingSpawns.has(id)) {
       throw new WorkerError("conflict", `Worker "${id}" is already starting`);
@@ -541,6 +539,8 @@ export class WorkerPool {
     try {
       this.#providerKeys.set(provider, apiKey);
       this.#usedSecrets.add(apiKey);
+      const { spec, effort } = await findWorkerModel(choice, this.#listModels, { apiKey, env });
+      this.#requireNotShuttingDown();
       const gwInfo = await this.#ensureGateway();
       this.#requireNotShuttingDown();
       this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider));
@@ -568,7 +568,7 @@ export class WorkerPool {
       worker = {
         id,
         provider,
-        model,
+        model: spec.id,
         spec,
         effort,
         state: "starting",
@@ -602,7 +602,7 @@ export class WorkerPool {
       client = this.#acpFactory({
         workerId: id,
         cwd: workerCwd,
-        model,
+        model: spec.id,
         gatewayUrl: gwInfo.url,
         gatewayToken: routeToken,
         permissionMode,

@@ -4,7 +4,7 @@ import { removeDotenvSecret, writeDotenvSecrets } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { pluginScript } from "../lib/common.mjs";
 import { resolveProviderKey } from "./constants.mjs";
-import { normalizeUpstreamBaseUrl } from "./deepseek-gateway.mjs";
+import { listProviderModels, providerBaseUrl } from "./provider-models.mjs";
 import { PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
 
 const KEY_CHECK_TIMEOUT_MS = 15_000;
@@ -104,13 +104,17 @@ function readLine({ stdin, stdout }, prompt, visible = null) {
   });
 }
 
-function providerBaseUrl(entry, env) {
-  if (!entry.baseUrlEnv) return entry.baseUrl;
-  return normalizeUpstreamBaseUrl(env[entry.baseUrlEnv] || entry.baseUrl).replace(/\/v1$/, "");
+async function listedModels(entry, key, env) {
+  try {
+    const { models, source } = await listProviderModels(entry.id, { apiKey: key, env, entryOf: () => entry });
+    return source === "live" ? models : null;
+  } catch {
+    return null;
+  }
 }
 
-async function checkProviderKey(entry, key, baseUrl) {
-  const { method, path, body } = entry.keyCheck({ models: null });
+async function checkProviderKey(entry, key, baseUrl, env) {
+  const { method, path, body } = entry.keyCheck({ models: await listedModels(entry, key, env) });
   let status;
   let json;
   try {
@@ -157,7 +161,7 @@ async function setKey({ entry, home, dataDir, terminal, env, say }) {
   }
 
   say(`Checking the key with ${entry.label}...`);
-  const result = await checkProviderKey(entry, key, baseUrl);
+  const result = await checkProviderKey(entry, key, baseUrl, env);
   if (result === "refused") throw new Error(`${entry.label} refused the key; it was not saved and nothing was changed`);
   if (result === "unavailable") {
     const question = `${entry.label}: ${CHECK_TEXT.unavailable}. Save without checking? [y/N] `;
@@ -185,7 +189,7 @@ async function showKeys({ entries, home, env, flags, say }) {
         label: entry.label,
         keyName: entry.keyName,
         status: key ? `set (${source})` : "not set",
-        ...(flags.check ? { check: key ? await checkProviderKey(entry, key, providerBaseUrl(entry, env)) : null } : {}),
+        ...(flags.check ? { check: key ? await checkProviderKey(entry, key, providerBaseUrl(entry, env), env) : null } : {}),
       };
     }),
   );

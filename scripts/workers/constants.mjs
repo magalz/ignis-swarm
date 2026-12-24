@@ -1,5 +1,5 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
-import { PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
+import { PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
 
 export { PEAK_PRICE_FACTOR, isPeakHour } from "./providers/deepseek.mjs";
 
@@ -10,6 +10,7 @@ export const DEEPSEEK_MODELS = Object.freeze(
 export const DEFAULT_WORKER_MODEL = "deepseek-flash";
 
 export const MODEL_ID_RE = /^[~A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,127}$/;
+export const EFFORT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const NATIVE_MEMBER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -117,8 +118,23 @@ export function validateModelId(model) {
   return model;
 }
 
-export function validateWorkerProvider(provider) {
+export function validateWorkerProvider(provider, providers = PROVIDERS) {
+  const entry = providers.get(provider);
+  if (!entry) {
+    const ready = [...providers.values()].filter((known) => known.ready).map((known) => known.id);
+    throw new WorkerError("validation", `Unknown provider: ${String(provider)} (accepted providers: ${ready.join(", ")})`);
+  }
+  if (!entry.ready) {
+    throw new WorkerError("validation", `${entry.label} is not ready to be used by workers yet`);
+  }
   return provider;
+}
+
+export function validateWorkerEffort(effort) {
+  if (typeof effort !== "string" || !EFFORT_RE.test(effort)) {
+    throw new WorkerError("validation", `Invalid effort: ${String(effort)}`);
+  }
+  return effort;
 }
 
 export function validatePermissionAndIsolation(permissionMode, isolation) {
