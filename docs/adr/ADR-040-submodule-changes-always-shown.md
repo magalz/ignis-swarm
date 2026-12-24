@@ -30,7 +30,7 @@ scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-a
 - A changed submodule shows as `-dirty`, without its lines (AGYSWM-237).
 - A submodule inside a submodule can still hide a change (AGYSWM-237).
 - The snapshot does not notice a second change in a submodule that was already dirty (AGYSWM-237).
-- A worker's apply does not move a submodule (AGYSWM-238).
+- A worker's apply does not touch a submodule: its change stays out of the patch, and the answers of `check` and `apply` name it in `submodulesNotApplied` (AGYSWM-238).
 - Other ways to keep lines out of a diff are the subject of ADR-050.
 
 ## Verification & Links

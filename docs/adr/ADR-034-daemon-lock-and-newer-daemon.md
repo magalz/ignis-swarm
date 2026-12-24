@@ -4,7 +4,7 @@ title: "The Daemon Lock and a Newer Daemon"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-206, AGYSWM-219, AGYSWM-251, AGYSWM-261, AGYSWM-265, AGYSWM-270, AGYSWM-271]
+issues: [AGYSWM-206, AGYSWM-219, AGYSWM-251, AGYSWM-261, AGYSWM-265, AGYSWM-270, AGYSWM-271, AGYSWM-282]
 scope: [scripts/broker/lifecycle.mjs]
 ---
 
@@ -26,6 +26,7 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - A marker older than 10 s counts as abandoned. The next process takes the marker with the next number.
 - `stop` takes the same lock. It removes `daemon.json` only when it names the process that was stopped, or one that is dead or not this broker.
 - A daemon of a newer major version that answers `/health` is left running: before the lock, under it and while the client waits for a started daemon. The error names both versions and says what to do. One that does not answer is replaced, like any other daemon.
+- Before the start of a client ends a daemon of ours that did not answer two probes of 400 ms, it asks once more, for up to 5 s: a long git call or the removal of a worktree can block a daemon that long (AGYSWM-282). Replacing one that really hangs takes that much longer.
 - `stop` also ends a daemon that does not answer `/health`. It asks for a shutdown and waits; when the process is still there, it confirms once whose it is, and only then kills it.
 - `daemon.json` holds the real path of the data folder. `stop` and the start of the daemon never ask, reuse or end a daemon that is registered for another existing folder, for example in a folder that was copied while its daemon ran. They remove the stale file.
 - A registered folder that does not exist here does not make it a daemon of another folder: the data folder was renamed, or another system, for example a container, sees it under another path. Without this rule, each change between two such systems that share the local network would start one more daemon.
@@ -45,7 +46,7 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - After the change, the measurement had 0 overlaps of 750 (3 processes) and 0 of 346 (5 processes).
 - Clients of older versions still remove the lock by renaming.
 - Two holders are still possible when a process is frozen for more than 10 s inside the removal.
-- The same holds when a process takes more than about 63 s on Windows between creating and writing the lock.
+- The same holds when a process takes more than about 68 s on Windows between creating and writing the lock.
 - A clock that jumps back keeps a marker young.
 - A crash between the two removals leaves an empty marker file.
 - Where Windows restricts PowerShell (Constrained Language Mode), the encoding cannot be set, and a folder with characters outside ASCII is still not recognized. When such a daemon hangs, `stop` and the start fail and name its process number, if it wrote the path. For an older one, `daemon.json` is removed while it runs.
@@ -59,7 +60,7 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - A client of an older version does not compare the folder: in a copy, it still ends the daemon of the original.
 - In a copy of the folder of a daemon that did not write the path, the start still reuses that daemon when its version is accepted. A higher version number of the plugin ends this.
 - The session-start hook does not compare the folder: in a copy it still asks the daemon of the original (AGYSWM-284).
-- `stop` fails when the data folder is not writable. It waits about 111 s at most for the lock on Windows, and less on other systems.
+- `stop` fails when the data folder is not writable. It waits about 121 s at most for the lock on Windows, and less on other systems.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/lifecycle.mjs` (`acquireLock`, `claimLockRemoval`, `removeLock`, `isReusable`, `ensureDaemon`, `stopDaemon`, `pidIdentity`, `isSameFolder`, `folderIdentity`)
