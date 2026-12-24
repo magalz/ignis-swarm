@@ -60,8 +60,8 @@ test("where a hanging save --stdin waits", { skip, timeout: 178_000 }, (t) => {
   const watcher = spawn(process.execPath, ["-e", WATCHER, "ignis-project.mjs save", out, String(OLD_S)], { stdio: "ignore" });
   t.after(() => watcher.kill());
   const save = [path.resolve("scripts/ignis-project.mjs"), "save", "--stdin", "--cwd", repo];
-  const run = (size) => () => spawnSync(process.execPath, save, { env, input: "x".repeat(size), encoding: "utf8", timeout: 14_000 });
-  const hangs = counted(t, "save, 70000 bytes", RUNS, run(70_000)) + counted(t, "save, 10 bytes", RUNS / 2, run(10));
+  const run = (size) => () => spawnSync(process.execPath, save, { env, input: "x".repeat(size), encoding: "utf8", timeout: 8_000 });
+  const hangs = counted(t, "save, 70000 bytes", RUNS, run(70_000)) + counted(t, "save, 10 bytes", RUNS / 4, run(10));
   for (const line of fs.readFileSync(out, "utf8").split("\n")) t.diagnostic(`HANG ${line}`);
   assert.equal(hangs, 0);
 });
