@@ -1854,3 +1854,100 @@ describe("WorkerPool snapshot with nested repositories", () => {
     await h.pool.shutdown();
   }));
 });
+
+describe("WorkerPool snapshot diff cache", () => {
+  async function startCached(tmp) {
+    let clock = 1_800_000_000_000;
+    const h = makePoolHarness(tmp, { now: () => new Date(clock) });
+    let version = 0;
+    h.worktrees.nextDiff = () => ({ files: [], stat: "", patch: "v" + ++version, truncated: false, bytes: 2 });
+    await h.spawn("w1", { isolation: "worktree" });
+    return {
+      ...h,
+      client: h.acp.clients.get("w1"),
+      wait: (ms) => { clock += ms; },
+      reads: () => h.worktrees.diffed.length,
+      shown: async () => (await h.pool.snapshot({ selectedId: "w1" })).selected.diff?.patch ?? null,
+    };
+  }
+
+  it("reads no diff for a second snapshot 3 s after the first, and a new one after 10 s", withDir(makeEnabledDir, async (tmp) => {
+    const h = await startCached(tmp);
+    assert.equal(await h.shown(), "v1");
+    h.wait(3_000);
+    assert.equal(await h.shown(), "v1");
+    h.wait(6_999);
+    assert.equal(await h.shown(), "v1");
+    assert.equal(h.reads(), 1);
+    h.wait(1);
+    assert.equal(await h.shown(), "v2");
+    await h.pool.shutdown();
+  }));
+
+  it("reads the diff anew for a status and for every mode of the diff tool", withDir(makeEnabledDir, async (tmp) => {
+    const h = await startCached(tmp);
+    await h.shown();
+    assert.equal((await h.pool.status({ id: "w1", includeDiff: true })).diff.patch, "v2");
+    assert.equal((await h.pool.status({ includeDiff: true })).workers[0].diff.patch, "v3");
+    assert.equal((await h.pool.diff({ id: "w1" })).patch, "v4");
+    await h.pool.diff({ id: "w1", mode: "check" });
+    assert.deepEqual(h.worktrees.applied.map((call) => call.mode), ["diff", "check"]);
+    await h.pool.shutdown();
+  }));
+
+  it("shows a new diff after a turn ended, also when it failed", withDir(makeEnabledDir, async (tmp) => {
+    for (const end of [(client) => client.resolvePrompt({ text: "done" }), (client) => client.rejectPrompt(new Error("no"))]) {
+      const h = await startCached(tmp);
+      const before = await h.shown();
+      end(h.client);
+      await nextTick();
+      const reads = h.reads();
+      const after = await h.shown();
+      assert.notEqual(after, before);
+      assert.equal(h.reads(), reads + 1);
+      await h.pool.shutdown();
+    }
+  }));
+
+  it("shows a new diff after an apply and after a stop, and none after the removal", withDir(makeEnabledDir, async (tmp) => {
+    const h = await startCached(tmp);
+    assert.equal(await h.shown(), "v1");
+    await h.pool.diff({ id: "w1", mode: "apply" });
+    assert.equal(await h.shown(), "v2");
+
+    const close = h.client.close.bind(h.client);
+    h.client.close = async () => {
+      await close();
+      await nextTick();
+      await h.shown();
+    };
+    await h.pool.stop({ id: "w1" });
+    const reads = h.reads();
+    await h.shown();
+    assert.equal(h.reads(), reads + 1, "a diff read while the worker was closing is not kept");
+
+    await h.pool.stop({ id: "w1", removeWorktree: true });
+    assert.equal(await h.shown(), null);
+  }));
+
+  it("does not keep a diff that could not be read, nor one that was cut for a small snapshot", withDir(makeEnabledDir, async (tmp) => {
+    const h = await startCached(tmp);
+    const read = h.worktrees.nextDiff;
+    h.worktrees.nextDiff = () => {
+      throw new Error("git failed");
+    };
+    assert.equal(await h.shown(), null);
+    h.worktrees.nextDiff = read;
+    assert.equal(await h.shown(), "v1");
+
+    h.wait(10_000);
+    const patch = "x".repeat(20_000);
+    h.worktrees.nextDiff = () => ({ files: [], stat: "", patch, truncated: false, bytes: patch.length });
+    const board = new BoardAggregator({
+      workerPool: h.pool, home: tmp, dataDir: tmp, brainDir: path.join(tmp, "brain"), env: {}, maxSnapshotBytes: 5_000,
+    });
+    assert.equal((await board.snapshot({ selectedId: "w1" })).selected.diff.truncated, true);
+    assert.equal(await h.shown(), patch);
+    await h.pool.shutdown();
+  }));
+});
