@@ -28,7 +28,11 @@ function readPrices(pricing) {
   const cachedReadUsdPer1M = usdPer1M(cached);
   const hasExtraCharge = [request, thinking].some((price) => (price ?? null) !== null && usdPer1M(price) !== 0);
   const hasOddCachedPrice = (cached ?? null) !== null && cachedReadUsdPer1M === null;
-  if (inputUsdPer1M === null || outputUsdPer1M === null || hasOddCachedPrice || hasExtraCharge || overrides) {
+  const hasCostlyCacheWrite = [pricing?.input_cache_write, pricing?.input_cache_write_1h].some((price) => {
+    const usd = usdPer1M(price);
+    return (price ?? null) !== null && (usd === null || usd > inputUsdPer1M);
+  });
+  if (inputUsdPer1M === null || outputUsdPer1M === null || hasOddCachedPrice || hasExtraCharge || hasCostlyCacheWrite || overrides) {
     return null;
   }
   return Object.freeze({ inputUsdPer1M, cachedReadUsdPer1M, outputUsdPer1M });
@@ -83,6 +87,7 @@ function explainError({ status, json }) {
     const sentence = LIMIT_SENTENCES.get(json?.error?.metadata?.limit_source);
     if (sentence) return sentence;
   }
+  if (status === 401) return "OpenRouter refused the key; check OPENROUTER_API_KEY.";
   if (status === 402) return "The OpenRouter account has no credit; add credit to it.";
   if (status === 404) return "OpenRouter does not offer this model for this request any more; choose another model.";
   if (status === 429) return "OpenRouter got too many requests; wait a moment, then try again.";
