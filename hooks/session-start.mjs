@@ -10,7 +10,7 @@ import {
   loadOnboardingWithDiagnostics,
   probeMcpsAndClis,
 } from "../scripts/broker/onboarding.mjs";
-import { isMainModule, isQuotablePath, pluginScript } from "../scripts/lib/common.mjs";
+import { isMainModule, isQuotablePath, pluginScript, workersCommand } from "../scripts/lib/common.mjs";
 import { formatChainSummary, resolveEffectiveChain, validateFallbackChain } from "../scripts/lib/review-chain.mjs";
 import { readActiveManifest, resolveWorkspaceRoot, WORKSPACE_STATE_DIR } from "../scripts/lib/workspace-state.mjs";
 import { PROJECT_STATE_FILE, listTrackedStateFiles, readProjectState } from "../scripts/lib/project-state.mjs";
@@ -432,7 +432,7 @@ export function buildWorkersNotice(workers, env = process.env, homeDir = brokerH
   return (
     `[ignis-swarm][Workers] enabled (provider=${label}, key=missing, ${details}). ` +
     `No worker can start until the ${label} key is set. Show the user this command for a terminal of their own, and never ask for the key in the chat: ` +
-    `node "${pluginScript("ignis-workers.mjs")}" key set ${provider}. ${board}`
+    `${workersCommand(`key set ${provider}`)}. ${board}`
   );
 }
 
