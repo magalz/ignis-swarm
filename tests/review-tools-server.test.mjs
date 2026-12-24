@@ -231,6 +231,14 @@ test("git_show tells of left out lines in the part of a long patch that has them
   assert.match(last.parts.at(-1), /marks it as binary/);
 });
 
+test("git_show keeps the limit when a full part of a patch has left out lines", async (t) => {
+  const long = Array.from({ length: 6000 }, (_, i) => `line ${i + 1}\n`).join("");
+  const { call } = start(t, setup(t, { files: { "a.txt": "hidden\n", "z.txt": long, ".gitattributes": "a.txt -diff\n" } }));
+  const { parts } = await call("git_show", { rev: "HEAD" });
+  assert.equal(parts.length, 3);
+  assert.match(parts[2], /marks it as binary/);
+});
+
 test("git_show gives a submodule change that the repository asks to ignore or to expand", async (t) => {
   const ctx = setup(t, { files: { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' } });
   const [before, after] = ["a".repeat(40), "b".repeat(40)];
@@ -565,6 +573,7 @@ test("a cancel that names no open request changes nothing, and initialize is nev
   for (const id of [1, "init", "unknown", null, undefined, {}, ["1"]]) server.raw(cancel(id));
   for (const params of [undefined, null, "1", 1, ["1"]]) server.raw(message(CANCEL, params));
   server.raw(message(CANCEL, { requestId: "1" }, "with-id"));
+  server.raw(message(CANCEL, { requestId: "1" }, null));
   await server.request("ping");
   assert.equal(answersTo(server, "with-id")[0].error.code, -32601);
   fs.writeFileSync(path.join(ctx.repo, "go"), "");
