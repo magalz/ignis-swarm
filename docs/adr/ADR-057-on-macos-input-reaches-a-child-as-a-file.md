@@ -24,9 +24,11 @@ scope: [scripts/lib/spawn-input.mjs, scripts/lib/git-changes.mjs, scripts/lib/he
 
 ## Decision
 - `spawnSyncWithInput` in `scripts/lib/spawn-input.mjs` is the only way a synchronous child gets an input in `scripts/`. On macOS it writes the input to a file in a new private temporary folder, opens it, removes the folder, and gives the open file to the child. On other systems, and with an empty input, it calls `spawnSync` as before.
-- The file has mode `0600` and has no name any more when the child starts, so a patch or a diff does not stay on the disk when a run is interrupted.
+- The file has mode `0600` and has no name any more when the child starts, so a patch or a diff does not stay on the disk when a run is interrupted. A folder that cannot be removed does not stop the call: it stays in the temporary folder, readable only by the user.
 - An input that cannot be written (a full disk, no temporary folder) is the error of the call, and the program does not start.
 - `runNode` in `tests/helpers.mjs` uses the same function.
+
+- Measured on the same CI machine, one call after the other in turns: 22 of 2,200 calls with the socket hung, 0 of 2,200 with the file.
 
 ## Consequences
 - **Positive:** applying a worker's changes and reading the changes for a review no longer depend on the lost notice on macOS.

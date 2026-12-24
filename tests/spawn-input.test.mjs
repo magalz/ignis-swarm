@@ -10,6 +10,7 @@ import { runNode } from "./helpers.mjs";
 const READER = `
 const fs = require("node:fs");
 const file = fs.fstatSync(0).isFile();
+if (file && process.platform !== "win32") require("node:assert").equal(fs.fstatSync(0).mode & 0o777, 0o600);
 const text = fs.readFileSync(0);
 process.stdout.write(JSON.stringify({ file, bytes: text.length, last: text.at(-1) ?? null }));
 `;
@@ -63,6 +64,30 @@ test("an input that cannot be written is the error of the call, and the program 
   const res = withTemp(temp, () => spawnSyncWithInput(process.execPath, ["-e", READER], { input: "x" }, "darwin"));
   assert.equal(res.error?.code, "ENOENT");
   assert.deepEqual({ ...res, error: null }, { error: null, status: null, signal: null, stdout: "", stderr: "" });
+});
+
+test("a full disk is the error of the call, and the folder is removed", (t) => {
+  const temp = tempDir(t);
+  t.mock.method(fs, "writeFileSync", () => {
+    throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  });
+  const res = withTemp(temp, () => spawnSyncWithInput(process.execPath, ["-e", READER], { input: "x" }, "darwin"));
+  assert.equal(res.error?.code, "ENOSPC");
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test("a folder that cannot be removed does not stop the call", (t) => {
+  const temp = tempDir(t);
+  t.mock.method(fs, "rmSync", () => {
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  });
+  withTemp(temp, () => assert.deepEqual(read("x", "darwin"), { file: true, bytes: 1, last: 120 }));
+  t.mock.restoreAll();
+});
+
+test("the limit of the output holds for a child that reads a file", () => {
+  const res = spawnSyncWithInput(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], { input: BIG, maxBuffer: 1000, timeout: 15_000 }, "darwin");
+  assert.equal(res.error?.code, "ENOBUFS");
 });
 
 test("a child that is stopped by its time limit leaves nothing of its input", (t) => {
