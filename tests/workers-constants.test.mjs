@@ -39,6 +39,7 @@ import {
   validateWorkerId,
   validateModelId,
   validateWorkerModel,
+  validateWorkerProvider,
   validatePermissionAndIsolation,
   parseBoardItemId,
   validateBoardItemId,
@@ -184,6 +185,19 @@ describe("validateModelId", () => {
         () => validateModelId(bad),
         (err) => err instanceof WorkerError && err.kind === "validation" && /Invalid worker model/.test(err.message),
         String(bad),
+      );
+    }
+  });
+});
+
+describe("validateWorkerProvider", () => {
+  it("accepts a ready provider and refuses one that is not ready or not known", () => {
+    const providers = new Map([["now", { id: "now", label: "Now", ready: true }], ["soon", { id: "soon", label: "Soon", ready: false }]]);
+    assert.equal(validateWorkerProvider("now", providers), "now");
+    for (const [id, pattern] of [["soon", /Soon is not ready/], ["nobody", /nknown provider.*: now\)/]]) {
+      assert.throws(
+        () => validateWorkerProvider(id, providers),
+        (err) => err instanceof WorkerError && err.kind === "validation" && pattern.test(err.message),
       );
     }
   });

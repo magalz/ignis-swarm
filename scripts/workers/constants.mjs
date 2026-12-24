@@ -117,6 +117,10 @@ export function validateModelId(model) {
   return model;
 }
 
+export function validateWorkerProvider(provider) {
+  return provider;
+}
+
 export function validatePermissionAndIsolation(permissionMode, isolation) {
   if (typeof permissionMode !== "string" || !VALID_PERMISSION_MODES.has(permissionMode)) {
     throw new WorkerError("validation", `Invalid permission mode: ${String(permissionMode)}`);

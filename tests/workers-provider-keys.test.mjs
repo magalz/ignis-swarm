@@ -119,7 +119,11 @@ test("key set checks the key with the provider, saves it and never shows it", as
   const res = await run(["set", "deepseek"], { replies: [`${KEY}\r`] });
   assert.equal(res.error, null);
   assert.equal(file(), SAVED);
-  assert.deepEqual(provider.requests, [{ method: "GET", url: "/user/balance", authorization: `Bearer ${KEY}` }]);
+  const authorization = `Bearer ${KEY}`;
+  assert.deepEqual(provider.requests, [
+    { method: "GET", url: "/models", authorization },
+    { method: "GET", url: "/user/balance", authorization },
+  ]);
   assert.deepEqual(res.terminal.rawModes, [true, false]);
   assert.match(res.text, /saved/i);
   assert.doesNotMatch(res.text, /warning|ignis-onboarding/i);
@@ -129,7 +133,20 @@ test("a base address that ends in /v1 is checked at the same place", async (t) =
   const provider = await standIn(t);
   const { run } = await setup(t, { env: { DEEPSEEK_BASE_URL: `${provider.url}/v1/` } });
   assert.equal((await run(["set", "deepseek"], { replies: [`${KEY}\r`] })).error, null);
-  assert.deepEqual(provider.requests.map((r) => r.url), ["/user/balance"]);
+  assert.deepEqual(provider.requests.map((r) => r.url), ["/models", "/user/balance"]);
+});
+
+test("the check of a key gets the models that this key can list, or null without a list", async (t) => {
+  for (const [answer, expected] of [[{ status: 200, json: { data: [{ id: "deepseek-new" }] } }, ["deepseek-new"]], [DOWN, null]]) {
+    const { run } = await setup(t, { answer });
+    const seen = [];
+    const keyCheck = ({ models }) => {
+      seen.push(models?.map((spec) => spec.id) ?? null);
+      return providerOf("deepseek").keyCheck({ models });
+    };
+    await run(["set", "deepseek"], { replies: [`${KEY}\r`, "n\r"], entryOf: fakeEntry({ keyCheck }) });
+    assert.deepEqual(seen, [expected]);
+  }
 });
 
 test("a base address that is not safe is refused before the key is asked for", async (t) => {
@@ -380,7 +397,7 @@ test("the check ends after 15 seconds without an answer", async (t) => {
   });
   const res = await run(["set", "deepseek"], { replies: [`${KEY}\r`, "n\r"] });
   assert.match(res.text, /save without checking\?/i);
-  assert.deepEqual(limits, [15_000]);
+  assert.deepEqual(limits, [15_000, 15_000]);
 });
 
 for (const [name, eol] of [["LF", "\n"], ["CRLF", "\r\n"]]) {
