@@ -264,6 +264,13 @@ export class DeepSeekGateway {
   }
 
   addRoute({ provider, spec, effort, apiKey, sessionId }) {
+    const { ready, label } = this.#providerOf(provider);
+    if (!ready) {
+      throw new Error(`The provider ${label} is not ready`);
+    }
+    if (typeof spec?.id !== "string" || !spec.id.trim()) {
+      throw new Error("A route needs the spec of its model, with an id");
+    }
     if (effort !== null && !spec.efforts?.includes(effort)) {
       throw new Error(`The model ${spec.id} has no effort "${String(effort)}"`);
     }
@@ -356,6 +363,7 @@ export class DeepSeekGateway {
   }
 
   async close() {
+    this.#routes.clear();
     if (!this.#server) {
       this.#running = false;
       return;

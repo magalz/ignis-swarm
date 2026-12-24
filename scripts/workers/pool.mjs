@@ -860,6 +860,7 @@ export class WorkerPool {
     this.#shuttingDown = true;
     if (this.#gatewayStartPromise) this.#trackClosing(this.#gatewayStartPromise);
     for (const worker of this.#workers.values()) {
+      this.#closeRoute(worker.routeToken);
       if (ACTIVE_STATES.has(worker.state)) {
         worker.state = "stopped";
         worker.updatedAt = new Date().toISOString();
