@@ -2062,3 +2062,47 @@ test("Retry removal shows the message of a refused call and keeps the reason and
   assert.ok(panel.diffText().startsWith(REMOVAL_ERROR));
   assert.equal(panel.retryBtn().disabled, false);
 });
+
+function withTimeZone(t, zone) {
+  const before = process.env.TZ;
+  t.after(() => {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  });
+  process.env.TZ = zone;
+}
+
+for (const [zone, updated, worker, board] of [
+  ["America/Fortaleza", "22:05:09", "21:30:05", "23:15:00"],
+  ["Asia/Kolkata", "06:35:09", "06:00:05", "07:45:00"],
+  ["UTC", "01:05:09", "00:30:05", "02:15:00"],
+]) {
+  test("shows every time of the panel in local time: " + zone, async (t) => {
+    withTimeZone(t, zone);
+    const panel = await bootReadyPanel();
+    const snapshot = makeSampleSnapshot({ generatedAt: "2026-12-10T01:05:09.000Z" });
+    snapshot.selected.events = [
+      { seq: 1, ts: "2026-12-10T00:30:05.000Z", type: "info" },
+      { seq: 2, ts: "2026-12-10Tbroken", type: "info" },
+    ];
+    snapshot.swarm = {
+      id: "s1",
+      boardMessages: [
+        { seq: 1, agent: "w1", text: "zone given", time: "2026-12-10T02:15:00+00:00" },
+        { seq: 2, agent: "w1", text: "already local", time: "2026-12-10 15:31:15" },
+        { seq: 3, agent: "w1", text: "no time" },
+      ],
+    };
+    panel.deliverFromHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: snapshot },
+    });
+
+    const times = (id) =>
+      panel.document.getElementById(id).querySelectorAll(".event-ts").map((node) => node.textContent);
+    assert.equal(panel.document.getElementById("snapshot-updated").textContent, updated);
+    assert.deepEqual(times("pane-feed"), [worker, "broken"]);
+    assert.deepEqual(times("pane-board"), [board, "2026-12-10 15:31:15", ""]);
+  });
+}
