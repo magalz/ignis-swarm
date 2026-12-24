@@ -8,7 +8,7 @@ description: Project facts for this repository, kept by ignis-swarm. Commands, c
 `ignis-swarm` is a zero-dependency, cross-platform Google Antigravity plugin implementing an adaptive `/plan` and contract-driven `/swarm` engineering workflow (also supporting `Solo`, `/boost`, and `/teamwork`), with BDD+TDD verification, 1-file ADR/BDR decision trails, blind diff review, lifecycle hooks, a local MCP broker daemon (`ignis-swarm_broker`), and a unified Ignis Workers Mission Control MCP App side panel (`ui://ignis-swarm/workers.html`) observing native `/swarm` workers (read-only), opt-in DeepSeek Direct API ACP workers, and Level 2 external/chain reviewers (`claude`, `codex`, `agy`).
 
 ## Commands
-- Full test suite: `node --test --test-timeout=180000 tests/*.test.mjs`. Run one full suite at a time on a machine, never split into parallel full runs, and leave `--test-concurrency` at Node's default outside CI.
+- Full test suite: `node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs`. Run one full suite at a time on a machine, never split into parallel full runs. The limit of 8 files keeps a computer with many threads usable; with fewer than 10 processors, and in CI, leave `--test-concurrency` at Node's default, which is not higher there.
 - Strict plugin validation (0 errors, 0 warnings): `agy plugin validate --strict .`
 - Zero inline comments check (CI gate): `node .github/scripts/check-comments.mjs hooks scripts`
 - Broker diagnostics: `node scripts/ignis-broker.mjs status` and `node scripts/ignis-broker.mjs discover-mcp`

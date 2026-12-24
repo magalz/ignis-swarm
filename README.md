@@ -264,7 +264,7 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 agy plugin validate --strict .
 
 # Full automated test suite (hooks, broker, onboarding, workspace state, plan/blind review runners, doc contracts)
-node --test --test-timeout=180000 tests/*.test.mjs
+node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs
 ```
 
 - Architecture Decision Records: [docs/adr/INDEX.md](docs/adr/INDEX.md)
