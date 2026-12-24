@@ -475,3 +475,107 @@ describe("anthropic-format: the remembered blocks", () => {
     assert.deepEqual(request.messages[1].content, content);
   });
 });
+
+describe("anthropic-format: events out of the ordinary", () => {
+  const START = openingEvents([])[0];
+  const STOP = { type: "message_stop" };
+  const ending = (stop_reason, usage = { output_tokens: 9 }) => [{ type: "message_delta", delta: { stop_reason }, usage }, STOP];
+  const read = (events, reasoning) => readStream([events.map(line).join("")], reasoning);
+  const serverCall = (index) => [
+    { type: "content_block_start", index, content_block: { type: "server_tool_use", id: `srv_${index}`, name: "web_search", input: {} } },
+    { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: '{"query":"x"}' } },
+    { type: "content_block_stop", index },
+  ];
+
+  it("ignores the input of a block that is not a call of agy, before and after a call", () => {
+    const { stream, chunks } = read([START, ...serverCall(0), ...blockEvents(1, CALL_A), ...serverCall(2), ...ending("tool_use")]);
+    assert.equal(stream.failed, false);
+    assert.deepEqual(join(chunks).message.tool_calls, [chatCall(CALL_A)]);
+  });
+
+  it("does not remember an answer with a call that never stopped", () => {
+    const reasoning = store();
+    const events = [...openingEvents([THINKING]), ...blockEvents(1, CALL_A).slice(0, -1), ...blockEvents(2, CALL_B), ...ending("tool_use")];
+    const { stream } = read(events, reasoning);
+    assert.equal(stream.failed, false);
+    assert.equal(reasoning.entries.size, 0);
+  });
+
+  for (const [name, event] of [
+    ["message_start without message", { type: "message_start" }],
+    ["a text delta for a block that never started", { type: "content_block_delta", index: 7, delta: { type: "text_delta", text: "x" } }],
+    ["an input delta for a block that never started", { type: "content_block_delta", index: 7, delta: { type: "input_json_delta", partial_json: "{}" } }],
+    ["a stop for a block that never started", { type: "content_block_stop", index: 7 }],
+    ["content_block_start without content_block", { type: "content_block_start", index: 1 }],
+    ["content_block_delta without delta", { type: "content_block_delta", index: 0 }],
+    ["message_delta without delta", { type: "message_delta" }],
+  ]) {
+    it(`ends as an error after ${name}`, () => {
+      const reasoning = store();
+      const { stream, chunks } = read([...openingEvents([{ type: "text", text: "Half" }]), event, ...ending("end_turn")], reasoning);
+      assert.equal(stream.failed, true);
+      assert.equal(chunks.filter(({ error }) => error).length, 1);
+      assert.equal(chunks.at(-1).error.code, "incomplete_answer");
+      assert.equal(reasoning.entries.size, 0);
+    });
+  }
+
+  it("reads blocks that start without their empty fields", () => {
+    const reasoning = store();
+    const bare = [{ ...THINKING, thinking: "Hm" }, { type: "text", text: "Done." }];
+    const events = bare.flatMap((block, index) =>
+      blockEvents(index, block).map((event) => (event.content_block ? { ...event, content_block: { type: block.type } } : event)),
+    );
+    const emptyText = [{ type: "content_block_start", index: 2, content_block: { type: "text" } }, { type: "content_block_stop", index: 2 }];
+    const { stream, chunks } = read([START, ...events, ...emptyText, ...ending("end_turn")], reasoning);
+    const { message } = join(chunks);
+    assert.equal(stream.failed, false);
+    assert.deepEqual([message.reasoning_content, message.content], ["Hm", "Done."]);
+    assert.deepEqual([...reasoning.entries.values()].map((value) => JSON.parse(value)), [bare]);
+  });
+
+  it("keeps the usage of the first message_delta when a second one has only some fields", () => {
+    const first = { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 9000, output_tokens: 50 } };
+    const second = { type: "message_delta", delta: {}, usage: { output_tokens: 60 } };
+    const { stream } = read([...openingEvents([{ type: "text", text: "ok" }]), first, second, STOP]);
+    assert.deepEqual(stream.usage, { inputTokens: 9000, cachedReadTokens: 700, cacheWriteTokens: 30, outputTokens: 60 });
+  });
+
+  it("gives the role first, then the deltas, the finish_reason and the usage", () => {
+    const { chunks } = readStream([streamText([{ type: "text", text: "ok" }, CALL_A], { stop: "tool_use" })]);
+    const finishes = chunks.map(({ choices }) => choices[0]?.finish_reason);
+    assert.deepEqual(chunks[0].choices[0].delta, { role: "assistant" });
+    assert.ok(finishes.slice(0, -2).every((reason) => reason === null));
+    assert.equal(finishes.at(-2), "tool_calls");
+    assert.deepEqual(chunks.at(-2).choices[0].delta, {});
+    assert.deepEqual(chunks.at(-1).choices, []);
+    assert.ok(chunks.slice(0, -1).every((chunk) => !("usage" in chunk)));
+    assert.equal(chunks.at(-1).usage.completion_tokens, 124);
+  });
+
+  it("gives no usage when the provider reports none", () => {
+    const { stream, chunks } = read([...openingEvents([{ type: "text", text: "ok" }]), ...ending("end_turn", undefined).map(({ usage, ...event }) => event)]);
+    assert.equal(stream.usage, null);
+    assert.equal(chunks.at(-1).choices[0].finish_reason, "stop");
+    assert.ok(chunks.every((chunk) => !("usage" in chunk)));
+    const { usage, ...json } = jsonAnswer([{ type: "text", text: "ok" }]);
+    assert.equal("usage" in toChatAnswer(json, { reasoning: null }), false);
+  });
+
+  it("counts the answers it found and those it did not", () => {
+    const counts = { hits: 0, misses: 0 };
+    const reasoning = { ...store(), recordHit: () => void (counts.hits += 1), recordMiss: () => void (counts.misses += 1) };
+    readStream([streamText([THINKING, CALL_A, CALL_B], { stop: "tool_use" })], reasoning);
+    const known = { role: "assistant", content: null, tool_calls: [chatCall(CALL_A), chatCall(CALL_B)] };
+    ask({ messages: [USER, known, USER, { role: "assistant", content: "Unknown" }, { role: "assistant", content: "Other" }] }, { reasoning });
+    assert.deepEqual(counts, { hits: 1, misses: 2 });
+  });
+
+  it("puts the refusal on its own line after partial text", () => {
+    const content = [{ type: "text", text: "Half" }];
+    const { message } = join(readStream([streamText(content, { stop: "refusal" })]).chunks);
+    const answer = toChatAnswer(jsonAnswer(content, "refusal"), { reasoning: null });
+    assert.equal(message.content, "Half\n\nThe model refused this request.");
+    assert.equal(answer.choices[0].message.content, message.content);
+  });
+});
