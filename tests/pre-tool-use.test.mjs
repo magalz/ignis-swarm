@@ -367,6 +367,46 @@ const ROWS = [
   ["bash -lc -- 'git reset --hard'", "deny", RESET_HARD],
   ["pwsh -Command -- git reset --hard", "deny", RESET_HARD],
   ["bash -c -- 'echo hello'", null],
+  [`bash -c "--" 'git reset --hard'`, "deny", RESET_HARD],
+  ["bash -c '-' 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c '-e' '--' 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c +x 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c -o pipefail 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c '-eo' 'pipefail' 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -co pipefail 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c -oO pipefail extglob 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c '-x; git reset --hard'", "deny", RESET_HARD],
+  ["bash -c -o 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c +o interactive-comments 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c -Oo extglob interactive-comments 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c +1 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c '-e1' 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c '--errexit' 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c --noglob 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c '--_errexit' 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c +-rcs 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c +- 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -1c 'git reset --hard'", "deny", RESET_HARD],
+  ["zsh -c1 'git reset --hard'", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | bash -s -- -1c", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | bash -s x -1c", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | bash -s -- -c", "deny", RESET_HARD],
+  ["bash -s -- -c <<< 'git reset --hard'", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | bash -s x -c", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | bash --norc -es x -c", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | zsh -1s x -c", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | bash --rcfile /dev/null -c 'cat'", null],
+  ["echo 'git reset --hard' | bash -s -c 'cat'", null],
+  ["echo 'git reset --hard' | bash -o pipefail -c 'cat'", null],
+  ["zsh -c +- '-x' 'git reset --hard'", null],
+  ["zsh -c --noglob true 'git reset --hard'", null],
+  ["ksh -c --option pipefail 'git reset --hard'", "deny", RESET_HARD],
+  ["ksh -c '--option=pipefail' 'git reset --hard'", "deny", RESET_HARD],
+  ["bash -c -- '-x' 'git reset --hard'", null],
+  ["bash -c - '-x' 'git reset --hard'", null],
+  ["bash -c '-' '-x' 'git reset --hard'", null],
+  ["bash -c 'echo hello' 'git reset --hard'", null],
+  ["bash -c -o pipefail 'echo hello'", null],
 
   ["echo `git reset --hard`", "deny", RESET_HARD],
   ["`git reset --hard`", "deny", RESET_HARD],
@@ -900,6 +940,86 @@ for (const [command, decision] of HOME_SPELLING_ROWS) {
   });
 }
 
+const DENY_ELSEWHERE = WINDOWS ? null : "deny";
+const DRIVE_HOME = "C:\\Users\\fakeuser";
+const LOOSE_PATH_ROWS = [
+  ...["/", "/home", "/Users", "~", "$HOME", "${HOME}", "$USERPROFILE", FAKE_HOME].flatMap((folder) =>
+    ["/.", "/./", "/./*", "//.", "/.//", "/././.", "//./*", "///"].flatMap((ending) => [
+      [`rm -rf ${folder}${ending}`, "deny"],
+      [`rm -rf "${folder}${ending}"`, "deny"],
+      [`Remove-Item -Recurse -Force ${folder}${ending}`, "deny"],
+    ])),
+  ...["C:", "C:\\Users", DRIVE_HOME, "%USERPROFILE%"].flatMap((folder) =>
+    ["\\.", "\\.\\", "\\.\\*", "\\\\.", "\\.\\\\", "/./", "\\\\\\"].map((ending) => [`rd /s /q ${folder}${ending}`, folder === DRIVE_HOME ? DENY_ON_WINDOWS : "deny"])),
+  ...["C:\\\\Users", "C:\\.\\Users", "C:\\\\.\\\\Users\\\\", "C:/.//Users"].flatMap((folder) => [
+    [`Remove-Item -Recurse -Force ${folder}`, "deny"],
+    [`Remove-Item -Recurse -Force -Path:${folder},build`, "deny"],
+    [`rd /s /q ${folder}`, "deny"],
+    [`rm -rf '${folder}'`, "deny"],
+    [`rm -rf ${folder}/x/y`, null],
+    [`rd /s /q ${folder}\\x\\y`, null],
+  ]),
+  ...["C:\\\\Users\\\\fakeuser", "C:\\Users\\.\\fakeuser\\.", "c://users/./FAKEUSER//", "/c//Users/./fakeuser", "/c/./Users", "/./c/Users", "/c//", "/c/."].map((folder) => [`rm -rf '${folder}'`, DENY_ON_WINDOWS]),
+  ...["/home//fakeuser", "/home/./fakeuser", "/./home/fakeuser//", "///home//fakeuser/."].map((folder) => [`rm -rf ${folder}`, DENY_ELSEWHERE]),
+  ["rm -rf ///home", "deny"],
+  ["rm -rf /./home", "deny"],
+  ["rm -rf //home", DENY_ELSEWHERE],
+  ["rm -rf //home/", DENY_ELSEWHERE],
+  ["rm -rf //c/Users", null],
+  ["rm -rf //server/share", null],
+  ["rm -rf '\\\\server\\share'", null],
+  ["Remove-Item -Recurse -Force \\\\server\\share", null],
+  ["Remove-Item -Recurse -Force \\\\server\\share\\.", null],
+  ["rd /s /q \\\\server\\\\share\\", null],
+  ["rm -rf //", "deny"],
+
+  ["rm -rf /tmp//x", null],
+  ["rm -rf /./tmp/x/.", null],
+  ["rm -rf ~//project/./tmp", null],
+  ["rm -rf ~/./.cache", null],
+  ["rm -rf $HOME//.cache//", null],
+  ["rm -rf /home//fakeuser/./project", null],
+  [`rm -rf ${FAKE_HOME}//project/.`, null],
+  ["rm -rf .//build/./x", null],
+  ["rm -rf ./.", null],
+  ["rm -rf .//*", null],
+  ["rm -rf a/.//b", null],
+  ["Remove-Item -Recurse -Force .\\\\dist\\.", null],
+  ["rm -f ~/./x", null],
+  ["rm ~//", null],
+  ["echo rm -rf /./", null],
+
+  ...["~root", "~some-user", "~_a.b1"].flatMap((home) => ["", "/", "/*", "//", "/.", "/./*", "/.*"].map((ending) => [`rm -rf ${home}${ending}`, "deny"])),
+  ["sudo rm -r ~root", "deny"],
+  ['bash -c "rm -rf ~root/"', "deny"],
+  ["rm -rf ./a ~root", "deny"],
+  ["rm -rf ~root/sub", null],
+  ["rm -rf ~root//sub/.", null],
+  ["rm -rf ~root*", null],
+  ["rm -f ~root", null],
+  ["rm -rf '~root'", null],
+  ['rm -rf "~root/"', null],
+  ["rm -rf ~+", null],
+  ["rm -rf ~-", null],
+  ["rm -rf ~+/", null],
+  ["rm -rf ~-/*", null],
+  ["rm -rf ~1", null],
+  ["rm -rf ./~x", null],
+  ["rm -rf ~/~x", null],
+  ["rm -rf backup~", null],
+  ["rm -rf x~root", null],
+  ["Remove-Item -Recurse -Force ~name", null],
+  ["rd /s /q ~name", null],
+];
+
+for (const [command, decision] of LOOSE_PATH_ROWS) {
+  test(`evaluateCommand on a loosely written path ${JSON.stringify(command)} is ${decision}`, () => {
+    const result = withFakeHome(FAKE_HOME, () => evaluateCommand(command));
+    assert.equal(result?.decision ?? null, decision);
+    if (decision !== null) assert.ok(result.reason.includes(DELETE_ROOT), result.reason);
+  });
+}
+
 for (const command of [
   "ssh host <<EOF | bash\ngit reset --hard\nEOF",
   "flock x <<< 'git reset --hard' | bash",
@@ -950,6 +1070,12 @@ const CONTINUED_DELETIONS = [
     "rm -rf \\\n/Us(ers)", "rm -rf \\\n.", "rm -rf \\\n./", "rm -rf \\\n=rm", "rm -rf \\\n../x", "rm -rf \\\na/../..",
   ].map((command) => [command, "deny", "deny"]),
   ["rm -r -i \\\n  ./build", null, null],
+  ...["\r", "\u00a0", "\ufeff", "\v", "\f"].flatMap((mark) => [
+    [`rm -rf \\\n  ./build${mark}`, "deny", "deny"],
+    [`rm -rf \\\n  ./build${mark}\n`, "deny", "deny"],
+  ]),
+  ...["\r", "\u00a0", "\ufeff"].map((mark) => [`${mark}rm -rf \\\n  ./build`, "deny", "deny"]),
+  [" \t\nrm -rf \\\n  ./build \t\n\n", "deny", null],
 
   ...["rm -rf", "rm -r", "sudo rm -rf", "/usr/bin/rm -rf"].flatMap((head) =>
     ["\n  /", "\r\n  /", "\n  /*", "\n  ~", "\r\n  $HOME", '\n  "$HOME"/*', "\n  ./a \\\n  ~/", "\n  C:\\"].map((next) => [
@@ -1016,6 +1142,342 @@ for (const [command, onWindows, elsewhere] of CONTINUED_DELETIONS) {
   });
 }
 
+const REDIRECTIONS = [
+  ">x", "> x", ">>x", ">> x", ">|x", ">| x", "<x", "< x", "<>x", "<> x", "2>x", "2> x", "2>/dev/null", "2>>x", "2>> x", "&>x", "&> x", "&>>x", "&>> x",
+  ">&2", ">& x", "2>&1", "<&-", "2>&-", "<<<x", "<<< x", "0<<<x", "12>x", '>"a b"', "> 'a b'", '2>"a b"', ">a\\ b", ">a\\&b", ">$HOME/x", '>"$(date).log"', "<<<a\\ b",
+];
+const NAMED_FILE_NUMBERS = ["{fd}>x", "{fd}> x", "{fd}<x"];
+const same = (command, plain) => assert.deepEqual(evaluateCommand(command), evaluateCommand(plain), command);
+
+for (const redirection of [...REDIRECTIONS, ...NAMED_FILE_NUMBERS]) {
+  test(`evaluateCommand reads the command behind the redirection ${JSON.stringify(redirection)}`, () => {
+    for (const command of ["rm -rf /", "git reset --hard", "git push -f origin main", "git clean -fd", "git status", "rm -rf ./a"]) {
+      for (const [before, after] of [
+        ["", ""], ["sudo ", ""], ["env X=1 ", ""], ["X=1 ", ""], ["echo a | ", " | cat"], ["true && ", ""], ["true; ", ""], ["(", ")"], ["if ", "; then ls; fi"], ["echo $(", ")"], ['echo "$(', ')"'],
+      ]) {
+        same(`${before}${redirection} ${command}${after}`, command);
+        same(`${before}${redirection} 2>&1 ${command}${after}`, command);
+      }
+      if (!redirection.includes("'")) same(`bash -c '${redirection} ${command}'`, command);
+    }
+    assert.equal(evaluateCommand(`${redirection} rm -rf /`)?.decision, "deny");
+  });
+}
+
+for (const redirection of REDIRECTIONS) {
+  test(`evaluateCommand reads past the redirection ${JSON.stringify(redirection)} between the words`, () => {
+    for (const command of ["rm -rf /", "git reset --hard", "git push -f origin main", "git push origin feat", "rm -rf ./a"]) {
+      const words = command.split(" ");
+      for (let at = 1; at <= words.length; at += 1) {
+        same([...words.slice(0, at), redirection, ...words.slice(at)].join(" "), command);
+      }
+    }
+  });
+}
+
+for (const [command, decision] of [
+  ["rm -rf ./a > /", "deny"],
+  ["rm -rf ./a >/", "deny"],
+  ["rm -rf ./a 2> ~", "deny"],
+  ["rm -rf ./a > / ./b", "deny"],
+  ["git push origin x 2>main", null],
+  ["git push -f origin x > main", "deny"],
+  ["git commit -m x > --no-verify", "deny"],
+  ["echo 'git reset --hard' >| bash", "deny"],
+  ["echo 'git reset --hard' > x | bash", "deny"],
+  ["echo x > 'git reset --hard' | bash", "deny"],
+  ["rm -rf 2>/dev/null /", "deny"],
+  ["rm -rf ./a > x /", "deny"],
+  ["rm -rf ./a 2>&1 /", "deny"],
+  [">$(git reset --hard) ls", "deny"],
+  ["ls > `git reset --hard`", "deny"],
+  ["> x\nrm -rf /", "deny"],
+  [">\nrm -rf /", "deny"],
+  [">; rm -rf /", "deny"],
+  [">& rm -rf /", null],
+  [">&& rm -rf /", "deny"],
+  ["rm -rf \\> /", "deny"],
+  ["rm -rf \\\\> x /", "deny"],
+  ["rm -rf '>' /", "deny"],
+  ['rm -rf ">" /', "deny"],
+  ['rm -rf "2">x /', "deny"],
+
+  ["> >(tee log) rm -rf /", "deny"],
+  ["< <(echo x) rm -rf /", "deny"],
+  ["cat <(git reset --hard)", "deny"],
+  ["ls > >(git reset --hard)", "deny"],
+  ["cat <(echo ok) > x", null],
+  ["2>x bash <<'EOF'\ngit reset --hard\nEOF", "deny"],
+  ["bash 2>x <<< 'git reset --hard'", "deny"],
+  ["<<< 'git reset --hard' bash", "deny"],
+  ["bash <<<git\\ reset\\ --hard", "deny"],
+  ["<<EOF rm -rf /\nx\nEOF", "deny"],
+  ["0<<EOF rm -rf /\nx\nEOF", "deny"],
+  ["<<\\EOF rm -rf /\nx\nEOF", "deny"],
+
+  ["*>x git reset --hard", "deny"],
+  ["*> $null Remove-Item -Recurse -Force C:\\", "deny"],
+  ["Remove-Item -Recurse -Force 2>$null C:\\", "deny"],
+  ["Remove-Item -Recurse -Force *>x", "deny"],
+  ["Remove-Item -Recurse -Force `> C:\\", "deny"],
+  ["Remove-Item -Recurse <##> C:\\", "deny"],
+  ["git reset > (Join-Path a b) --hard", "deny"],
+  ["Remove-Item -Recurse .\\a > C:\\", "deny"],
+  [">nul rd /s /q C:\\", "deny"],
+  ["rd /s /q 2>nul C:\\", "deny"],
+  ["rd /s /q ^> C:\\", "deny"],
+  ["rd /s /q ^^> x C:\\", "deny"],
+  ["rd /s /q build >nul 2>&1", null],
+  ["cmd /c \">nul rd /s /q C:\\\"", "deny"],
+
+  ["Remove-Item -Recurse .\\a> C:\\", "deny"],
+  ["Remove-Item -Recurse -Force build> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a>> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a< C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 12> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 0> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 2< C:\\", "deny"],
+  ["Remove-Item -Recurse 'a'b> C:\\", "deny"],
+  ["Remove-Item -Recurse a'b'> C:\\", "deny"],
+  ["Remove-Item -Recurse $x> C:\\", "deny"],
+  ["Remove-Item -Recurse a`b> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a<<b C:\\", "deny"],
+  ["rm -r a> ~", "deny"],
+  ["rm -rf ./a> /", "deny"],
+  ["git reset HEAD> --hard", "deny"],
+  ["git push origin feat> +main", "deny"],
+  ["git commit -m x> --no-verify", "deny"],
+  ["git push -f origin feat> main", "deny"],
+  ["Remove-Item -Recurse 'a'> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 6> C:\\", "deny"],
+  ["Remove-Item -Recurse .\\a *> C:\\", "deny"],
+
+  ["rm -rf >&2<<EOF /\nx\nEOF", "deny"],
+  ["rm -rf 2>&1<<EOF /\nx\nEOF", "deny"],
+  ["rm -rf <&0<<EOF /\nx\nEOF", "deny"],
+  ["git reset >&2<<EOF --hard\nx\nEOF", "deny"],
+  ["git commit -m x >&2<<EOF --no-verify\nx\nEOF", "deny"],
+  ["git push origin >&2<<EOF +main\nx\nEOF", "deny"],
+  ["bash 2>&1<<EOF -c 'git reset --hard'\nx\nEOF", "deny"],
+  [">&2<<EOF rm -rf /\nx\nEOF", "deny"],
+
+  ["# see <# here\nRemove-Item -Recurse -Path `\n  C:\\", "deny"],
+  ["# <#\ngit reset (Join-Path a b) --hard", "deny"],
+  ["Remove-Item -Recurse x#<# `\nC:\\", "deny"],
+  ["Remove-Item -Recurse .\\a 2>&1# <# x\nRemove-Item -Recurse `\nC:\\", "deny"],
+  ["@'\nit's <# 'a\n'@ | Set-Content x\nRemove-Item -Recurse `\nC:\\", "deny"],
+  ["@'\nit's <# ' #>\n'@ | Set-Content x\nRemove-Item -Recurse `\nC:\\", "deny"],
+  ["Remove-Item -Recurse a,<#x#>C:\\", "deny"],
+  ["Remove-Item -Recurse -Path:<#x#>C:\\", "deny"],
+  ["Remove-Item -Recurse 2>&1<#x#> C:\\", "deny"],
+
+  ["2>&-rm -rf /", "deny"],
+  ["<&-rm -rf /", "deny"],
+  ["rm -rf 2>&-/", "deny"],
+  ["<<EOF; rm -rf /\nx\nEOF", "deny"],
+
+  ["echo a -> b", null],
+  ["echo a => b", null],
+  ["echo 'a -> b' \"c => d\"", null],
+  ["git commit -m 'a -> main' -m \"b => c\"", null],
+  ["node -e 'x => x > 1'", null],
+  ["$a | ForEach-Object { $_ -> 1 }", null],
+  ["[[ $a > $b ]] && ls", null],
+  ["echo $((a > b)) $((1<<2))", null],
+
+  ["cat >notes.md<<'EOF'\ngit reset --hard\nEOF", null],
+  ["cat<<EOF\ngit reset --hard\nEOF", null],
+  ["tee x.md<<EOF\ngit push -f origin main\nEOF", null],
+  ["git commit -F-<<'EOF'\ngit commit --no-verify is blocked\nEOF", null],
+  ["cat>x.sh<<EOF\ngit clean -fd\nEOF", null],
+  ["make 2>&1 | tee log", null],
+  ["git log a..b>out", null],
+  ["git diff HEAD^>x", null],
+  ["echo hi >&2", null],
+  ["diff <(ls a) <(ls b)", null],
+  ["rm -rf ./build> /dev/null 2>&1", null],
+  ["npm test > out.txt 2>&1 && git status", null],
+  ["Remove-Item -Recurse <#\"x\"#>C:\\", "deny"],
+  ["Remove-Item -Recurse <#a<b#>C:\\", "deny"],
+  ["rm -r <#\"x\"#>/", "deny"],
+  ["git reset <#\"x\"#>--hard", "deny"],
+  ["git push origin <#'x'#>+main", "deny"],
+  ["git commit -m x <#'y'#>--no-verify", "deny"],
+  ["Remove-Item -Recurse `\n 'a'2>&1 C:\\", "deny"],
+  ["git reset (Join-Path a b) \"x\"2>&1 --hard", "deny"],
+  ["git push origin (x) 'feat'2>&1 +main", "deny"],
+  ["git clean -n> -f", "force_ask"],
+  ["git push origin x > -f", "force_ask"],
+]) {
+  test(`evaluateCommand with a redirection ${JSON.stringify(command)} is ${decision}`, () => {
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
+  });
+}
+
+const WRAPPERS = [
+  "eval", "eval --", "command eval", "builtin eval", "builtin command", "chroot --userspec X /mnt", "chroot --groups X /mnt", "chroot -u X /mnt", "chroot -g X /mnt", "chroot -G X /mnt", "chroot -u X -g Y /mnt", "coproc", "coproc NAME while",
+  "env --unset X", "env --unset=X", "env --chdir DIR", "env --chdir=DIR", "env -iu X", "env -i0u X", "env -iC DIR", "env -a name", "env --argv0 name",
+  "env -P DIR", "env -uS", "env -iS", "env --split-string", "env -\\iS", "env --split-\\string", "env -S 'env -u' ''", "env -S '-u X'", "env --split-string='-i A=1'", "env -S'-iu X'",
+  "exec -a name", "exec -ca name", "exec -cla name", "exec -c",
+  "sudo --user X", "sudo --user=X", "sudo --group X", "sudo --chdir X", "sudo --host X", "sudo --prompt X", "sudo --chroot X", "sudo --role X", "sudo --type X",
+  "sudo --other-user X", "sudo --close-from 3", "sudo --command-timeout 5", "sudo -n --user X --group Y", "sudo -r X", "sudo -t X", "sudo -nu X", "sudo -nEu X -g Y", "sudo -nuX",
+  "doas --user X", "doas -nu X", "doas -a X",
+  "timeout -vk 2 5", "timeout -vs KILL 5", "xargs -rn 1", "xargs -0I {}", "xargs -rn1", "watch -tn 5", "ionice -tc 3", "strace -fo out.txt", "flock -nw 5 /tmp/lock", "ssh -tp 22 host",
+  "A+=x", "A[1]=x", "A[1]+=x", "A[$i]=x B+=y", "env A+=x", "exec -a name sudo -nu X env --unset Y",
+];
+
+for (const wrapper of WRAPPERS) {
+  test(`evaluateCommand reads the command behind ${JSON.stringify(wrapper)}`, () => {
+    for (const command of [
+      "rm -rf /", "git reset --hard", "git push -f origin main", "git clean -fd", "rm -rf ./a", "git status", "git push origin main", "echo git reset --hard", "ls /",
+    ]) {
+      same(`${wrapper} ${command}`, command);
+      same(`true && ${wrapper} ${command} | cat`, command);
+      same(`${wrapper} ${command} 2>&1`, command);
+      same(`2>x ${wrapper} ${command}`, command);
+    }
+    assert.equal(evaluateCommand(`${wrapper} rm -rf /`)?.decision, "deny");
+  });
+}
+
+for (const [command, plain] of [
+  ["eval 'rm -rf /'", "rm -rf /"],
+  ['eval "git reset --hard"', "git reset --hard"],
+  ["eval 'echo ok; git reset' --hard", "git reset --hard"],
+  ["eval git 'push -f' origin main", "git push -f origin main"],
+  ["eval \"eval 'rm -rf /'\"", "rm -rf /"],
+  ["bash -c \"eval 'rm -rf /'\"", "rm -rf /"],
+  ["eval \"bash -c 'git reset --hard'\"", "git reset --hard"],
+  ["sudo --user X bash -c 'git reset --hard'", "git reset --hard"],
+  ["env -iu X bash -c 'git reset --hard'", "git reset --hard"],
+  ["env -i -S 'git reset' --hard", "git reset --hard"],
+  ["env -S git reset --hard", "git reset --hard"],
+  ["eval 'ls /'", "ls /"],
+  ["eval \"echo 'rm -rf /'\"", "echo 'rm -rf /'"],
+  ['eval "$(ssh-agent -s)"', "ls"],
+  ["eval", "ls"],
+  ["env -S 'rm -rf /'", "rm -rf /"],
+  ["env -S 'rm -rf' /", "rm -rf /"],
+  ["env -S'git reset' --hard", "git reset --hard"],
+  ["env -iS 'git reset --hard'", "git reset --hard"],
+  ["env --split-string='git reset --hard'", "git reset --hard"],
+  ["env --split-string 'git push' -f origin main", "git push -f origin main"],
+  ["env --split-string= rm -rf /", "rm -rf /"],
+  ["env -S 'bash -c' 'git reset --hard'", "git reset --hard"],
+  ["env -S 'env -S \"git reset\"' --hard", "git reset --hard"],
+  ["env -S 'git status'", "git status"],
+  ["env -S 'echo' 'git reset --hard'", "echo 'git reset --hard'"],
+  ["env -S", "ls"],
+  ["env -uS 'rm -rf /'", "ls"],
+  ["env -S 'git -C' '' reset --hard", "git reset --hard"],
+  ["env -S 'exec -a' '' rm -rf /", "rm -rf /"],
+  ["env -S 'sudo -p' '' rm -rf /", "rm -rf /"],
+  ["env -S 'rm -rf' ~root", "rm -rf ~root"],
+  ["env -S 'rm -rf' '~root'", "ls"],
+  ["env -S 'rm -rf' $HOME", "rm -rf $HOME"],
+  ["env -S 'rm -rf' 'C:\\'", "rm -rf 'C:\\'"],
+  ["env -S 'rm -rf' \"$(mktemp -d)/\"", "ls"],
+  ["env -S 'git -C' \"$(pwd)\" reset --hard", "git reset --hard"],
+  ["env -S 'bash -c' \"echo 'a'; git reset --hard\"", "git reset --hard"],
+  ["env -S 'bash -c' \"echo 'a; git reset --hard'\"", "ls"],
+  ["env -S 'git commit -m' 'docs: avoid `git reset --hard`'", "ls"],
+  ["env -S 'echo' '$(git reset --hard)'", "ls"],
+  ["env -S 'echo' 'a; git reset --hard'", "ls"],
+  ["env -S 'echo' \"it's a; git reset --hard\"", "ls"],
+  ["env -S 'echo' 'say \"a; git reset --hard\"'", "ls"],
+  ["env -\\S 'rm -rf /'", "rm -rf /"],
+  ["env -\\S'git reset' --hard", "git reset --hard"],
+  ["env --split-\\string='rm -rf /'", "rm -rf /"],
+  ["env -S'rm -rf C:\\Users'", "rm -rf C:\\Users"],
+  ["env -\\S'rm -rf C:\\Users'", "rm -rf C:\\Users"],
+  ["env --split-\\string='rm -rf C:\\Users'", "rm -rf C:\\Users"],
+  ["env -S'rm -rf C:\\Users\\x\\build'", "ls"],
+  ["git commit -m x # see (-S 'git reset --hard')", "ls"],
+  ["echo (-S 'git reset --hard')", "ls"],
+  ["echo (--split-string='git reset --hard')", "ls"],
+  ["env A=1 -S 'git reset --hard'", "ls"],
+  ["timeout 5 -S 'git reset --hard'", "ls"],
+  ["builtin exec -a name rm -rf /", "rm -rf /"],
+  ["builtin echo 'rm -rf /'", "ls"],
+  ["env -S 'env -u' '' rm -rf /", "rm -rf /"],
+  ["env -\\iS 'rm -rf /'", "rm -rf /"],
+  ["env --split-\\string 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \\-- 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \\-e 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \"--\" 'git reset --hard'", "bash -c \"--\" 'git reset --hard'"],
+  ["env -S 'git submodule foreach' \\--quiet 'rm -rf /'", "rm -rf /"],
+  ...["-Path:C:\\", "-Path:$HOME", "-Path:'C:\\'", '-Path:"$HOME"'].flatMap((target) => [
+    [`env -S 'Remove-Item -Recurse' ${target}`, "rm -rf /"],
+    [`env -S 'rm -Recurse' ${target}`, "rm -rf /"],
+  ]),
+  ["env -S 'Remove-Item -Recurse' '-Path:C:\\'", "ls"],
+  ["env -S 'find' . -exec rm -rf / ';'", "rm -rf /"],
+  ["env -S 'find' . -exec rm -rf / \\;", "rm -rf /"],
+  ["env -S'rm -rf / /git'", "rm -rf /"],
+  ["env --split-string='rm -rf / /home/git'", "rm -rf /"],
+  ["env -S'git -c core.hooksPath=/dev/null -C /repo/git' commit -m x", "git -c core.hooksPath=/dev/null commit -m x"],
+  ["env -S'git push --force /repo/git' main", "git push --force origin main"],
+  ["env --split-string=/usr/bin/git reset --hard", "git reset --hard"],
+  ["env --split-string=/usr/bin/git commit -m (Get-Content x) -n", "git commit -n"],
+  ["env -S'echo /rm' -rf /", "ls"],
+  ["env -S'echo /git' reset --hard", "ls"],
+  ["env --split-string='echo /git' reset --hard", "ls"],
+  ["env -S'echo /iex' 'git reset --hard'", "ls"],
+  ["env -S'echo /node' ignis-broker.mjs trust", "ls"],
+  ["echo 'git reset --hard' | env -S'echo /bash'", "ls"],
+  ["echo 'git reset --hard' | env --split-string=/bin/bash", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash'", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash -s' x", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash -c' 'echo ok'", "ls"],
+  ["echo 'git reset --hard' | env -S 'cat' | sh", "git reset --hard"],
+  ["env -S 'bash' <<< 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash' <<'EOF'\ngit reset --hard\nEOF", "git reset --hard"],
+  ["env -S 'cat' <<'EOF'\ngit reset --hard\nEOF", "ls"],
+  ["env -S 'cat' <<'EOF' | bash\ngit reset --hard\nEOF", "git reset --hard"],
+  ["env -S env -S 'git reset' --hard", "git reset --hard"],
+  ["env -S '' git reset --hard", "git reset --hard"],
+  ["env -S 'echo' 'it'\\''s \"a\"; git reset --hard'", "echo 'it'\\''s \"a\"; git reset --hard'"],
+  ["env -S 'echo' \\-- \\`x\\` '`git reset --hard`'", "ls"],
+  ["coproc { rm -rf /; }", "rm -rf /"],
+  ["coproc NAME { rm -rf /; }", "rm -rf /"],
+  ["coproc NAME (rm -rf /)", "rm -rf /"],
+  ["coproc NAME if git reset --hard; then ls; fi", "git reset --hard"],
+  ["coproc NAME until git reset --hard; do ls; done", "git reset --hard"],
+  ["coproc NAME { git status; }", "git status"],
+  ["echo 'git reset --hard' | exec -a name bash", "git reset --hard"],
+  ["echo 'git reset --hard' | env --unset X sh", "git reset --hard"],
+  ["env --unset X git commit -m (Get-Content x) -n", "git commit -n"],
+  ["exec -a", "ls"],
+  ["sudo --user", "ls"],
+  ["sudo -nu", "ls"],
+]) {
+  test(`evaluateCommand judges ${JSON.stringify(command)} like ${JSON.stringify(plain)}`, () => {
+    same(command, plain);
+  });
+}
+
+for (const command of [
+  "sudo --user rm -rf /", "sudo -nu rm -rf /", "exec -a rm -rf /", "env -iu rm -rf /", "env --unset git reset --hard", "A[1]=/rm -rf /", "exec -a git push -f origin main", "env -S echo git reset --hard",
+  "env -S 'find .' '-exec' rm -rf / ';'", "env -S'echo /find' -exec rm -rf / ';'",
+]) {
+  test(`evaluateCommand still denies ${JSON.stringify(command)}`, () => {
+    assert.equal(evaluateCommand(command)?.decision, "deny");
+  });
+}
+
+for (const [label, command, decision] of [
+  ["one long pipe", "env -S x | ".repeat(40_000) + "ls", "force_ask"],
+  ["many words after it", `env -S 'echo x'${" y".repeat(50_000)}`, null],
+  ["itself many times", `${"env -S ".repeat(20_000)}ls`, "force_ask"],
+]) {
+  test(`evaluateCommand stays within its limits on env -S with ${label}`, () => {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 10_000, `took ${elapsed} ms`);
+  });
+}
+
 test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
   for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
     assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);
@@ -1032,12 +1494,42 @@ for (const [label, target] of [
   ["separators after a home variable", `$HOME${"/".repeat(100_000)}x`],
   ["separators after a folder of homes", `/home${"/".repeat(100_000)}x`],
   ["separators after a drive", `/c${"/".repeat(100_000)}x`],
-  ["separators only", `x${"/".repeat(100_000)}x`],
+  ["separators only", `"x${"/".repeat(100_000)}x"`],
+  ["steps that stay in place", `"x${"/.".repeat(50_000)}/x"`],
+  ["spaces before it", `${" ".repeat(100_000)}x`],
+  ["tabs and spaces inside", `x${" \t".repeat(50_000)}y`],
+  ["dots and letters", `${"a.".repeat(50_000)}x`],
   ["an unclosed home variable", `"\${HOME:?${"a".repeat(100_000)}"`],
 ]) {
   test(`evaluateCommand is quick on a long argument with ${label}`, () => {
     const started = performance.now();
     assert.equal(withFakeHome(FAKE_HOME, () => evaluateCommand(`rm -rf ${target}`)), null);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+  });
+}
+
+test("evaluateCommand is quick on a deletion continued over many lines", () => {
+  for (const [command, onWindows, elsewhere] of [
+    [`rm -rf x${" \\\n".repeat(33_000)}y`, "deny", null],
+    [`rm -rf x${" \\\n".repeat(33_000)}/`, "deny", "deny"],
+    [`rm -rf \\\n x${" \n".repeat(50_000)}y`, "deny", "deny"],
+  ]) {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, WINDOWS ? onWindows : elsewhere);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+  }
+});
+
+for (const [label, command, decision] of [
+  ["many here-strings after nested split strings", `${"env -S ".repeat(8)}ls${"<<<a".repeat(50_000)}`, "force_ask"],
+  ["many here-documents after nested split strings", `${"env -S ".repeat(8)}ls${" <<'a'".repeat(30_000)}`, "force_ask"],
+  ["a long here-document after a split string", `env -S 'cat' <<EOF\n${"a".repeat(150_000)}\nEOF`, null],
+]) {
+  test(`evaluateCommand is quick on ${label}`, () => {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
     const elapsed = performance.now() - started;
     assert.ok(elapsed < 2000, `took ${elapsed} ms`);
   });
@@ -1165,6 +1657,10 @@ for (const [label, command] of [
   ["many closed parentheses", `git commit ${"-m (x) ".repeat(40_000)}`],
   ["text glued to parentheses", `git commit -m ${"a(b)c".repeat(150_000)}`],
   ["braces glued to parentheses", `git commit -m ${"a${x}(b)".repeat(65_000)}`],
+  ["redirections", `git status ${"2>x <y ".repeat(60_000)}`],
+  ["redirection signs", `git status ${">".repeat(300_000)}`],
+  ["a redirection after a long word", `echo ${"a".repeat(800_000)} >x`],
+  ["open braces of a file number", `git status ${"{a".repeat(150_000)}`],
   ["unclosed variable braces", `git commit -m ${"a${x".repeat(130_000)}`],
   ["closed variable braces", `git commit -m ${"${x}".repeat(130_000)}`],
 ]) {

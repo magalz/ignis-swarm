@@ -28,7 +28,7 @@ Three ends were reported wrongly. A prompt stayed pending after `agy` exited, be
 
 ## Consequences
 - Apply the diff before asking for the removal. After a failed one, what is left of the work has to be taken from the folder by hand.
-- A process that `agy` leaves behind is not stopped and can keep the worktree in use. Ending that process is open (AGYSWM-278). The panel shows a failed removal in its Diff tab, but cannot repeat the stop.
+- A process that `agy` leaves behind is not stopped and can keep the worktree in use. It is not ended for the user, because its number can belong to another program by then (ADR-045). The Diff tab of the panel shows a failed removal and can repeat it (ADR-037).
 - A stream that DeepSeek ends normally but without `[DONE]` still counts as complete.
 
 ## Verification & Links

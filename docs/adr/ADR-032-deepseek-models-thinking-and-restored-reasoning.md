@@ -32,7 +32,7 @@ DeepSeek scheduled the end of the names `deepseek-chat` and `deepseek-reasoner` 
 ## Consequences
 - A 400 with another cause also costs a second request, and the client sees the second error.
 - `stats()` does not count retries.
-- The cache is limited by entries, not by bytes.
+- The cache is limited by entries and age, not by bytes. Accepted limit.
 - Two messages with the same text and no tool call share one entry, also between workers of the same key.
 - An answer with reasoning but no text and no tool call cannot be restored.
 - Text that comes back with other inner whitespace, line endings or Unicode form is a miss.

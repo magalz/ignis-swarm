@@ -856,7 +856,7 @@ for (const signal of STOP_SIGNALS) {
       path.join(path.dirname(agyCmd), "fake-agy.mjs"),
       `import { spawn } from "node:child_process"; import fs from "node:fs";
       if (process.argv[3] === "install") {
-        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(iso.dirs.root)}], { stdio: "inherit" });
+        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(iso.dirs.root)}], { stdio: "inherit", windowsHide: true });
         fs.writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, process.pid + " " + child.pid);
         fs.renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});
       }`
@@ -865,6 +865,7 @@ for (const signal of STOP_SIGNALS) {
     const updater = spawn(process.execPath, [UPDATE_CLI, "install", "--json"], {
       env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
       stdio: "ignore",
+      windowsHide: true,
     });
     const exited = once(updater, "exit");
     t.after(() => {

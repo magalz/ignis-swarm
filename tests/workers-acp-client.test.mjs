@@ -1617,6 +1617,7 @@ describe("AcpWorkerClient permission requests", () => {
       const shortCwd = execFileSync("cmd.exe", ["/d", "/c", `for %I in ("${cwd}") do @echo %~sI`], {
         encoding: "utf8",
         windowsVerbatimArguments: true,
+        windowsHide: true,
       }).trim();
       if (!path.basename(shortCwd).includes("~")) {
         t.skip("short names are disabled on this volume");

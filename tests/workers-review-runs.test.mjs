@@ -790,6 +790,11 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(streamed(["efghijkl", "efgh"], ["x efgh"]), "x ***");
     assert.equal(streamed(["11AA22", "22BB33", "33CC44"], ["a 11AA22BB33", " end\n"]), "a *** end\n");
     assert.match(streamed(["----"], ["-".repeat(9000), " FAIL\n"]), /\*\*\* FAIL\n$/);
+    const [one, two, three, four] = ["one-", "two-", "three-", "four-"].map((part) => part.repeat(700));
+    assert.equal(
+      streamed([one + two, two + three, three + four], [`${"a".repeat(100)}${one}${two}${three}`, " end\n"]),
+      `${"a".repeat(100)}****** end\n`
+    );
     const lines = "-----BEGIN KEY-----\nBODY_LINE\n-----END KEY-----";
     assert.equal(streamed([lines], [`err:\n${lines} -`, " done\n"]), "err:\n*** - done\n");
     assert.equal(streamed(["first part;second-part-9"], ["password=first pa", "rt;second-part-9 end\n"]), "password=[REDACTED]*** end\n");

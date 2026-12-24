@@ -38,7 +38,7 @@ Not enforced:
 - Anything the host does after the hook speaks: the hook returns `allow` (no objection) and never grants permission (see "Host decision semantics").
 
 ### 2. Per-workspace review state
-The state file, its three statuses (`fallback`, `reviewed`, `empty`), the freshness rule (at most 10 minutes old and bound to the current `HEAD`) and the multi-root rule are recorded in ADR-008. What this ADR adds:
+The state file, its statuses, the freshness rule (at most 10 minutes old and bound to the current `HEAD`) and the multi-root rule are recorded in ADR-008. What this ADR adds:
 - `reviewGateDecision(dataDir, dirs)` takes `payload.cwd` plus `payload.workspacePaths` and returns `{ allow, missing, errors, roots }`, where `roots` lists the distinct git top-level paths it resolved, in the order first supplied. It does not word any denial; `hooks/subagent-gate.mjs` does.
   - When the decision has no `missing` root and no error but does not allow, and `roots` is not empty, the gate denies with "the headless reviewer already completed for every workspace root at the current HEAD". The same message says that edits made since then are not covered, and gives the runner command for each root in `roots`.
   - When no supplied directory is in a git repository, it gives no opinion.

@@ -14,10 +14,21 @@ import { capNestedRepos, diffWorktree } from "./worktree.mjs";
 import { gitEnv, gitToplevel } from "../lib/git-changes.mjs";
 
 const CWD_PREFERENCE_WINDOW_MS = 60_000;
-const DIFF_CACHE_TTL_MS = 2_000;
+export const DIFF_CACHE_TTL_MS = 10_000;
 const MAX_TRANSCRIPT_CACHE_ENTRIES = 64;
 const MAX_DIFF_CACHE_ENTRIES = 64;
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
+const MAX_ANNOTATION_BYTES = 16 * 1024;
+const ANNOTATION_TOKEN_RE =
+  /\s+|#[^\n]*|"[^"\\\n]*(?:\\[^\n][^"\\\n]*)*"|'[^'\\\n]*(?:\\[^\n][^'\\\n]*)*'|\w+|[^"'\w\s#]/y;
+const ANNOTATION_ESCAPES = new Map([
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+  ['"', '"'],
+  ["'", "'"],
+  ["\\", "\\"],
+]);
 const SHARE_WORKSPACE_MODES = new Set(["share", "branch"]);
 const STOPPED_TOKENS = new Set(["KILLED", "STOPPED", "DEAD", "EXITED", "TERMINATED"]);
 const WORKING_TOKENS = new Set(["WORKING", "BUSY"]);
@@ -160,6 +171,50 @@ function readSafeJsonObject(canonicalBrainDir, segments) {
     return { data: parsed, mtimeMs: safe.stat.mtimeMs };
   } catch {
     return null;
+  }
+}
+
+function decodeAnnotationText(quoted) {
+  const bytes = quoted.slice(1, -1).replace(/\\(?:([0-7]{1,3})|([^]))/g, (whole, octal, char) => {
+    if (octal) return String.fromCharCode(parseInt(octal, 8) & 0xff);
+    if (!ANNOTATION_ESCAPES.has(char)) throw new Error("unknown escape: " + whole);
+    return ANNOTATION_ESCAPES.get(char);
+  });
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(bytes, "latin1"));
+  return text.replace(/[\p{Cc}\s]+/gu, " ").trim();
+}
+
+function parseAnnotationTitle(source) {
+  let depth = 0;
+  let beforeLast = "";
+  let last = "";
+  for (let index = 0; index < source.length; ) {
+    ANNOTATION_TOKEN_RE.lastIndex = index;
+    const token = ANNOTATION_TOKEN_RE.exec(source)?.[0];
+    if (!token) return "";
+    index += token.length;
+    if (/^[\s#]/.test(token)) continue;
+    if (depth === 0 && beforeLast === "title" && last === ":" && /^["']/.test(token)) {
+      return decodeAnnotationText(token);
+    }
+    if (token === "{" || token === "<" || token === "[") depth += 1;
+    if (token === "}" || token === ">" || token === "]") depth -= 1;
+    if (depth < 0) return "";
+    beforeLast = last;
+    last = token;
+  }
+  return "";
+}
+
+function readAnnotationTitle(brainDir, swarmId) {
+  try {
+    const hostDir = fs.realpathSync(path.dirname(path.resolve(brainDir)));
+    const annotations = resolveSafeBrainPath(hostDir, ["annotations"], "dir");
+    const safe = annotations && resolveSafeBrainPath(annotations.realPath, [swarmId + ".pbtxt"], "file");
+    if (!safe || safe.stat.size > MAX_ANNOTATION_BYTES) return "";
+    return parseAnnotationTitle(fs.readFileSync(safe.realPath, "latin1"));
+  } catch {
+    return "";
   }
 }
 
@@ -615,8 +670,11 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
     return redactDiff(cached.diff, secrets);
   }
 
+  const remember = (diff) =>
+    lruSet(diffCache, cacheKey, { expiresAt: nowMs + DIFF_CACHE_TTL_MS, diff }, MAX_DIFF_CACHE_ENTRIES);
   const cleanEnv = resolveGitEnv(env);
   const top = gitToplevel(worktreePath, { env: cleanEnv });
+  if (top.notGit) remember(null);
   if (top.notGit || top.error || !top.root) {
     return null;
   }
@@ -627,19 +685,14 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
       maxBytes: MAX_DIFF_PREVIEW_BYTES,
       env: cleanEnv,
     });
-    lruSet(
-      diffCache,
-      cacheKey,
-      { expiresAt: nowMs + DIFF_CACHE_TTL_MS, diff: rawDiff },
-      MAX_DIFF_CACHE_ENTRIES,
-    );
+    remember(rawDiff);
     return redactDiff(rawDiff, secrets);
   } catch {
     return null;
   }
 }
 
-function discoverSwarmCandidates(canonicalBrainDir, secrets) {
+function discoverSwarmCandidates(canonicalBrainDir, brainDir, secrets) {
   let dirEntries;
   try {
     dirEntries = fs.readdirSync(canonicalBrainDir, { withFileTypes: true });
@@ -706,6 +759,7 @@ function discoverSwarmCandidates(canonicalBrainDir, secrets) {
       nonEmptyString(membersMeta?.data?.title) ||
       nonEmptyString(swarmMeta?.data?.title) ||
       nonEmptyString(planMeta?.data?.goal?.title) ||
+      readAnnotationTitle(brainDir, entry.name) ||
       entry.name;
 
     candidates.push({
@@ -776,7 +830,7 @@ export function readNativeSwarmSnapshot({
     return emptyResult;
   }
 
-  const candidates = discoverSwarmCandidates(canonicalBrainDir, secrets);
+  const candidates = discoverSwarmCandidates(canonicalBrainDir, resolvedDir, secrets);
   const active = selectActiveCandidate(candidates, { swarmId, cwd, platform });
   if (!active) return emptyResult;
 

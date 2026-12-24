@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,6 +18,7 @@ import {
 } from "./review-chain.mjs";
 import { jsonLine } from "./json-lines.mjs";
 import { readReviewToolsReport, reviewToolPermissions, writeReviewToolsFiles } from "./review-tools.mjs";
+import { spawnSyncWithInput } from "./spawn-input.mjs";
 import { collectBrokerSecrets } from "../workers/constants.mjs";
 import { redactCliOutput } from "../workers/review-runs.mjs";
 
@@ -335,7 +336,7 @@ export function invokeCli(cmd, args, { cwd, input, timeoutMs, env } = {}) {
   if (resolved.error) {
     return { error: resolved.error, status: null, stdout: "", stderr: "" };
   }
-  return spawnSync(resolved.command, resolved.args, {
+  return spawnSyncWithInput(resolved.command, resolved.args, {
     cwd,
     input,
     encoding: "utf8",

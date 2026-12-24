@@ -2509,7 +2509,7 @@ for (const stays of [false, true]) {
 for (const signal of ["SIGTERM", "SIGKILL"]) {
   test(`a hung memtrace and its child end when the host ends session-start with ${signal}`, { skip: process.platform === "win32" }, async (t) => {
     const { iso, dir, tools, readPids, env } = memtraceWithChild(t, { stays: true });
-    const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"] });
+    const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
     const closed = new Promise((resolve) => hook.on("close", (code, by) => resolve(by)));
     hook.stdin.end(JSON.stringify({ cwd: dir, lastUserInput: "hi" }));
     await waitUntil("memtrace to start its child", () => readPids().length === 2, 10_000);
@@ -2520,7 +2520,7 @@ for (const signal of ["SIGTERM", "SIGKILL"]) {
 }
 
 function commandLinesWith(marker) {
-  const res = spawnSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8", timeout: 10_000 });
+  const res = spawnSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8", timeout: 10_000, windowsHide: true });
   assert.equal(res.status, 0, res.error?.message ?? res.stderr);
   return res.stdout.split("\n").filter((line) => line.includes(marker));
 }
@@ -2538,20 +2538,20 @@ for (const ownGroup of [false, true]) {
     const sleeper = script("sleeper.cjs", "setTimeout(() => {}, 30000);");
     const check = script(
       "check.cjs",
-      `const child = require("node:child_process").spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore" });
+      `const child = require("node:child_process").spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore", windowsHide: true });
       require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, [process.argv[2], process.pid, child.pid].join(" "));
       setTimeout(() => {}, 30000);`
     );
     const hostScript = script(
       "host.cjs",
       `const { spawn } = require("node:child_process");
-      const bystander = spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore" });
+      const bystander = spawn(process.execPath, [${JSON.stringify(sleeper)}], { stdio: "ignore", windowsHide: true });
       const args = ["-c", ${JSON.stringify(END_GROUP_WITH_HOOK)}, "sh", process.execPath, ${JSON.stringify(check)}, String(bystander.pid)];
-      const check = spawn("/bin/sh", args, { stdio: ["ignore", "ignore", "ignore", "pipe"], detached: ${ownGroup} });
+      const check = spawn("/bin/sh", args, { stdio: ["ignore", "ignore", "ignore", "pipe"], detached: ${ownGroup}, windowsHide: true });
       process.stdin.on("end", () => check.stdio[3].destroy()).resume();
       setTimeout(() => {}, 30000);`
     );
-    const host = spawn(process.execPath, [hostScript], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+    const host = spawn(process.execPath, [hostScript], { stdio: ["pipe", "ignore", "ignore"], detached: true, windowsHide: true });
     t.after(() => {
       for (const pid of [...readPids(), host.pid]) killIfOwn(pid, root);
       iso.cleanup();
@@ -2581,7 +2581,7 @@ test("session-start ends a memtrace that ignores SIGTERM also when it got no gro
     syncBuiltinESMExports();`
   );
   env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
-  const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"], detached: true });
+  const hook = spawn(process.execPath, [HOOK], { env: { ...iso.env, ...env }, cwd: iso.dirs.root, stdio: ["pipe", "ignore", "ignore"], detached: true, windowsHide: true });
   const closed = new Promise((resolve) => hook.on("close", resolve));
   hook.stdin.end(JSON.stringify({ cwd: dir, lastUserInput: "hi" }));
   assert.equal(await closed, 0);

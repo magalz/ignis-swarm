@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
-import { countGit, initGitRepo, isolatedEnv, mkTemp, runGit, runNode } from "./helpers.mjs";
+import { countGit, initGitRepo, isolatedEnv, mkTemp, PATIENT_GIT, runGit, runNode, withGitPreload } from "./helpers.mjs";
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "stop-gate.mjs");
 const LIB = "export function add(a, b) { return a + b; }\n";
@@ -21,35 +21,6 @@ function sandbox(t) {
   });
   const env = { ...iso.env, GIT_CEILING_DIRECTORIES: path.dirname(root) };
   return { root, env };
-}
-
-/**
- * Add a preload to NODE_OPTIONS of `box`: in the hook, `answer` is the body of the function that answers a git call.
- * It can use command, args, options, fs, native (the real spawnSync) and timedOut (the result of a git that did not
- * answer in time), and what `setup` declares. A preload that is added later gets the call first.
- */
-function withGitPreload(box, name, answer, setup = "") {
-  const file = path.join(box.root, `${name}.mjs`);
-  fs.writeFileSync(
-    file,
-    `import childProcess from "node:child_process";
-import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-const native = childProcess.spawnSync;
-const timedOut = () => {
-  const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
-  return { error, status: null, signal: "SIGTERM", stdout: "", stderr: "" };
-};
-${setup}
-childProcess.spawnSync = (command, args, options) => {
-  if (command !== "git") return native(command, args, options);
-  ${answer}
-};
-syncBuiltinESMExports();
-`
-  );
-  const imports = [box.env.NODE_OPTIONS, `--import ${pathToFileURL(file).href}`];
-  return { ...box, env: { ...box.env, NODE_OPTIONS: imports.filter(Boolean).join(" ") } };
 }
 
 /** A git that does not answer in time when `arg` is one of its arguments; each such call creates the file `marker`. */
@@ -82,7 +53,7 @@ function runStopGate(box, cwd, extra = {}, { startMs = 0, gitMs = {} } = {}) {
   const needed = gitMs[Object.keys(gitMs).find((arg) => args.includes(arg))] ?? 0;
   clock += Math.min(needed, options.timeout);
   if (needed > options.timeout) return timedOut();
-  return native(command, args, { ...options, timeout: 30_000 });`;
+  ${PATIENT_GIT}`;
   const clock = `const gitMs = ${JSON.stringify(gitMs)};
 let clock = ${startMs};
 performance.now = () => clock;`;

@@ -27,13 +27,14 @@ scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-a
 - When git fails in one submodule, for example because its git folder is missing, or when it takes longer than its time limit, no diff is collected at all. Repositories with `ignore = all` did not reach these cases before.
   - The reviewers report the error.
   - The stop gate writes it to stderr and lets the turn end without a scan (ADR-006). It gives git 2.5 s: 120 small submodules passed and 160 did not (git 2.54, Windows). ADR-047 keeps it that way.
-- A changed submodule shows as `-dirty`, without its lines (AGYSWM-237).
-- A submodule inside a submodule can still hide a change (AGYSWM-237).
-- The snapshot does not notice a second change in a submodule that was already dirty (AGYSWM-237).
+- A changed submodule shows as `-dirty`, without its lines.
+- A submodule inside a submodule can still hide a change.
+- The snapshot does not notice a second change in a submodule that was already dirty.
+- These three limits are accepted.
 - A worker's apply does not touch a submodule: its change stays out of the patch, and the answers of `check` and `apply` name it in `submodulesNotApplied`. This holds too when files take the place of a submodule or a submodule takes the place of files: nothing at that path is applied. A file that the worker moved to such a path is removed from its old place by the apply; its content stays in the worktree of the worker. Where git ignores letter case (`core.ignoreCase`), so does this rule. A submodule that the user added after the worker started is not known to the worker's base: files that the worker made at that path are written into it, and at most `baseDrifted` hints at it (AGYSWM-238).
 - Other ways to keep lines out of a diff are the subject of ADR-050.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/git-changes.mjs` (`DIFF_FLAGS`, `collectChanges`), `scripts/workers/worktree.mjs`, `scripts/run-acceptance-review.mjs` (`snapshotWorkingTree`)
 - **Tests:** `tests/git-changes.test.mjs`, `tests/workers-worktree.test.mjs`, `tests/acceptance-review-runner.test.mjs`
-- **Tracker:** AGYSWM-227, AGYSWM-238; follow-up AGYSWM-237
+- **Tracker:** AGYSWM-227, AGYSWM-238

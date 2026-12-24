@@ -20,10 +20,14 @@ const HOME_NAME = /^(?:~(?!\*)|\$(?:env:)?(?:HOME|USERPROFILE)|\$\{(?:HOME|USERP
 const CMD_HOME_NAME = /^%USERPROFILE%/i;
 const HOME_ENDING = /^(?:[\\/]+(?:\.|\.?\*)?|\*)?$/;
 const HOMES_TARGET = /^(?:\/home|\/Users|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss])(?:[\\/]+\*?)?$/;
+const OTHER_USER_HOME = /^~[A-Za-z_][\w.-]*(?:\/+(?:\.?\*)?)?$/;
+const REPEATED_SEPARATORS = /([\\/])[\\/]*(?:\.(?:[\\/]+|$))*/g;
+const NETWORK_SHARE = /^[\\/]{2}[^\\/]/;
 const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
+const OUTER_SPACE = /^[ \t\n]+|(?<![ \t\n])[ \t\n]+$/g;
 const LINE_JOINING_SPACE = /[ \t]+(?:\\\n[ \t]*)*/;
 const RELATIVE_WORD = /^(?!\/|[./]*$)(?!.*\.\.)[\w@./-]+$/;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
@@ -77,6 +81,19 @@ const PREFIX_WORDS = new Map([
   ["do", null],
   ["!", null],
 ]);
+const SUDO_VALUE_OPTION = /^(?:-[ughpCDRTUrtac]|--(?:user|group|host|prompt|close-from|chdir|chroot|command-timeout|other-user|role|type|auth-type|login-class))$/;
+const WIDE_PREFIX_WORDS = new Map([
+  ...PREFIX_WORDS,
+  ["sudo", SUDO_VALUE_OPTION],
+  ["doas", SUDO_VALUE_OPTION],
+  ["env", /^(?:-[uCPa]|--unset|--chdir|--argv0)$/],
+  ["exec", /^-a$/],
+  ["coproc", null],
+  ["builtin", null],
+  ["chroot", /^(?:-[ugG]|--(?:userspec|groups))$/],
+]);
+const SPLIT_STRING = /^(?:-[i0v]*S|--split-string(?:=|$))/;
+const NAMED_COPROCESS_BODY = new Set(["if", "while", "until"]);
 const PREFIX_POSITIONALS = new Map([["timeout", 1], ["flock", 1], ["chroot", 1], ["ssh", 1]]);
 const SH_FAMILY = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const POWERSHELL = new Set(["pwsh", "powershell"]);
@@ -85,9 +102,16 @@ const CMD_DELETE = new Set(["del", "erase", "rd", "rmdir"]);
 const EXPRESSION_COMMANDS = new Set(["iex", "invoke-expression"]);
 const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const EXEC_END = new Set([";", "+", "\\"]);
-const SH_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+const SH_COMMAND_FLAG = /^-[A-Za-z0-9]*c[A-Za-z0-9]*$/;
+const SH_LETTERS_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+const SH_STDIN_FLAG = /^-[A-Za-z0-9]*s[A-Za-z0-9]*$/;
+const SH_SHORT_OPTIONS = /^[-+][A-Za-z0-9]*$/;
+const SH_LONG_OPTION = /^[-+]-(?:[A-Za-z_][\w-]*(?:=[\w-]+)?)?$/;
+const SH_OPTION_NAME = /^\w[\w-]*$/;
+const SH_OPTIONS_END = new Set(["-", "--", "+-"]);
 const CMD_FLAG = /^\/[ck]$/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const WIDE_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=/s;
 const HEREDOC_OPERATOR = /-?[ \t]*(?:'([A-Za-z_][\w.-]*)'|"([A-Za-z_][\w.-]*)"|([A-Za-z_][\w.-]*))/y;
 const DELIMITER_LINE = /^\t*[A-Za-z_][\w.-]*$/;
 const ESCAPABLE = "\"'\\;()`";
@@ -99,7 +123,10 @@ const TICK_LITERAL = "literal";
 const TICK_ESCAPE = "escape";
 const MAX_DEPTH = 8;
 const MAX_WORK = 3_000_000;
+const FILE_NUMBER = /^(?:\d+|\*)$/;
 let work = 0;
+let dropsFiles = false;
+let wide = false;
 
 const deny = (reason) => ({ decision: "deny", reason });
 const forceAsk = (reason) => ({ decision: "force_ask", reason });
@@ -126,6 +153,7 @@ function newFrame(kind, string) {
     braced: false,
     current: string ? "" : null,
     hereString: false,
+    beforeFile: false,
     afterPipe: false,
     words: [],
     docs: [],
@@ -182,8 +210,9 @@ function scan(script, escapes, stringMode, ticks) {
     if (frame.current !== null) {
       const word = makeWord(frame.current, frame.quoted, cut || frame.opened, frame.quoteAt);
       if (frame.hereString) frame.strings.push(word);
-      else frame.words.push(word);
+      else if (!frame.beforeFile) frame.words.push(word);
       frame.hereString = false;
+      frame.beforeFile &&= word.text === "&";
     }
     frame.current = null;
     frame.quoted = false;
@@ -191,8 +220,14 @@ function scan(script, escapes, stringMode, ticks) {
     frame.opened = false;
     frame.braced = false;
   };
+  const beginRedirection = () => {
+    if (dropsFiles && frame.current !== null && !frame.beforeFile && !frame.quoted && !frame.opened && FILE_NUMBER.test(frame.current)) frame.current = null;
+    endWord();
+    frame.beforeFile = dropsFiles;
+  };
   const endSegment = (keepPipe) => {
     endWord();
+    frame.beforeFile = false;
     const { words, docs, strings, pipe } = frame;
     if (!frame.string && (words.length > 0 || strings.length > 0 || docs.length > 0)) {
       segments.push({ words, docs, strings, pipe });
@@ -217,7 +252,7 @@ function scan(script, escapes, stringMode, ticks) {
   };
   const opensGitArgument = () => {
     if (ticks !== TICK_ESCAPE || frame.unclear) return false;
-    frame.git ||= frame.words[commandStart(frame.words)]?.names.includes("git") === true;
+    frame.git ||= frame.words[commandStart(frame.words).start]?.names.includes("git") === true;
     return frame.git;
   };
   const skipHeredocs = (position) => {
@@ -267,7 +302,7 @@ function scan(script, escapes, stringMode, ticks) {
       } else {
         frame.current += ch;
       }
-    } else if (escapes && ch === "\\" && ESCAPABLE.includes(next) && next !== "") {
+    } else if (escapes && ch === "\\" && (ESCAPABLE.includes(next) || frame.beforeFile || (dropsFiles && frame.hereString)) && next !== "") {
       frame.current = (frame.current ?? "") + next;
       i += 1;
     } else if (ch === "'" || ch === '"') {
@@ -309,8 +344,9 @@ function scan(script, escapes, stringMode, ticks) {
     } else if (ch === "&" && script[i - 1] !== ">" && script[i - 1] !== "<") {
       endSegment(false);
     } else if (ch === "<" && next === "<" && !frame.arith) {
-      endWord();
+      beginRedirection();
       if (script[i + 2] === "<") {
+        frame.beforeFile = false;
         frame.hereString = true;
         i += 2;
       } else {
@@ -319,6 +355,7 @@ function scan(script, escapes, stringMode, ticks) {
         if (match === null) {
           i += 1;
         } else {
+          frame.beforeFile = false;
           const doc = {
             text: "",
             delimiter: match[1] ?? match[2] ?? match[3],
@@ -329,6 +366,14 @@ function scan(script, escapes, stringMode, ticks) {
           frame.pending.push(doc);
           i = HEREDOC_OPERATOR.lastIndex - 1;
         }
+      }
+    } else if (dropsFiles && (ch === ">" || ch === "<") && next !== "(") {
+      beginRedirection();
+      if (ch === ">" && next === "|") {
+        i += 1;
+      } else if (next === "&" && script[i + 2] === "-") {
+        frame.beforeFile = false;
+        i += 2;
       }
     } else if (/\s/.test(ch) || ch === ">" || ch === "<") {
       endWord();
@@ -342,23 +387,33 @@ function scan(script, escapes, stringMode, ticks) {
   return segments;
 }
 
+function takesNextWord(valueFlag, option) {
+  if (valueFlag === null) return false;
+  if (!wide || option.startsWith("--")) return valueFlag.test(option);
+  return option.split("").findIndex((letter, at) => at > 0 && valueFlag.test(`-${letter}`)) === option.length - 1;
+}
+
 function commandStart(words) {
+  const prefixes = wide ? WIDE_PREFIX_WORDS : PREFIX_WORDS;
+  const assignment = wide ? WIDE_ASSIGNMENT : ASSIGNMENT;
   let i = 0;
   while (i < words.length) {
-    if (ASSIGNMENT.test(words[i].cmp)) {
+    if (assignment.test(words[i].cmp)) {
       i += 1;
       continue;
     }
-    const prefix = words[i].names.find((name) => PREFIX_WORDS.has(name));
+    const prefix = words[i].names.find((name) => prefixes.has(name));
     if (prefix === undefined) break;
-    const valueFlag = PREFIX_WORDS.get(prefix);
+    const valueFlag = prefixes.get(prefix);
     i += 1;
     while (i < words.length && words[i].cmp.startsWith("-")) {
-      i += valueFlag?.test(words[i].cmp) ? 2 : 1;
+      if (wide && prefix === "env" && SPLIT_STRING.test(words[i].cmp)) return { start: i, splitsString: true };
+      i += takesNextWord(valueFlag, words[i].cmp) ? 2 : 1;
     }
+    if (prefix === "coproc" && NAMED_COPROCESS_BODY.has(words[i + 1]?.text)) i += 1;
     i += PREFIX_POSITIONALS.get(prefix) ?? 0;
   }
-  return i;
+  return { start: i, splitsString: false };
 }
 
 function joinWords(words) {
@@ -372,22 +427,46 @@ function joinWords(words) {
     .join(" ");
 }
 
+function splitString([option, ...rest]) {
+  const end = option.text.indexOf(option.cmp.startsWith("--") ? "=" : "S");
+  const attached = end === -1 ? "" : option.text.slice(end + 1);
+  return attached === "" ? [rest[0]?.text ?? "", rest.slice(1)] : [attached, rest];
+}
+
 function isPowerShellFlag({ cmp }, full) {
   return cmp.length >= 2 && full.startsWith(cmp.toLowerCase());
+}
+
+function isShellOption({ cmp, quoted }) {
+  return SH_SHORT_OPTIONS.test(cmp) || SH_LONG_OPTION.test(cmp) || (!quoted && cmp.startsWith("-"));
+}
+
+function optionNamesAfter({ cmp }) {
+  if (cmp === "--option") return 1;
+  return SH_SHORT_OPTIONS.test(cmp) ? cmp.replace(/[^o]/gi, "").length : 0;
+}
+
+function shellScript(rest, flag) {
+  let at = flag;
+  let option;
+  do {
+    option = rest[at];
+    at += 1;
+    for (let left = optionNamesAfter(option); left > 0 && SH_OPTION_NAME.test(rest[at]?.cmp ?? ""); left -= 1) at += 1;
+  } while (!SH_OPTIONS_END.has(option.cmp) && at < rest.length && isShellOption(rest[at]));
+  return rest[at]?.text ?? null;
 }
 
 function shellPayload(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
+  if (wide && names.includes("eval")) {
+    if (rest[0]?.cmp === "--") rest.shift();
+    return rest.map(({ text }) => text).join(" ");
+  }
   if (names.some((name) => SH_FAMILY.has(name))) {
     const flag = rest.findIndex((word) => SH_COMMAND_FLAG.test(word.cmp));
-    if (flag === -1) return null;
-    let at = flag + 1;
-    while (at < rest.length && !rest[at].quoted && rest[at].cmp.startsWith("-")) {
-      at += 1;
-      if (rest[at - 1].cmp === "--") break;
-    }
-    return rest[at]?.text ?? null;
+    return flag === -1 ? null : shellScript(rest, flag);
   }
   if (names.some((name) => POWERSHELL.has(name))) {
     const flag = rest.findIndex((word) => isPowerShellFlag(word, "-command"));
@@ -406,7 +485,12 @@ function shellPayload(words, start) {
 function readsStdin(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
-  if (names.some((name) => SH_FAMILY.has(name))) return !rest.some((word) => SH_COMMAND_FLAG.test(word.cmp));
+  if (names.some((name) => SH_FAMILY.has(name))) {
+    const stdin = rest.findIndex((word) => SH_STDIN_FLAG.test(word.cmp));
+    const end = rest.findIndex((word, at) => SH_OPTIONS_END.has(word.cmp) || (stdin !== -1 && at > stdin && !isShellOption(word)));
+    const options = end === -1 ? rest : rest.slice(0, end);
+    return !options.some((word) => SH_LETTERS_COMMAND_FLAG.test(word.cmp));
+  }
   if (names.some((name) => POWERSHELL.has(name))) {
     return !rest.some((word) => isPowerShellFlag(word, "-command") || isPowerShellFlag(word, "-file"));
   }
@@ -561,6 +645,11 @@ function deletesHome(target, homeName) {
   return (name !== null && HOME_ENDING.test(target.slice(name[0].length))) || HOMES_TARGET.test(target) || isHomeDirectory(target);
 }
 
+function spellings(path) {
+  const kept = process.platform === "win32" && NETWORK_SHARE.test(path) ? 1 : 0;
+  return [path, path.slice(0, kept) + path.slice(kept).replace(REPEATED_SEPARATORS, "$1")];
+}
+
 function deletesTarget(target, recursive) {
   return ROOT_TARGET.test(target) || (recursive && (target === "*" || deletesHome(target, HOME_NAME)));
 }
@@ -574,8 +663,9 @@ function posixRm(args) {
   const recursive =
     hasLongOption(longs, "--recursive", 3) || clusters.some((cluster) => RM_CLUSTER.test(cluster) && /[rR]/.test(cluster));
   return recursive && (
-    positionals.some((target) => deletesTarget(gitBashPath(target), true)) ||
-    args.some(({ text }) => deletesHome(gitBashPath(text), HOME_NAME))
+    positionals.flatMap(spellings).some((target) => deletesTarget(gitBashPath(target), true)) ||
+    args.some(({ text, quoted }) =>
+      spellings(text).some((target) => deletesHome(gitBashPath(target), HOME_NAME) || (!quoted && OTHER_USER_HOME.test(target))))
   );
 }
 
@@ -613,13 +703,14 @@ function powershellRemove(args) {
     }
     if (parameter[2]) addTargets(value);
   }
-  return targets.some((target) => deletesTarget(target, recursive));
+  return targets.flatMap(spellings).some((target) => deletesTarget(target, recursive));
 }
 
 function cmdDelete(args) {
   const isSwitch = ({ text }) => CMD_SWITCHES.test(text);
   const recursive = args.some((word) => isSwitch(word) && /\/s/i.test(word.text));
-  return recursive && args.some((word) => !isSwitch(word) && (CMD_TARGET.test(word.text) || deletesHome(word.text, CMD_HOME_NAME)));
+  return recursive && args.some((word) =>
+    !isSwitch(word) && spellings(word.text).some((target) => CMD_TARGET.test(target) || deletesHome(target, CMD_HOME_NAME)));
 }
 
 function deletesRoot(names, args) {
@@ -652,9 +743,15 @@ function evaluateSegment(segment, depth) {
   for (const doc of docs) {
     if (doc.expand && decided(evaluateScript(doc.text, depth + 1, true))) return verdict;
   }
-  const start = commandStart(words);
+  const { start, splitsString } = commandStart(words);
   if (start >= words.length) {
     if (words.length > 0) pipe.segs.push(segment);
+    return verdict;
+  }
+  if (splitsString) {
+    const [script, following] = splitString(words.slice(start));
+    if (decided(evaluateScript(`env ${script}`, depth + 1, false, { ...segment, words: following, docs: docs.map((doc) => ({ ...doc, expand: false })) }))) return verdict;
+    pipe.segs.push(segment);
     return verdict;
   }
   const { names } = words[start];
@@ -689,18 +786,32 @@ function evaluateSegment(segment, depth) {
   return verdict;
 }
 
-function evaluateScript(script, depth, stringMode = false) {
+function workOf({ words, docs, strings, pipe }) {
+  return words.reduce((sum, { text }) => sum + text.length + 1, docs.length + strings.length + pipe.segs.length);
+}
+
+function continueSegment(segment, { words, docs, strings, pipe }) {
+  segment.words = segment.words.concat(words);
+  segment.docs = segment.docs.concat(docs);
+  segment.strings = segment.strings.concat(strings);
+  segment.pipe.segs = pipe.segs.slice();
+}
+
+function evaluateScript(script, depth, stringMode = false, following = null) {
   if (depth > MAX_DEPTH) return forceAsk(NESTING_REASON);
   const dialects = [
     [script.replace(/\\\r?\n/g, ""), true, TICK_SUBSTITUTE],
     [script.replace(/`\r?\n/g, ""), false, TICK_ESCAPE],
     [script.replace(/\^\r?\n/g, ""), false, TICK_LITERAL],
   ];
+  const followingWork = following === null ? 0 : workOf(following);
   let verdict = null;
   for (const [joined, escapes, ticks] of dialects) {
-    work += joined.length;
+    work += joined.length + followingWork;
     if (work > MAX_WORK) return strongest(verdict, forceAsk(WORK_REASON));
-    for (const segment of scan(joined, escapes, stringMode, ticks)) {
+    const segments = scan(joined, escapes, stringMode, ticks);
+    if (following !== null) continueSegment(segments.at(-1), following);
+    for (const segment of segments) {
       verdict = strongest(verdict, evaluateSegment(segment, depth));
       if (verdict?.decision === "deny") return verdict;
     }
@@ -709,13 +820,26 @@ function evaluateScript(script, depth, stringMode = false) {
 }
 
 function onlyDeletesRelativePaths(script) {
-  const [command, ...args] = script.trim().split(LINE_JOINING_SPACE);
+  const [command, ...args] = script.replace(OUTER_SPACE, "").split(LINE_JOINING_SPACE);
   return (command === "rm" || command === "rmdir") && args.every((word) => RELATIVE_WORD.test(word));
+}
+
+function readCommand(commandLine, withoutFiles, withMoreWrappers) {
+  work = 0;
+  dropsFiles = withoutFiles;
+  wide = withMoreWrappers;
+  return evaluateScript(commandLine, 0);
 }
 
 export function evaluateCommand(commandLine) {
   if (typeof commandLine !== "string" || !commandLine.trim()) return null;
   if (process.platform !== "win32" && onlyDeletesRelativePaths(commandLine)) return null;
-  work = 0;
-  return evaluateScript(commandLine, 0);
+  let verdict = null;
+  for (const withMoreWrappers of [false, true]) {
+    for (const withoutFiles of /[<>]/.test(commandLine) ? [false, true] : [false]) {
+      verdict = strongest(verdict, readCommand(commandLine, withoutFiles, withMoreWrappers));
+      if (verdict?.decision === "deny") return verdict;
+    }
+  }
+  return verdict;
 }

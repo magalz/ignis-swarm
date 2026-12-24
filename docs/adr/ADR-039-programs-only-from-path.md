@@ -37,9 +37,9 @@ Windows looks a program named without a folder up in the working folder first. T
 - These still work: absolute paths, `.\x.exe`, `.\x.cmd`, `bin/x.exe`, `%~dp0x`, and everything in an absolute folder of `PATH`. The remedy is to write `.\` and the name with its extension, or the full path. In `servers.json` each backslash is doubled: `".\\x.exe"`.
 - Setting the variable to another value in a server's `env` does not bring the old lookup back.
 - A program in a relative folder of the user's `PATH` is no longer found by name, neither by us nor by the servers, workers, reviewers and checks we start. The remedy is the full folder in `PATH`, or `./name`. A `PATH` that a server sets in its own `env` in `servers.json` stays as it is.
-- Not tested: how Antigravity itself finds `node` for the hooks and the MCP server (AGYSWM-236).
+- Antigravity itself finds `node` before any code of the plugin runs. Tested on 2026-12-24 with `agy` 1.6.4 on Windows and a harmless stand-in: it starts the hooks through `cmd` and the MCP server directly, both with the plugin folder as working folder. With the stand-in in the project folder it was never started (5 runs); with its folder in `PATH` it was started for the server and every hook. The desktop app was not tested.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/program-lookup.mjs`, `scripts/workers/constants.mjs` (`CHILD_ENV_ALLOWLIST`), `scripts/broker/adapters.mjs` (`resolvePlatformCommand`), `scripts/broker/onboarding.mjs` (`detectCli`), `scripts/review-tools-server.mjs`
 - **Tests:** `tests/program-lookup.test.mjs`, `tests/review-tools-server.test.mjs`
-- **Tracker:** AGYSWM-226, AGYSWM-235; follow-up AGYSWM-236
+- **Tracker:** AGYSWM-226, AGYSWM-235, AGYSWM-236

@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { initGitRepo, isolatedEnv, killIfOwn, mk, pathKey, plant, runGit, runNode, waitUntil } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, mk, PATIENT_GIT, pathKey, plant, runGit, runNode, waitUntil, withGitPreload } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const ONLY_WINDOWS = { skip: !WIN && "only Windows looks a program up in the working folder" };
@@ -38,18 +38,20 @@ function repoWithPlantedGit(t, dir = ".") {
   return { env, repo, head };
 }
 
-function runStopGate({ env, repo }) {
+/** Run the hook in `repo`; its git calls get 30 s and its clock stands still, so that the speed of the machine does not decide the result. */
+function runStopGate(t, { env, repo }) {
+  const patient = withGitPreload({ root: mk(t), env }, "patient-git", PATIENT_GIT, "performance.now = () => 0;");
   fs.appendFileSync(path.join(repo, "a.test.js"), `test${SKIP}("later", () => {});\n`);
   return runNode(path.join(ROOT, "hooks", "stop-gate.mjs"), [], {
     input: JSON.stringify({ cwd: repo, terminationReason: "NO_TOOL_CALL" }),
     cwd: repo,
-    env,
+    env: patient.env,
     timeoutMs: 60_000,
   });
 }
 
-function assertStopGateReadsRepo(planted) {
-  const res = runStopGate(planted);
+function assertStopGateReadsRepo(t, planted) {
+  const res = runStopGate(t, planted);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /a\.test\.js: detected skipped test/);
 }
@@ -62,7 +64,7 @@ function assertWorkspaceReadsRepo({ env, repo, head }) {
 }
 
 test("the stop gate runs the git of PATH when the repository holds a git.exe", ONLY_WINDOWS, (t) => {
-  assertStopGateReadsRepo(repoWithPlantedGit(t));
+  assertStopGateReadsRepo(t, repoWithPlantedGit(t));
 });
 
 test("ignis-workspace runs the git of PATH when the repository holds a git.exe", ONLY_WINDOWS, (t) => {
@@ -80,7 +82,7 @@ for (const entry of RELATIVE_ENTRIES) {
   };
 
   test(`the stop gate runs the real git when PATH starts with the entry "${entry}"`, (t) => {
-    assertStopGateReadsRepo(plantedFirst(t));
+    assertStopGateReadsRepo(t, plantedFirst(t));
   });
 
   test(`ignis-workspace runs the real git when PATH starts with the entry "${entry}"`, (t) => {
@@ -92,7 +94,7 @@ test("with only relative entries in PATH the stop gate ends as it does without g
   const [relative, missing] = [RELATIVE_ENTRIES.join(path.delimiter), mk(t)].map((searchPath) => {
     const planted = repoWithPlantedGit(t);
     planted.env[pathKey(planted.env)] = searchPath;
-    const { status, stdout, stderr } = runStopGate(planted);
+    const { status, stdout, stderr } = runStopGate(t, planted);
     return { status, stdout: stdout.replaceAll(JSON.stringify(planted.repo).slice(1, -1), "<repo>"), stderr };
   });
   assert.equal(missing.status, 0, missing.stderr);

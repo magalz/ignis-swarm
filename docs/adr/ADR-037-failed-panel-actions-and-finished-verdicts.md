@@ -4,7 +4,7 @@ title: "Failed Panel Actions and Finished Review Verdicts"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-208]
+issues: [AGYSWM-208, AGYSWM-278]
 scope: [ui/workers-panel.html, scripts/workers/review-runs.mjs]
 ---
 
@@ -26,6 +26,7 @@ The panel could report a refused action as sent, wait without end for an answer 
 - A successful snapshot clears the snapshot error.
 - A snapshot reads a record again before it writes `blocked` or `cancelled`. For `blocked`, this read comes after the check that the processes are dead.
 - A cancel writes the cancel file first, then reads the record again. If the review finished meanwhile, it removes the file and ends with a conflict; the verdict stays.
+- A failed removal of a worktree can be repeated from the Diff tab (AGYSWM-278). The button repeats the stop with `removeWorktree`, once at a time. When the folder is still there afterwards, the banner reports the action as failed, with the new reason.
 
 ## Consequences
 - A race remains. Measured on 2026-12-22 on Windows, with two processes and offsets chosen to hit it (1500 pairs): before, 358 of 822 written verdicts were lost; after, 96 of 807.
@@ -38,4 +39,4 @@ The panel could report a refused action as sent, wait without end for an answer 
 ## Verification & Links
 - **Code / Contracts:** `ui/workers-panel.html` (`rpcRequest`, `callTool`, `runWorkerAction`, `sendSteeringNote`), `scripts/workers/review-runs.mjs` (`readReviewRunsSnapshot`, `cancelReviewRun`)
 - **Tests:** `tests/workers-ui.test.mjs`, `tests/workers-review-runs.test.mjs`
-- **Tracker:** AGYSWM-208
+- **Tracker:** AGYSWM-208, AGYSWM-278

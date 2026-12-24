@@ -946,17 +946,17 @@ test("isolatedEnv cleanup on POSIX kills the daemon and its detached MCP childre
   const childPidFile = path.join(iso.dirs.root, "child.pid");
   const daemonScript = [
     'const { spawn } = require("node:child_process");',
-    'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", process.argv[1]], { stdio: "ignore", detached: true });',
+    'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", process.argv[1]], { stdio: "ignore", detached: true, windowsHide: true });',
     'require("node:fs").writeFileSync(process.argv[1], String(child.pid));',
     "setInterval(() => {}, 1000);",
   ].join("\n");
   const launcherScript = [
     'const { spawn } = require("node:child_process");',
-    "const d = spawn(process.execPath, [\"-e\", process.argv[1], process.argv[2], process.argv[3], \"daemon\"], { detached: true, stdio: \"ignore\" });",
+    "const d = spawn(process.execPath, [\"-e\", process.argv[1], process.argv[2], process.argv[3], \"daemon\"], { detached: true, stdio: \"ignore\", windowsHide: true });",
     "d.unref();",
     "process.stdout.write(String(d.pid));",
   ].join("\n");
-  const launched = spawnSync(process.execPath, ["-e", launcherScript, daemonScript, childPidFile, BROKER_ENTRY], { encoding: "utf8" });
+  const launched = spawnSync(process.execPath, ["-e", launcherScript, daemonScript, childPidFile, BROKER_ENTRY], { encoding: "utf8", windowsHide: true });
   assert.equal(launched.status, 0, launched.stderr);
   const daemonPid = Number(launched.stdout);
   let childPid = 0;

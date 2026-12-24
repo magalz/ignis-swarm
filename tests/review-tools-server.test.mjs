@@ -314,7 +314,7 @@ test("git starts no program that the configuration names", async (t) => {
     /^(committer .*)$/m,
     "$1\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----"
   );
-  const object = spawnSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], { cwd: repo, env, input: `${signed}\n`, encoding: "utf8" });
+  const object = spawnSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], { cwd: repo, env, input: `${signed}\n`, encoding: "utf8", windowsHide: true });
   runGit(repo, ["reset", "--soft", object.stdout.trim()], { env });
   for (const [key, value] of [
     ["diff.external", external.file],
@@ -326,9 +326,9 @@ test("git starts no program that the configuration names", async (t) => {
     ["core.fsmonitor", monitor.file],
   ]) runGit(repo, ["config", key, value], { env });
 
-  spawnSync("git", ["show", "--ext-diff"], { cwd: repo, env });
-  spawnSync("git", ["show"], { cwd: repo, env });
-  spawnSync("git", ["status"], { cwd: repo, env });
+  spawnSync("git", ["show", "--ext-diff"], { cwd: repo, env, windowsHide: true });
+  spawnSync("git", ["show"], { cwd: repo, env, windowsHide: true });
+  spawnSync("git", ["status"], { cwd: repo, env, windowsHide: true });
   for (const { marker } of [external, textconv, gpg, monitor]) {
     assert.ok(fs.existsSync(marker), `the trap ${marker} works`);
     fs.rmSync(marker);
@@ -355,7 +355,7 @@ test("an object that a partial clone lacks is refused and not fetched", async (t
     ["remote.origin.uploadpack", upload.file],
   ]) runGit(repo, ["config", key, value], { env });
   fs.rmSync(path.join(repo, ".git", "objects", oid.slice(0, 2), oid.slice(2)), { force: true });
-  spawnSync("git", ["cat-file", "blob", oid], { cwd: repo, env });
+  spawnSync("git", ["cat-file", "blob", oid], { cwd: repo, env, windowsHide: true });
   assert.ok(fs.existsSync(upload.marker), "the trap works");
   fs.rmSync(upload.marker);
   const { call } = start(t, ctx);

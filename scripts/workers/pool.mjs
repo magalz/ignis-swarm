@@ -19,6 +19,7 @@ import {
   validateWorkerModel,
 } from "./constants.mjs";
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
+import { DIFF_CACHE_TTL_MS } from "./native-swarm.mjs";
 import {
   applyWorktreeDiff,
   capNestedRepos,
@@ -390,6 +391,15 @@ export class WorkerPool {
     }
   }
 
+  #getSnapshotDiff(worker) {
+    const nowMs = Number(this.#now());
+    if (!worker.shownDiff || nowMs >= worker.shownDiff.expiresAt) {
+      const diff = capNestedRepos(this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES));
+      worker.shownDiff = diff ? { diff, expiresAt: nowMs + DIFF_CACHE_TTL_MS } : null;
+    }
+    return worker.shownDiff ? { ...worker.shownDiff.diff } : null;
+  }
+
   #requireWorker(id) {
     const worker = this.#workers.get(id);
     if (!worker) {
@@ -405,7 +415,10 @@ export class WorkerPool {
     worker.updatedAt = new Date().toISOString();
 
     const turnPromise = new Promise((resolve) => resolve(worker.client.prompt(text)))
-      .finally(() => this.#releaseHeldText(worker))
+      .finally(() => {
+        worker.shownDiff = null;
+        this.#releaseHeldText(worker);
+      })
       .then((result) => {
         this.#commitTurnUsage(worker, normalizeUsage(result?.usage) ?? worker.currentTurnUsage);
 
@@ -546,6 +559,7 @@ export class WorkerPool {
         updatedAt: now,
         turns: 0,
         filesChanged: 0,
+        shownDiff: null,
         committedUsage: zeroUsage(),
         committedCostUsd: 0,
         currentTurnUsage: null,
@@ -581,6 +595,7 @@ export class WorkerPool {
           this.#pushEvent(worker, ev.type, ev.data);
         },
         onExit: (info) => {
+          worker.shownDiff = null;
           this.#releaseHeldText(worker);
           if (worker.state === "stopped" || (worker.state === "error" && !info?.error)) return;
           const err = info?.error;
@@ -710,6 +725,7 @@ export class WorkerPool {
       );
     }
 
+    if (mode === "apply") worker.shownDiff = null;
     const result = this.#worktreeOps.applyWorktreeDiff({
       repoRoot: worker.repoRoot,
       worktreePath: worker.worktreePath,
@@ -739,6 +755,7 @@ export class WorkerPool {
         await client.close();
       } catch {}
     }
+    worker.shownDiff = null;
     this.#releaseHeldText(worker);
 
     if (shouldRemove && worker.worktreePath && !worker.worktreeRemoved) {
@@ -784,7 +801,7 @@ export class WorkerPool {
         type: ev.type,
         data: sanitizeValue(ev.data, secrets, MAX_EVENT_STRING_BYTES),
       }));
-      const diff = capNestedRepos(this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES));
+      const diff = this.#getSnapshotDiff(worker);
       selected = {
         id: worker.id,
         events: recentEvents,
