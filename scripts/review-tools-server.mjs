@@ -37,6 +37,7 @@ const PATCH_FLAGS = [
 
 const { root, checks, reportPath } = readReviewToolsConfig(process.argv[2]);
 const running = new Set();
+const openRequests = new Map();
 const never = new Promise(() => {});
 let stopping = false;
 let readyReported = false;
@@ -96,7 +97,7 @@ function spawnInRoot(command, args, env) {
   });
 }
 
-async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData }) {
+async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData, signal }) {
   if (stopping) await never;
   const startedAt = performance.now();
   const outcome = { exitCode: null, timedOut: false, error: null };
@@ -124,6 +125,7 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
       outcome.timedOut = true;
       resolve();
     }, timeoutMs);
+    signal?.addEventListener("abort", resolve);
     for (const stream of ["stdout", "stderr"]) {
       child[stream].on("data", (data) => {
         bytes += data.length;
@@ -145,7 +147,7 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
     });
   });
   clearTimeout(timer);
-  if (outcome.timedOut || outcome.error) await stopTree(child);
+  if (signal?.aborted || outcome.timedOut || outcome.error) await stopTree(child);
   await Promise.race([closing, delay(CLOSE_GRACE_MS, undefined, { ref: false })]);
   if (!closed) {
     child.stdout.destroy();
@@ -319,8 +321,9 @@ function tailCollector() {
   };
 }
 
-async function runCheck({ name }) {
+async function runCheck({ name }, signal) {
   if (stopping) await never;
+  if (signal.aborted) return [];
   const { command, timeoutMs } = checks.find((check) => check.name === name);
   const output = tailCollector();
   appendReviewToolsEvent(reportPath, { event: "started", name });
@@ -328,7 +331,9 @@ async function runCheck({ name }) {
     env: checkEnv(),
     timeoutMs,
     onData: output.push,
+    signal,
   });
+  if (signal.aborted) return [];
   appendReviewToolsEvent(reportPath, { event: "check", name, exitCode, timedOut, durationMs });
   if (error) throw new Refusal(`${name}: could not start, ${durationMs} ms: ${echo(error.message)}.`);
   const { tail, cut } = output.end();
@@ -337,8 +342,8 @@ async function runCheck({ name }) {
   return [`${name}: ${result}, ${durationMs} ms\n${note}${tail}`];
 }
 
-function queueCheck(args) {
-  const result = checkQueue.then(() => runCheck(args));
+function queueCheck(args, signal) {
+  const result = checkQueue.then(() => runCheck(args, signal));
   checkQueue = result.catch(() => {});
   return result;
 }
@@ -411,13 +416,13 @@ function validateArguments({ properties, required = [] }, args) {
   }
 }
 
-async function callTool(params) {
+async function callTool(params, signal) {
   try {
     const tool = TOOLS.find(({ name }) => name === params?.name);
     if (!tool) throw new Refusal(`The tool ${echo(params?.name)} does not exist.`);
     const args = params.arguments ?? {};
     validateArguments(tool.inputSchema, args);
-    const parts = await tool.handler(args);
+    const parts = await tool.handler(args, signal);
     return { content: parts.map((text) => ({ type: "text", text: text.toWellFormed() })), isError: false };
   } catch (err) {
     if (!(err instanceof Refusal)) throw err;
@@ -442,14 +447,18 @@ const METHODS = {
 };
 
 async function answer({ id, method, params }) {
+  const request = new AbortController();
+  if (method !== "initialize") openRequests.set(id, request);
   let reply;
   try {
     reply = Object.hasOwn(METHODS, method)
-      ? { result: await METHODS[method](params) }
+      ? { result: await METHODS[method](params, request.signal) }
       : { error: { code: -32601, message: "Method not found" } };
   } catch (err) {
     reply = { error: { code: -32603, message: redact(String(err?.message ?? err)) } };
   }
+  if (openRequests.get(id) === request) openRequests.delete(id);
+  if (request.signal.aborted) return;
   process.stdout.write(jsonLine({ jsonrpc: "2.0", id, ...reply }));
   if (method === "tools/list" && !readyReported) {
     readyReported = true;
@@ -467,8 +476,9 @@ function parseLine(line) {
 
 function receive(line) {
   const msg = parseLine(line);
-  if (!isPlainObject(msg) || typeof msg.method !== "string" || msg.id === undefined || msg.id === null) return;
-  void answer(msg);
+  if (!isPlainObject(msg) || typeof msg.method !== "string") return;
+  if (msg.id !== undefined && msg.id !== null) void answer(msg);
+  else if (msg.method === "notifications/cancelled") openRequests.get(msg.params?.requestId)?.abort();
 }
 
 async function stop() {
