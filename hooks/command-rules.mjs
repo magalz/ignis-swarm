@@ -725,7 +725,7 @@ function evaluateSegment(segment, depth) {
   }
   if (splitsString) {
     const [script, following] = splitString(words.slice(start));
-    if (decided(evaluateScript(`env ${script}`, depth + 1, false, { ...segment, words: following }))) return verdict;
+    if (decided(evaluateScript(`env ${script}`, depth + 1, false, { ...segment, words: following, docs: docs.map((doc) => ({ ...doc, expand: false })) }))) return verdict;
     pipe.segs.push(segment);
     return verdict;
   }
@@ -761,6 +761,10 @@ function evaluateSegment(segment, depth) {
   return verdict;
 }
 
+function workOf({ words, docs, strings, pipe }) {
+  return words.reduce((sum, { text }) => sum + text.length + 1, docs.length + strings.length + pipe.segs.length);
+}
+
 function continueSegment(segment, { words, docs, strings, pipe }) {
   segment.words = segment.words.concat(words);
   segment.docs = segment.docs.concat(docs);
@@ -775,7 +779,7 @@ function evaluateScript(script, depth, stringMode = false, following = null) {
     [script.replace(/`\r?\n/g, ""), false, TICK_ESCAPE],
     [script.replace(/\^\r?\n/g, ""), false, TICK_LITERAL],
   ];
-  const followingWork = following === null ? 0 : following.words.reduce((sum, { text }) => sum + text.length + 1, following.pipe.segs.length);
+  const followingWork = following === null ? 0 : workOf(following);
   let verdict = null;
   for (const [joined, escapes, ticks] of dialects) {
     work += joined.length + followingWork;
