@@ -433,7 +433,7 @@ function jsonByteLength(obj) {
   return Buffer.byteLength(JSON.stringify(obj), "utf8");
 }
 
-function trimArrayTailToFit(payload, container, key, limit) {
+export function trimArrayTailToFit(payload, container, key, limit) {
   if (!container || !Array.isArray(container[key]) || container[key].length === 0) {
     return false;
   }

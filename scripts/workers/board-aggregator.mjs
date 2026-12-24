@@ -1,5 +1,6 @@
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
+import { workersCommand } from "../lib/common.mjs";
 import {
   MAX_SNAPSHOT_BYTES,
   WorkerError,
@@ -254,13 +255,14 @@ export class BoardAggregator {
     try {
       settings = loadOnboardingState(this.#dataDir).workers;
     } catch {
-      return { workersSetup: null, workersProvider: null };
+      return { workersSetup: null, workersProvider: null, workersKeyCommand: null };
     }
     const workersProvider = settings.provider;
-    if (settings.enabled !== true) return { workersSetup: "off", workersProvider };
+    if (settings.enabled !== true) return { workersSetup: "off", workersProvider, workersKeyCommand: null };
     const usable = workersProvider === null ? READY_PROVIDER_IDS : [workersProvider];
     const hasKey = usable.some((id) => resolveProviderKey(id, this.#home, env) !== null);
-    return { workersSetup: hasKey ? "ready" : "missing_key", workersProvider };
+    if (hasKey) return { workersSetup: "ready", workersProvider, workersKeyCommand: null };
+    return { workersSetup: "missing_key", workersProvider, workersKeyCommand: workersCommand(`key set ${workersProvider ?? "<provider>"}`) };
   }
 
   async #readDeepSeekSlice(selectedId) {

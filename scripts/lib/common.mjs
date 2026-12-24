@@ -18,6 +18,10 @@ export function pluginScript(file) {
   return isQuotablePath(target) ? target : `<plugin-root>/scripts/${file}`;
 }
 
+export function workersCommand(args) {
+  return `node "${pluginScript("ignis-workers.mjs")}" ${args}`;
+}
+
 const ESCAPED_ECHO_CHARS_RE = /[\u007f-\u009f\u2028\u2029]/g;
 
 export function isIsoTimestamp(value) {

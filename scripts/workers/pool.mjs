@@ -15,6 +15,7 @@ import {
   redactSecretValues,
   splitRedactedText,
   sumWorkerCosts,
+  trimArrayTailToFit,
   truncateUtf8,
   validatePermissionAndIsolation,
   validateModelId,
@@ -38,8 +39,9 @@ const ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
+const MAX_STATUS_EVENTS_BYTES = 64 * 1024;
 const MASKED_HELD_CHARS = 8;
-const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /ignis-onboarding";
+const WORKERS_OFF_ERROR = "Plugin workers are turned off; turn them on with /ignis-onboarding";
 
 function nonNegativeInt(value) {
   const num = Number(value);
@@ -741,7 +743,10 @@ export class WorkerPool {
       const worker = this.#requireWorker(id);
       const out = this.#workerSummary(worker);
       if (includeEvents) {
-        out.events = worker.events.map((ev) => ({ ...ev }));
+        const kept = { events: worker.events.map((ev) => ({ ...ev })) };
+        trimArrayTailToFit(kept, kept, "events", MAX_STATUS_EVENTS_BYTES);
+        out.events = kept.events;
+        out.eventsLeftOut = worker.events.length - kept.events.length;
       }
       if (includeDiff) {
         out.diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);

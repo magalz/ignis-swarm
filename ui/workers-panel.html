@@ -1356,9 +1356,10 @@
     if (setup === "off") return "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
     if (setup === "missing_key") {
       const provider = snapshot.workersProvider;
-      return provider
-        ? "No key is saved for " + provider + ". Save it in a terminal with: ignis-workers key set " + provider
-        : "No provider has a key. Save one in a terminal with: ignis-workers key set <provider>";
+      return (
+        (provider ? "No key is saved for " + provider + ". Save it" : "No provider has a key. Save one") +
+        " in a terminal of your own with: " + snapshot.workersKeyCommand
+      );
     }
     return hasOtherWorkers ? "No workers match the selected filter." : "No active workers.";
   }
