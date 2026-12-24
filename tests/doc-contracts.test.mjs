@@ -232,6 +232,14 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
   }
 });
 
+test("every skill stays below the 24,000 bytes that Antigravity loads, also with Windows line ends", () => {
+  for (const name of fs.readdirSync(path.join(ROOT, "skills"))) {
+    const content = readRepoFile("skills", name, "SKILL.md").replace(/\r?\n/g, "\r\n");
+    const bytes = Buffer.byteLength(content, "utf8");
+    assert.ok(bytes < 24_000, `skills/${name}/SKILL.md has ${bytes} bytes; move details to its references folder`);
+  }
+});
+
 test("skills/ignis-onboarding asks for the worker provider, model and effort, and sends a missing key to a terminal", () => {
   const content = readRepoFile("skills", "ignis-onboarding", "SKILL.md");
   const question = content.slice(content.indexOf("**Q7"), content.indexOf("### Batch 2"));
