@@ -452,7 +452,7 @@ test("stopDaemon escalates from SIGTERM to SIGKILL for a daemon that traps SIGTE
   const dataDir = iso.dirs.brokerData;
   const script = path.join(iso.dirs.root, "term-daemon.mjs");
   fs.writeFileSync(script, TERM_IGNORING_DAEMON);
-  const child = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore" });
+  const child = spawn(process.execPath, [script, dataDir, BROKER_VERSION, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
   t.after(async () => {
     await endChild(child);
@@ -525,7 +525,7 @@ test("ensureDaemon refuses to spawn when it cannot confirm what the hung pid is"
   const dataDir = iso.dirs.brokerData;
   const script = path.join(iso.dirs.root, "mute-daemon.mjs");
   fs.writeFileSync(script, MUTE_DAEMON);
-  const hung = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore" });
+  const hung = spawn(process.execPath, [script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   t.after(async () => {
     await endChild(hung);
     iso.cleanup();
@@ -1338,7 +1338,7 @@ test("ensureDaemon starts a daemon when daemon.json names a pid that may not be 
 
 const ZOMBIE_PARENT = `
 import { spawn } from "node:child_process";
-spawn(process.execPath, process.argv.slice(2), { stdio: "ignore" });
+spawn(process.execPath, process.argv.slice(2), { stdio: "ignore", windowsHide: true });
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 `;
 
@@ -1350,7 +1350,7 @@ async function startUncollectedDaemon(t, source) {
   const parentScript = path.join(iso.dirs.root, "parent.mjs");
   fs.writeFileSync(script, source);
   fs.writeFileSync(parentScript, ZOMBIE_PARENT);
-  const parent = spawn(process.execPath, [parentScript, script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore" });
+  const parent = spawn(process.execPath, [parentScript, script, dataDir, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
   let info;
   t.after(async () => {
     killIfOwn(info?.pid, dataDir);
@@ -1378,7 +1378,7 @@ for (const [name, source] of [
 test("a daemon that was a zombie before the stop counts as not running", ZOMBIES, async (t) => {
   const { dataDir, info } = await startUncollectedDaemon(t, OBEDIENT_MUTE_DAEMON);
   await fetch(`http://127.0.0.1:${info.port}/admin/shutdown`, { method: "POST" }).catch(() => {});
-  await waitFor(() => spawnSync("ps", ["-o", "state=", "-p", String(info.pid)], { encoding: "utf8", timeout: 5000 }).stdout.trim().startsWith("Z"), 10_000, "the zombie");
+  await waitFor(() => spawnSync("ps", ["-o", "state=", "-p", String(info.pid)], { encoding: "utf8", timeout: 5000, windowsHide: true }).stdout.trim().startsWith("Z"), 10_000, "the zombie");
   assert.equal(await stopDaemon(dataDir), false);
   assert.equal(readDaemonInfo(dataDir), null, "daemon.json was kept");
 });

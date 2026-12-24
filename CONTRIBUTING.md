@@ -30,7 +30,7 @@ Before opening a pull request, run these checks locally; each must pass:
 
 ```bash
 # 1. Run the full automated test suite
-node --test --test-timeout=180000 tests/*.test.mjs
+node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs
 
 # 2. Run strict Antigravity plugin validation (must pass with 0 errors and 0 warnings)
 agy plugin validate --strict .
@@ -39,7 +39,7 @@ agy plugin validate --strict .
 node .github/scripts/check-comments.mjs hooks scripts
 ```
 
-Run one full test suite at a time on a machine, and do not split it into full runs in parallel: the suite starts many processes. Leave `--test-concurrency` at Node's default outside CI. Make test repositories with `initGitRepo` from `tests/helpers.mjs`: it copies one that it has already built when the files are the same (ADR-046).
+Run one full test suite at a time on a machine, and do not split it into full runs in parallel: the suite starts many processes. `--test-concurrency=8` keeps the computer usable: Node's default is one test file less than the number of processors, and a Windows computer with 32 threads lagged with 31 files at a time but not with 8. On a computer with fewer than 10 processors leave the option out, as CI does: there the default is not higher than 8. Make test repositories with `initGitRepo` from `tests/helpers.mjs`: it copies one that it has already built when the files are the same (ADR-046).
 
 If you added or changed an architectural decision:
 - Create `docs/adr/ADR-NNN-kebab-slug.md` (1 file per decision).

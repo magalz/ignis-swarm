@@ -249,12 +249,15 @@ test("onboarding --probe reports a fresh state as not completed", () => {
   });
 });
 
+/** The env of iso with an IGNIS_AGY_CMD that names no file, so that a probe does not start the agy of this machine. */
+const noAgyEnv = (iso) => ({ ...iso.env, IGNIS_AGY_CMD: path.join(iso.dirs.root, "no-agy") });
+
 function onb(iso, args, opts = {}) {
-  return cli(iso, ["onboarding", ...args], opts);
+  return cli(iso, ["onboarding", ...args], { env: noAgyEnv(iso), ...opts });
 }
 
 function onbJson(iso, args, opts) {
-  return cliJson(iso, ["onboarding", ...args], opts);
+  return cliJson(iso, ["onboarding", ...args], { env: noAgyEnv(iso), ...opts });
 }
 
 test("onboarding --get on a fresh install returns the defaults", () => {
@@ -705,8 +708,15 @@ test("onboarding --probe reports the local config untrusted again after it chang
 
 test("probeEnvironment without a cwd reports localBrokerConfig null and does not throw", () => {
   withIso((iso) => {
-    const probed = probeEnvironment(iso.dirs.brokerHome, iso.dirs.brokerData, path.join(iso.dirs.root, "none.json"), iso.dirs.codexHome);
-    assert.equal(probed.localBrokerConfig, null);
+    const prev = process.env.IGNIS_AGY_CMD;
+    process.env.IGNIS_AGY_CMD = noAgyEnv(iso).IGNIS_AGY_CMD;
+    try {
+      const probed = probeEnvironment(iso.dirs.brokerHome, iso.dirs.brokerData, path.join(iso.dirs.root, "none.json"), iso.dirs.codexHome);
+      assert.equal(probed.localBrokerConfig, null);
+    } finally {
+      if (prev === undefined) delete process.env.IGNIS_AGY_CMD;
+      else process.env.IGNIS_AGY_CMD = prev;
+    }
   });
 });
 
@@ -1526,7 +1536,7 @@ test("onboarding --probe reports workers.deepseekKeySet true from env without le
     const secret = ["sk", "ds", "env", String(process.pid), String(Date.now())].join("-");
     const mcpPath = writeMcpConfig(iso, {});
     const res = cli(iso, ["onboarding", "--probe", "--from", mcpPath], {
-      env: { ...iso.env, DEEPSEEK_API_KEY: secret },
+      env: { ...noAgyEnv(iso), DEEPSEEK_API_KEY: secret },
     });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stdout.includes(secret), false);
@@ -1542,7 +1552,7 @@ test("onboarding --probe reports workers.deepseekKeySet true from brokerHome .en
     const secret = ["sk", "ds", "dotenv", String(process.pid), String(Date.now())].join("-");
     fs.writeFileSync(path.join(iso.dirs.brokerHome, ".env"), `DEEPSEEK_API_KEY=${secret}\n`);
     const mcpPath = writeMcpConfig(iso, {});
-    const env = { ...iso.env };
+    const env = noAgyEnv(iso);
     delete env.DEEPSEEK_API_KEY;
     const res = cli(iso, ["onboarding", "--probe", "--from", mcpPath], { env });
     assert.equal(res.status, 0, res.stderr);

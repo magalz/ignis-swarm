@@ -658,7 +658,7 @@ test("a trusted local config that never answers does not hold up the crash", POS
   const run = crashSetup(t);
   const { file } = trustedRepo(run, {});
   fs.rmSync(file);
-  assert.equal(spawnSync("mkfifo", [file]).status, 0);
+  assert.equal(spawnSync("mkfifo", [file], { windowsHide: true }).status, 0);
   assert.match(crashDaemon(run, '"crash-boom"'), /crash-boom/);
 });
 
