@@ -16,7 +16,7 @@ import { CHILD_ENV_ALLOWLIST, collectBrokerSecrets, redactSecretValues, splitRed
 
 const WINDOWS = process.platform === "win32";
 const MAX_ANSWER_CHARS = 50_000;
-const NOTE_CHARS = 500;
+const NOTE_CHARS = 700;
 const MAX_BODY_CHARS = MAX_ANSWER_CHARS - NOTE_CHARS;
 const MAX_GIT_BYTES = 64 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 30_000;
@@ -263,13 +263,18 @@ async function gitLog({ rev = "HEAD", path: given, maxCount = 30 }) {
   return next !== null || cutLine ? [body, "The list was cut: ask for fewer commits."] : [body];
 }
 
+function leftOutNote(commit) {
+  return `Where the patch says "Binary files ... differ", the changed lines are left out: the file is binary or a Git attribute marks it as binary. To read a marked text file, call git_show with path (the name without a/ or b/), once with rev ${commit} and once with rev ${commit}^ for the file before the change.`;
+}
+
 async function gitShow({ rev, path: given, offset }) {
   const target = given === undefined ? null : relativePath(given);
   const commit = await resolveCommit(rev);
   if (target === null) {
     const format = "--format=commit %H%nAuthor: %an <%ae>%nDate: %aI%n%n%B";
     const shown = await gitOutput("show", ...HISTORY_FLAGS, ...PATCH_FLAGS, format, commit, "--");
-    return pagedAnswer(shown.toString("utf8"), offset);
+    const parts = pagedAnswer(shown.toString("utf8"), offset);
+    return `\n${parts[0]}`.includes("\nBinary files ") ? [...parts, leftOutNote(commit)] : parts;
   }
   const found = await git("rev-parse", "--verify", "--quiet", "--end-of-options", `${commit}:./${target === "." ? "" : target}`);
   const object = found.stdout.toString("utf8").trim();
