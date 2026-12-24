@@ -106,6 +106,13 @@ describe("OpenRouter model list", () => {
     assert.notEqual(pricesOf({ ...HY.pricing, request: "0", internal_reasoning: "0" }), null);
   });
 
+  it("keeps the prices when writing the cache costs no more than the input", () => {
+    for (const price of ["0", HY.pricing.prompt]) {
+      assert.deepEqual(pricesOf({ ...HY.pricing, input_cache_write: price, input_cache_write_1h: price }), pricesOf(HY.pricing));
+    }
+    assert.notEqual(pricesOf(HY.pricing), null);
+  });
+
   for (const [label, pricing] of [
     ["prices by size", TIERED_PRICING],
     ["the negative price of a router", AUTO_ROUTER.pricing],
@@ -116,6 +123,10 @@ describe("OpenRouter model list", () => {
     ["a price that is no number", { ...HY.pricing, completion: "free" }],
     ["a price for each request", { ...HY.pricing, request: "0.04" }],
     ["a price for the reasoning", GEMINI_PRICING],
+    ["a price for writing the cache above the input price", { ...HY.pricing, input_cache_write: "0.00000004" }],
+    ["a price for writing the cache for an hour above the input price", { ...HY.pricing, input_cache_write_1h: "0.00000007" }],
+    ["a negative price for writing the cache", { ...HY.pricing, input_cache_write: "-1" }],
+    ["a price for writing the cache that is no number", { ...HY.pricing, input_cache_write_1h: "free" }],
     ["no pricing", undefined],
   ]) {
     it(`has unknown prices with ${label}`, () => {
@@ -213,6 +224,7 @@ describe("OpenRouter errors", () => {
     openrouter.explainError({ status, json: { error: { code: status, message: "user org_123 spent it", metadata } } });
 
   for (const [label, status, limitSource, expected] of [
+    ["a refused key", 401, undefined, /refused the key; check OPENROUTER_API_KEY/],
     ["no credit", 402, "openrouter_credits", /no credit/],
     ["no credit without a stated source", 402, undefined, /no credit/],
     ["the limit of the key", 402, "openrouter_key_limit", /limit of the OpenRouter key/],
@@ -238,6 +250,6 @@ describe("OpenRouter errors", () => {
 
   it("says nothing for a moderated input or for another error", () => {
     assert.equal(explain(403, { reasons: ["violence"], flagged_input: "text" }), null);
-    for (const status of [200, 400, 401, 500, 502]) assert.equal(explain(status), null, String(status));
+    for (const status of [200, 400, 500, 502]) assert.equal(explain(status), null, String(status));
   });
 });
