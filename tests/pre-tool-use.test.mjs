@@ -900,6 +900,86 @@ for (const [command, decision] of HOME_SPELLING_ROWS) {
   });
 }
 
+const DENY_ELSEWHERE = WINDOWS ? null : "deny";
+const DRIVE_HOME = "C:\\Users\\fakeuser";
+const LOOSE_PATH_ROWS = [
+  ...["/", "/home", "/Users", "~", "$HOME", "${HOME}", "$USERPROFILE", FAKE_HOME].flatMap((folder) =>
+    ["/.", "/./", "/./*", "//.", "/.//", "/././.", "//./*", "///"].flatMap((ending) => [
+      [`rm -rf ${folder}${ending}`, "deny"],
+      [`rm -rf "${folder}${ending}"`, "deny"],
+      [`Remove-Item -Recurse -Force ${folder}${ending}`, "deny"],
+    ])),
+  ...["C:", "C:\\Users", DRIVE_HOME, "%USERPROFILE%"].flatMap((folder) =>
+    ["\\.", "\\.\\", "\\.\\*", "\\\\.", "\\.\\\\", "/./", "\\\\\\"].map((ending) => [`rd /s /q ${folder}${ending}`, folder === DRIVE_HOME ? DENY_ON_WINDOWS : "deny"])),
+  ...["C:\\\\Users", "C:\\.\\Users", "C:\\\\.\\\\Users\\\\", "C:/.//Users"].flatMap((folder) => [
+    [`Remove-Item -Recurse -Force ${folder}`, "deny"],
+    [`Remove-Item -Recurse -Force -Path:${folder},build`, "deny"],
+    [`rd /s /q ${folder}`, "deny"],
+    [`rm -rf '${folder}'`, "deny"],
+    [`rm -rf ${folder}/x/y`, null],
+    [`rd /s /q ${folder}\\x\\y`, null],
+  ]),
+  ...["C:\\\\Users\\\\fakeuser", "C:\\Users\\.\\fakeuser\\.", "c://users/./FAKEUSER//", "/c//Users/./fakeuser", "/c/./Users", "/./c/Users", "/c//", "/c/."].map((folder) => [`rm -rf '${folder}'`, DENY_ON_WINDOWS]),
+  ...["/home//fakeuser", "/home/./fakeuser", "/./home/fakeuser//", "///home//fakeuser/."].map((folder) => [`rm -rf ${folder}`, DENY_ELSEWHERE]),
+  ["rm -rf ///home", "deny"],
+  ["rm -rf /./home", "deny"],
+  ["rm -rf //home", DENY_ELSEWHERE],
+  ["rm -rf //home/", DENY_ELSEWHERE],
+  ["rm -rf //c/Users", null],
+  ["rm -rf //server/share", null],
+  ["rm -rf '\\\\server\\share'", null],
+  ["Remove-Item -Recurse -Force \\\\server\\share", null],
+  ["Remove-Item -Recurse -Force \\\\server\\share\\.", null],
+  ["rd /s /q \\\\server\\\\share\\", null],
+  ["rm -rf //", "deny"],
+
+  ["rm -rf /tmp//x", null],
+  ["rm -rf /./tmp/x/.", null],
+  ["rm -rf ~//project/./tmp", null],
+  ["rm -rf ~/./.cache", null],
+  ["rm -rf $HOME//.cache//", null],
+  ["rm -rf /home//fakeuser/./project", null],
+  [`rm -rf ${FAKE_HOME}//project/.`, null],
+  ["rm -rf .//build/./x", null],
+  ["rm -rf ./.", null],
+  ["rm -rf .//*", null],
+  ["rm -rf a/.//b", null],
+  ["Remove-Item -Recurse -Force .\\\\dist\\.", null],
+  ["rm -f ~/./x", null],
+  ["rm ~//", null],
+  ["echo rm -rf /./", null],
+
+  ...["~root", "~some-user", "~_a.b1"].flatMap((home) => ["", "/", "/*", "//", "/.", "/./*", "/.*"].map((ending) => [`rm -rf ${home}${ending}`, "deny"])),
+  ["sudo rm -r ~root", "deny"],
+  ['bash -c "rm -rf ~root/"', "deny"],
+  ["rm -rf ./a ~root", "deny"],
+  ["rm -rf ~root/sub", null],
+  ["rm -rf ~root//sub/.", null],
+  ["rm -rf ~root*", null],
+  ["rm -f ~root", null],
+  ["rm -rf '~root'", null],
+  ['rm -rf "~root/"', null],
+  ["rm -rf ~+", null],
+  ["rm -rf ~-", null],
+  ["rm -rf ~+/", null],
+  ["rm -rf ~-/*", null],
+  ["rm -rf ~1", null],
+  ["rm -rf ./~x", null],
+  ["rm -rf ~/~x", null],
+  ["rm -rf backup~", null],
+  ["rm -rf x~root", null],
+  ["Remove-Item -Recurse -Force ~name", null],
+  ["rd /s /q ~name", null],
+];
+
+for (const [command, decision] of LOOSE_PATH_ROWS) {
+  test(`evaluateCommand on a loosely written path ${JSON.stringify(command)} is ${decision}`, () => {
+    const result = withFakeHome(FAKE_HOME, () => evaluateCommand(command));
+    assert.equal(result?.decision ?? null, decision);
+    if (decision !== null) assert.ok(result.reason.includes(DELETE_ROOT), result.reason);
+  });
+}
+
 for (const command of [
   "ssh host <<EOF | bash\ngit reset --hard\nEOF",
   "flock x <<< 'git reset --hard' | bash",
@@ -950,6 +1030,12 @@ const CONTINUED_DELETIONS = [
     "rm -rf \\\n/Us(ers)", "rm -rf \\\n.", "rm -rf \\\n./", "rm -rf \\\n=rm", "rm -rf \\\n../x", "rm -rf \\\na/../..",
   ].map((command) => [command, "deny", "deny"]),
   ["rm -r -i \\\n  ./build", null, null],
+  ...["\r", "\u00a0", "\ufeff", "\v", "\f"].flatMap((mark) => [
+    [`rm -rf \\\n  ./build${mark}`, "deny", "deny"],
+    [`rm -rf \\\n  ./build${mark}\n`, "deny", "deny"],
+  ]),
+  ...["\r", "\u00a0", "\ufeff"].map((mark) => [`${mark}rm -rf \\\n  ./build`, "deny", "deny"]),
+  [" \t\nrm -rf \\\n  ./build \t\n\n", "deny", null],
 
   ...["rm -rf", "rm -r", "sudo rm -rf", "/usr/bin/rm -rf"].flatMap((head) =>
     ["\n  /", "\r\n  /", "\n  /*", "\n  ~", "\r\n  $HOME", '\n  "$HOME"/*', "\n  ./a \\\n  ~/", "\n  C:\\"].map((next) => [
@@ -1188,6 +1274,170 @@ for (const [command, decision] of [
   });
 }
 
+const WRAPPERS = [
+  "eval", "eval --", "command eval", "builtin eval", "builtin command", "chroot --userspec X /mnt", "chroot --groups X /mnt", "chroot -u X /mnt", "chroot -g X /mnt", "chroot -G X /mnt", "chroot -u X -g Y /mnt", "coproc", "coproc NAME while",
+  "env --unset X", "env --unset=X", "env --chdir DIR", "env --chdir=DIR", "env -iu X", "env -i0u X", "env -iC DIR", "env -a name", "env --argv0 name",
+  "env -P DIR", "env -uS", "env -iS", "env --split-string", "env -\\iS", "env --split-\\string", "env -S 'env -u' ''", "env -S '-u X'", "env --split-string='-i A=1'", "env -S'-iu X'",
+  "exec -a name", "exec -ca name", "exec -cla name", "exec -c",
+  "sudo --user X", "sudo --user=X", "sudo --group X", "sudo --chdir X", "sudo --host X", "sudo --prompt X", "sudo --chroot X", "sudo --role X", "sudo --type X",
+  "sudo --other-user X", "sudo --close-from 3", "sudo --command-timeout 5", "sudo -n --user X --group Y", "sudo -r X", "sudo -t X", "sudo -nu X", "sudo -nEu X -g Y", "sudo -nuX",
+  "doas --user X", "doas -nu X", "doas -a X",
+  "timeout -vk 2 5", "timeout -vs KILL 5", "xargs -rn 1", "xargs -0I {}", "xargs -rn1", "watch -tn 5", "ionice -tc 3", "strace -fo out.txt", "flock -nw 5 /tmp/lock", "ssh -tp 22 host",
+  "A+=x", "A[1]=x", "A[1]+=x", "A[$i]=x B+=y", "env A+=x", "exec -a name sudo -nu X env --unset Y",
+];
+
+for (const wrapper of WRAPPERS) {
+  test(`evaluateCommand reads the command behind ${JSON.stringify(wrapper)}`, () => {
+    for (const command of [
+      "rm -rf /", "git reset --hard", "git push -f origin main", "git clean -fd", "rm -rf ./a", "git status", "git push origin main", "echo git reset --hard", "ls /",
+    ]) {
+      same(`${wrapper} ${command}`, command);
+      same(`true && ${wrapper} ${command} | cat`, command);
+      same(`${wrapper} ${command} 2>&1`, command);
+      same(`2>x ${wrapper} ${command}`, command);
+    }
+    assert.equal(evaluateCommand(`${wrapper} rm -rf /`)?.decision, "deny");
+  });
+}
+
+for (const [command, plain] of [
+  ["eval 'rm -rf /'", "rm -rf /"],
+  ['eval "git reset --hard"', "git reset --hard"],
+  ["eval 'echo ok; git reset' --hard", "git reset --hard"],
+  ["eval git 'push -f' origin main", "git push -f origin main"],
+  ["eval \"eval 'rm -rf /'\"", "rm -rf /"],
+  ["bash -c \"eval 'rm -rf /'\"", "rm -rf /"],
+  ["eval \"bash -c 'git reset --hard'\"", "git reset --hard"],
+  ["sudo --user X bash -c 'git reset --hard'", "git reset --hard"],
+  ["env -iu X bash -c 'git reset --hard'", "git reset --hard"],
+  ["env -i -S 'git reset' --hard", "git reset --hard"],
+  ["env -S git reset --hard", "git reset --hard"],
+  ["eval 'ls /'", "ls /"],
+  ["eval \"echo 'rm -rf /'\"", "echo 'rm -rf /'"],
+  ['eval "$(ssh-agent -s)"', "ls"],
+  ["eval", "ls"],
+  ["env -S 'rm -rf /'", "rm -rf /"],
+  ["env -S 'rm -rf' /", "rm -rf /"],
+  ["env -S'git reset' --hard", "git reset --hard"],
+  ["env -iS 'git reset --hard'", "git reset --hard"],
+  ["env --split-string='git reset --hard'", "git reset --hard"],
+  ["env --split-string 'git push' -f origin main", "git push -f origin main"],
+  ["env --split-string= rm -rf /", "rm -rf /"],
+  ["env -S 'bash -c' 'git reset --hard'", "git reset --hard"],
+  ["env -S 'env -S \"git reset\"' --hard", "git reset --hard"],
+  ["env -S 'git status'", "git status"],
+  ["env -S 'echo' 'git reset --hard'", "echo 'git reset --hard'"],
+  ["env -S", "ls"],
+  ["env -uS 'rm -rf /'", "ls"],
+  ["env -S 'git -C' '' reset --hard", "git reset --hard"],
+  ["env -S 'exec -a' '' rm -rf /", "rm -rf /"],
+  ["env -S 'sudo -p' '' rm -rf /", "rm -rf /"],
+  ["env -S 'rm -rf' ~root", "rm -rf ~root"],
+  ["env -S 'rm -rf' '~root'", "ls"],
+  ["env -S 'rm -rf' $HOME", "rm -rf $HOME"],
+  ["env -S 'rm -rf' 'C:\\'", "rm -rf 'C:\\'"],
+  ["env -S 'rm -rf' \"$(mktemp -d)/\"", "ls"],
+  ["env -S 'git -C' \"$(pwd)\" reset --hard", "git reset --hard"],
+  ["env -S 'bash -c' \"echo 'a'; git reset --hard\"", "git reset --hard"],
+  ["env -S 'bash -c' \"echo 'a; git reset --hard'\"", "ls"],
+  ["env -S 'git commit -m' 'docs: avoid `git reset --hard`'", "ls"],
+  ["env -S 'echo' '$(git reset --hard)'", "ls"],
+  ["env -S 'echo' 'a; git reset --hard'", "ls"],
+  ["env -S 'echo' \"it's a; git reset --hard\"", "ls"],
+  ["env -S 'echo' 'say \"a; git reset --hard\"'", "ls"],
+  ["env -\\S 'rm -rf /'", "rm -rf /"],
+  ["env -\\S'git reset' --hard", "git reset --hard"],
+  ["env --split-\\string='rm -rf /'", "rm -rf /"],
+  ["env -S'rm -rf C:\\Users'", "rm -rf C:\\Users"],
+  ["env -\\S'rm -rf C:\\Users'", "rm -rf C:\\Users"],
+  ["env --split-\\string='rm -rf C:\\Users'", "rm -rf C:\\Users"],
+  ["env -S'rm -rf C:\\Users\\x\\build'", "ls"],
+  ["git commit -m x # see (-S 'git reset --hard')", "ls"],
+  ["echo (-S 'git reset --hard')", "ls"],
+  ["echo (--split-string='git reset --hard')", "ls"],
+  ["env A=1 -S 'git reset --hard'", "ls"],
+  ["timeout 5 -S 'git reset --hard'", "ls"],
+  ["builtin exec -a name rm -rf /", "rm -rf /"],
+  ["builtin echo 'rm -rf /'", "ls"],
+  ["env -S 'env -u' '' rm -rf /", "rm -rf /"],
+  ["env -\\iS 'rm -rf /'", "rm -rf /"],
+  ["env --split-\\string 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \\-- 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \\-e 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \"--\" 'git reset --hard'", "bash -c \"--\" 'git reset --hard'"],
+  ["env -S 'git submodule foreach' \\--quiet 'rm -rf /'", "rm -rf /"],
+  ...["-Path:C:\\", "-Path:$HOME", "-Path:'C:\\'", '-Path:"$HOME"'].flatMap((target) => [
+    [`env -S 'Remove-Item -Recurse' ${target}`, "rm -rf /"],
+    [`env -S 'rm -Recurse' ${target}`, "rm -rf /"],
+  ]),
+  ["env -S 'Remove-Item -Recurse' '-Path:C:\\'", "ls"],
+  ["env -S 'find' . -exec rm -rf / ';'", "rm -rf /"],
+  ["env -S 'find' . -exec rm -rf / \\;", "rm -rf /"],
+  ["env -S'rm -rf / /git'", "rm -rf /"],
+  ["env --split-string='rm -rf / /home/git'", "rm -rf /"],
+  ["env -S'git -c core.hooksPath=/dev/null -C /repo/git' commit -m x", "git -c core.hooksPath=/dev/null commit -m x"],
+  ["env -S'git push --force /repo/git' main", "git push --force origin main"],
+  ["env --split-string=/usr/bin/git reset --hard", "git reset --hard"],
+  ["env --split-string=/usr/bin/git commit -m (Get-Content x) -n", "git commit -n"],
+  ["env -S'echo /rm' -rf /", "ls"],
+  ["env -S'echo /git' reset --hard", "ls"],
+  ["env --split-string='echo /git' reset --hard", "ls"],
+  ["env -S'echo /iex' 'git reset --hard'", "ls"],
+  ["env -S'echo /node' ignis-broker.mjs trust", "ls"],
+  ["echo 'git reset --hard' | env -S'echo /bash'", "ls"],
+  ["echo 'git reset --hard' | env --split-string=/bin/bash", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash'", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash -s' x", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash -c' 'echo ok'", "ls"],
+  ["echo 'git reset --hard' | env -S 'cat' | sh", "git reset --hard"],
+  ["env -S 'bash' <<< 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash' <<'EOF'\ngit reset --hard\nEOF", "git reset --hard"],
+  ["env -S 'cat' <<'EOF'\ngit reset --hard\nEOF", "ls"],
+  ["env -S 'cat' <<'EOF' | bash\ngit reset --hard\nEOF", "git reset --hard"],
+  ["env -S env -S 'git reset' --hard", "git reset --hard"],
+  ["env -S '' git reset --hard", "git reset --hard"],
+  ["env -S 'echo' 'it'\\''s \"a\"; git reset --hard'", "echo 'it'\\''s \"a\"; git reset --hard'"],
+  ["env -S 'echo' \\-- \\`x\\` '`git reset --hard`'", "ls"],
+  ["coproc { rm -rf /; }", "rm -rf /"],
+  ["coproc NAME { rm -rf /; }", "rm -rf /"],
+  ["coproc NAME (rm -rf /)", "rm -rf /"],
+  ["coproc NAME if git reset --hard; then ls; fi", "git reset --hard"],
+  ["coproc NAME until git reset --hard; do ls; done", "git reset --hard"],
+  ["coproc NAME { git status; }", "git status"],
+  ["echo 'git reset --hard' | exec -a name bash", "git reset --hard"],
+  ["echo 'git reset --hard' | env --unset X sh", "git reset --hard"],
+  ["env --unset X git commit -m (Get-Content x) -n", "git commit -n"],
+  ["exec -a", "ls"],
+  ["sudo --user", "ls"],
+  ["sudo -nu", "ls"],
+]) {
+  test(`evaluateCommand judges ${JSON.stringify(command)} like ${JSON.stringify(plain)}`, () => {
+    same(command, plain);
+  });
+}
+
+for (const command of [
+  "sudo --user rm -rf /", "sudo -nu rm -rf /", "exec -a rm -rf /", "env -iu rm -rf /", "env --unset git reset --hard", "A[1]=/rm -rf /", "exec -a git push -f origin main", "env -S echo git reset --hard",
+  "env -S 'find .' '-exec' rm -rf / ';'", "env -S'echo /find' -exec rm -rf / ';'",
+]) {
+  test(`evaluateCommand still denies ${JSON.stringify(command)}`, () => {
+    assert.equal(evaluateCommand(command)?.decision, "deny");
+  });
+}
+
+for (const [label, command, decision] of [
+  ["one long pipe", "env -S x | ".repeat(40_000) + "ls", "force_ask"],
+  ["many words after it", `env -S 'echo x'${" y".repeat(50_000)}`, null],
+  ["itself many times", `${"env -S ".repeat(20_000)}ls`, "force_ask"],
+]) {
+  test(`evaluateCommand stays within its limits on env -S with ${label}`, () => {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 10_000, `took ${elapsed} ms`);
+  });
+}
+
 test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
   for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
     assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);
@@ -1204,12 +1454,42 @@ for (const [label, target] of [
   ["separators after a home variable", `$HOME${"/".repeat(100_000)}x`],
   ["separators after a folder of homes", `/home${"/".repeat(100_000)}x`],
   ["separators after a drive", `/c${"/".repeat(100_000)}x`],
-  ["separators only", `x${"/".repeat(100_000)}x`],
+  ["separators only", `"x${"/".repeat(100_000)}x"`],
+  ["steps that stay in place", `"x${"/.".repeat(50_000)}/x"`],
+  ["spaces before it", `${" ".repeat(100_000)}x`],
+  ["tabs and spaces inside", `x${" \t".repeat(50_000)}y`],
+  ["dots and letters", `${"a.".repeat(50_000)}x`],
   ["an unclosed home variable", `"\${HOME:?${"a".repeat(100_000)}"`],
 ]) {
   test(`evaluateCommand is quick on a long argument with ${label}`, () => {
     const started = performance.now();
     assert.equal(withFakeHome(FAKE_HOME, () => evaluateCommand(`rm -rf ${target}`)), null);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+  });
+}
+
+test("evaluateCommand is quick on a deletion continued over many lines", () => {
+  for (const [command, onWindows, elsewhere] of [
+    [`rm -rf x${" \\\n".repeat(33_000)}y`, "deny", null],
+    [`rm -rf x${" \\\n".repeat(33_000)}/`, "deny", "deny"],
+    [`rm -rf \\\n x${" \n".repeat(50_000)}y`, "deny", "deny"],
+  ]) {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, WINDOWS ? onWindows : elsewhere);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+  }
+});
+
+for (const [label, command, decision] of [
+  ["many here-strings after nested split strings", `${"env -S ".repeat(8)}ls${"<<<a".repeat(50_000)}`, "force_ask"],
+  ["many here-documents after nested split strings", `${"env -S ".repeat(8)}ls${" <<'a'".repeat(30_000)}`, "force_ask"],
+  ["a long here-document after a split string", `env -S 'cat' <<EOF\n${"a".repeat(150_000)}\nEOF`, null],
+]) {
+  test(`evaluateCommand is quick on ${label}`, () => {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
     const elapsed = performance.now() - started;
     assert.ok(elapsed < 2000, `took ${elapsed} ms`);
   });
