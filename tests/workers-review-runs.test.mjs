@@ -785,6 +785,11 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(streamed(["6-known-value"], [`one\nused ${token}`, " end\n"]), "one\nused [REDACTED] end\n");
     assert.equal(streamed(["6-known-value"], [`used ${token}`]), "used [REDACTED]");
     assert.equal(streamed(["34567890-known-value"], ["used ghp_abc12345678901234567890"]), "used [REDACTED]");
+    assert.equal(streamed(["first VALUE_PART_9999"], ["password=first VALUE_PART"]), "password=[REDACTED]***");
+    assert.equal(streamed(["abcdefghijkl", "efgh"], ["x abcdefgh", "ijkl y\n"]), "x *** y\n");
+    assert.equal(streamed(["efghijkl", "efgh"], ["x efgh"]), "x ***");
+    const lines = "-----BEGIN KEY-----\nBODY_LINE\n-----END KEY-----";
+    assert.equal(streamed([lines], [`err:\n${lines} -`, " done\n"]), "err:\n*** - done\n");
     assert.equal(streamed(["first part;second-part-9"], ["password=first pa", "rt;second-part-9 end\n"]), "password=[REDACTED]*** end\n");
   });
 
@@ -794,6 +799,16 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(
       redactCliOutput("failed: secret-value-1234; retrying secret", ["secret-value-1234"]),
       "failed: ***; retrying secret"
+    );
+    assert.equal(
+      redactCliOutput("token=aaaa1111 shared_part_VALUE_9999", ["token=aaaa1111 shared_part", "shared_part_VALUE_9999"]),
+      "***[REDACTED]***"
+    );
+    assert.equal(redactCliOutput("password=first;b", ["first;b"]), "password=[REDACTED]***");
+    const atTheLimit = `${"x".repeat(8155)} `;
+    assert.equal(
+      redactCliOutput(`${atTheLimit}token=aaaa1111 VALUE_TAIL_1234567890`, ["token=aaaa1111 VALUE_TAIL_1234567890"]),
+      `${atTheLimit}***[REDACTED]***`
     );
   });
 
@@ -812,6 +827,20 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
       assert.match(raw, /Authorization: Bearer \[REDACTED\]/);
       assert.equal(raw.includes("bearer-record"), false, end.toString());
     }
+  });
+
+  it("keeps the held end of the output when the review is cancelled", () => {
+    const dataDir = makeTempDir();
+    const recorder = createReviewRunRecorder({ dataDir, role: "blind", secrets: ["secret-value-1234"] });
+    recorder.pushStream("stdout", "line one\nlast sec");
+    recorder.cancel("stop");
+    const raw = fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8");
+    const { events } = JSON.parse(raw);
+    assert.deepEqual(events.map(({ type, data }) => [type, data]), [
+      ["stdout", "line one\n"],
+      ["stdout", "last sec"],
+      ["cancel", { reason: "stop" }],
+    ]);
   });
 
   it("does not hold back a long line because its end could be the start of a known value", () => {
