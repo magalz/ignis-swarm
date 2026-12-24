@@ -11,7 +11,7 @@ const KEY_CHECK_TIMEOUT_MS = 15_000;
 const PASTE_SETTLE_MS = 50;
 const PASTE_MARK_RE = /\x1b\[20[01]~$/;
 const END_EVENTS = ["end", "close", "error"];
-const YES_NO_RE = /^(?:yes|ye|y|no|n)/i;
+const YES_NO_RE = /^(?:yes|ye|y|no|n)(?=[\r\n]*$)/i;
 const KEY_RE = /^[\x21\x23-\x26\x28-\x5f\x61-\x7e]+$/;
 const USAGE = "usage: ignis-workers key set <provider> | key status [<provider>] [--check] [--json] | key remove <provider>";
 const ALLOWED_FLAGS = { set: [], status: ["check", "json"], remove: [] };
