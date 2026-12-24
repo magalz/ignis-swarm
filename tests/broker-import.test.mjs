@@ -361,6 +361,28 @@ test("removing a key without a .env file creates none", (t) => {
   assert.deepEqual(fs.readdirSync(home), []);
 });
 
+test("writing and removing a key keep a .env that is a symbolic link", (t) => {
+  const home = mkTemp("ignis-dotenv-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const envPath = path.join(home, ".env");
+  const target = path.join(home, "elsewhere", "secrets.env");
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, "A=1\n");
+  try {
+    fs.symlinkSync(target, envPath, "file");
+  } catch (err) {
+    if (err.code !== "EPERM") throw err;
+    t.skip("this user cannot make symbolic links");
+    return;
+  }
+  writeDotenvSecrets(home, new Map([["K", "v"]]));
+  assert.equal(fs.lstatSync(envPath).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(target, "utf8"), 'A=1\nK="v"\n');
+  assert.equal(removeDotenvSecret(home, "K"), true);
+  assert.equal(fs.lstatSync(envPath).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(target, "utf8"), "A=1\n");
+});
+
 const WRONG_SHAPES = {
   "a top-level array": (marker) => JSON.stringify([marker]),
   "a top-level string": (marker) => JSON.stringify(marker),

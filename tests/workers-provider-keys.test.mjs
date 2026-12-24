@@ -54,7 +54,10 @@ function fakeTerminal(replies = [], { stdinTty = true, stdoutTty = true } = {}) 
       return true;
     },
   };
-  return { stdin, stdout, rawModes, text: () => text };
+  const events = ["data", "end", "close", "error"];
+  const listeners = () => events.map((event) => stdin.listenerCount(event));
+  const before = listeners();
+  return { stdin, stdout, rawModes, text: () => text, leftBehind: () => listeners().some((count, i) => count > before[i]) };
 }
 
 async function setup(t, { answer, dotenv, env = {}, workers = true } = {}) {
@@ -63,26 +66,34 @@ async function setup(t, { answer, dotenv, env = {}, workers = true } = {}) {
   const envPath = path.join(home, ".env");
   if (dotenv !== undefined) fs.writeFileSync(envPath, dotenv);
   writeOnboardingState(home, { workers: { enabled: workers } });
-  const run = async (positional, { replies, flags = {}, tty, entryOf } = {}) => {
+  const run = async (positional, { replies, flags = {}, tty, entryOf, damage } = {}) => {
     const terminal = fakeTerminal(replies, tty);
+    damage?.(terminal);
     let error = null;
+    let limit;
+    const tooLong = new Promise((resolve, reject) => {
+      limit = setTimeout(() => reject(new Error("the command did not end")), 5000);
+    });
+    const command = runKeyCommand({
+      home,
+      dataDir: home,
+      positional,
+      flags,
+      terminal,
+      env: { DEEPSEEK_BASE_URL: provider.url, ...env },
+      entryOf,
+    });
     try {
-      await runKeyCommand({
-        home,
-        dataDir: home,
-        positional,
-        flags,
-        terminal,
-        env: { DEEPSEEK_BASE_URL: provider.url, ...env },
-        entryOf,
-      });
+      await Promise.race([command, tooLong]);
     } catch (err) {
       error = err;
+    } finally {
+      clearTimeout(limit);
     }
     const shown = `${terminal.text()}\n${error?.stack ?? ""}`;
     for (const secret of [KEY, OLD]) assert.ok(!shown.includes(secret), "a key was shown");
     assert.equal(terminal.stdin.isRaw, false, "the terminal stays in raw mode");
-    assert.equal(terminal.stdin.listenerCount("data"), 0);
+    assert.equal(terminal.leftBehind(), false, "a listener stays");
     return { text: terminal.text(), error: error?.message ?? null, terminal };
   };
   const file = () => (fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : null);
@@ -151,6 +162,90 @@ test("a terminal that closes leaves without a change", async (t) => {
   terminal.stdin.end();
   await assert.rejects(async () => running, /nothing was changed/i);
   assert.equal(file(), null);
+});
+
+const cannot = () => {
+  throw new Error("EIO");
+};
+
+for (const [name, damage] of [
+  ["raw mode cannot be turned on", ({ stdin }) => (stdin.setRawMode = (on) => on && cannot())],
+  ["the question cannot be written", ({ stdout }) => (stdout.write = cannot)],
+  ["the input cannot be started", ({ stdin }) => (stdin.resume = cannot)],
+  ["the input is closed already", ({ stdin }) => stdin.destroy()],
+]) {
+  test(`key set ends without a change when ${name}`, async (t) => {
+    const { run, file, provider } = await setup(t);
+    const res = await run(["set", "deepseek"], { replies: [[]], damage });
+    assert.match(res.error ?? "", /nothing was changed/i);
+    assert.equal(file(), null);
+    assert.deepEqual(provider.requests, []);
+  });
+}
+
+for (const [name, damage] of [
+  ["raw mode cannot be turned off cleanly", ({ stdin }) => {
+    const { setRawMode } = stdin;
+    stdin.setRawMode = (on) => {
+      setRawMode(on);
+      if (!on) cannot();
+    };
+  }],
+  ["the input cannot be paused", ({ stdin }) => (stdin.pause = cannot)],
+  ["the line break after the key cannot be written", ({ stdout }) => {
+    const { write } = stdout;
+    stdout.write = (chunk) => (chunk === "\n" ? cannot() : write(chunk));
+  }],
+]) {
+  test(`Ctrl+C still ends key set when ${name}`, async (t) => {
+    const { run, file } = await setup(t);
+    const res = await run(["set", "deepseek"], { replies: [`${KEY}\x03`], damage });
+    assert.match(res.error ?? "", /nothing was changed/i);
+    assert.equal(file(), null);
+  });
+}
+
+for (const events of [["close"], ["error", "end", "close"]]) {
+  test(`a terminal that is gone (${events.join(", ")}) ends key set once`, async (t) => {
+    const { run, file } = await setup(t);
+    const damage = ({ stdin }) =>
+      setTimeout(() => {
+        for (const event of events) {
+          if (event !== "error" || stdin.listenerCount("error") > 0) stdin.emit(event, new Error("EIO"));
+        }
+      }, 30);
+    const res = await run(["set", "deepseek"], { replies: [[KEY]], damage });
+    assert.match(res.error ?? "", /nothing was changed/i);
+    assert.deepEqual(res.terminal.rawModes, [true, false]);
+    assert.equal(res.text.split("\n").length, 2);
+    assert.equal(file(), null);
+  });
+}
+
+for (const [name, reply] of [
+  ["around the key", [`\x1b[200~${KEY}\x1b[201~`, "\r"]],
+  ["with the line break inside", `\x1b[200~${KEY}\r\n\x1b[201~`],
+  ["split over chunks", ["\x1b", "[20", `0~${KEY.slice(0, 4)}`, `${KEY.slice(4)}\r\x1b[2`, "01~"]],
+]) {
+  test(`the marks of a bracketed paste ${name} are taken out`, async (t) => {
+    const { run, file } = await setup(t);
+    const res = await run(["set", "deepseek"], { replies: [reply] });
+    assert.equal(res.error, null);
+    assert.equal(file(), SAVED);
+  });
+}
+
+test("the answer to the question is shown as it is typed, and a key typed there is not", async (t) => {
+  const { run } = await setup(t, { answer: DOWN });
+  for (const [reply, shown] of [
+    [["y", "e", "s", "\r"], "yes"],
+    [["N", "\r"], "N"],
+    [["n", "\x7f", "y", "\r"], "n\b \by"],
+    [[KEY, "\r"], ""],
+  ]) {
+    const { text } = await run(["set", "deepseek"], { replies: [`${KEY}\r`, reply] });
+    assert.ok(text.includes(`[y/N] ${shown}\n`), JSON.stringify(text));
+  }
 });
 
 for (const [name, reply] of [
