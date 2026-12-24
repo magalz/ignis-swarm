@@ -1371,8 +1371,8 @@ for (const [command, plain] of [
     [`env -S 'rm -Recurse' ${target}`, "rm -rf /"],
   ]),
   ["env -S 'Remove-Item -Recurse' '-Path:C:\\'", "ls"],
-  ["env -S 'find .' -exec rm -rf / ';'", "rm -rf /"],
-  ["env -S 'find .' -exec rm -rf / \\;", "rm -rf /"],
+  ["env -S 'find' . -exec rm -rf / ';'", "rm -rf /"],
+  ["env -S 'find' . -exec rm -rf / \\;", "rm -rf /"],
   ["env -S'rm -rf / /git'", "rm -rf /"],
   ["env --split-string='rm -rf / /home/git'", "rm -rf /"],
   ["env -S'git -c core.hooksPath=/dev/null -C /repo/git' commit -m x", "git -c core.hooksPath=/dev/null commit -m x"],
@@ -1481,6 +1481,19 @@ test("evaluateCommand is quick on a deletion continued over many lines", () => {
     assert.ok(elapsed < 2000, `took ${elapsed} ms`);
   }
 });
+
+for (const [label, command, decision] of [
+  ["many here-strings after nested split strings", `${"env -S ".repeat(8)}ls${"<<<a".repeat(50_000)}`, "force_ask"],
+  ["many here-documents after nested split strings", `${"env -S ".repeat(8)}ls${" <<'a'".repeat(30_000)}`, "force_ask"],
+  ["a long here-document after a split string", `env -S 'cat' <<EOF\n${"a".repeat(150_000)}\nEOF`, null],
+]) {
+  test(`evaluateCommand is quick on ${label}`, () => {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+  });
+}
 
 test("evaluateCommand does not treat an empty home as a deletion target", () => {
   assert.equal(withFakeHome("", () => evaluateCommand("rm -rf build")), null);
