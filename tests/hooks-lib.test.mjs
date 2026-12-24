@@ -89,6 +89,15 @@ for (const [payload, expected] of [
   [{ subagent: 1 }, false],
   [{ parentConversationId: "" }, false],
   [{ lastUserInput: "hello" }, false],
+  [{ conversationId: "worker", rootConversationId: "main" }, true],
+  [{ conversationId: "main", rootConversationId: "main" }, false],
+  [{ conversationId: "main" }, false],
+  [{ rootConversationId: "main" }, false],
+  [{ conversationId: "", rootConversationId: "main" }, false],
+  [{ conversationId: "main", rootConversationId: "" }, false],
+  [{ conversationId: "main", rootConversationId: null }, false],
+  [{ conversationId: "main", rootConversationId: 7 }, false],
+  [{ conversationId: 7, rootConversationId: "main" }, false],
 ]) {
   test(`isSubagentPayload(${JSON.stringify(payload)}) is ${expected}`, () => {
     assert.equal(isSubagentPayload(payload), expected);
@@ -104,6 +113,8 @@ for (const [payload, expected] of [
   [{ lastUserInput: "build it", isSubagent: true }, false],
   [{ lastUserInput: "build it", subagent: true }, false],
   [{ lastUserInput: "build it", parentConversationId: "p" }, false],
+  [{ lastUserInput: "build it", conversationId: "worker", rootConversationId: "main" }, false],
+  [{ lastUserInput: "build it", conversationId: "main", rootConversationId: "main" }, true],
   [{ transcriptPath: "   " }, false],
 ]) {
   test(`isInteractiveUserSession(${JSON.stringify(payload)}) is ${expected}`, () => {

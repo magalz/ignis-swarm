@@ -5,7 +5,7 @@ description: Interactive first-run setup and reconfiguration wizard for ignis-sw
 
 # Ignis Onboarding — First-Run Setup & Reconfiguration
 
-Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, Memtrace, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in DeepSeek ACP workers. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill.
+Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, Memtrace, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill.
 
 ## Step 0 — Find the broker CLI
 
@@ -18,7 +18,7 @@ Quote the path (it may contain spaces). Run the commands from the user's reposit
 
 ## Step 1 — Probe Local Environment
 
-Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels` and `agy.geminiCarbonModels`, with refused reviewer models left out; `agy.geminiHeliumModels` for workers), DeepSeek API key availability (`workers.deepseekKeySet`), and any repository-local broker config:
+Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels` and `agy.geminiCarbonModels`, with refused reviewer models left out; `agy.geminiHeliumModels` for workers), which worker providers have a key (`workers.keys`), and any repository-local broker config:
 
 ```bash
 node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
@@ -32,6 +32,7 @@ Parse the JSON output before asking any questions. Do **not** print raw secrets 
 - `agy`: `{ cliAvailable, available, error, claudeModels, geminiNeonModels, geminiCarbonModels, geminiHeliumModels, otherModels, allModels, reviewNotice, workerNotice }` parsed from `agy models`. Among Gemini models the reviewer lists hold only Neon and Carbon. The Helium models are only in `geminiHeliumModels`.
 - `agy.error`: why the model list could not be read; `null` when it was read, and when `agy` was not found (`cliAvailable: false`). `agy.reviewNotice`: the list was read and has no Gemini reviewer, so the review needs a Claude or Codex step; otherwise `null`. When either is a string, show it before the review questions (Q3, Q5). With `reviewNotice`, do not offer an `agy` step as the recommended choice.
 - `agy.workerNotice`: a sentence when the list was read and has no Helium model, otherwise `null`; show it like `reviewNotice`. One Helium model is enough to make it `null`, so when the list was read and `geminiHeliumModels` lacks `gemini-helium-medium` or `gemini-helium-low`, tell the user which model that kind of work uses instead (see `ignis-swarm/references/model-routing.md`). When `reviewNotice` is a string too, the account has no Neon either: say that workers need a model of another family.
+- `workers.keys`: `true` or `false` for each worker provider, `{ deepseek, openrouter, opencode, commandcode }`.
 - `localBrokerConfig`: `null` when the repository has no `.agents/ignis-broker.json`; otherwise `{ path, trusted, servers }` (servers redacted: `env` and header values are `***REDACTED***`, URLs have no credentials or query), or `{ path, trusted: false, servers: [], error }` when the file is unreadable.
 
 ### Damaged `onboarding.json`
@@ -107,11 +108,16 @@ Ask in 2 stages. Batch 1 = Q1–Q7. Batch 2 = Q8–Q9, only if Q3 or Q5 selects 
      - `"Yes, notify me on new releases"` → `updateAlerts.enabled: true`
      - `"No, keep update alerts off"` → `updateAlerts.enabled: false`
 
-7. **Q7 — Opt-In DeepSeek ACP Workers (`is_multi_select: false`)**
-   - Question: *"Enable opt-in DeepSeek Direct API ACP workers?"* (note whether `--probe` detected `agy` on `PATH` and `workers.deepseekKeySet`; neutrally explain that workers run unmodified `agy acp` against your own `DEEPSEEK_API_KEY` via a localhost gateway with zero OAuth extraction, support `deepseek-flash` and `deepseek-v4-pro`, show estimated USD costs as `Est. USD`, and require `DEEPSEEK_API_KEY` in `~/.ignis-broker/.env` or your environment; say that no worker can be spawned until this is turned on, and that each spawn then reads the saved `workers.defaultModel` and `workers.sandbox` (used when the spawn names none) and `workers.maxWorkers`)
+7. **Q7 — Opt-In Provider Workers (`is_multi_select: false`)**
+   - Question: *"Enable opt-in workers on a model provider, with your own key?"* (note whether `--probe` detected `agy` on `PATH`; neutrally explain that workers run unmodified `agy acp` through a localhost gateway with zero OAuth extraction, that the provider bills the user's own key, and that the board shows estimated costs as `Est. USD` when the prices are known; say that no worker can be spawned until this is turned on, and that a spawn uses the saved provider, model, effort and sandbox when it names none)
    - Options:
-     - `"No — use Antigravity native workers only"` → `workers.enabled: false`
-     - `"Yes — enable opt-in DeepSeek Direct API ACP workers"` → `workers.enabled: true`
+     - `"No — use Antigravity native workers only"` → `workers.enabled: false`; save no other `workers` key, so a saved provider and model stay
+     - `"Yes — enable opt-in provider workers"` → `workers.enabled: true`, then the steps below
+   - After "Yes", go one step at a time:
+     1. **Provider.** Ask which one, and say which have a key in `workers.keys`: DeepSeek (`deepseek`); OpenRouter (`openrouter`) and OpenCode (`opencode`), both not tested with a real account; or Command Code (`commandcode`), whose plan needs API access. The key is the user's own, under the terms of that provider.
+     2. **Key.** When `workers.keys` is `false` for it, say that no worker can start until the key is saved, and show this command, with the real path, for a terminal of the user's own: `node "<broker-cli-dir>/ignis-workers.mjs" key set <id>`. Never ask for the key in the chat, and do not run the command yourself. Let the user save the key now or later; `key status <id>` of the same script says whether it is saved.
+     3. **Model and effort.** With the key saved, run `node "<broker-cli-dir>/ignis-workers.mjs" models --provider <id>`. Let the user pick a model from that list, then one of its effort levels or none; a model without known levels gets no effort. For a long list, ask what they look for and show the few that fit.
+     4. **Later.** Without the key there is no list. For DeepSeek offer `deepseek-flash` and `deepseek-v4-pro`; for another provider ask for the exact model id, and say that the first spawn checks it. "Yes" can be saved like this; repeat at the end that no worker can start yet, with the command.
 
 ### Batch 2 (Q8–Q9 — ONLY when Q3 or Q5 needs `agy` model selection, custom steps, or an external CLI)
 
@@ -193,6 +199,7 @@ Execute the setup commands on the user's behalf based on their answers.
        "enabled": false,
        "provider": "deepseek",
        "defaultModel": "deepseek-flash",
+       "defaultEffort": null,
        "maxWorkers": 4,
        "sandbox": true
      }
@@ -200,8 +207,8 @@ Execute the setup commands on the user's behalf based on their answers.
    ```
    - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. `completedAt` is filled in when `null`.
    - The wizard no longer writes `tracker` or `trackers`; a save without them keeps the stored global trackers, which projects without setup still use.
-   - Unknown top-level keys are rejected, and unknown nested keys inside `planReview`, `executionModes`, `updateAlerts`, or `workers` are strictly rejected on save. The one exception is a retired `workers` setting from an older copy of this skill: it is dropped.
-   - Accepted field constraints: tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase); `reviewRouting.strategy` is `chain` (legacy `antigravity_gemini_only`, `antigravity_first`, `headless_always` remain read-compatible); `reviewRouting.fallbackChain` is required when `strategy` is `chain` (1–5 steps of `{ provider: "claude" | "codex" | "agy", model, effort }`, where `agy` requires an explicit model slug, `effort` is allowed only on `claude`, and every Gemini model except Neon and Carbon is rejected, as are the bare aliases `pro` and `flash`); `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`; `reviewRouting.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/`); `reviewRouting.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `memtrace.enabled` is a boolean; `compaction.transcriptThresholdKb` is a number; `planReview.strategy` is `disabled`, `native_subagent`, `chain` (or legacy `headless_always`); `planReview.fallbackChain` must be `null` when `strategy` is `disabled` or `native_subagent`, and a valid 1–5 step chain when `strategy` is `chain`; `planReview.headlessBackend` is `null`, `claude`, or `codex`; `planReview.headlessModel` is `null` or an allowed model slug matching `MODEL_SLUG_RE`; `planReview.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `executionModes.paidPlan` is `true`, `false`, or `null`; `updateAlerts.enabled` is a boolean; `workers.enabled` is a boolean; `workers.provider` is `deepseek`; `workers.defaultModel` is `deepseek-flash` or `deepseek-v4-pro`; `workers.maxWorkers` is an integer between `1` and `8`; `workers.sandbox` is a boolean.
+   - Unknown top-level keys are rejected, and unknown nested keys inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, or `workers` are strictly rejected on save. The one exception is a retired `workers` setting from an older copy of this skill: it is dropped.
+   - Accepted field constraints: tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase); `reviewRouting.strategy` is `chain` (legacy `antigravity_gemini_only`, `antigravity_first`, `headless_always` remain read-compatible); `reviewRouting.fallbackChain` is required when `strategy` is `chain` (1–5 steps of `{ provider: "claude" | "codex" | "agy", model, effort }`, where `agy` requires an explicit model slug, `effort` is allowed only on `claude`, and every Gemini model except Neon and Carbon is rejected, as are the bare aliases `pro` and `flash`); `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`; `reviewRouting.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/`); `reviewRouting.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `memtrace.enabled` is a boolean; `compaction.transcriptThresholdKb` is a number; `planReview.strategy` is `disabled`, `native_subagent`, `chain` (or legacy `headless_always`); `planReview.fallbackChain` must be `null` when `strategy` is `disabled` or `native_subagent`, and a valid 1–5 step chain when `strategy` is `chain`; `planReview.headlessBackend` is `null`, `claude`, or `codex`; `planReview.headlessModel` is `null` or an allowed model slug matching `MODEL_SLUG_RE`; `planReview.effort` is `low`, `medium`, `high`, `xhigh`, or `max`; `executionModes.paidPlan` is `true`, `false`, or `null`; `updateAlerts.enabled` is a boolean; `workers.enabled` is a boolean; `workers.provider` is `deepseek`, `openrouter`, `opencode`, or `commandcode`, and a new one needs `workers.defaultModel` in the same save; `workers.defaultModel` is a model id of that provider; `workers.defaultEffort` is an effort level of that model, or `null` for none (a new model without it drops the old one); `workers.maxWorkers` is an integer between `1` and `8`; `workers.sandbox` is a boolean.
    - When the save output has `notices`, show them to the user.
    - A save refused with `not saved:` names a damaged stored chain. Show the message, ask Q3 (`reviewRouting`) or Q5 (`planReview`) if the user has not answered it, and save that answer. If the next refusal names the other chain, save both answers together. Never choose a chain for the user.
    - Invalid JSON reports only a line and column, not the text; fix the file and save again.

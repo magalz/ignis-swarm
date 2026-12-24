@@ -104,14 +104,9 @@ function scanDiff(diffText) {
   return findings;
 }
 
-function isOutsideRootConversation(payload) {
-  const ids = [payload?.conversationId, payload?.rootConversationId];
-  return ids.every((id) => typeof id === "string" && id !== "") && ids[0] !== ids[1];
-}
-
 function main() {
   const payload = readStdin();
-  if (isHeadlessReviewSession(payload) || isSubagentPayload(payload) || isOutsideRootConversation(payload)) {
+  if (isHeadlessReviewSession(payload) || isSubagentPayload(payload)) {
     process.stdout.write(JSON.stringify({}));
     return;
   }

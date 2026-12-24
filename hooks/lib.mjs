@@ -19,11 +19,17 @@ export function resolveWorkspace(payload) {
   return "";
 }
 
+function isOutsideRootConversation(payload) {
+  const ids = [payload?.conversationId, payload?.rootConversationId];
+  return ids.every((id) => typeof id === "string" && id !== "") && ids[0] !== ids[1];
+}
+
 export function isSubagentPayload(payload) {
   return (
     payload?.isSubagent === true ||
     payload?.subagent === true ||
-    Boolean(payload?.parentConversationId)
+    Boolean(payload?.parentConversationId) ||
+    isOutsideRootConversation(payload)
   );
 }
 
