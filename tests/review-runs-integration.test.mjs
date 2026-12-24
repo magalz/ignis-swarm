@@ -386,6 +386,57 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
   });
 });
 
+describe("review runners: a step handed to a swarm worker", () => {
+  const AGY_STEP = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+  const CLAUDE_STEP = { provider: "claude", model: "opus", effort: "medium" };
+
+  for (const [role, runner] of [
+    ["blind", BLIND_RUNNER],
+    ["acceptance", ACCEPTANCE_RUNNER],
+  ]) {
+    for (const [label, fallbackChain, statuses] of [
+      ["after a failed CLI", [CLAUDE_STEP, AGY_STEP], ["failed", "handoff"]],
+      ["as the first step", [AGY_STEP], ["handoff"]],
+    ]) {
+      it(`${role}: ${label} is a finished handoff in the record and in the panel`, async () => {
+        await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+          writeOnboardingState(dataDir, { reviewRouting: { strategy: "chain", fallbackChain } });
+          const args = ["--base", "base-ref", "--cwd", repo, "--execution-context", "swarm", "--json"];
+          if (role === "acceptance") args.push("--plan", planPath);
+          const res = runNode(runner, args, {
+            env: { ...iso.env, IGNIS_CLAUDE_CMD: writeShim(shimDir, "failing-claude", "process.exitCode = 1;\n") },
+            timeoutMs: 30_000,
+          });
+          assert.equal(res.status, 0, res.stderr);
+          assert.equal(JSON.parse(res.stdout).swarmHandoff, true);
+
+          const record = readOnlyRunRecord(dataDir);
+          assert.equal(record.state, "handoff");
+          assert.equal(record.verdict, null);
+          assert.match(record.reason, /^handoff to native swarm/);
+          assert.equal(typeof record.finishedAt, "string");
+          assert.deepEqual(record.attempts.map((attempt) => attempt.status), statuses);
+
+          const aggregator = new BoardAggregator({
+            home: iso.dirs.brokerHome,
+            dataDir,
+            brainDir: path.join(iso.dirs.root, "no-brain"),
+            env: iso.env,
+          });
+          const snap = await aggregator.snapshot({ selectedId: `reviewer:${record.runId}` });
+          const [worker] = snap.workers;
+          assert.deepEqual(
+            { state: worker.state, model: worker.model, cancel: worker.capabilities.cancel },
+            { state: "handoff", model: AGY_STEP.model, cancel: false }
+          );
+          assert.equal(snap.selected.review.currentStepIndex, statuses.length - 1);
+          assert.throws(() => cancelReviewRun({ dataDir, runId: record.runId }), /is not running \(state: handoff\)/);
+        });
+      });
+    }
+  }
+});
+
 describe("review runners: external cooperative cancellation via cancelReviewRun", () => {
   const cancelCases = [
     {

@@ -399,6 +399,23 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     assert.equal(persistedDead.state, "blocked");
   });
 
+  it("shows a handoff as finished and removes it when it is old", () => {
+    const dataDir = makeTempDir();
+    const runsDir = path.join(dataDir, "review-runs");
+    fs.mkdirSync(runsDir);
+    const finishedAt = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(runsDir, "blind-handoff-1.json"),
+      JSON.stringify({ runId: "blind-handoff-1", role: "blind", state: "handoff", finishedAt }),
+    );
+
+    const fresh = readReviewRunsSnapshot({ dataDir });
+    assert.deepEqual(fresh.workers.map((worker) => worker.state), ["handoff"]);
+    const old = readReviewRunsSnapshot({ dataDir, nowMs: Date.now() + REVIEW_RUN_TTL_MS + 60_000 });
+    assert.deepEqual(old.workers, []);
+    assert.deepEqual(fs.readdirSync(runsDir), []);
+  });
+
   it("prunes finished runs past TTL or MAX_REVIEW_RUNS while never pruning active running runs", () => {
     const dataDir = makeTempDir();
     const runsDir = path.join(dataDir, "review-runs");
