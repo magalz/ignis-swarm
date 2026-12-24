@@ -11,7 +11,9 @@ function openInput(input) {
     fs.writeFileSync(file, input, { mode: 0o600 });
     return fs.openSync(file, "r");
   } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
+    try {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    } catch {}
   }
 }
 
