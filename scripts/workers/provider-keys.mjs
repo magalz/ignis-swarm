@@ -1,1 +1,189 @@
-export async function runKeyCommand() {}
+import crypto from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
+import { removeDotenvSecret, writeDotenvSecrets } from "../broker/config.mjs";
+import { loadOnboardingState } from "../broker/onboarding.mjs";
+import { pluginScript } from "../lib/common.mjs";
+import { resolveProviderKey } from "./constants.mjs";
+import { normalizeUpstreamBaseUrl } from "./deepseek-gateway.mjs";
+import { PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
+
+const KEY_CHECK_TIMEOUT_MS = 15_000;
+const PASTE_SETTLE_MS = 50;
+const KEY_RE = /^[\x21\x23-\x26\x28-\x5f\x61-\x7e]+$/;
+const USAGE = "usage: ignis-workers key set <provider> | key status [<provider>] [--check] [--json] | key remove <provider>";
+const ALLOWED_FLAGS = { set: [], status: ["check", "json"], remove: [] };
+
+const CHECK_TEXT = {
+  ok: "the key works",
+  refused: "the provider refused the key",
+  no_balance: "the key is valid, but the account has no balance",
+  no_plan: "the key is valid, but the account has no plan for this use",
+  unavailable: "the key could not be checked (no network, or the provider does not answer)",
+};
+
+function parseKeyCommand(positional, flags, entryOf) {
+  const [cmd, id, ...extra] = positional;
+  if (!Object.hasOwn(ALLOWED_FLAGS, cmd ?? "")) throw new Error(USAGE);
+  if (extra.length > 0 || Object.keys(flags).some((name) => !ALLOWED_FLAGS[cmd].includes(name))) {
+    throw new Error(
+      `unexpected argument, not repeated here; a key is never an argument, and one that was typed there can be in the history of the shell. ${USAGE}`,
+    );
+  }
+  if (id === undefined) {
+    if (cmd === "status") return { cmd, entries: READY_PROVIDER_IDS.map((ready) => entryOf(ready)) };
+    throw new Error(`missing provider for key ${cmd} (known providers: ${PROVIDER_IDS.join(", ")})`);
+  }
+  if (!PROVIDER_IDS.includes(id)) {
+    throw new Error(`unknown provider for key ${cmd} (known providers: ${PROVIDER_IDS.join(", ")})`);
+  }
+  const entry = entryOf(id);
+  if (!entry.ready) throw new Error(`${entry.label} is not ready to be used by workers yet`);
+  return { cmd, entries: [entry] };
+}
+
+function readHidden({ stdin, stdout }, prompt) {
+  return new Promise((resolve) => {
+    const decoder = new StringDecoder("utf8");
+    const wasRaw = Boolean(stdin.isRaw);
+    let typed = "";
+    let settle = null;
+    const finish = (value) => {
+      clearTimeout(settle);
+      stdin.off("data", onData);
+      stdin.off("end", onEnd);
+      stdin.off("error", onEnd);
+      stdin.pause();
+      stdin.setRawMode(wasRaw);
+      stdout.write("\n");
+      resolve(value);
+    };
+    const onEnd = () => finish(null);
+    const onData = (chunk) => {
+      clearTimeout(settle);
+      for (const char of decoder.write(chunk)) {
+        if (char === "\x03" || char === "\x04") {
+          finish(null);
+          return;
+        }
+        if (char === "\x7f" || char === "\b") typed = [...typed].slice(0, -1).join("");
+        else typed += char;
+      }
+      if (/[\r\n]$/.test(typed)) settle = setTimeout(() => finish(typed.trim()), PASTE_SETTLE_MS);
+    };
+    stdin.on("data", onData);
+    stdin.on("end", onEnd);
+    stdin.on("error", onEnd);
+    stdin.setRawMode(true);
+    stdout.write(prompt);
+    stdin.resume();
+  });
+}
+
+function providerBaseUrl(entry, env) {
+  if (!entry.baseUrlEnv) return entry.baseUrl;
+  return normalizeUpstreamBaseUrl(env[entry.baseUrlEnv] || entry.baseUrl).replace(/\/v1$/, "");
+}
+
+async function checkProviderKey(entry, key, baseUrl) {
+  const { method, path, body } = entry.keyCheck({ models: null });
+  let status;
+  let json;
+  try {
+    const resp = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        ...entry.headers({ sessionId: crypto.randomUUID() }),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        Authorization: `Bearer ${key}`,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: "error",
+      signal: AbortSignal.timeout(KEY_CHECK_TIMEOUT_MS),
+    });
+    status = resp.status;
+    json = await resp.json().catch(() => null);
+  } catch {
+    return "unavailable";
+  }
+  return entry.readKeyCheck({ status, json });
+}
+
+function workersNote(dataDir) {
+  try {
+    return loadOnboardingState(dataDir).workers.enabled
+      ? null
+      : "The workers are off. To turn them on, run /ignis-onboarding in Antigravity.";
+  } catch (err) {
+    return `The worker settings could not be read: ${err.message}`;
+  }
+}
+
+async function setKey({ entry, home, dataDir, terminal, env, say }) {
+  if (!terminal.stdin.isTTY || !terminal.stdout.isTTY) {
+    throw new Error(
+      `key set asks for the key; never paste a key in a chat. Run it in a terminal of your own: node "${pluginScript("ignis-workers.mjs")}" key set ${entry.id}`,
+    );
+  }
+  const baseUrl = providerBaseUrl(entry, env);
+  const key = await readHidden(terminal, `${entry.label} key (it is not shown while you type; Ctrl+C leaves): `);
+  if (!key) throw new Error("no key was given; nothing was changed");
+  if (!KEY_RE.test(key)) {
+    throw new Error("the key has a space, a quote, a line break or another character that no key has; it was not saved");
+  }
+
+  say(`Checking the key with ${entry.label}...`);
+  const result = await checkProviderKey(entry, key, baseUrl);
+  if (result === "refused") throw new Error(`${entry.label} refused the key; it was not saved and nothing was changed`);
+  if (result === "unavailable") {
+    const answer = await readHidden(terminal, `${entry.label}: ${CHECK_TEXT.unavailable}. Save without checking? [y/N] `);
+    if (!/^y(es)?$/i.test(answer ?? "")) throw new Error("the key was not saved; nothing was changed");
+  }
+
+  writeDotenvSecrets(home, new Map([[entry.keyName, key]]));
+  say(`The ${entry.label} key was saved.`);
+  if (result === "no_balance" || result === "no_plan") say(`Warning: ${CHECK_TEXT[result]}.`);
+  if (resolveProviderKey(entry.id, null, env)) {
+    say(`Warning: ${entry.keyName} is also set in the environment, and the environment wins over the saved key.`);
+  }
+  const note = workersNote(dataDir);
+  if (note) say(note);
+}
+
+async function showKeys({ entries, home, env, flags, say }) {
+  const providers = await Promise.all(
+    entries.map(async (entry) => {
+      const key = resolveProviderKey(entry.id, home, env);
+      const source = resolveProviderKey(entry.id, null, env) ? "environment" : "file";
+      return {
+        id: entry.id,
+        label: entry.label,
+        keyName: entry.keyName,
+        status: key ? `set (${source})` : "not set",
+        ...(flags.check ? { check: key ? await checkProviderKey(entry, key, providerBaseUrl(entry, env)) : null } : {}),
+      };
+    }),
+  );
+  if (flags.json) {
+    say(JSON.stringify({ providers }, null, 2));
+    return;
+  }
+  for (const { id, label, status, check } of providers) {
+    say(`${label} (${id}): ${status}${check ? `; ${CHECK_TEXT[check]}` : ""}`);
+  }
+}
+
+function removeKey({ entry, home, env, say }) {
+  const removed = removeDotenvSecret(home, entry.keyName);
+  say(removed ? `The saved ${entry.label} key was removed.` : `There was no ${entry.label} key saved.`);
+  if (resolveProviderKey(entry.id, null, env)) {
+    say(`Warning: ${entry.keyName} is still set in the environment, and the workers use it.`);
+  }
+}
+
+export async function runKeyCommand({ home, dataDir, positional, flags, terminal, env, entryOf = providerOf }) {
+  const { cmd, entries } = parseKeyCommand(positional, flags, entryOf);
+  const say = (line) => terminal.stdout.write(`${line}\n`);
+  if (cmd === "status") return showKeys({ entries, home, env, flags, say });
+  const [entry] = entries;
+  return cmd === "set" ? setKey({ entry, home, dataDir, terminal, env, say }) : removeKey({ entry, home, env, say });
+}
