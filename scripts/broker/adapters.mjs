@@ -177,7 +177,8 @@ export class BrokerError extends Error {
   }
 }
 
-const NOT_CONNECTED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+export const NOT_REPEATED = "; the server may have run the tool, so the call was not repeated";
+const NOT_CONNECTED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
 const STDIN_CLOSE_GRACE_MS = 1500;
@@ -601,6 +602,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     this.startupTimeoutMs = startupTimeoutMs;
     this.requestTimeoutMs = requestTimeoutMs;
     this.sessionId = null;
+    this.redirected = false;
     this.nextId = 1;
     this.alive = true;
   }
@@ -654,6 +656,8 @@ export class McpHttpAdapter extends McpAdapterBase {
       ...(this.sessionId ? { "Mcp-Session-Id": this.sessionId } : {}),
     };
 
+    const redirect = method === "tools/call" && !this.redirected ? "manual" : "follow";
+
     const throwIfTimeout = () => {
       if (!timeout.aborted) return;
       if (method !== "initialize") {
@@ -664,7 +668,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     const badResponse = (problem) => {
       const message = `HTTP response from ${safeUrl(this.url)} was ${problem}`;
       return method === "tools/call"
-        ? this._err("protocol", `${message}; the server may have run the tool, so the call was not repeated`)
+        ? this._err("protocol", `${message}${NOT_REPEATED}`)
         : this._err("transport", message);
     };
 
@@ -674,15 +678,18 @@ export class McpHttpAdapter extends McpAdapterBase {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+        redirect,
         signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       });
     } catch (err) {
       throwIfTimeout();
       this.alive = false;
-      throw this._err("transport", `HTTP request failed: ${err.message}`, NOT_CONNECTED_CODES.has(err.cause?.code));
+      const neverRan = redirect === "manual" && NOT_CONNECTED_CODES.has(err.cause?.code);
+      throw this._err("transport", `HTTP request failed: ${err.message}`, neverRan);
     }
 
-    const sessionExpired = resp.status === 404 && Boolean(this.sessionId);
+    if (method === "initialize") this.redirected = resp.redirected;
+    const sessionExpired = resp.status === 404 && !resp.redirected && Boolean(headers["Mcp-Session-Id"]);
     const sid = resp.headers.get("mcp-session-id");
     if (sid) this.sessionId = sid;
 
@@ -693,7 +700,8 @@ export class McpHttpAdapter extends McpAdapterBase {
     }
     if (!resp.ok) {
       const body = await resp.text().catch(() => "");
-      throw this._err("protocol", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`);
+      const suffix = method === "tools/call" && resp.status < 400 ? NOT_REPEATED : "";
+      throw this._err("protocol", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}${suffix}`);
     }
 
     const ct = (resp.headers.get("content-type") || "").toLowerCase();

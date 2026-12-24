@@ -1,5 +1,5 @@
 import path from "node:path";
-import { BrokerError, McpHttpAdapter, McpStdioAdapter, redactSecrets, tryCliFallback } from "./adapters.mjs";
+import { BrokerError, McpHttpAdapter, McpStdioAdapter, NOT_REPEATED, redactSecrets, tryCliFallback } from "./adapters.mjs";
 import { BROKER_VERSION, resolveConfig, resolveRepoRoot } from "./config.mjs";
 import { cleanupExpiredSpills, truncateContentBlocks } from "./spill.mjs";
 
@@ -516,10 +516,7 @@ export class Supervisor {
       } catch (err) {
         const bErr = sanitizeError(err, [candidate.config]);
         if (mayHaveRun && bErr.isFailoverEligible()) {
-          throw new BrokerError(
-            bErr.kind,
-            `${bErr.message}; the server may have run the tool, so the call was not repeated`
-          );
+          throw new BrokerError(bErr.kind, `${bErr.message}${NOT_REPEATED}`);
         }
         if (this.stopping) throw bErr;
         if (candidate.source === "local") localError = bErr.message;
