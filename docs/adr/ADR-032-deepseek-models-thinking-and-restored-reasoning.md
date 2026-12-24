@@ -40,6 +40,6 @@ DeepSeek scheduled the end of the names `deepseek-chat` and `deepseek-reasoner` 
 - It is not known whether or when DeepSeek will enforce the documented 400.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/workers/constants.mjs` (`DEEPSEEK_MODELS`, `estimateCostUsd`), `scripts/workers/providers/deepseek.mjs` (`isPeakHour`, `adaptRequest`, `retryRequest`), `scripts/workers/deepseek-gateway.mjs` (`translateChatRequest`, `ReasoningCache`), `scripts/broker/onboarding.mjs` (`normalizeWorkerModel`)
+- **Code / Contracts:** `scripts/workers/constants.mjs` (`DEEPSEEK_MODELS`, `estimateCostUsd`), `scripts/workers/providers/deepseek.mjs` (`isPeakHour`, `adaptRequest`, `retryRequest`), `scripts/workers/deepseek-gateway.mjs` (`translateChatRequest`, `ReasoningCache`), `scripts/broker/onboarding.mjs` (`normalizeWorkerChoice`)
 - **Tests:** `tests/workers-constants.test.mjs`, `tests/workers-gateway.test.mjs`
 - **Tracker:** AGYSWM-202, AGYSWM-203
