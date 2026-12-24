@@ -270,9 +270,11 @@ export const pathKey = (env) => Object.keys(env).find((key) => key.toUpperCase()
 /**
  * Run git in `cwd`; returns trimmed stdout and throws with the command and stderr on any failure.
  * Without `env`, git inherits process.env minus the variables that would aim it at another repository.
+ * No windowsHide here and in runNode: the program uses the console of the test file. With it, Windows makes a new
+ * console for each start (ADR-056).
  */
 export function runGit(cwd, args, { env } = {}) {
-  const res = spawnSync("git", args, { cwd, env: env ?? withoutStrippedEnv(process.env), encoding: "utf8", windowsHide: true });
+  const res = spawnSync("git", args, { cwd, env: env ?? withoutStrippedEnv(process.env), encoding: "utf8" });
   if (res.error || res.status !== 0) {
     const detail = [res.error?.message, res.stderr?.trim()].filter(Boolean).join(": ");
     throw new Error(`git ${args.join(" ")} failed (exit ${res.status}): ${detail}`);
@@ -434,7 +436,6 @@ export function runNode(scriptPath, args = [], { input, env, cwd, timeoutMs = 15
     cwd,
     encoding: "utf8",
     timeout: timeoutMs,
-    windowsHide: true,
   });
   const timedOut = res.error?.code === "ETIMEDOUT";
   if (res.error && !timedOut) throw res.error;
