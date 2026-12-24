@@ -1,5 +1,7 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
-import { PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
+import { EFFORT_RE, MODEL_ID_RE, PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
+
+export { EFFORT_RE, MODEL_ID_RE };
 
 export const DEEPSEEK_MODELS = Object.freeze(
   Object.fromEntries(providerOf("deepseek").builtinModels.map((spec) => [spec.id, spec])),
@@ -7,8 +9,6 @@ export const DEEPSEEK_MODELS = Object.freeze(
 
 export const DEFAULT_WORKER_MODEL = "deepseek-flash";
 
-export const MODEL_ID_RE = /^[~A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,127}$/;
-export const EFFORT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const NATIVE_MEMBER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;

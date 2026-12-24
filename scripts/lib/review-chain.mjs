@@ -84,6 +84,14 @@ function validateModelValue(model, where, { required }) {
   return null;
 }
 
+export function isProviderStep() {
+  return false;
+}
+
+export function executionBackendOf(step) {
+  return step.provider;
+}
+
 export function validateChainStep(step, where = "step") {
   if (!isPlainObject(step)) {
     return `${where} must be a plain object`;

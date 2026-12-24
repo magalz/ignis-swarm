@@ -11,9 +11,11 @@ import {
   MODEL_SLUG_RE,
   VALID_CHAIN_PROVIDERS,
   VALID_REVIEW_EFFORTS,
+  executionBackendOf,
   extractSwarmHandoffSegment,
   formatChainSummary,
   isDisallowedReviewModel,
+  isProviderStep,
   normalizeChainStep,
   parseAgyModelsOutput,
   resolveEffectiveChain,
@@ -22,6 +24,7 @@ import {
   validateChainStep,
   validateFallbackChain,
 } from "../scripts/lib/review-chain.mjs";
+import { EFFORT_RE, MODEL_ID_RE, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 
 const CARBON_NOTICE =
   "Gemini Carbon reviews about as well as Neon and costs much more: Neon (high) matches Carbon (high) at less than half the cost per task (Artificial Analysis, 2026-11-18). Prefer gemini-4-neon-high unless you want Carbon.";
@@ -469,4 +472,81 @@ test("parseAgyModelsOutput lists Helium models only in geminiHeliumModels, once 
     otherModels: [],
     allModels: ["gemini-4-neon-medium"],
   });
+});
+
+const FLASH_STEP = { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash", effort: "max" };
+
+for (const [label, step, error] of [
+  ["a model with an effort", FLASH_STEP, null],
+  ["a model without an effort", { provider: "deepseek", model: "deepseek-flash" }, null],
+  ["a model with the effort null", { provider: "openrouter", model: "~maker/model:free", effort: null }, null],
+  ["a model id of 128 characters", { provider: "opencode", model: "m".repeat(128) }, null],
+  ["an effort level that only the provider knows", { ...FLASH_STEP, effort: "ultra" }, null],
+  ["no model", { provider: "deepseek" }, "step.model must be a non-empty model slug"],
+  ["the model null", { ...FLASH_STEP, model: null }, "step.model must be a non-empty model slug"],
+  ["a model that looks like a flag", { ...FLASH_STEP, model: "--flag" }, `step.model must match ${MODEL_ID_RE}`],
+  ["a model id of 129 characters", { ...FLASH_STEP, model: "m".repeat(129) }, `step.model must match ${MODEL_ID_RE}`],
+  [
+    "a refused Gemini model",
+    { ...FLASH_STEP, model: "google/gemini-helium" },
+    'step.model "google/gemini-helium" is disallowed for review',
+  ],
+  ["an effort with a space", { ...FLASH_STEP, effort: "very high" }, `step.effort must match ${EFFORT_RE}`],
+  ["an effort that is no text", { ...FLASH_STEP, effort: 3 }, `step.effort must match ${EFFORT_RE}`],
+  ["another property", { ...FLASH_STEP, key: "x" }, "step.key is not a supported chain step property"],
+  [
+    "an unknown provider",
+    { ...FLASH_STEP, provider: "nobody" },
+    `step.provider must be one of claude, codex, agy, ${READY_PROVIDER_IDS.join(", ")}`,
+  ],
+  [
+    "agy and an id that only a provider step may have",
+    { provider: "agy", model: "~maker/model" },
+    `step.model must match ${MODEL_SLUG_RE}`,
+  ],
+]) {
+  test(`a chain step with ${label} is ${error ? "refused" : "valid"}`, () => {
+    assert.equal(validateChainStep(step), error);
+  });
+}
+
+test("isProviderStep and executionBackendOf tell the steps that agy runs on a model of a provider", () => {
+  for (const provider of READY_PROVIDER_IDS) {
+    assert.equal(isProviderStep({ provider, model: "m" }), true, provider);
+    assert.equal(executionBackendOf({ provider, model: "m" }), "agy", provider);
+  }
+  for (const provider of VALID_CHAIN_PROVIDERS) {
+    assert.equal(isProviderStep({ provider }), false, provider);
+    assert.equal(executionBackendOf({ provider }), provider);
+  }
+  for (const value of [null, undefined, {}, { provider: "nobody" }]) {
+    assert.equal(isProviderStep(value), false);
+  }
+});
+
+test("a chain with provider steps keeps their provider, model and effort, without the default effort of the phase", () => {
+  const fallbackChain = [FLASH_STEP, { provider: "deepseek", model: "deepseek-flash" }, { provider: "claude" }];
+  for (const phase of ["phase0", "phase4"]) {
+    const { mode, steps } = resolveEffectiveChain({ strategy: "chain", fallbackChain }, { phase });
+    assert.equal(mode, "chain");
+    assert.deepEqual(steps, [
+      FLASH_STEP,
+      { provider: "deepseek", model: "deepseek-flash", effort: null },
+      { provider: "claude", model: null, effort: "medium" },
+    ]);
+    assert.equal(validateFallbackChain(steps), null);
+  }
+});
+
+test("formatChainSummary names the provider, the model and the effort of a provider step", () => {
+  assert.equal(
+    formatChainSummary([FLASH_STEP, { provider: "deepseek", model: "deepseek-flash", effort: null }]),
+    "commandcode/deepseek/deepseek-v4.1-flash(max) -> deepseek/deepseek-flash"
+  );
+});
+
+test("extractSwarmHandoffSegment stops at a provider step", () => {
+  const agy = { provider: "agy", model: DEFAULT_AGY_GEMINI_MODEL, effort: null };
+  assert.deepEqual(extractSwarmHandoffSegment([agy, FLASH_STEP, agy], 0), { swarmSteps: [agy], nextResumeIndex: 1 });
+  assert.deepEqual(extractSwarmHandoffSegment([FLASH_STEP, agy], 0), { swarmSteps: [], nextResumeIndex: 0 });
 });
