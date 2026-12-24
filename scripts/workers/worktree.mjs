@@ -61,15 +61,21 @@ function parseRawZ(buffer) {
   const parts = splitNul(buffer).map((buf) => buf.toString("utf8"));
   const files = [];
   const submodules = [];
+  const becameSubmodule = [];
   let i = 0;
   while (i < parts.length) {
     const [oldMode, newMode, , , status] = parts[i++].slice(1).split(" ");
-    if (/^[RC]/.test(status)) i++;
+    const oldPath = /^[RC]/.test(status) ? parts[i++] : null;
     const filePath = parts[i++];
     files.push({ path: filePath, status });
-    if (newMode === SUBMODULE_MODE || (status === "D" && oldMode === SUBMODULE_MODE)) submodules.push(filePath);
+    if (newMode === SUBMODULE_MODE) {
+      submodules.push(...(oldPath === null ? [] : [oldPath]), filePath);
+      if (status !== "M") becameSubmodule.push(filePath);
+    } else if (status === "D" && oldMode === SUBMODULE_MODE) {
+      submodules.push(filePath);
+    }
   }
-  return { files, submodules };
+  return { files, submodules, becameSubmodule };
 }
 
 function resolveCanonicalPath(targetPath) {
@@ -99,7 +105,7 @@ function repoHashFor(canonicalRepoRoot) {
   return createHash("sha256").update(key).digest("hex").slice(0, 16);
 }
 
-function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, patchFlags = [], env }) {
+function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, leaveOutSubmodules = false, env }) {
   if (typeof worktreePath !== "string" || !worktreePath.trim()) {
     throw new WorkerError("validation", "worktreePath must be a non-empty string");
   }
@@ -143,7 +149,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     });
     const rawErr = gitError(rawRes, "diff --raw");
     if (rawErr) throw new Error(rawErr);
-    const { files, submodules } = parseRawZ(rawRes.stdout);
+    const { files, submodules, becameSubmodule } = parseRawZ(rawRes.stdout);
 
     const statRes = runGit(
       worktreePath,
@@ -154,9 +160,11 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     if (statErr) throw new Error(statErr);
     const stat = statRes.stdout.toString("utf8").trimEnd();
 
-    const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, ...patchFlags, "--binary", baseRef, "--"], {
+    const patchFlags = leaveOutSubmodules ? ["--ignore-submodules=all"] : [];
+    const patchPaths = leaveOutSubmodules ? becameSubmodule.map((name) => `:(top,exclude,literal)${name}`) : [];
+    const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, ...patchFlags, "--binary", baseRef, "--", ...patchPaths], {
       env,
-      extraEnv: indexEnv,
+      extraEnv: { ...indexEnv, GIT_LITERAL_PATHSPECS: "0" },
     });
     const diffErr = gitError(diffRes, "diff --binary");
     if (diffErr) throw new Error(diffErr);
@@ -248,7 +256,7 @@ export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "dif
     worktreePath,
     baseRef: baseSha || "HEAD",
     maxBytes: Infinity,
-    patchFlags: ["--ignore-submodules=all"],
+    leaveOutSubmodules: true,
     env: cleanEnv,
   });
   const answer = {
