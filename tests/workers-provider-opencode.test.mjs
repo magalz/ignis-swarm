@@ -163,6 +163,11 @@ describe("OpenCode model list", () => {
     ["a negative price", withText({ input: { price: -1 }, output })],
     ["a price that is not a number", withText({ input, output: { price: "0.5" } })],
     ["a cached price that is not a number", withText({ input: { price: 0.1, cache: { read: "x" } }, output })],
+    ["a cache write above the input price", withText({ input: { price: 1.1, cache: { read: 0.033, write: 1.375 } }, output })],
+    ["cache writes priced by lifetime", withText({ input: { price: 5, cache: { read: 0.5, write: { "30m": 2.5, "12h": 5 } } }, output })],
+    ["a cache write price that is not a number", withText({ input: { price: 0.1, cache: { write: "0.1" } }, output })],
+    ["an input price by character", withText({ input: { ...input, unit: "character" }, output })],
+    ["an output price by character", withText({ input, output: { ...output, unit: "character" } })],
     ["no cost", { ...FLASH, cost: undefined }],
   ]) {
     it(`has no known prices with ${label}`, () => {
@@ -174,6 +179,11 @@ describe("OpenCode model list", () => {
 
   it("keeps the prices with multipliers of 1, and without a cached price", () => {
     const [spec] = read(withText({ input: { price: 0.1 }, output }, { multipliers: [{ factor: 1 }, { factor: { text: 1 } }] }));
+    assert.deepEqual(spec.prices, { inputUsdPer1M: 0.1, cachedReadUsdPer1M: null, outputUsdPer1M: 0.5 });
+  });
+
+  it("keeps the prices with the unit token, and with a cache write at the input price", () => {
+    const [spec] = read(withText({ input: { price: 0.1, unit: "token", cache: { write: 0.1 } }, output: { ...output, unit: "token" } }));
     assert.deepEqual(spec.prices, { inputUsdPer1M: 0.1, cachedReadUsdPer1M: null, outputUsdPer1M: 0.5 });
   });
 
@@ -242,7 +252,14 @@ describe("OpenCode key check", () => {
   });
 
   for (const [label, answer, expected] of [
-    ["ok on a 200", { status: 200, json: {} }, "ok"],
+    ["ok on a 200", { status: 200, json: { choices: [] } }, "ok"],
+    ["ok on the answer of the list", { status: 200, json: listOf(FLASH).models }, "ok"],
+    ["no_balance on an empty balance inside a 200", { status: 200, json: NO_BALANCE }, "no_balance"],
+    ["no_balance on the free limit inside a 200", { status: 200, json: FREE_LIMIT }, "no_balance"],
+    ["unavailable on another error inside a 200", { status: 200, json: { error: { message: "x" } } }, "unavailable"],
+    ["unavailable on a 200 without JSON", { status: 200, json: null }, "unavailable"],
+    ["unavailable on a 200 with a text", { status: 200, json: "ok" }, "unavailable"],
+    ["unavailable on a 200 with an array", { status: 200, json: [] }, "unavailable"],
     ["refused on a 401", { status: 401, json: { error: {} } }, "refused"],
     ["no_balance on a 402", { status: 402, json: NO_BALANCE }, "no_balance"],
     ["no_balance when only free use is left", { status: 429, json: FREE_LIMIT }, "no_balance"],
@@ -273,7 +290,7 @@ describe("OpenCode errors", () => {
   }
 
   it("has nothing to say about another error", () => {
-    for (const json of [null, "x", { error: "x" }, { error: { message: 7 } }]) {
+    for (const json of [null, "x", { error: "x" }, { error: { message: 7 } }, { error: { message: ["Your balance is empty"] } }]) {
       assert.equal(opencode.explainError({ status: 500, json }), null);
     }
   });
