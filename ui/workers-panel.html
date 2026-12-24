@@ -1200,7 +1200,11 @@
     if (typeof iso !== "string" || !iso) return "";
     const tIndex = iso.indexOf("T");
     if (tIndex >= 0) {
-      return iso.slice(tIndex + 1, tIndex + 9);
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return iso.slice(tIndex + 1, tIndex + 9);
+      return [date.getHours(), date.getMinutes(), date.getSeconds()]
+        .map((part) => String(part).padStart(2, "0"))
+        .join(":");
     }
     return iso.slice(0, 19);
   }
