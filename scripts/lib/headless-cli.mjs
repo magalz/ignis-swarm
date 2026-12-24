@@ -6,7 +6,9 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import "./program-lookup.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../../hooks/lib.mjs";
+import { redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
+import { brokerHome } from "../broker/config.mjs";
 import { detectCli } from "../broker/onboarding.mjs";
 import { isPlainObject } from "./common.mjs";
 import {
@@ -16,9 +18,12 @@ import {
 } from "./review-chain.mjs";
 import { jsonLine } from "./json-lines.mjs";
 import { readReviewToolsReport, reviewToolPermissions, writeReviewToolsFiles } from "./review-tools.mjs";
+import { collectBrokerSecrets } from "../workers/constants.mjs";
+import { redactCliOutput } from "../workers/review-runs.mjs";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
 export const DEFAULT_SMOKE_TIMEOUT_MS = 45_000;
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 export const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
 export const SMOKE_PROMPT = "Reply with the exact word: OK";
 export const VALID_BACKENDS = new Set(["auto", "native", "claude", "codex", "agy"]);
@@ -31,10 +36,28 @@ const CLEAN_TAIL = /^[\s*_`]*$/;
 const TEMPLATE_TAIL = /^[\s*_`]*(?:[|/,]|or(?![\p{L}\p{N}]))[\s*_`]*PASS_*(?![\p{L}\p{N}_])/iu;
 const FENCE_LINE = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)*(?:`{3,}[^`]*$|~{3,})/;
 const BARE_FENCE_LINE = /^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})\s*$/;
+const FAILURE_DETAIL_CHARS = 400;
 const NO_VERDICT_DETAIL_CHARS = 200;
+const NO_VERDICT_SCAN_CHARS = 4096;
+const WORKING_DIR_VARIABLES = new Set(["PWD", "OLDPWD"]);
+const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
+
+export function assertTimeoutMs(value) {
+  if (typeof value !== "number" || !(value > 0 && value <= MAX_TIMEOUT_MS)) {
+    throw new Error(`invalid --timeout-ms: ${value}`);
+  }
+}
+
+export function parseTimeoutMs(raw) {
+  const parsed = Number(raw);
+  if (raw.trim() === "" || !(parsed > 0 && parsed <= MAX_TIMEOUT_MS)) {
+    throw new Error(`invalid --timeout-ms: ${raw}`);
+  }
+  return parsed;
+}
 
 export function buildClaudeArgs(prompt, model, effort, mcpConfigPath) {
   return [
@@ -318,6 +341,7 @@ export function invokeCli(cmd, args, { cwd, input, timeoutMs, env } = {}) {
     input,
     encoding: "utf8",
     timeout: timeoutMs,
+    maxBuffer: Infinity,
     windowsHide: true,
     ...resolved.options,
     ...(env !== undefined ? { env } : {}),
@@ -777,13 +801,57 @@ export function parseVerdict(output) {
   return verdicts.includes("ISSUES") ? "ISSUES" : null;
 }
 
+function hasSecretName(name) {
+  const assignment = `${name}=x`;
+  return !WORKING_DIR_VARIABLES.has(name.toUpperCase()) && redactSecrets(assignment) !== assignment;
+}
+
+export function collectReviewSecrets(extraSecrets = null) {
+  const fromEnv = Object.entries(process.env)
+    .filter(([name]) => hasSecretName(name))
+    .map(([, value]) => value.trim())
+    .filter((value) => value && !PLAIN_VALUE.test(value));
+  return [...new Set([...collectBrokerSecrets(brokerHome(), process.env, extraSecrets), ...fromEnv])];
+}
+
+function redactCliText(text) {
+  return redactCliOutput(text, collectReviewSecrets());
+}
+
+export function failedCallReason(provider, res) {
+  if (res.error) return redactCliText(res.error.message);
+  const agyError = provider === "agy" && !res.parsedAgyResult?.ok ? res.parsedAgyResult?.error || "agy returned no result" : "";
+  if (res.status !== 0) {
+    const detail = (res.stderr || "").trim() || agyError || (res.stdout || "").trim();
+    return `${provider} exited with status ${res.status}: ${redactCliText(detail).slice(0, FAILURE_DETAIL_CHARS)}`;
+  }
+  return agyError ? redactCliText(agyError).slice(0, FAILURE_DETAIL_CHARS) : null;
+}
+
+function joinSpaces(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export function noVerdictReason(output) {
-  const snippet = output.replace(/\s+/g, " ").trim().slice(-NO_VERDICT_DETAIL_CHARS);
-  const detail = snippet ? `no clean final Status line): ${snippet}` : "empty output)";
+  const text = joinSpaces(output);
+  const end = text.length > NO_VERDICT_SCAN_CHARS ? text.slice(-NO_VERDICT_SCAN_CHARS).replace(/^\S+/, "") : text;
+  const snippet = redactCliOutput(end, collectReviewSecrets().map(joinSpaces)).trim().slice(-NO_VERDICT_DETAIL_CHARS);
+  const detail = snippet
+    ? `no clean final Status line): ${snippet}`
+    : text
+      ? "no clean final Status line; its end has no spaces and is not shown)"
+      : "empty output)";
   return `headless reviewer returned no verdict (${detail}`;
 }
 
-export function runSmokeTest({
+export function runSmokeTest(options) {
+  const result = callForSmokeTest(options);
+  return result.ok
+    ? result
+    : { ...result, output: redactCliText(result.output), stderr: redactCliText(result.stderr) };
+}
+
+function callForSmokeTest({
   backend,
   model = null,
   effort = "high",
@@ -825,6 +893,7 @@ export function runSmokeTest({
 
   const effectiveModel = backend === "claude" ? model || "opus" : model || null;
   const res = invokeBackend(backend, SMOKE_PROMPT, effectiveModel, effort || "high", {
+    isolateCwd: true,
     cwd,
     input: "",
     timeoutMs: timeoutMs ?? DEFAULT_SMOKE_TIMEOUT_MS,

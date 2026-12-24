@@ -4,11 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readReviewState } from "../scripts/broker/review-state.mjs";
+import { readReviewState, reviewGateDecision } from "../scripts/broker/review-state.mjs";
 import { runAcceptanceReview, runAcceptanceReviewAsync } from "../scripts/run-acceptance-review.mjs";
 import { runBlindReview, runBlindReviewAsync } from "../scripts/run-blind-review.mjs";
 import { runPlanReview, runPlanReviewAsync } from "../scripts/run-plan-review.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
+import { MAX_REVIEW_RUNS, REVIEW_RUN_TTL_MS } from "../scripts/workers/constants.mjs";
 import { cancelReviewRun, readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
@@ -384,6 +385,149 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
       });
     });
   });
+});
+
+describe("review runners: a --timeout-ms that a timer cannot hold", () => {
+  const missing = "ignis-missing-cli-binary-9999";
+  const NO_CLI = { IGNIS_CLAUDE_CMD: missing, IGNIS_CODEX_CMD: missing, IGNIS_AGY_CMD: missing };
+
+  for (const [role, runner, input, runs] of [
+    ["plan", PLAN_RUNNER, "plan", [runPlanReview, runPlanReviewAsync]],
+    ["blind", BLIND_RUNNER, "base", [runBlindReview, runBlindReviewAsync]],
+    ["acceptance", ACCEPTANCE_RUNNER, "base", [runAcceptanceReview, runAcceptanceReviewAsync]],
+  ]) {
+    it(`is refused by the ${role} runner on the command line`, async () => {
+      await withEnv(async ({ iso, repo }) => {
+        for (const value of ["0", "-5", "abc", "Infinity", "", " ", "2147483648"]) {
+          const res = runNode(runner, [`--${input}`, "HEAD", "--cwd", repo, "--timeout-ms", value], {
+            env: { ...iso.env, ...NO_CLI },
+          });
+          assert.deepEqual(
+            { status: res.status, stdout: res.stdout, stderr: res.stderr },
+            { status: 1, stdout: "", stderr: `invalid --timeout-ms: ${value}\n` }
+          );
+        }
+      });
+    });
+
+    it(`is refused by the ${role} runner in the options`, async () => {
+      await withEnv(async ({ iso, repo }) => {
+        await withProcessEnv(
+          { IGNIS_BROKER_HOME: iso.dirs.brokerHome, IGNIS_BROKER_DATA: iso.dirs.brokerData, ...NO_CLI },
+          async () => {
+            for (const run of runs) {
+              for (const timeoutMs of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "1000", 2_147_483_648]) {
+                await assert.rejects(
+                  async () => run({ [input]: "HEAD", cwd: repo, timeoutMs }),
+                  { message: `invalid --timeout-ms: ${timeoutMs}` }
+                );
+              }
+            }
+          }
+        );
+      });
+    });
+  }
+});
+
+describe("review runners: records of earlier reviews", () => {
+  for (const [role, runner] of [
+    ["plan", PLAN_RUNNER],
+    ["blind", BLIND_RUNNER],
+    ["acceptance", ACCEPTANCE_RUNNER],
+  ]) {
+    it(`a ${role} review removes old records and keeps those of reviews that run`, async () => {
+      await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+        const chain = { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] };
+        writeOnboardingState(dataDir, { planReview: chain, reviewRouting: chain });
+        const runsDir = path.join(dataDir, "review-runs");
+        fs.mkdirSync(path.join(runsDir, "blind-folder.json"), { recursive: true });
+        fs.writeFileSync(path.join(runsDir, "blind-broken.json"), "{", "utf8");
+        const writeRecord = (runId, ageMs, fields) => {
+          const at = new Date(Date.now() - ageMs).toISOString();
+          const record = { runId, role: "blind", state: "passed", startedAt: at, updatedAt: at, ...fields };
+          fs.writeFileSync(path.join(runsDir, `${runId}.json`), JSON.stringify(record), "utf8");
+        };
+        writeRecord("blind-running", REVIEW_RUN_TTL_MS * 3, { state: "running", runnerPid: process.pid });
+        writeRecord("blind-expired", REVIEW_RUN_TTL_MS + 60_000);
+        for (let i = 0; i < MAX_REVIEW_RUNS; i += 1) {
+          writeRecord(`blind-done-${String(i).padStart(2, "0")}`, (i + 1) * 60_000);
+        }
+
+        const args =
+          role === "plan"
+            ? ["--plan", planPath, "--cwd", repo, "--json"]
+            : ["--base", "base-ref", "--plan", planPath, "--cwd", repo, "--json"].filter(
+                (arg) => role === "acceptance" || (arg !== "--plan" && arg !== planPath)
+              );
+        const res = runNode(runner, args, {
+          env: { ...iso.env, IGNIS_CLAUDE_CMD: createFastVerdictShim(shimDir, "fast-claude") },
+          timeoutMs: 30_000,
+        });
+        assert.equal(res.status, 0, res.stderr);
+        assert.equal(JSON.parse(res.stdout).verdict, "PASS");
+
+        const names = fs.readdirSync(runsDir).map((name) => path.basename(name, ".json"));
+        const done = names.filter((name) => name.startsWith("blind-done-")).sort();
+        assert.equal(names.includes("blind-running"), true);
+        assert.equal(names.includes("blind-expired"), false);
+        assert.equal(done.length, MAX_REVIEW_RUNS - 2);
+        assert.equal(done.at(-1), `blind-done-${MAX_REVIEW_RUNS - 3}`);
+        assert.equal(names.length, MAX_REVIEW_RUNS + 2);
+      });
+    });
+  }
+});
+
+describe("review runners: a step handed to a swarm worker", () => {
+  const AGY_STEP = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+  const CLAUDE_STEP = { provider: "claude", model: "opus", effort: "medium" };
+
+  for (const [role, runner] of [
+    ["blind", BLIND_RUNNER],
+    ["acceptance", ACCEPTANCE_RUNNER],
+  ]) {
+    for (const [label, fallbackChain, statuses] of [
+      ["after a failed CLI", [CLAUDE_STEP, AGY_STEP], ["failed", "handoff"]],
+      ["as the first step", [AGY_STEP], ["handoff"]],
+    ]) {
+      it(`${role}: ${label} is a finished handoff in the record and in the panel`, async () => {
+        await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+          writeOnboardingState(dataDir, { reviewRouting: { strategy: "chain", fallbackChain } });
+          const args = ["--base", "base-ref", "--cwd", repo, "--execution-context", "swarm", "--json"];
+          if (role === "acceptance") args.push("--plan", planPath);
+          const res = runNode(runner, args, {
+            env: { ...iso.env, IGNIS_CLAUDE_CMD: writeShim(shimDir, "failing-claude", "process.exitCode = 1;\n") },
+            timeoutMs: 30_000,
+          });
+          assert.equal(res.status, 0, res.stderr);
+          assert.equal(JSON.parse(res.stdout).swarmHandoff, true);
+
+          const record = readOnlyRunRecord(dataDir);
+          assert.equal(record.state, "handoff");
+          assert.equal(record.verdict, null);
+          assert.match(record.reason, /^handoff to native swarm/);
+          assert.equal(typeof record.finishedAt, "string");
+          assert.deepEqual(record.attempts.map((attempt) => attempt.status), statuses);
+
+          const aggregator = new BoardAggregator({
+            home: iso.dirs.brokerHome,
+            dataDir,
+            brainDir: path.join(iso.dirs.root, "no-brain"),
+            env: iso.env,
+          });
+          const snap = await aggregator.snapshot({ selectedId: `reviewer:${record.runId}` });
+          const [worker] = snap.workers;
+          assert.deepEqual(
+            { state: worker.state, model: worker.model, cancel: worker.capabilities.cancel },
+            { state: "handoff", model: AGY_STEP.model, cancel: false }
+          );
+          assert.equal(snap.selected.review.currentStepIndex, statuses.length - 1);
+          assert.throws(() => cancelReviewRun({ dataDir, runId: record.runId }), /is not running \(state: handoff\)/);
+        });
+      });
+    }
+  }
 });
 
 describe("review runners: external cooperative cancellation via cancelReviewRun", () => {
@@ -789,6 +933,92 @@ process.stdout.write("stdout echo ${dotenvSecret} and ${envDeepSeekSecret}\\nSta
         assert.equal(serializedSnap.includes(envDeepSeekSecret), false, `${spec.role} snapshot leaked DEEPSEEK_API_KEY`);
       });
     }
+  });
+
+  for (const [role, runner] of [
+    ["plan", PLAN_RUNNER],
+    ["blind", BLIND_RUNNER],
+    ["acceptance", ACCEPTANCE_RUNNER],
+  ]) {
+    for (const provider of ["claude", "agy"]) {
+      it(`${role}: a secret that a failing ${provider} prints is in no stored or printed reason`, async () => {
+        await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+          const secrets = {
+            dotenv: "dotenv-review-value-776655",
+            environment: "environment-review-value-443322",
+            bearer: "bearer-review-value-998877",
+            token: "ghp_reviewTokenShape1234567890abcd",
+            cut: "cut-review-value-554433-554433-554433",
+          };
+          const step = { provider, model: provider === "claude" ? "opus" : "gemini-4-neon-high", effort: null };
+          const chain = { strategy: "chain", fallbackChain: [step] };
+          writeOnboardingState(dataDir, { planReview: chain, reviewRouting: chain });
+          fs.writeFileSync(path.join(iso.dirs.brokerHome, ".env"), `ANY_NAME="${secrets.dotenv}"\n`, "utf8");
+          const shown = `${secrets.dotenv} ${secrets.environment} Authorization: Bearer ${secrets.bearer} ${secrets.token} `;
+          const printed = `${shown}${"x".repeat(385 - shown.length)} ${secrets.cut}`;
+          const failing = writeShim(
+            shimDir,
+            `failing-${role}-${provider}`,
+            `for await (const _chunk of process.stdin) {}
+process.stderr.write(${JSON.stringify(printed)});
+process.exitCode = 3;
+`
+          );
+          const args =
+            role === "plan"
+              ? ["--plan", planPath, "--cwd", repo]
+              : ["--base", "base-ref", "--cwd", repo, ...(role === "acceptance" ? ["--plan", planPath] : [])];
+          const outputs = [["--json"], []].map((extra) => {
+            const res = runNode(runner, [...args, ...extra], {
+              env: {
+                ...iso.env,
+                IGNIS_REVIEW_TEST_API_KEY: secrets.environment,
+                OTHER_SERVICE_TOKEN: secrets.cut,
+                [provider === "claude" ? "IGNIS_CLAUDE_CMD" : "IGNIS_AGY_CMD"]: failing,
+              },
+              timeoutMs: 30_000,
+            });
+            assert.equal(res.status, 0, res.stderr);
+            assert.match(JSON.parse(res.stdout).reason, /exited with status 3: /);
+            return res.stdout + res.stderr;
+          });
+          const places = {
+            answer: outputs.join("\n"),
+            "run record": listRunFiles(dataDir).map((file) => fs.readFileSync(file, "utf8")).join("\n"),
+          };
+          if (role !== "plan") {
+            places["review state"] = JSON.stringify(readReviewState(dataDir, repo, role));
+            const { errors } = reviewGateDecision(dataDir, [repo], { env: iso.env, role });
+            assert.match(errors[0].message, /^review is blocked: .*exited with status 3: /);
+            places.gate = errors[0].message;
+          }
+          const leaks = Object.entries(places).flatMap(([place, text]) =>
+            Object.entries(secrets)
+              .filter(([, secret]) => text.includes(secret.slice(0, 12)))
+              .map(([name]) => `${place}: ${name}`)
+          );
+          assert.deepEqual(leaks, []);
+        });
+      });
+    }
+  }
+
+  it("the answer of a successful review stays as the reviewer wrote it", async () => {
+    await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        planReview: { strategy: "chain", fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }] },
+      });
+      const detail = "The plan shows password=hunter2-hunter2 and environment-review-value.";
+      const res = runNode(PLAN_RUNNER, ["--plan", planPath, "--cwd", repo], {
+        env: {
+          ...iso.env,
+          IGNIS_REVIEW_TEST_API_KEY: "environment-review-value",
+          IGNIS_CLAUDE_CMD: createFastVerdictShim(shimDir, "quoting-reviewer", { detail }),
+        },
+        timeoutMs: 30_000,
+      });
+      assert.equal(res.stdout, `${detail}\nStatus: PASS\n`);
+    });
   });
 
   it("runAcceptanceReviewAsync runs verifyAcceptanceWorkingTree even when cancelled and reports mutatedPaths", async () => {

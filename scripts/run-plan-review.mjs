@@ -11,11 +11,15 @@ import { isMainModule, pause } from "./lib/common.mjs";
 import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
+  assertTimeoutMs,
+  collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
+  failedCallReason,
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
+  parseTimeoutMs,
   parseVerdict,
 } from "./lib/headless-cli.mjs";
 import {
@@ -25,8 +29,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
-import { collectBrokerSecrets } from "./workers/constants.mjs";
-import { createReviewRunRecorder } from "./workers/review-runs.mjs";
+import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
 
@@ -74,9 +77,7 @@ function validateOptions(opts) {
     }
   }
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error(`invalid --timeout-ms: ${opts.timeoutMs}`);
-  }
+  assertTimeoutMs(timeoutMs);
   const hasPlan = opts.plan !== null && opts.plan !== undefined;
   const hasStdin = opts.stdin === true;
   if (hasPlan && hasStdin) {
@@ -120,12 +121,7 @@ export function parseArgs(argv) {
       opts[VALUE_FLAG_MAP[arg]] = argv[++i];
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
-      const raw = argv[++i];
-      const parsed = Number(raw);
-      if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error(`invalid --timeout-ms: ${raw}`);
-      }
-      opts.timeoutMs = parsed;
+      opts.timeoutMs = parseTimeoutMs(argv[++i]);
     } else if (arg === "--stdin") {
       opts.stdin = true;
     } else if (arg === "--fallback") {
@@ -391,27 +387,12 @@ function parsePlanStepResult(step, res) {
     };
   }
 
-  if (res.error) {
-    return { ok: false, reason: res.error.message };
-  }
-
-  if (res.status !== 0) {
-    const detail = (
-      (res.stderr || "").trim() ||
-      (provider === "agy" && res.parsedAgyResult && !res.parsedAgyResult.ok
-        ? res.parsedAgyResult.error
-        : "") ||
-      (res.stdout || "").trim()
-    ).slice(0, 400);
-    return { ok: false, reason: `${provider} exited with status ${res.status}: ${detail}` };
-  }
+  const failure = failedCallReason(provider, res);
+  if (failure !== null) return { ok: false, reason: failure };
 
   let output;
   let usage = null;
   if (provider === "agy") {
-    if (!res.parsedAgyResult?.ok) {
-      return { ok: false, reason: res.parsedAgyResult?.error || "agy returned no result" };
-    }
     output = res.parsedAgyResult.response;
     usage = res.parsedAgyResult.usage ?? null;
   } else {
@@ -606,8 +587,9 @@ export async function runPlanReviewAsync(rawOpts) {
     repoRoot: opts.cwd ? resolveRepoRoot(opts.cwd) : null,
     headSha: null,
     chain: steps,
-    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
+    secrets: collectReviewSecrets(rawOpts?.secrets),
   });
+  removeOldReviewRuns(brokerDataDir(home));
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;
   let chainResult;

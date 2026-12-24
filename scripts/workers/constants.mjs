@@ -36,7 +36,7 @@ export const VALID_WORKER_ERROR_KINDS = new Set(["validation", "config", "not_fo
 export const VALID_WORKER_SOURCES = new Set(["deepseek", "native", "reviewer"]);
 export const VALID_SOURCE_FILTERS = new Set(["all", "deepseek", "native", "reviewer"]);
 export const VALID_REVIEW_RUN_ROLES = new Set(["plan", "blind", "acceptance"]);
-export const VALID_REVIEW_RUN_STATES = new Set(["running", "passed", "issues", "blocked", "cancelled"]);
+export const VALID_REVIEW_RUN_STATES = new Set(["running", "passed", "issues", "blocked", "handoff", "cancelled"]);
 
 export class WorkerError extends Error {
   constructor(kind, message) {

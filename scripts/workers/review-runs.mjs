@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { isPlainObject, pause } from "../lib/common.mjs";
 import {
   MAX_REVIEW_EVENTS,
@@ -13,6 +14,7 @@ import {
   VALID_REVIEW_RUN_STATES,
   WorkerError,
   redactSecretValues,
+  splitRedactedText,
   truncateUtf8,
   validateReviewRunId,
 } from "./constants.mjs";
@@ -24,6 +26,9 @@ const RETRYABLE_IO_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 const RETRY_BACKOFF_MS = Object.freeze([10, 20, 40, 60, 80]);
 const CANCEL_REASON_DEFAULT = "cancelled from Ignis Workers UI";
 const STALE_PID_REASON = "review process exited unexpectedly (stale PID)";
+const MIN_HELD_SECRET_CHARS = 8;
+const MIN_SECRET_PART_CHARS = 4;
+const SHAPE_MASK = "[REDACTED]";
 const EVENT_TRUNCATION_MARKER = "...[truncated]";
 const EVENT_TRUNCATION_MARKER_BYTES = Buffer.byteLength(EVENT_TRUNCATION_MARKER, "utf8");
 const REDACTABLE_EVENT_DATA_KEYS = ["text", "reason", "verdict", "message", "detail", "output", "error"];
@@ -115,6 +120,30 @@ function nonNegativeDuration(value) {
 function truncateChars(text, maxChars) {
   if (typeof text !== "string") return "";
   return text.length <= maxChars ? text : text.slice(0, maxChars);
+}
+
+function longestPart(secrets, maxChars, matches) {
+  let longest = 0;
+  for (const secret of secrets) {
+    for (let length = Math.min(secret.length, maxChars); length > longest; length -= 1) {
+      if (matches(secret, length)) longest = length;
+    }
+  }
+  return longest >= MIN_SECRET_PART_CHARS ? longest : 0;
+}
+
+export function redactCliOutput(text, secrets) {
+  const present = secrets.filter((secret) => secret.length >= MIN_SECRET_PART_CHARS && text.includes(secret));
+  return redactSecrets(text)
+    .split(SHAPE_MASK)
+    .map((part, index) => {
+      const head = index === 0 ? 0 : longestPart(present, part.length, (s, n) => part.startsWith(s.slice(-n)));
+      const rest = part.slice(head);
+      const tail = longestPart(present, rest.length, (s, n) => rest.endsWith(s.slice(0, n)));
+      const middle = redactSecretValues(rest.slice(0, rest.length - tail), present);
+      return `${head ? "***" : ""}${middle}${tail ? "***" : ""}`;
+    })
+    .join(SHAPE_MASK);
 }
 
 function boundEventText(text) {
@@ -398,6 +427,7 @@ export function createReviewRunRecorder({
   };
 
   let flushTimer = null;
+  const heldText = { stdout: "", stderr: "" };
 
   function clearFlushTimer() {
     if (flushTimer !== null) {
@@ -507,9 +537,25 @@ export function createReviewRunRecorder({
     if (typeof text !== "string" || text.length === 0) return;
     if (isCancelRequested() || record.state !== "running") return;
     const streamName = stream === "stderr" ? "stderr" : "stdout";
-    const redacted = boundEventText(redactSecretValues(text, secretList));
-    pushEvent(streamName, redacted);
+    const pending = heldText[streamName] + text;
+    const { held } = splitRedactedText(pending, secretList);
+    const end = pending.length - held.length;
+    const cut = held ? pending.slice(0, end).lastIndexOf("\n") + 1 : end;
+    heldText[streamName] = pending.slice(cut);
+    if (cut === 0) return;
+    pushEvent(streamName, boundEventText(redactCliOutput(pending.slice(0, cut), secretList)));
     scheduleThrottledFlush();
+  }
+
+  function releaseHeldText() {
+    for (const [streamName, pending] of Object.entries(heldText)) {
+      heldText[streamName] = "";
+      if (!pending) continue;
+      const { held } = splitRedactedText(pending, secretList);
+      const hidden = held.length >= MIN_HELD_SECRET_CHARS ? held.length : 0;
+      const shown = redactCliOutput(pending.slice(0, pending.length - hidden), secretList);
+      pushEvent(streamName, boundEventText(`${shown}${hidden ? "***" : ""}`));
+    }
   }
 
   function stepFailed(stepIndex, step, reason, durationMs) {
@@ -545,6 +591,7 @@ export function createReviewRunRecorder({
     }
 
     record.childPid = null;
+    releaseHeldText();
     pushEvent("step_failed", {
       stepIndex: idx,
       provider,
@@ -627,6 +674,7 @@ export function createReviewRunRecorder({
     record.finishedAt = ts;
     record.updatedAt = ts;
 
+    releaseHeldText();
     pushEvent("finish", {
       state: finalState,
       verdict: redactedVerdict,
@@ -874,6 +922,12 @@ export function readReviewRunsSnapshot({
   }
 
   return { workers, selected };
+}
+
+export function removeOldReviewRuns(dataDir) {
+  try {
+    readReviewRunsSnapshot({ dataDir });
+  } catch {}
 }
 
 function requireRunInState(filePath, runId, allowedStates) {

@@ -124,7 +124,7 @@ function cutToScanLimit(text) {
     .replace(CUT_TOKEN, `$1${REDACTED}`);
 }
 
-function redactSecrets(raw) {
+export function redactSecrets(raw) {
   return redactPatterns(raw).replace(SPACED_VALUE, "$1");
 }
 
