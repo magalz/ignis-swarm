@@ -394,6 +394,7 @@ const ROWS = [
   ["bash -s -- -c <<< 'git reset --hard'", "deny", RESET_HARD],
   ["echo 'git reset --hard' | bash -s x -c", "deny", RESET_HARD],
   ["echo 'git reset --hard' | bash --norc -es x -c", "deny", RESET_HARD],
+  ["echo 'git reset --hard' | zsh -1s x -c", "deny", RESET_HARD],
   ["echo 'git reset --hard' | bash --rcfile /dev/null -c 'cat'", null],
   ["echo 'git reset --hard' | bash -s -c 'cat'", null],
   ["echo 'git reset --hard' | bash -o pipefail -c 'cat'", null],

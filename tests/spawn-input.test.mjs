@@ -81,8 +81,11 @@ test("a folder that cannot be removed does not stop the call", (t) => {
   t.mock.method(fs, "rmSync", () => {
     throw Object.assign(new Error("busy"), { code: "EBUSY" });
   });
-  withTemp(temp, () => assert.deepEqual(read("x", "darwin"), { file: true, bytes: 1, last: 120 }));
-  t.mock.restoreAll();
+  try {
+    withTemp(temp, () => assert.deepEqual(read("x", "darwin"), { file: true, bytes: 1, last: 120 }));
+  } finally {
+    t.mock.restoreAll();
+  }
 });
 
 test("the limit of the output holds for a child that reads a file", () => {
