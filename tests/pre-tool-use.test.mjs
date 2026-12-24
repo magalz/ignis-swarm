@@ -900,6 +900,86 @@ for (const [command, decision] of HOME_SPELLING_ROWS) {
   });
 }
 
+const DENY_ELSEWHERE = WINDOWS ? null : "deny";
+const DRIVE_HOME = "C:\\Users\\fakeuser";
+const LOOSE_PATH_ROWS = [
+  ...["/", "/home", "/Users", "~", "$HOME", "${HOME}", "$USERPROFILE", FAKE_HOME].flatMap((folder) =>
+    ["/.", "/./", "/./*", "//.", "/.//", "/././.", "//./*", "///"].flatMap((ending) => [
+      [`rm -rf ${folder}${ending}`, "deny"],
+      [`rm -rf "${folder}${ending}"`, "deny"],
+      [`Remove-Item -Recurse -Force ${folder}${ending}`, "deny"],
+    ])),
+  ...["C:", "C:\\Users", DRIVE_HOME, "%USERPROFILE%"].flatMap((folder) =>
+    ["\\.", "\\.\\", "\\.\\*", "\\\\.", "\\.\\\\", "/./", "\\\\\\"].map((ending) => [`rd /s /q ${folder}${ending}`, folder === DRIVE_HOME ? DENY_ON_WINDOWS : "deny"])),
+  ...["C:\\\\Users", "C:\\.\\Users", "C:\\\\.\\\\Users\\\\", "C:/.//Users"].flatMap((folder) => [
+    [`Remove-Item -Recurse -Force ${folder}`, "deny"],
+    [`Remove-Item -Recurse -Force -Path:${folder},build`, "deny"],
+    [`rd /s /q ${folder}`, "deny"],
+    [`rm -rf '${folder}'`, "deny"],
+    [`rm -rf ${folder}/x/y`, null],
+    [`rd /s /q ${folder}\\x\\y`, null],
+  ]),
+  ...["C:\\\\Users\\\\fakeuser", "C:\\Users\\.\\fakeuser\\.", "c://users/./FAKEUSER//", "/c//Users/./fakeuser", "/c/./Users", "/./c/Users", "/c//", "/c/."].map((folder) => [`rm -rf '${folder}'`, DENY_ON_WINDOWS]),
+  ...["/home//fakeuser", "/home/./fakeuser", "/./home/fakeuser//", "///home//fakeuser/."].map((folder) => [`rm -rf ${folder}`, DENY_ELSEWHERE]),
+  ["rm -rf ///home", "deny"],
+  ["rm -rf /./home", "deny"],
+  ["rm -rf //home", DENY_ELSEWHERE],
+  ["rm -rf //home/", DENY_ELSEWHERE],
+  ["rm -rf //c/Users", null],
+  ["rm -rf //server/share", null],
+  ["rm -rf '\\\\server\\share'", null],
+  ["Remove-Item -Recurse -Force \\\\server\\share", null],
+  ["Remove-Item -Recurse -Force \\\\server\\share\\.", null],
+  ["rd /s /q \\\\server\\\\share\\", null],
+  ["rm -rf //", "deny"],
+
+  ["rm -rf /tmp//x", null],
+  ["rm -rf /./tmp/x/.", null],
+  ["rm -rf ~//project/./tmp", null],
+  ["rm -rf ~/./.cache", null],
+  ["rm -rf $HOME//.cache//", null],
+  ["rm -rf /home//fakeuser/./project", null],
+  [`rm -rf ${FAKE_HOME}//project/.`, null],
+  ["rm -rf .//build/./x", null],
+  ["rm -rf ./.", null],
+  ["rm -rf .//*", null],
+  ["rm -rf a/.//b", null],
+  ["Remove-Item -Recurse -Force .\\\\dist\\.", null],
+  ["rm -f ~/./x", null],
+  ["rm ~//", null],
+  ["echo rm -rf /./", null],
+
+  ...["~root", "~some-user", "~_a.b1"].flatMap((home) => ["", "/", "/*", "//", "/.", "/./*", "/.*"].map((ending) => [`rm -rf ${home}${ending}`, "deny"])),
+  ["sudo rm -r ~root", "deny"],
+  ['bash -c "rm -rf ~root/"', "deny"],
+  ["rm -rf ./a ~root", "deny"],
+  ["rm -rf ~root/sub", null],
+  ["rm -rf ~root//sub/.", null],
+  ["rm -rf ~root*", null],
+  ["rm -f ~root", null],
+  ["rm -rf '~root'", null],
+  ['rm -rf "~root/"', null],
+  ["rm -rf ~+", null],
+  ["rm -rf ~-", null],
+  ["rm -rf ~+/", null],
+  ["rm -rf ~-/*", null],
+  ["rm -rf ~1", null],
+  ["rm -rf ./~x", null],
+  ["rm -rf ~/~x", null],
+  ["rm -rf backup~", null],
+  ["rm -rf x~root", null],
+  ["Remove-Item -Recurse -Force ~name", null],
+  ["rd /s /q ~name", null],
+];
+
+for (const [command, decision] of LOOSE_PATH_ROWS) {
+  test(`evaluateCommand on a loosely written path ${JSON.stringify(command)} is ${decision}`, () => {
+    const result = withFakeHome(FAKE_HOME, () => evaluateCommand(command));
+    assert.equal(result?.decision ?? null, decision);
+    if (decision !== null) assert.ok(result.reason.includes(DELETE_ROOT), result.reason);
+  });
+}
+
 for (const command of [
   "ssh host <<EOF | bash\ngit reset --hard\nEOF",
   "flock x <<< 'git reset --hard' | bash",
