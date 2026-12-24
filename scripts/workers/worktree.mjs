@@ -61,21 +61,17 @@ function parseRawZ(buffer) {
   const parts = splitNul(buffer).map((buf) => buf.toString("utf8"));
   const files = [];
   const submodules = [];
-  const becameSubmodule = [];
   let i = 0;
   while (i < parts.length) {
     const [oldMode, newMode, , , status] = parts[i++].slice(1).split(" ");
     const oldPath = /^[RC]/.test(status) ? parts[i++] : null;
     const filePath = parts[i++];
     files.push({ path: filePath, status });
-    if (newMode === SUBMODULE_MODE) {
+    if (oldMode === SUBMODULE_MODE || newMode === SUBMODULE_MODE) {
       submodules.push(...(oldPath === null ? [] : [oldPath]), filePath);
-      if (status !== "M") becameSubmodule.push(filePath);
-    } else if (status === "D" && oldMode === SUBMODULE_MODE) {
-      submodules.push(filePath);
     }
   }
-  return { files, submodules, becameSubmodule };
+  return { files, submodules };
 }
 
 function resolveCanonicalPath(targetPath) {
@@ -149,7 +145,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     });
     const rawErr = gitError(rawRes, "diff --raw");
     if (rawErr) throw new Error(rawErr);
-    const { files, submodules, becameSubmodule } = parseRawZ(rawRes.stdout);
+    const { files, submodules } = parseRawZ(rawRes.stdout);
 
     const statRes = runGit(
       worktreePath,
@@ -160,9 +156,8 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     if (statErr) throw new Error(statErr);
     const stat = statRes.stdout.toString("utf8").trimEnd();
 
-    const patchFlags = leaveOutSubmodules ? ["--ignore-submodules=all"] : [];
-    const patchPaths = leaveOutSubmodules ? becameSubmodule.map((name) => `:(top,exclude,literal)${name}`) : [];
-    const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, ...patchFlags, "--binary", baseRef, "--", ...patchPaths], {
+    const patchPaths = leaveOutSubmodules ? submodules.map((name) => `:(top,exclude,literal)${name}`) : [];
+    const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, "--binary", baseRef, "--", ...patchPaths], {
       env,
       extraEnv: { ...indexEnv, GIT_LITERAL_PATHSPECS: "0" },
     });
