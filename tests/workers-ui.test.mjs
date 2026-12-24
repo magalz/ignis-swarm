@@ -1858,10 +1858,10 @@ const nestedLine = ({ document }) => document.querySelectorAll(".diff-nested-rep
 
 test("names the nested repositories of a diff in one line, as text", async () => {
   const markup = "<img src=x onerror=alert(1)>";
-  const panel = await showWorktreeError(null, { files: [], stat: "", patch: "", nestedRepos: ["deep/own", markup, "two\nlines"] });
+  const panel = await showWorktreeError(null, { files: [], stat: "", patch: "", nestedRepos: ["deep/own", markup, "two\nlines", "a\u202eb\u2028c\u007f"] });
   const lines = nestedLine(panel);
   assert.equal(lines.length, 1);
-  assert.ok(lines[0].endsWith(`: "deep/own", "${markup}", "two\\nlines".`), lines[0]);
+  assert.ok(lines[0].endsWith(`: "deep/own", "${markup}", "two\\nlines", "a\\u202eb\\u2028c\\u007f".`), lines[0]);
   assert.equal(panel.diffText, lines[0]);
   assert.equal(panel.document.querySelectorAll("img").length, 0);
 });

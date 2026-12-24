@@ -7,6 +7,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
+import { nestedReposNote } from "../scripts/lib/git-changes.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -371,6 +372,27 @@ describe("ignis-workers CLI — daemon subcommands", () => {
         assert.match(submodules, /^Not applied, .*submodule.*: "libs\/\\u202eone", "sub-0", .*"sub-18" and 2 more\.$/);
         assert.match(repos, /not in the diff.*: "deep\/own repo", "two\\nlines"\.$/);
         assert.deepEqual(rest, []);
+      }
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("names the nested repositories in the text of a diff before its patch", async () => {
+    const [stat, patch] = [" a.txt | 1 +", "diff --git a/a.txt b/a.txt\n+x"];
+    const nestedRepos = ["own"];
+    const note = nestedReposNote(nestedRepos);
+    const answers = {
+      "w-both": [{ stat, patch, nestedRepos }, `${stat}\n${note}\n${patch}\n`],
+      "w-only": [{ stat: "", patch: "", nestedRepos }, `diff w-only (diff): ok\n${note}\n`],
+      "w-none": [{ stat, patch }, `${stat}\n${patch}\n`],
+      "w-empty": [{ stat: "", patch: "" }, "diff w-empty (diff): ok\n"],
+    };
+    const daemon = await startMockBrokerDaemon(({ body }) => ({ payload: { ok: true, mode: body.mode, files: [], ...answers[body.id][0] } }));
+    try {
+      for (const [id, [, text]] of Object.entries(answers)) {
+        const res = await runCliSubprocess(["diff", "--id", id], { env: daemon.env });
+        assert.deepEqual([res.code, res.stdout], [0, text], res.stderr);
       }
     } finally {
       await daemon.close();
