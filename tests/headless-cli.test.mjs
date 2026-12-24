@@ -19,8 +19,10 @@ import {
   buildClaudeAcceptanceArgs,
   buildClaudeArgs,
   buildCodexArgs,
+  collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
+  failedCallReason,
   formatAgyPromptMessage,
   invokeBackend,
   invokeBackendAsync,
@@ -368,6 +370,67 @@ describe("headless-cli: secrets in the reason of a failed review", () => {
       assert.equal(text.includes(end), false, text);
       assert.ok(text.endsWith("y".repeat(190)));
     }
+  });
+
+  const TOKEN = "ghp_abcd123456789012345678901234";
+  const failed = (stderr, env = {}) =>
+    withEnv({ IGNIS_REVIEW_TEST_API_KEY: SECRET, ...env }, () => failedCallReason("claude", { status: 1, stderr }));
+
+  it("a short known value inside a token does not uncover the rest of the token", () => {
+    const env = { IGNIS_REVIEW_TEST_API_KEY: "abcd" };
+    assert.equal(failed(`used ${TOKEN} and abcd`, env), "claude exited with status 1: used [REDACTED] and ***");
+    assert.match(reason(`used ${TOKEN} and abcd`, env), /: used \[REDACTED\] and \*\*\*$/);
+  });
+
+  it("a known value is masked whole when a shape covers only a part of it", () => {
+    for (const [value, printed, expected] of [
+      ["first part;second-part-9", "password=first part;second-part-9 end", "password=[REDACTED]*** end"],
+      ["postgres://user:pass@db.internal/main", "at postgres://user:pass@db.internal/main end", "at ***[REDACTED]*** end"],
+    ]) {
+      const env = { IGNIS_REVIEW_TEST_API_KEY: value };
+      assert.equal(failed(printed, env), `claude exited with status 1: ${expected}`);
+      assert.ok(reason(printed, env).endsWith(`: ${expected}`));
+    }
+  });
+
+  it("noVerdictReason masks a known value that holds more than one space", () => {
+    assert.match(reason("is two  spaces-value here", { IGNIS_REVIEW_TEST_API_KEY: "two  spaces-value" }), /: is \*\*\* here$/);
+  });
+
+  it("noVerdictReason says that an end without spaces is not shown", () => {
+    assert.equal(
+      reason("x".repeat(5000)),
+      "headless reviewer returned no verdict (no clean final Status line; its end has no spaces and is not shown)"
+    );
+  });
+
+  it("failedCallReason masks a call error, an agy error with exit code 0 and a token at the cut", () => {
+    withEnv({ IGNIS_REVIEW_TEST_API_KEY: SECRET }, () => {
+      assert.equal(failedCallReason("claude", { error: new Error(`no ${SECRET}`), status: null }), "no ***");
+      assert.equal(
+        failedCallReason("agy", { status: 0, parsedAgyResult: { ok: false, error: `no ${SECRET} ${TOKEN}` } }),
+        "no *** [REDACTED]"
+      );
+      assert.equal(failedCallReason("agy", { status: 0, parsedAgyResult: { ok: true } }), null);
+      assert.equal(failedCallReason("claude", { status: 0, stderr: "note" }), null);
+    });
+    assert.equal(failed(`${"x".repeat(385)} ${TOKEN}`), `claude exited with status 1: ${"x".repeat(385)} [REDACTED]`);
+  });
+
+  it("collectReviewSecrets takes the extra secrets as nothing, a string or a list", () => {
+    const base = collectReviewSecrets();
+    assert.deepEqual(collectReviewSecrets(null), base);
+    for (const extra of ["my-secret-value", ["my-secret-value"], new Set(["my-secret-value"])]) {
+      assert.deepEqual(collectReviewSecrets(extra).filter((value) => !base.includes(value)), ["my-secret-value"]);
+    }
+  });
+
+  it("collectReviewSecrets leaves out environment values that are no secret", () => {
+    for (const value of ["true", "False", "null", "none", "32000", "-1"]) {
+      const secrets = withEnv({ TOKENIZERS_PARALLELISM: value }, () => collectReviewSecrets());
+      assert.equal(secrets.includes(value), false, value);
+    }
+    assert.equal(withEnv({ DEEPSEEK_API_KEY: "12345678" }, () => collectReviewSecrets()).includes("12345678"), true);
   });
 
   it("the working folder in PWD is not taken for a secret", () => {

@@ -770,6 +770,22 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(text("stdout"), "before *** after klast ***");
   });
 
+  it("masks a token in the stream although a known value is in it or starts at its end", () => {
+    const token = "ghp_abcd1234567890123456";
+    const streamed = (secrets, pieces) => {
+      const dataDir = makeTempDir();
+      const recorder = createReviewRunRecorder({ dataDir, role: "blind", secrets });
+      for (const piece of pieces) recorder.pushStream("stdout", piece);
+      recorder.finish({ state: "blocked", reason: "failed" });
+      const raw = fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8");
+      return JSON.parse(raw).events.filter((event) => event.type === "stdout").map((event) => event.data).join("");
+    };
+    assert.equal(streamed(["abcd"], [`used ${token} and abcd\n`]), "used [REDACTED] and ***\n");
+    assert.equal(streamed(["6-known-value"], [`one\nused ${token}`, " end\n"]), "one\nused [REDACTED] end\n");
+    assert.equal(streamed(["6-known-value"], [`used ${token}`]), "used [REDACTED]");
+    assert.equal(streamed(["first part;second-part-9"], ["password=first pa", "rt;second-part-9 end\n"]), "password=[REDACTED]*** end\n");
+  });
+
   it("caps giant pushStream chunks to MAX_REVIEW_EVENT_BYTES with truncation marker and redacts before truncating", async () => {
     const dataDir = makeTempDir();
     const secret = "sk-giant-chunk-secret-554433";
