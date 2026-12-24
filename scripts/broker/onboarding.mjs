@@ -38,6 +38,7 @@ const LEGACY_REVIEW_STRATEGIES = new Set([
   "antigravity_first",
   "headless_always",
 ]);
+const HEADLESS_STRATEGIES = new Set(["antigravity_first", "headless_always"]);
 const PLAN_NO_CHAIN_STRATEGIES = new Set(["disabled", "native_subagent"]);
 
 const VALID_HEADLESS_BACKENDS = new Set(["claude", "codex"]);
@@ -488,6 +489,36 @@ function storedChainProblem(stored, patch, section) {
   return state[section].strategy === "chain" && warnings.length > 0 ? warnings[0].message : null;
 }
 
+function storedFieldWarnings(stored, loaded, section) {
+  if (!isPlainObject(stored)) return [];
+  const knownKeys = Object.keys(loaded);
+  const fallback = stored.strategy === undefined ? `; the default strategy "${loaded.strategy}" is used` : "";
+  const warnings = Object.keys(stored)
+    .filter((key) => !knownKeys.includes(key))
+    .map((key) => ({
+      code: "unknown_review_key",
+      message: `unknown key ${boundedEcho(key)} in ${section} ignored${fallback} (known keys: ${knownKeys.join(", ")})`,
+    }));
+  const checks = [["effort", (v) => VALID_REVIEW_EFFORTS.has(v), `${loaded.effort} is used`]];
+  if (HEADLESS_STRATEGIES.has(loaded.strategy) && loaded.fallbackChain === null) {
+    const withoutBackend =
+      loaded.strategy === "headless_always"
+        ? "the review is unconfigured until /ignis-onboarding is run"
+        : "the external review step is dropped";
+    checks.unshift(
+      ["headlessBackend", (v) => VALID_HEADLESS_BACKENDS.has(v), withoutBackend],
+      ["headlessModel", isValidHeadlessModel, "the external CLI uses its default model"]
+    );
+  }
+  for (const [key, ok, effect] of checks) {
+    const value = stored[key] ?? "";
+    if (value === "" || ok(value)) continue;
+    const shown = typeof value === "string" ? boundedEcho(value) : "(not a string)";
+    warnings.push({ code: "invalid_review_field", message: `invalid ${section}.${key} ${shown} ignored; ${effect}` });
+  }
+  return warnings;
+}
+
 export function loadOnboardingWithDiagnostics(dataDir) {
   const parsed = readStoredOnboarding(dataDir);
   if (parsed === null) {
@@ -500,6 +531,9 @@ export function loadOnboardingWithDiagnostics(dataDir) {
   }
   const warnings = [];
   const state = normalizeState(parsed, { tolerantPlanReviewStrategy: true, warnings });
+  for (const section of ["reviewRouting", "planReview"]) {
+    warnings.push(...storedFieldWarnings(parsed[section], state[section], section));
+  }
   return {
     state,
     warnings,
