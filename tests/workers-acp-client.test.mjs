@@ -1830,6 +1830,20 @@ describe("AcpWorkerClient values of the wrong type", () => {
     });
   }
 
+  it("gives no event for the setup of the session, and still one for an update it does not know", () => {
+    const { events, receive } = makeUnstartedClient();
+    for (const update of [
+      { sessionUpdate: "config_option_update", configOptions: [{ id: "model", currentValue: "deepseek-flash" }] },
+      { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" },
+      { sessionUpdate: "available_commands_update", availableCommands: [{ name: "goal" }] },
+      { sessionUpdate: "session_info_update", title: "Create a note" },
+      { sessionUpdate: "plan", entries: [] },
+    ]) {
+      receive({ method: "session/update", params: { update } });
+    }
+    assert.deepEqual(events.map(({ data }) => data.sessionUpdate), ["plan"]);
+  });
+
   for (const [name, open, close] of [
     ["lists", "[", "]"],
     ["objects", '{"content":', "}"],
