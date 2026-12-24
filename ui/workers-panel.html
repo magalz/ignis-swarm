@@ -1807,6 +1807,13 @@
     return box;
   }
 
+  function eventText(data) {
+    if (typeof data === "string") return data;
+    const keys = Object.keys(Object(data));
+    const isText = keys.length === 1 && (keys[0] === "text" || keys[0] === "message");
+    return isText && typeof data[keys[0]] === "string" ? data[keys[0]] : null;
+  }
+
   function renderFeed(worker, selected) {
     clearNode(elPaneFeed);
     const source = worker ? getWorkerSource(worker) : null;
@@ -1841,7 +1848,7 @@
       const typeEl = document.createElement("span");
       typeEl.className = "event-type";
       const evtLabel = evt.type ? String(evt.type) : evt.agent ? String(evt.agent) : "event";
-      typeEl.textContent = "#" + String(evt.seq ?? "") + " " + evtLabel;
+      typeEl.textContent = "#" + String(evt.id ?? evt.seq ?? "") + " " + evtLabel;
       head.appendChild(typeEl);
 
       const tsEl = document.createElement("span");
@@ -1855,7 +1862,8 @@
       if (bodyValue !== undefined && bodyValue !== null && bodyValue !== "") {
         const body = document.createElement("pre");
         body.className = "event-body";
-        if (typeof bodyValue === "string") setAnswerText(body, bodyValue);
+        const text = eventText(bodyValue);
+        if (text !== null) setAnswerText(body, text);
         else body.textContent = JSON.stringify(bodyValue);
         row.appendChild(body);
       }
