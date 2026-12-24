@@ -396,13 +396,18 @@ describe("AcpWorkerClient", () => {
   before(prepareMock);
   after(removeMock);
 
+  it("accepts the model id of another provider", () => {
+    const client = new AcpWorkerClient({ workerId: "w1", cwd: tmpRoot, model: "z-ai/glm-5:free" });
+    assert.equal(client.model, "z-ai/glm-5:free");
+  });
+
   it("validates model and permissionMode in constructor", () => {
     assert.throws(
       () =>
         new AcpWorkerClient({
           workerId: "w1",
           cwd: tmpRoot,
-          model: "gpt-4o",
+          model: "--gpt-4o",
           gatewayUrl: "http://127.0.0.1:4000/v1",
           gatewayToken: "tok-1234",
         }),

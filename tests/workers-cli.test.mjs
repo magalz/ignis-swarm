@@ -399,6 +399,17 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     }
   });
 
+  it("shows the tokens of a worker without a cost when the cost is unknown", async () => {
+    const usage = { totalTokens: 1500, estimatedCostUsd: null };
+    const daemon = await startMockBrokerDaemon(() => ({ payload: { workers: [{ id: "w1", model: "new-model", state: "waiting", usage }] } }));
+    try {
+      const res = await runCliSubprocess(["status"], { env: daemon.env });
+      assert.deepEqual([res.code, res.stdout.trim()], [0, "w1 state=waiting model=new-model tokens=1500"], res.stderr);
+    } finally {
+      await daemon.close();
+    }
+  });
+
   it("routes status, spawn, send, cancel, diff, and stop to /v1/workers/* with Bearer auth and exact JSON bodies", async () => {
     const daemon = await startMockBrokerDaemon(({ url, body }) => {
       if (url === "/v1/workers/status") {

@@ -37,6 +37,7 @@ import {
   MAX_TRANSCRIPT_TAIL_BYTES,
   REVIEW_RUN_TTL_MS,
   validateWorkerId,
+  validateModelId,
   validateWorkerModel,
   validatePermissionAndIsolation,
   parseBoardItemId,
@@ -50,11 +51,14 @@ import {
   truncateUtf8,
   estimateCostUsd,
   isPeakHour,
+  collectBrokerSecrets,
   resolveDeepSeekApiKey,
+  resolveProviderKey,
   buildWorkerChildEnv,
   redactSecretValues,
   splitRedactedText,
 } from "../scripts/workers/constants.mjs";
+import { providerOf } from "../scripts/workers/providers/index.mjs";
 
 describe("workers/constants frozen exports", () => {
   it("exports frozen DEEPSEEK_MODELS with expected specs", () => {
@@ -63,19 +67,21 @@ describe("workers/constants frozen exports", () => {
     assert.equal(Object.isFrozen(DEEPSEEK_MODELS["deepseek-v4-pro"]), true);
     assert.deepEqual(DEEPSEEK_MODELS["deepseek-flash"], {
       id: "deepseek-flash",
+      name: "DeepSeek-V4.1-Flash",
       contextWindow: 1_000_000,
       maxOutputTokens: 384_000,
-      estInputUsdPer1M: 0.15,
-      estCacheHitUsdPer1M: 0.003,
-      estOutputUsdPer1M: 0.6,
+      efforts: ["low", "high", "max"],
+      defaultEffort: "high",
+      prices: { inputUsdPer1M: 0.15, cachedReadUsdPer1M: 0.003, outputUsdPer1M: 0.6 },
     });
     assert.deepEqual(DEEPSEEK_MODELS["deepseek-v4-pro"], {
       id: "deepseek-v4-pro",
+      name: "DeepSeek-V4-Pro",
       contextWindow: 1_000_000,
       maxOutputTokens: 384_000,
-      estInputUsdPer1M: 0.66,
-      estCacheHitUsdPer1M: 0.022,
-      estOutputUsdPer1M: 1.98,
+      efforts: ["low", "high", "max"],
+      defaultEffort: "high",
+      prices: { inputUsdPer1M: 0.66, cachedReadUsdPer1M: 0.022, outputUsdPer1M: 1.98 },
     });
   });
 
@@ -160,6 +166,24 @@ describe("validateWorkerModel", () => {
           );
           return true;
         },
+      );
+    }
+  });
+});
+
+describe("validateModelId", () => {
+  it("accepts the ids of every provider", () => {
+    for (const id of ["deepseek-flash", "z-ai/glm-5:free", "~anthropic/claude-latest", "a@b+c_1.0", "a".repeat(128)]) {
+      assert.equal(validateModelId(id), id);
+    }
+  });
+
+  it("rejects ids of another shape and non-strings", () => {
+    for (const bad of ["", "-flag", "/x", "a b", "a\n", 'a"b', "a$b", "a".repeat(129), null, undefined, 42]) {
+      assert.throws(
+        () => validateModelId(bad),
+        (err) => err instanceof WorkerError && err.kind === "validation" && /Invalid worker model/.test(err.message),
+        String(bad),
       );
     }
   });
@@ -333,6 +357,8 @@ describe("isPeakHour", () => {
 });
 
 describe("estimateCostUsd", () => {
+  const FLASH = DEEPSEEK_MODELS["deepseek-flash"];
+
   for (const [model, offPeak, peak] of [
     ["deepseek-flash", 0.753, 1.506],
     ["deepseek-v4-pro", 2.662, 5.324],
@@ -345,23 +371,60 @@ describe("estimateCostUsd", () => {
         completion_tokens: 1_000_000,
       };
       for (const usage of [normalized, snakeCase]) {
-        assert.equal(estimateCostUsd(model, usage, OFF_PEAK), offPeak);
-        assert.equal(estimateCostUsd(model, usage, PEAK), peak);
+        for (const [at, expected] of [[OFF_PEAK, offPeak], [PEAK, peak]]) {
+          assert.equal(estimateCostUsd(DEEPSEEK_MODELS[model], usage, at, providerOf("deepseek").priceFactor?.(at)), expected);
+        }
       }
     });
   }
 
   it("prices a turn as agy reports it, with the cached tokens apart from the input tokens", () => {
     const turn = { inputTokens: 32_336, cachedReadTokens: 292_224, outputTokens: 3_456, totalTokens: 328_016 };
-    assert.equal(estimateCostUsd("deepseek-flash", turn, OFF_PEAK), 0.007801);
+    assert.equal(estimateCostUsd(FLASH, turn, OFF_PEAK), 0.007801);
   });
 
-  it("handles missing, zero, or unknown model cleanly", () => {
-    assert.equal(estimateCostUsd("deepseek-flash", {}, OFF_PEAK), 0);
-    assert.equal(estimateCostUsd("deepseek-flash", null, OFF_PEAK), 0);
-    assert.equal(estimateCostUsd("unknown-model", { inputTokens: 1000 }, OFF_PEAK), 0);
-    assert.equal(estimateCostUsd("deepseek-flash", { inputTokens: 1, outputTokens: 1 }, OFF_PEAK), 0.000001);
+  it("gives 0 for missing or empty usage of a model with known prices", () => {
+    assert.equal(estimateCostUsd(FLASH, {}, OFF_PEAK), 0);
+    assert.equal(estimateCostUsd(FLASH, null, OFF_PEAK), 0);
+    assert.equal(estimateCostUsd(FLASH, { inputTokens: 1, outputTokens: 1 }, OFF_PEAK), 0.000001);
   });
+
+  it("gives null for a model without known prices, with and without usage", () => {
+    for (const spec of [{ ...FLASH, prices: null }, null, undefined]) {
+      for (const usage of [{ inputTokens: 1000 }, {}, null]) {
+        assert.equal(estimateCostUsd(spec, usage, OFF_PEAK), null);
+      }
+    }
+  });
+
+  it("counts cached tokens at the input price when their own price is unknown", () => {
+    const spec = { ...FLASH, prices: { inputUsdPer1M: 2, cachedReadUsdPer1M: null, outputUsdPer1M: 5 } };
+    assert.equal(estimateCostUsd(spec, { inputTokens: 1_000_000, cachedReadTokens: 1_000_000 }, OFF_PEAK), 4);
+  });
+});
+
+describe("keys of the providers", () => {
+  const KEY_NAMES = ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY"];
+
+  it("resolves each key from the environment first, then from .env, trimmed, or null", (t) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-const-"));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const ids = ["deepseek", "openrouter", "opencode", "commandcode"];
+    for (const id of ids) assert.equal(resolveProviderKey(id, home, {}), null);
+    fs.writeFileSync(path.join(home, ".env"), KEY_NAMES.map((name) => `${name}=" saved-${name} "\n`).join(""));
+    for (const [n, id] of ids.entries()) {
+      const name = KEY_NAMES[n];
+      assert.equal(resolveProviderKey(id, home, { [name]: "  from-env  " }), "from-env");
+      assert.equal(resolveProviderKey(id, home, { [name]: "  " }), `saved-${name}`);
+    }
+    assert.throws(() => resolveProviderKey("other", home, {}), /Unknown provider/);
+  });
+
+  for (const name of KEY_NAMES) {
+    it(`masks ${name} when only the environment has it`, () => {
+      assert.deepEqual(collectBrokerSecrets("", { [name]: "  only-in-env  " }), ["only-in-env"]);
+    });
+  }
 });
 
 describe("resolveDeepSeekApiKey", () => {

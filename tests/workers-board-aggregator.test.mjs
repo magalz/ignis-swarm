@@ -512,6 +512,51 @@ describe("BoardAggregator", () => {
   });
 });
 
+describe("BoardAggregator worker costs", () => {
+  const boardOf = (...costs) =>
+    new BoardAggregator({
+      workerPool: createFakeWorkerPool({
+        workers: costs.map((estimatedCostUsd, n) => ({ id: `w${n}`, state: "waiting", usage: { totalTokens: 10, estimatedCostUsd } })),
+      }),
+      home: os.tmpdir(),
+      dataDir: os.tmpdir(),
+      env: {},
+      readNativeSwarm: () => ({ workers: [{ id: "native:n1", state: "working" }] }),
+      readReviewRuns: () => ({ workers: [{ id: "reviewer:r1", state: "running" }] }),
+    }).snapshot({});
+
+  for (const [label, costs, total, costIncomplete] of [
+    ["0 and complete without workers", [], 0, false],
+    ["the sum when every cost is known", [0.25, 0.5], 0.75, false],
+    ["the known sum and incomplete when one is unknown", [0.25, null], 0.25, true],
+    ["null and incomplete when none is known", [null, null], null, true],
+  ]) {
+    it(`totals are ${label}`, async () => {
+      const { totals, workers } = await boardOf(...costs);
+      assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [total, costIncomplete]);
+      assert.deepEqual(workers.slice(0, costs.length).map((w) => w.usage.estimatedCostUsd), costs);
+    });
+  }
+});
+
+describe("BoardAggregator masking", () => {
+  for (const name of ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY"]) {
+    it(`masks ${name} when only the environment has it`, async (t) => {
+      const tmp = makeTempDir();
+      t.after(() => removeTree(tmp));
+      const secret = "only-in-the-environment-123456";
+      createFakeNativeSwarm(tmp, "swarm-mask", {
+        title: `Swarm ${secret}`,
+        members: { w1: { role: "worker", model: "gemini-2.5-pro", phase: "WORKING" } },
+      });
+      const aggregator = new BoardAggregator({ home: tmp, dataDir: tmp, brainDir: tmp, env: { [name]: ` ${secret} ` } });
+      const snap = await aggregator.snapshot({});
+      assert.equal(snap.swarm.title, "Swarm ***");
+      assert.equal(JSON.stringify(snap).includes(secret), false);
+    });
+  }
+});
+
 describe("handleWorkerToolCall unified routing", () => {
   it("routes worker_ui_action by source: DeepSeek mutates pool, Reviewer cancels run, Native & unsupported reviewer actions reject cleanly", async (t) => {
     const tmp = makeTempDir();

@@ -3,16 +3,19 @@ import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
 import {
+  DEEPSEEK_MODELS,
   MAX_DIFF_PREVIEW_BYTES,
   MAX_EVENTS_PER_WORKER,
   MAX_SNAPSHOT_BYTES,
   VALID_DIFF_MODES,
   WorkerError,
+  addCostUsd,
   boundSnapshotPayload,
   estimateCostUsd,
   redactSecretValues,
   resolveDeepSeekApiKey,
   splitRedactedText,
+  sumWorkerCosts,
   truncateUtf8,
   validatePermissionAndIsolation,
   validateWorkerId,
@@ -20,6 +23,7 @@ import {
 } from "./constants.mjs";
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import { DIFF_CACHE_TTL_MS } from "./native-swarm.mjs";
+import { providerOf } from "./providers/index.mjs";
 import {
   applyWorktreeDiff,
   capNestedRepos,
@@ -42,8 +46,8 @@ function nonNegativeInt(value) {
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
 }
 
-function roundUsd(value) {
-  return Math.round(value * 1_000_000) / 1_000_000;
+function resolveBuiltinModel(model) {
+  return { provider: "deepseek", spec: DEEPSEEK_MODELS[model], effort: null };
 }
 
 function zeroUsage() {
@@ -113,6 +117,7 @@ export class WorkerPool {
   #gatewayFactory;
   #acpFactory;
   #worktreeOps;
+  #resolveModel;
   #gateway = null;
   #gatewayStartPromise = null;
   #gatewayInfo = null;
@@ -129,6 +134,7 @@ export class WorkerPool {
     gatewayFactory,
     acpFactory,
     worktreeOps,
+    resolveModel = resolveBuiltinModel,
     env,
     now = () => new Date(),
   } = {}) {
@@ -136,6 +142,7 @@ export class WorkerPool {
     this.#dataDir = typeof dataDir === "string" && dataDir.trim() ? dataDir : brokerDataDir(this.#home);
     this.#env = env;
     this.#now = now;
+    this.#resolveModel = resolveModel;
     this.#gatewayFactory =
       typeof gatewayFactory === "function"
         ? gatewayFactory
@@ -278,27 +285,31 @@ export class WorkerPool {
     this.#pushEvent(worker, "error", { message });
   }
 
+  #turnCost(worker, turnUsage) {
+    const now = this.#now();
+    return estimateCostUsd(worker.spec, turnUsage, now, providerOf(worker.provider).priceFactor(now));
+  }
+
   #workerUsage(worker) {
     const combined = addUsage(worker.committedUsage, worker.currentTurnUsage);
     return {
       ...combined,
-      estimatedCostUsd: roundUsd(
-        worker.committedCostUsd +
-          estimateCostUsd(worker.model, worker.currentTurnUsage, this.#now()),
-      ),
+      estimatedCostUsd: addCostUsd(worker.committedCostUsd, this.#turnCost(worker, worker.currentTurnUsage)),
     };
   }
 
   #commitTurnUsage(worker, turnUsage) {
     worker.committedUsage = addUsage(worker.committedUsage, turnUsage);
-    worker.committedCostUsd += estimateCostUsd(worker.model, turnUsage, this.#now());
+    worker.committedCostUsd = addCostUsd(worker.committedCostUsd, this.#turnCost(worker, turnUsage));
     worker.currentTurnUsage = null;
   }
 
   #workerSummary(worker) {
     return {
       id: worker.id,
+      provider: worker.provider,
       model: worker.model,
+      effort: worker.effort,
       state: worker.state,
       isolation: worker.isolation,
       permissionMode: worker.permissionMode,
@@ -341,7 +352,7 @@ export class WorkerPool {
     let cachedReadTokens = 0;
     let outputTokens = 0;
     let totalTokens = 0;
-    let estimatedCostUsd = 0;
+    const costs = [];
 
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) active += 1;
@@ -352,7 +363,7 @@ export class WorkerPool {
       cachedReadTokens += usage.cachedReadTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
-      estimatedCostUsd += usage.estimatedCostUsd;
+      costs.push(usage.estimatedCostUsd);
     }
 
     return {
@@ -363,7 +374,7 @@ export class WorkerPool {
       cachedReadTokens,
       outputTokens,
       totalTokens,
-      estimatedCostUsd: roundUsd(estimatedCostUsd),
+      ...sumWorkerCosts(costs),
     };
   }
 
@@ -478,6 +489,7 @@ export class WorkerPool {
     this.#requireNotShuttingDown();
     const settings = this.#requireEnabledSettings();
     const model = requestedModel ?? settings.defaultModel;
+    const { provider, spec, effort } = this.#resolveModel(model);
     const sandbox = requestedSandbox ?? settings.sandbox;
 
     const apiKey = resolveDeepSeekApiKey(this.#home, this.#env ?? process.env);
@@ -544,7 +556,10 @@ export class WorkerPool {
       const now = new Date().toISOString();
       worker = {
         id,
+        provider,
         model,
+        spec,
+        effort,
         state: "starting",
         isolation,
         permissionMode,

@@ -8,7 +8,7 @@ import "../lib/program-lookup.mjs";
 import {
   buildWorkerChildEnv,
   redactSecretValues,
-  validateWorkerModel,
+  validateModelId,
   VALID_PERMISSION_MODES,
 } from "./constants.mjs";
 import { BROKER_VERSION } from "../broker/config.mjs";
@@ -326,7 +326,7 @@ export class AcpWorkerClient {
     onEvent = () => {},
     onExit = () => {},
   } = {}) {
-    validateWorkerModel(model);
+    validateModelId(model);
     if (typeof permissionMode !== "string" || !VALID_PERMISSION_MODES.has(permissionMode)) {
       throw new Error(`Invalid permission mode: ${String(permissionMode)}`);
     }

@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import http from "node:http";
 import { DEEPSEEK_MODELS, redactSecretValues } from "./constants.mjs";
+import { provider as deepseek, reasoningKeys } from "./providers/deepseek.mjs";
 
-const DEFAULT_UPSTREAM_BASE_URL = "https://api.deepseek.com";
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_REASONING_ENTRIES = 8192;
 const DEFAULT_REASONING_TTL_MS = 7_200_000;
@@ -77,14 +77,14 @@ class ReasoningCache {
 
 export function normalizeUpstreamBaseUrl(raw) {
   if (raw === undefined || raw === null) {
-    return DEFAULT_UPSTREAM_BASE_URL;
+    return deepseek.baseUrl;
   }
   if (typeof raw !== "string") {
     throw new Error("Upstream base URL must be a string");
   }
   const trimmed = raw.trim();
   if (!trimmed) {
-    return DEFAULT_UPSTREAM_BASE_URL;
+    return deepseek.baseUrl;
   }
   const parsed = new URL(trimmed);
   if (parsed.protocol === "https:") {
@@ -104,96 +104,19 @@ export function normalizeUpstreamBaseUrl(raw) {
   throw new Error(`Unsupported upstream URL protocol: ${parsed.protocol}`);
 }
 
-function clampTokens(value, maxOutputTokens) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return undefined;
-  const intVal = Math.trunc(num);
-  if (Number.isFinite(maxOutputTokens) && maxOutputTokens > 0) {
-    return Math.min(Math.max(1, intVal), maxOutputTokens);
-  }
-  return Math.max(1, intVal);
+function builtinSpec(model) {
+  return typeof model === "string" && Object.hasOwn(DEEPSEEK_MODELS, model) ? DEEPSEEK_MODELS[model] : null;
 }
 
-function messageText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("");
-}
-
-function reasoningKeys(message) {
-  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-  const keys = toolCalls.map((tc) => tc?.id).filter((id) => typeof id === "string" && id);
-  const text = messageText(message.content).trim();
-  if (text) {
-    keys.push(`text:${crypto.createHash("sha256").update(text).digest("hex")}`);
-  }
-  return keys;
-}
-
-function findReasoning(message, reasoningCache) {
-  for (const key of reasoningKeys(message)) {
-    const found = reasoningCache?.get(key);
-    if (typeof found === "string") return found;
-  }
-  return undefined;
-}
-
-export function translateChatRequest(body, reasoningCache) {
+export function translateChatRequest(body, reasoningCache = null) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return body;
   }
-  const out = { ...body };
-  const modelSpec = typeof out.model === "string" ? DEEPSEEK_MODELS[out.model] : undefined;
-
-  if (out.max_completion_tokens !== undefined) {
-    if (out.max_completion_tokens !== null) {
-      const clamped = clampTokens(out.max_completion_tokens, modelSpec?.maxOutputTokens);
-      if (clamped !== undefined) {
-        out.max_tokens = clamped;
-      }
-    }
-    delete out.max_completion_tokens;
-  } else if (out.max_tokens !== undefined && out.max_tokens !== null && modelSpec) {
-    const clamped = clampTokens(out.max_tokens, modelSpec.maxOutputTokens);
-    if (clamped !== undefined) {
-      out.max_tokens = clamped;
-    }
-  }
-
-  if (!REASONING_EFFORTS.has(out.reasoning_effort)) {
-    delete out.reasoning_effort;
-  }
-
-  if (modelSpec && Array.isArray(out.messages)) {
-    out.messages = out.messages.map((msg) => {
-      if (!msg || typeof msg !== "object" || msg.role !== "assistant" || msg.reasoning_content !== undefined) {
-        return msg;
-      }
-      const reasoning = findReasoning(msg, reasoningCache);
-      if (reasoning === undefined) {
-        reasoningCache?.recordMiss?.();
-        return msg;
-      }
-      reasoningCache.recordHit?.();
-      return { ...msg, reasoning_content: reasoning };
-    });
-  }
-
-  return out;
-}
-
-function withoutThinking(request) {
-  const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
-  const thinkingIsOff = request.thinking?.type === "disabled" || request.reasoning_effort === "none";
-  const hasUnknownReasoning =
-    Array.isArray(request.messages) &&
-    request.messages.some((msg) => msg?.role === "assistant" && msg.reasoning_content === undefined);
-  if (!DEEPSEEK_MODELS[request.model] || !hasTools || thinkingIsOff || !hasUnknownReasoning) {
-    return null;
-  }
-  const out = { ...request, thinking: { type: "disabled" } };
-  delete out.reasoning_effort;
-  return out;
+  return deepseek.adaptRequest(body, {
+    spec: builtinSpec(body.model),
+    effort: REASONING_EFFORTS.has(body.reasoning_effort) ? body.reasoning_effort : null,
+    reasoning: reasoningCache,
+  });
 }
 
 function isAuthorized(authHeader, token) {
@@ -533,7 +456,9 @@ export class DeepSeekGateway {
         });
 
       let upstreamRes = await callUpstream(translated);
-      const fallback = upstreamRes.status === 400 ? withoutThinking(translated) : null;
+      const fallback = builtinSpec(translated.model)
+        ? deepseek.retryRequest(translated, { status: upstreamRes.status })
+        : null;
       if (fallback) {
         await upstreamRes.body?.cancel().catch(() => {});
         controller.signal.throwIfAborted();
