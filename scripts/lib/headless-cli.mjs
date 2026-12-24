@@ -866,6 +866,7 @@ function callForSmokeTest({
 
   const effectiveModel = backend === "claude" ? model || "opus" : model || null;
   const res = invokeBackend(backend, SMOKE_PROMPT, effectiveModel, effort || "high", {
+    isolateCwd: true,
     cwd,
     input: "",
     timeoutMs: timeoutMs ?? DEFAULT_SMOKE_TIMEOUT_MS,
