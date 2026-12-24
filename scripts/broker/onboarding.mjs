@@ -744,17 +744,22 @@ function firstInputError(input) {
   }
   return (
     validateSection(input.memtrace, "memtrace", [["enabled", isBoolean, "a boolean"]]) ||
-    validateSection(input.reviewRouting, "reviewRouting", [
-      ["strategy", (v) => VALID_REVIEW_STRATEGIES.has(v), oneOf(VALID_REVIEW_STRATEGIES)],
-      ["fallbackChain", () => true, "null or a valid fallback chain"],
+    validateSection(
+      input.reviewRouting,
+      "reviewRouting",
       [
-        "headlessBackend",
-        (v) => v === null || VALID_HEADLESS_BACKENDS.has(v),
-        `null or ${oneOf(VALID_HEADLESS_BACKENDS)}`,
+        ["strategy", (v) => VALID_REVIEW_STRATEGIES.has(v), oneOf(VALID_REVIEW_STRATEGIES)],
+        ["fallbackChain", () => true, "null or a valid fallback chain"],
+        [
+          "headlessBackend",
+          (v) => v === null || VALID_HEADLESS_BACKENDS.has(v),
+          `null or ${oneOf(VALID_HEADLESS_BACKENDS)}`,
+        ],
+        ["headlessModel", isValidHeadlessModel, "null or a valid allowed model slug"],
+        ["effort", (v) => VALID_REVIEW_EFFORTS.has(v), oneOf(VALID_REVIEW_EFFORTS)],
       ],
-      ["headlessModel", isValidHeadlessModel, "null or a valid allowed model slug"],
-      ["effort", (v) => VALID_REVIEW_EFFORTS.has(v), oneOf(VALID_REVIEW_EFFORTS)],
-    ]) ||
+      true
+    ) ||
     validateChainSectionInput(input.reviewRouting, "reviewRouting", null) ||
     validateSection(input.compaction, "compaction", [["transcriptThresholdKb", isNumber, "a number"]]) ||
     validateSection(
