@@ -11,6 +11,10 @@ function isPrice(value) {
   return Number.isFinite(value) && value >= 0;
 }
 
+function isTokenPrice(side) {
+  return isPrice(side?.price) && side.overrides === undefined && (side.unit ?? "token") === "token";
+}
+
 function isOne(factor) {
   if (!factor || typeof factor !== "object") return factor === 1;
   const parts = Object.values(factor);
@@ -21,14 +25,15 @@ function readPrices(cost) {
   const { input, output } = cost?.text ?? {};
   const multipliers = cost?.multipliers ?? [];
   const cachedRead = input?.cache?.read ?? null;
-  const isFixed =
-    input?.overrides === undefined &&
-    output?.overrides === undefined &&
+  const cacheWrite = input?.cache?.write ?? null;
+  const isKnown =
+    isTokenPrice(input) &&
+    isTokenPrice(output) &&
+    (cachedRead === null || isPrice(cachedRead)) &&
+    (cacheWrite === null || (isPrice(cacheWrite) && cacheWrite <= input.price)) &&
     Array.isArray(multipliers) &&
     multipliers.every((multiplier) => isOne(multiplier?.factor));
-  if (!isFixed || !isPrice(input?.price) || !isPrice(output?.price) || !(cachedRead === null || isPrice(cachedRead))) {
-    return null;
-  }
+  if (!isKnown) return null;
   return Object.freeze({ inputUsdPer1M: input.price, cachedReadUsdPer1M: cachedRead, outputUsdPer1M: output.price });
 }
 
@@ -96,16 +101,21 @@ function isFreeLimit(json) {
   return json?.error?.type === "FreeUsageLimitError";
 }
 
+function isEmptyBalance(json) {
+  const message = json?.error?.message;
+  return typeof message === "string" && /balance is empty/i.test(message);
+}
+
 function readKeyCheck({ status, json }) {
-  if (status === 200) return "ok";
   if (status === 401) return "refused";
-  if (status === 402 || (status === 429 && isFreeLimit(json))) return "no_balance";
-  return "unavailable";
+  if (status === 402 || isFreeLimit(json) || isEmptyBalance(json)) return "no_balance";
+  const isAnswer = json !== null && typeof json === "object" && !Array.isArray(json) && !json.error;
+  return status === 200 && isAnswer ? "ok" : "unavailable";
 }
 
 function explainError({ status, json }) {
   if (isFreeLimit(json)) return "The free models of OpenCode work only inside OpenCode; choose a paid model.";
-  if (status === 402 || /balance is empty/i.test(json?.error?.message)) {
+  if (status === 402 || isEmptyBalance(json)) {
     return "The OpenCode balance is empty; add balance in the OpenCode console, or choose another provider.";
   }
   if (status === 401) return "OpenCode refused the key; check OPENCODE_API_KEY.";
