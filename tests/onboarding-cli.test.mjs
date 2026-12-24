@@ -512,6 +512,7 @@ const REJECTED = [
   ["trackers entry with an unknown kind", { trackers: [{ kind: "nope" }] }, /trackers\[0\]\.kind.*one of/],
   ["reviewRouting.headlessBackend not a known backend", { reviewRouting: { headlessBackend: "gemini" } }, /reviewRouting\.headlessBackend.*one of/],
   ["reviewRouting.strategy not a known strategy", { reviewRouting: { strategy: "sometimes" } }, /reviewRouting\.strategy.*one of/],
+  ["reviewRouting unknown nested key", { reviewRouting: { effort: "high", efort: "low" } }, /unknown key reviewRouting\.efort \(known keys: strategy, /],
   ["brokerManagedServers not an array of strings", { brokerManagedServers: ["a", 3] }, /brokerManagedServers.*array of strings/],
   ["brokerManagedServers a plain string", { brokerManagedServers: "linear" }, /brokerManagedServers.*array of strings/],
   ["completed not a boolean", { completed: "true" }, /completed.*boolean/],
@@ -2908,6 +2909,24 @@ test("a save over damaged review fields works and leaves a file without warnings
       assert.deepEqual(loadOnboardingWithDiagnostics(iso.dirs.brokerData).warnings, []);
     });
   }
+});
+
+test("onboarding --save of another section works on a file with an unknown reviewRouting key", () => {
+  withIso((iso) => {
+    const file = writeOnboardingState(iso.dirs.brokerData, {
+      reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP], effort: "high", efort: "low" },
+    });
+    onbJson(iso, ["--save", JSON.stringify({ memtrace: { enabled: true } })]);
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(stored.memtrace, { enabled: true });
+    assert.deepEqual(stored.reviewRouting, {
+      strategy: "chain",
+      fallbackChain: [NEON_STEP],
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "high",
+    });
+  });
 });
 
 test("a refused save does not blame a damaged review field for a missing chain", () => {
