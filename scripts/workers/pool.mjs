@@ -15,6 +15,7 @@ import {
   redactSecretValues,
   splitRedactedText,
   sumWorkerCosts,
+  trimArrayTailToFit,
   truncateUtf8,
   validatePermissionAndIsolation,
   validateModelId,
@@ -38,8 +39,9 @@ const ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
+const MAX_STATUS_EVENTS_BYTES = 64 * 1024;
 const MASKED_HELD_CHARS = 8;
-const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /ignis-onboarding";
+const WORKERS_OFF_ERROR = "Plugin workers are turned off; turn them on with /ignis-onboarding";
 
 function nonNegativeInt(value) {
   const num = Number(value);
@@ -254,6 +256,7 @@ export class WorkerPool {
   #pushEvent(worker, type, data) {
     worker.eventSeq += 1;
     const event = {
+      id: worker.eventSeq,
       seq: worker.eventSeq,
       ts: new Date().toISOString(),
       type: String(type || "info"),
@@ -269,14 +272,38 @@ export class WorkerPool {
   #pushText(worker, type, data) {
     const { shown, held } = splitRedactedText(worker.heldText[type] + data.text, this.#usedSecrets);
     worker.heldText[type] = held;
-    if (shown) this.#pushEvent(worker, type, { ...data, text: shown });
+    this.#appendText(worker, type, { ...data, text: shown });
+  }
+
+  #appendText(worker, type, data) {
+    let rest = data.text;
+    while (rest) {
+      const last = worker.events.at(-1);
+      const open = last?.type === type && last.id === worker.openTextId ? last : null;
+      const room = MAX_EVENT_STRING_BYTES - Buffer.byteLength(open?.data.text ?? "", "utf8");
+      const part = truncateUtf8(rest.slice(0, room), room);
+      rest = rest.slice(part.length);
+      if (open && part) this.#growEvent(worker, open, part);
+      else if (part) {
+        this.#pushEvent(worker, type, { ...data, text: part });
+        worker.openTextId = worker.eventSeq;
+      } else worker.openTextId = null;
+    }
+  }
+
+  #growEvent(worker, event, text) {
+    worker.eventSeq += 1;
+    const data = { ...event.data, text: this.#redact(event.data.text + text) };
+    worker.events[worker.events.length - 1] = { ...event, seq: worker.eventSeq, data };
+    worker.updatedAt = new Date().toISOString();
   }
 
   #releaseHeldText(worker) {
     for (const [type, held] of Object.entries(worker.heldText)) {
       worker.heldText[type] = "";
-      if (held) this.#pushEvent(worker, type, { text: endHeldText(held, this.#usedSecrets) });
+      this.#appendText(worker, type, { text: endHeldText(held, this.#usedSecrets) });
     }
+    worker.openTextId = null;
   }
 
   #failWorker(worker, message) {
@@ -593,6 +620,7 @@ export class WorkerPool {
         lastResponsePreview: "",
         eventSeq: 0,
         events: [],
+        openTextId: null,
         heldText: { thought: "", message: "" },
         client: null,
         activeTurn: null,
@@ -715,7 +743,10 @@ export class WorkerPool {
       const worker = this.#requireWorker(id);
       const out = this.#workerSummary(worker);
       if (includeEvents) {
-        out.events = worker.events.map((ev) => ({ ...ev }));
+        const kept = { events: worker.events.map((ev) => ({ ...ev })) };
+        trimArrayTailToFit(kept, kept, "events", MAX_STATUS_EVENTS_BYTES);
+        out.events = kept.events;
+        out.eventsLeftOut = worker.events.length - kept.events.length;
       }
       if (includeDiff) {
         out.diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
@@ -828,6 +859,7 @@ export class WorkerPool {
     if (resolvedSelectedId !== null) {
       const worker = this.#workers.get(resolvedSelectedId);
       const recentEvents = worker.events.slice(-MAX_SNAPSHOT_EVENTS).map((ev) => ({
+        id: ev.id,
         seq: ev.seq,
         ts: ev.ts,
         type: ev.type,

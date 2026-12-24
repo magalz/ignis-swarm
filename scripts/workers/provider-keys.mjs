@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { removeDotenvSecret, writeDotenvSecrets } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
-import { pluginScript } from "../lib/common.mjs";
+import { workersCommand } from "../lib/common.mjs";
 import { resolveProviderKey } from "./constants.mjs";
 import { listProviderModels, providerBaseUrl } from "./provider-models.mjs";
 import { PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
@@ -150,7 +150,7 @@ function workersNote(dataDir) {
 async function setKey({ entry, home, dataDir, terminal, env, say }) {
   if (!terminal.stdin.isTTY || !terminal.stdout.isTTY) {
     throw new Error(
-      `key set asks for the key; never paste a key in a chat. Run it in a terminal of your own: node "${pluginScript("ignis-workers.mjs")}" key set ${entry.id}`,
+      `key set asks for the key; never paste a key in a chat. Run it in a terminal of your own: ${workersCommand(`key set ${entry.id}`)}`,
     );
   }
   const baseUrl = providerBaseUrl(entry, env);

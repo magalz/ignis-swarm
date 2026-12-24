@@ -7,6 +7,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { pluginScript } from "../scripts/lib/common.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { DEEPSEEK_MODELS, MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
@@ -823,7 +824,7 @@ const isLimitError = (limit) => (err) =>
   err instanceof WorkerError && err.kind === "conflict" && err.message.includes(`(${limit})`);
 
 describe("WorkerPool saved settings", () => {
-  const offPattern = /turned off.*\/ignis-onboarding/;
+  const offPattern = /^Plugin workers are turned off.*\/ignis-onboarding/;
   const unreadablePattern = /cannot be read.*\/ignis-onboarding/;
   for (const [label, prepare, pattern] of [
     ["there is no onboarding.json", () => {}, offPattern],
@@ -1063,12 +1064,12 @@ describe("WorkerPool provider, model and effort of a spawn", () => {
   }));
 
   it("asks for a model when the provider of the request is not the saved one", withProvider({}, async (h) => {
-    await refused(h, { provider: "openrouter" }, /model.*ignis-workers models --provider openrouter/);
+    await refused(h, { provider: "openrouter" }, /model.*node ".*ignis-workers\.mjs" models --provider openrouter/);
     assert.deepEqual(h.listed, []);
   }));
 
   it("never looks for a model at another provider than the chosen one", withProvider({}, async (h) => {
-    await refused(h, { model: "maker/other" }, /DeepSeek has no model "maker\/other".*ignis-workers models --provider deepseek/);
+    await refused(h, { model: "maker/other" }, /DeepSeek has no model "maker\/other".*node ".*ignis-workers\.mjs" models --provider deepseek/);
     assert.deepEqual(h.listed, ["deepseek"]);
   }, { json: { data: [{ id: "deepseek-flash" }] } }));
 
@@ -1076,7 +1077,7 @@ describe("WorkerPool provider, model and effort of a spawn", () => {
     ["an effort that a listed model does not have", { provider: "openrouter", model: "maker/levels", effort: "max" }, /"max".*low, high/],
     ["an effort that a built-in model does not have", { model: "deepseek-flash", effort: "medium" }, /"medium".*low, high, max/],
     ["any effort for a model without known levels", { provider: "openrouter", model: "maker/no-levels", effort: "low" }, /no known effort levels/],
-    ["a model that the provider does not have", { provider: "openrouter", model: "maker/gone" }, /OpenRouter has no model "maker\/gone".*ignis-workers models --provider openrouter/],
+    ["a model that the provider does not have", { provider: "openrouter", model: "maker/gone" }, /OpenRouter has no model "maker\/gone".*node ".*ignis-workers\.mjs" models --provider openrouter/],
     ["an unknown provider", { provider: "nobody", model: "maker/levels" }, /nknown provider/],
   ]) {
     it(`refuses ${label} before the worktree and the route are made`, withProvider({}, (h) => refused(h, request, pattern)));
@@ -1258,7 +1259,7 @@ describe("WorkerPool gateway routes", () => {
     await assert.rejects(h.spawn("w1", { provider: "openrouter", model: "maker/any" }), {
       name: "WorkerError",
       message:
-        "OPENROUTER_API_KEY not configured in environment or ~/.ignis-broker/.env; save it with: ignis-workers key set openrouter",
+        `OPENROUTER_API_KEY not configured in environment or ~/.ignis-broker/.env; save it with: node "${pluginScript("ignis-workers.mjs")}" key set openrouter`,
     });
     assert.equal(h.gateway.created, 0);
   }));
@@ -1976,6 +1977,24 @@ async function startStream(tmp) {
 }
 
 describe("WorkerPool streamed text", () => {
+  it("gives the newest events of a long run in a status, and says how many are left out", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    assert.equal((await s.pool.status({ id: "w1" })).eventsLeftOut, 0);
+    for (let turn = 0; turn < 40; turn += 1) {
+      s.client.emit("thought", { text: `${turn} `.padEnd(4000, "x") + "\n" });
+      s.client.emit("tool_call", { turn });
+    }
+    const status = await s.pool.status({ id: "w1" });
+    const kept = (await s.pool.snapshot({ selectedId: "w1" })).selected.events;
+    assert.ok(Buffer.byteLength(JSON.stringify(status.events), "utf8") <= 64 * 1024);
+    assert.ok(status.events.length > 20);
+    assert.deepEqual(status.events.at(-1).data, { turn: 39 });
+    assert.deepEqual(status.events.map(({ seq }) => seq), kept.slice(-status.events.length).map(({ seq }) => seq));
+    assert.ok(status.eventsLeftOut > 0);
+    assert.equal(status.eventsLeftOut + status.events.length >= 80, true);
+    assert.equal("eventsLeftOut" in (await s.pool.status({ id: "w1", includeEvents: false })), false);
+  }));
+
   for (const size of [1, 7, 8]) {
     for (const type of ["message", "thought"]) {
       it(`never shows a secret that arrives in ${type} pieces of ${size}`, withDir(makeEnabledDir, async (tmp) => {
@@ -2070,6 +2089,103 @@ describe("WorkerPool streamed text", () => {
       const { response, lastResponsePreview } = await turn;
       assert.deepEqual({ response, lastResponsePreview }, { response: `cut ${shown}`, lastResponsePreview: `cut ${shown}` });
     }
+    await s.pool.shutdown();
+  }));
+});
+
+describe("WorkerPool feed", () => {
+  const rows = (events) => events.map((ev) => [ev.type, ev.data.text ?? ev.data.title]);
+  const stream = (s, type, text, size = 5) => {
+    for (const piece of inPieces(text, size)) s.client.emit(type, { text: piece });
+  };
+
+  it("joins the consecutive pieces of one kind into one event, around a tool call in its place", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    stream(s, "thought", "First I read the file.");
+    s.client.emit("tool_call", { title: "read" });
+    stream(s, "thought", "Now I know enough.");
+    stream(s, "message", "The file is fine.");
+    const expected = [
+      ["thought", "First I read the file."],
+      ["tool_call", "read"],
+      ["thought", "Now I know enough."],
+      ["message", "The file is fine."],
+    ];
+    assert.deepEqual(rows(await s.events()), expected);
+    assert.deepEqual(rows((await s.pool.snapshot({ selectedId: "w1" })).selected.events), expected);
+    await s.pool.shutdown();
+  }));
+
+  it("keeps the earlier tool calls of the turn behind a long thought, in events of at most 4 KB", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    const long = "Então, 1 é 1. 😀 ".repeat(1500);
+    s.client.emit("tool_call", { title: "read" });
+    for (const piece of long.match(/[^]{1,7}/gu)) s.client.emit("thought", { text: piece });
+    s.client.emit("message", { text: long });
+    for (const events of [await s.events(), (await s.pool.snapshot({ selectedId: "w1" })).selected.events]) {
+      assert.deepEqual(rows(events)[0], ["tool_call", "read"]);
+      for (const type of ["thought", "message"]) {
+        const texts = events.filter((ev) => ev.type === type).map((ev) => ev.data.text);
+        assert.equal(texts.join(""), long);
+        assert.equal(texts.length, Math.ceil(Buffer.byteLength(long) / 4096));
+        assert.ok(texts.every((text) => Buffer.byteLength(text) <= 4096));
+      }
+    }
+    await s.pool.shutdown();
+  }));
+
+  it("masks a secret split across pieces in the joined text", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    stream(s, "thought", `the key ${STREAMED_SECRET} is set`);
+    assert.deepEqual(rows(await s.events()), [["thought", "the key *** is set"]]);
+    await s.pool.shutdown();
+  }));
+
+  it("starts a new event with each turn, so that a secret split by the end of a turn is not joined", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("message", { text: `one ${STREAMED_SECRET.slice(0, 7)}` });
+    s.client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" });
+    await nextTick();
+    await s.pool.send({ id: "w1", message: "More" });
+    s.client.emit("message", { text: `${STREAMED_SECRET.slice(7)} two` });
+    const texts = rows(await s.events()).map(([, text]) => text);
+    assert.deepEqual(texts, [`one ${STREAMED_SECRET.slice(0, 7)}`, `${STREAMED_SECRET.slice(7)} two`]);
+    await s.pool.shutdown();
+  }));
+
+  it("gives a reader that asks after the last number all text once, also while the text grows", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    const seen = new Map();
+    let last = 0;
+    const read = async () => {
+      const events = await s.events();
+      const seqs = events.map((ev) => ev.seq);
+      assert.deepEqual(seqs, [...new Set(seqs)].sort((a, b) => a - b));
+      const fresh = events.filter((ev) => ev.seq > last);
+      for (const ev of fresh) seen.set(ev.id, ev);
+      last = seqs.at(-1) ?? last;
+      return fresh;
+    };
+    for (const [n, piece] of inPieces("I look at the parser and then at its tests. ".repeat(250), 50).entries()) {
+      s.client.emit("thought", { text: piece });
+      if (n % 3 === 0) assert.equal((await read()).length > 0, true, "the running text is not in the feed");
+      if (n === 100) s.client.emit("tool_call", { title: "read" });
+    }
+    await read();
+    assert.deepEqual(await read(), []);
+    assert.deepEqual(rows([...seen.values()]), rows(await s.events()));
+    assert.equal(await s.text("thought"), "I look at the parser and then at its tests. ".repeat(250));
+    assert.equal(seen.size, (await s.events()).length);
+    await s.pool.shutdown();
+  }));
+
+  it("does not change an event that was already given out", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("thought", { text: "one" });
+    const [given] = await s.events();
+    s.client.emit("thought", { text: " two" });
+    assert.equal(given.data.text, "one");
+    assert.deepEqual(rows(await s.events()), [["thought", "one two"]]);
     await s.pool.shutdown();
   }));
 });

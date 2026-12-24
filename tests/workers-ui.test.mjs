@@ -1094,7 +1094,7 @@ test("renders 4 source filter pills with live counts, filters roster client-side
 
   assert.match(pillAll.textContent, /All\s*\(5\)/);
   assert.match(pillNative.textContent, /Native\s*\(2\)/);
-  assert.match(pillDeepSeek.textContent, /DeepSeek\s*\(1\)/);
+  assert.match(pillDeepSeek.textContent, /^Plugin workers \(1\)$/);
   assert.match(pillReviewers.textContent, /Reviewers\s*\(2\)/);
 
   const rosterCards = () => document.getElementById("roster-list").querySelectorAll(".worker-card");
@@ -1110,7 +1110,7 @@ test("renders 4 source filter pills with live counts, filters roster client-side
   assert.ok(rosterCards().every((c) => c.getAttribute("data-worker-source") === "reviewer"));
 
   pillDeepSeek.click();
-  assert.equal(rosterCards().length, 1, "DeepSeek filter must render only the 1 DeepSeek worker");
+  assert.equal(rosterCards().length, 1, "Plugin workers filter must render only the 1 plugin worker");
   assert.equal(rosterCards()[0].getAttribute("data-worker-id"), "w-ds-1");
 
   const swarmSelect = document.getElementById("swarm-select");
@@ -1175,13 +1175,13 @@ test("renders 4 source filter pills with live counts, filters roster client-side
   assert.equal(pollCall.msg.params.arguments.swarmId, "swarm-beta");
 });
 
-test("enforces HARD COST RULE: only DeepSeek cards and top DeepSeek Est. USD card show USD cost", async () => {
+test("enforces HARD COST RULE: only cards of plugin workers and the top Plugin Est. USD card show USD cost", async () => {
   const { html, document, deliverFromHost, completeHandshake } = bootPanelSandbox();
   completeHandshake();
   await Promise.resolve();
 
-  assert.match(html, /DeepSeek Est\. USD/, "Top cost metric card must be labeled DeepSeek Est. USD");
-  assert.match(html, /DeepSeek API only/, "Top cost metric card sublabel must say DeepSeek API only");
+  assert.match(html, /Plugin Est\. USD/, "Top cost metric card must be labeled Plugin Est. USD");
+  assert.equal(/>[^<]*DeepSeek[^<]*</.test(html.split("<script>")[0]), false, "No fixed text may name one provider for all");
 
   deliverFromHost({
     jsonrpc: "2.0",
@@ -1190,7 +1190,7 @@ test("enforces HARD COST RULE: only DeepSeek cards and top DeepSeek Est. USD car
   });
 
   assert.equal(document.getElementById("metric-cost").textContent, "Est. $0.0042");
-  assert.equal(document.getElementById("metric-cost-sub").textContent, "DeepSeek API only");
+  assert.equal(document.getElementById("metric-cost-sub").textContent, "Plugin workers only");
   assert.equal(document.getElementById("metric-active").textContent, "4");
   assert.match(document.getElementById("metric-active-sub").textContent, /3 working.*1 waiting/);
 
@@ -2220,4 +2220,103 @@ test("reads a very long answer without delay", async () => {
     assert.ok(performance.now() - started < 2_000, answer.slice(0, 8));
     assert.ok(preview.text.length > 0);
   }
+});
+
+test("shows the text of an event as text, and other data with all its fields", async () => {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  snapshot.selected.events = [
+    { id: 1, seq: 40, ts: "2026-12-09T21:34:00.000Z", type: "thought", data: { text: "I read\nthe <b>file</b>" } },
+    { id: 41, seq: 41, ts: "2026-12-09T21:34:01.000Z", type: "tool_call", data: { title: "read", status: "pending" } },
+    { id: 42, seq: 42, ts: "2026-12-09T21:34:02.000Z", type: "error", data: { message: "it broke" } },
+  ];
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  assert.deepEqual(panel.document.querySelectorAll(".event-body").map((node) => node.textContent), [
+    "I read\nthe <b>file</b>",
+    '{"title":"read","status":"pending"}',
+    "it broke",
+  ]);
+  assert.deepEqual(panel.document.querySelectorAll(".event-type").map((node) => node.textContent), ["#1 thought", "#41 tool_call", "#42 error"]);
+});
+
+async function showBoard(mutate) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeUnifiedSnapshot();
+  mutate(snapshot);
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  const card = (id) =>
+    panel.document.querySelectorAll(".worker-card").find((node) => node.getAttribute("data-worker-id") === id);
+  return {
+    ...panel,
+    card,
+    text: (id) => panel.document.getElementById(id).textContent,
+    pills: (id) => card(id).querySelectorAll(".pill").map((pill) => pill.textContent),
+  };
+}
+
+test("names the provider, the model and the effort of each plugin worker, as text", async () => {
+  const board = await showBoard(({ workers }) => {
+    const [first] = workers;
+    workers.push(
+      { ...first, id: "w-cc", provider: "commandcode", providerLabel: "Command Code", model: "gpt-6-luna", effort: "low" },
+      { ...first, id: "w-id", provider: "openrouter", model: "<b>x</b>", effort: null },
+    );
+    Object.assign(first, { providerLabel: "DeepSeek", effort: null });
+  });
+  assert.deepEqual(board.pills("w-cc"), ["Command Code", "gpt-6-luna", "effort low", "working"]);
+  assert.deepEqual(board.pills("w-id"), ["openrouter", "<b>x</b>", "working"]);
+  assert.deepEqual(board.pills("w-ds-1"), ["DeepSeek", "deepseek-v4-pro", "working"]);
+  assert.equal(board.text("filter-deepseek"), "Plugin workers (3)");
+});
+
+for (const [label, totals, value, sub] of [
+  ["the sum when all prices are known", { estimatedCostUsd: 0.0042, costIncomplete: false }, "Est. $0.0042", "Plugin workers only"],
+  ["at least the known part when one is unknown", { estimatedCostUsd: 0.0042, costIncomplete: true }, "at least $0.0042", "Partial: a price is unknown"],
+  ["no estimate when no price is known", { estimatedCostUsd: null, costIncomplete: true }, "no estimate", "Plugin workers only"],
+  ["zero without workers", { estimatedCostUsd: 0, costIncomplete: false }, "Est. $0.0000", "Plugin workers only"],
+]) {
+  test("the total cost is " + label, async () => {
+    const board = await showBoard((snapshot) => Object.assign(snapshot.totals, totals));
+    assert.deepEqual([board.text("metric-cost"), board.text("metric-cost-sub")], [value, sub]);
+  });
+}
+
+test("says no estimate for a worker without a known price, and no zero", async () => {
+  const board = await showBoard(({ workers }) => {
+    workers[0].usage.estimatedCostUsd = null;
+  });
+  assert.match(board.card("w-ds-1").textContent, /no estimate/);
+  assert.equal(board.card("w-ds-1").textContent.includes("$"), false);
+});
+
+const OFF_TEXT = "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
+for (const [label, setup, expected] of [
+  ["the workers are off", { workersSetup: "off", workersProvider: "openrouter" }, OFF_TEXT],
+  [
+    "the key of the saved provider is missing",
+    { workersSetup: "missing_key", workersProvider: "openrouter", workersKeyCommand: "node cli key set openrouter" },
+    "No key is saved for openrouter. Save it in a terminal of your own with: node cli key set openrouter",
+  ],
+  [
+    "no provider has a key",
+    { workersSetup: "missing_key", workersProvider: null, workersKeyCommand: "node cli key set <provider>" },
+    "No provider has a key. Save one in a terminal of your own with: node cli key set <provider>",
+  ],
+  ["workers can start", { workersSetup: "ready", workersProvider: "openrouter" }, "No active workers."],
+  ["an older broker says nothing about it", {}, "No active workers."],
+]) {
+  test("an empty board says why there is no worker when " + label, async () => {
+    const board = await showBoard((snapshot) => Object.assign(snapshot, { workers: [], selectedId: null, selected: null }, setup));
+    assert.equal(board.text("roster-list"), expected);
+  });
+}
+
+test("the filter of the plugin workers says why it is empty while other workers are on the board", async () => {
+  const board = await showBoard((snapshot) => {
+    snapshot.workers.shift();
+    snapshot.workersSetup = "off";
+  });
+  assert.equal(board.document.querySelectorAll(".worker-card").length, 4);
+  board.document.getElementById("filter-deepseek").click();
+  assert.equal(board.text("roster-list"), OFF_TEXT);
 });

@@ -281,7 +281,7 @@ export function workerToolsCatalog() {
           model: {
             type: "string",
             description:
-              "Model ID as the provider writes it; the command \"ignis-workers models\" lists them. Defaults to the model saved in /ignis-onboarding.",
+              "Model ID as the provider writes it; the command \"models\" of scripts/ignis-workers.mjs in the plugin lists them. Defaults to the model saved in /ignis-onboarding.",
           },
           effort: {
             type: "string",

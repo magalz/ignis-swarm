@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { pluginScript } from "../scripts/lib/common.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
@@ -537,6 +538,86 @@ describe("BoardAggregator worker costs", () => {
       assert.deepEqual(workers.slice(0, costs.length).map((w) => w.usage.estimatedCostUsd), costs);
     });
   }
+});
+
+describe("BoardAggregator worker setup", () => {
+  const KEYS = { deepseek: "DEEPSEEK_API_KEY", openrouter: "OPENROUTER_API_KEY", commandcode: "COMMANDCODE_API_KEY" };
+  const secret = "setup-key-value-123456";
+  const saved = (workers) => JSON.stringify({ version: 1, status: "completed", workers });
+
+  async function setupOf(t, { stored, dotenv = "", env = {}, workers = [] }) {
+    const tmp = makeTempDir();
+    t.after(() => removeTree(tmp));
+    if (stored !== undefined) fs.writeFileSync(path.join(tmp, "onboarding.json"), stored);
+    if (dotenv) fs.writeFileSync(path.join(tmp, ".env"), dotenv);
+    const snap = await new BoardAggregator({
+      workerPool: createFakeWorkerPool({ workers }),
+      home: tmp,
+      dataDir: tmp,
+      brainDir: tmp,
+      env,
+    }).snapshot({});
+    assert.equal(JSON.stringify(snap).includes(secret), false);
+    return snap;
+  }
+
+  for (const [label, given, expected] of [
+    ["off without saved settings", { env: { [KEYS.deepseek]: secret } }, ["off", "deepseek"]],
+    [
+      "off when the workers are off, also with a key",
+      { stored: saved({ enabled: false, provider: "openrouter" }), env: { [KEYS.openrouter]: secret } },
+      ["off", "openrouter"],
+    ],
+    ["off without a provider", { stored: saved({ enabled: false }) }, ["off", null]],
+    [
+      "missing_key when only another provider has a key",
+      { stored: saved({ enabled: true, provider: "openrouter" }), env: { [KEYS.deepseek]: secret } },
+      ["missing_key", "openrouter"],
+    ],
+    [
+      "ready with the key in the environment",
+      { stored: saved({ enabled: true, provider: "openrouter" }), env: { [KEYS.openrouter]: secret } },
+      ["ready", "openrouter"],
+    ],
+    [
+      "ready with the key in .env",
+      { stored: saved({ enabled: true, provider: "commandcode" }), dotenv: KEYS.commandcode + "=" + secret },
+      ["ready", "commandcode"],
+    ],
+    ["missing_key without a provider and without any key", { stored: saved({ enabled: true }) }, ["missing_key", null]],
+    [
+      "ready without a provider when any provider has a key",
+      { stored: saved({ enabled: true }), env: { [KEYS.commandcode]: secret } },
+      ["ready", null],
+    ],
+    ["unknown when the settings cannot be read", { stored: "{", env: { [KEYS.deepseek]: secret } }, [null, null]],
+  ]) {
+    it(`is ${label}`, async (t) => {
+      const snap = await setupOf(t, given);
+      assert.deepEqual([snap.workersSetup, snap.workersProvider], expected);
+      const [setup, provider] = expected;
+      const command = `node "${pluginScript("ignis-workers.mjs")}" key set ${provider ?? "<provider>"}`;
+      assert.equal(snap.workersKeyCommand, setup === "missing_key" ? command : null);
+    });
+  }
+
+  it("names the provider of each worker by its label and keeps the source, the model and the effort", async (t) => {
+    const { workers } = await setupOf(t, {
+      workers: [
+        { id: "w1", provider: "commandcode", model: "gpt-6-luna", effort: "low", state: "waiting" },
+        { id: "w2", provider: "deepseek", model: "deepseek-flash", effort: null, state: "waiting" },
+        { id: "w3", model: "deepseek-flash", state: "waiting" },
+      ],
+    });
+    assert.deepEqual(
+      workers.map((w) => [w.source, w.provider, w.providerLabel, w.model, w.effort]),
+      [
+        ["deepseek", "commandcode", "Command Code", "gpt-6-luna", "low"],
+        ["deepseek", "deepseek", "DeepSeek", "deepseek-flash", null],
+        ["deepseek", "deepseek", "DeepSeek", "deepseek-flash", undefined],
+      ],
+    );
+  });
 });
 
 describe("BoardAggregator masking", () => {

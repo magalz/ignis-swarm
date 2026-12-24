@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { workersCommand } from "../lib/common.mjs";
 import {
   DEEPSEEK_MODELS,
   EFFORT_RE,
@@ -103,7 +104,7 @@ export async function listProviderModels(
 }
 
 function listHint(provider) {
-  return `list the models with: ignis-workers models --provider ${provider}`;
+  return `list the models with: ${workersCommand(`models --provider ${provider}`)}`;
 }
 
 export function chooseWorkerModel({ provider, model, effort }, saved) {
@@ -158,7 +159,7 @@ export function requireProviderKey(provider, home, env) {
   if (!apiKey) {
     throw new WorkerError(
       "config",
-      `${providerOf(provider).keyName} not configured in environment or ~/.ignis-broker/.env; save it with: ignis-workers key set ${provider}`,
+      `${providerOf(provider).keyName} not configured in environment or ~/.ignis-broker/.env; save it with: ${workersCommand(`key set ${provider}`)}`,
     );
   }
   return apiKey;
@@ -170,7 +171,7 @@ export async function readProviderModels({ home, env, provider, listModels = lis
     .map((id) => ({ id, apiKey: resolveProviderKey(id, home, env) }))
     .filter(({ apiKey }) => apiKey);
   if (asked.length === 0) {
-    throw new WorkerError("config", "No provider has a key; save one with: ignis-workers key set <provider>");
+    throw new WorkerError("config", `No provider has a key; save one with: ${workersCommand("key set <provider>")}`);
   }
   return Promise.all(
     asked.map(async ({ id, apiKey }) => {
