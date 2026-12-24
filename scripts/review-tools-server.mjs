@@ -483,7 +483,7 @@ function receive(line) {
   const msg = parseLine(line);
   if (!isPlainObject(msg) || typeof msg.method !== "string") return;
   if (msg.id !== undefined && msg.id !== null) void answer(msg);
-  else if (msg.method === "notifications/cancelled") openRequests.get(msg.params?.requestId)?.abort();
+  else if (msg.id === undefined && msg.method === "notifications/cancelled") openRequests.get(msg.params?.requestId)?.abort();
 }
 
 async function stop() {
