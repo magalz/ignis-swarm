@@ -199,6 +199,7 @@ function parseAnnotationTitle(source) {
     }
     if (token === "{" || token === "<" || token === "[") depth += 1;
     if (token === "}" || token === ">" || token === "]") depth -= 1;
+    if (depth < 0) return "";
     beforeLast = last;
     last = token;
   }

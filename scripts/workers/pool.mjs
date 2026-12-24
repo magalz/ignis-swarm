@@ -595,6 +595,7 @@ export class WorkerPool {
           this.#pushEvent(worker, ev.type, ev.data);
         },
         onExit: (info) => {
+          worker.shownDiff = null;
           this.#releaseHeldText(worker);
           if (worker.state === "stopped" || (worker.state === "error" && !info?.error)) return;
           const err = info?.error;

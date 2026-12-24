@@ -1009,6 +1009,7 @@
   const POLL_INTERVAL_MS = 3000;
   const RPC_TIMEOUT_MS = 30_000;
   const MESSAGE_TIMEOUT_MS = 120_000;
+  const MAX_LINK_CHARS = 2048;
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
   let nextRpcId = 1;
@@ -1267,8 +1268,9 @@
       else if (char === "]" && open.length > 0) {
         const start = open.pop();
         const end = closeOf.get(i + 1);
+        if (end === undefined || end - i - 2 > MAX_LINK_CHARS || i - start - 1 > MAX_LINK_CHARS) continue;
         const label = text.slice(start + 1, i);
-        const address = end === undefined ? "" : linkAddress(text.slice(i + 2, end));
+        const address = linkAddress(text.slice(i + 2, end));
         if (!address || !label.trim() || /[\p{L}\p{N}_\])]/u.test(text.charAt(start - 1))) continue;
         if (start > shown) node.appendChild(document.createTextNode(text.slice(shown, start)));
         const link = document.createElement("span");
