@@ -5,7 +5,7 @@ status: accepted
 date: 2026-11-27
 superseded_by: null
 issues: [AGYSWM-61]
-scope: [scripts/broker/review-state.mjs, hooks/subagent-gate.mjs, scripts/run-blind-review.mjs]
+scope: [scripts/broker/review-state.mjs, hooks/subagent-gate.mjs, scripts/run-blind-review.mjs, scripts/run-acceptance-review.mjs]
 ---
 
 # ADR-008: Per-Workspace Review State and Explicit Verdict Contract
@@ -26,7 +26,7 @@ scope: [scripts/broker/review-state.mjs, hooks/subagent-gate.mjs, scripts/run-bl
 ## Decision
 
 ### 1. State file
-`scripts/broker/review-state.mjs` keeps one JSON file per workspace root: `<dataDir>/blind-review/<sha256(key)>.json`, where `key` is the real path of the git top-level (lowercased on Windows). It holds `{version, key, status, reason, headSha, timestampMs}`. Nothing is shared and nothing is locked.
+`scripts/broker/review-state.mjs` keeps one JSON file per workspace root and Phase 4 reviewer: `<dataDir>/blind-review/<sha256(key)>.json` for the blind reviewer and `<dataDir>/acceptance-review/<sha256(key)>.json` for the acceptance auditor, where `key` is the real path of the git top-level (lowercased on Windows). It holds `{version, role, key, status, reason, headSha, timestampMs, allowedSwarmModels}`, and for a `swarm_handoff` also the place in the chain and a hash of the chain. Nothing is shared and nothing is locked.
 
 ### 2. States
 - `reviewed`: a reviewer returned a verdict. Native review is not needed.
@@ -34,18 +34,18 @@ scope: [scripts/broker/review-state.mjs, hooks/subagent-gate.mjs, scripts/run-bl
 - `swarm_handoff`: the next steps of the chain are swarm workers. The record names their models, and only these may start (ADR-021, ADR-029).
 - `blocked`: no step gave a verdict (missing CLI, spawn error, non-zero exit, empty or verdict-less output, bad diff, unconfigured chain). The phase stops.
 
-`reviewStatus` in `scripts/run-blind-review.mjs` derives the state from the result: a zero-byte diff gives `empty`, a handoff `swarm_handoff`, a blocked result `blocked`, anything else `reviewed`. The runner is the only writer.
+The runners derive the state from the result: a zero-byte diff gives `empty`; otherwise `reviewStatus` gives `swarm_handoff` for a handoff, `blocked` for a blocked result and `reviewed` for anything else. Each runner is the only writer of the records of its reviewer.
 
 ### 3. Freshness
 A state counts only while it is at most 10 minutes old and its `headSha` equals the workspace's current `HEAD`. A new commit voids every earlier state, whatever its age.
 
 ### 4. Multi-root rule
-`hooks/subagent-gate.mjs` resolves `cwd` and every workspace path to its git top-level and de-duplicates them. Then:
+The models of the `agy` steps at the start of the configured chain need no record: a swarm reviewer with one of them starts at once. For any other model, `hooks/subagent-gate.mjs` resolves `cwd` and every workspace path to its git top-level and de-duplicates them. Then:
 - a directory outside git is ignored;
 - every git root must have a fresh state that is not `blocked`, so a missing or stale root denies;
-- a swarm reviewer is allowed only when at least one root is `swarm_handoff` and names its model;
+- a swarm reviewer is allowed only when at least one root is `swarm_handoff` and every `swarm_handoff` root names its model; a record made for another chain does not count;
 - any git or state error denies;
-- if no supplied directory is in git, the gate has no opinion.
+- if no supplied directory is in git, there is no record that could allow the model, so the gate denies.
 
 ### 5. Verdict contract
 The runner's prompt asks the reviewer to end with exactly one line, `Status: PASS` or `Status: ISSUES`. `parseVerdict` scans the output for such a line (case-insensitive, markdown decoration tolerated), ignores lines that look like the prompt's own template (for example `Status: PASS | ISSUES`), and takes the last match. Output with no such line, or empty output, counts as a failed step: the next step of the chain runs, and after the last one the result is `blocked`. A zero exit code alone never counts as a review.
@@ -62,6 +62,6 @@ The runner's prompt asks the reviewer to end with exactly one line, `Status: PAS
   - The verdict contract checks form, not content: a reply that ends in a well-formed `Status:` line counts as reviewed.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/broker/review-state.mjs`, `hooks/subagent-gate.mjs`, `scripts/run-blind-review.mjs` (`parseVerdict`, `reviewStatus`)
+- **Code / Contracts:** `scripts/broker/review-state.mjs`, `hooks/subagent-gate.mjs`, `scripts/run-blind-review.mjs` and `scripts/run-acceptance-review.mjs` (`parseVerdict`, `reviewStatus`)
 - **Tests:** `tests/review-state.test.mjs`, `tests/subagent-gate.test.mjs`, `tests/blind-review-runner.test.mjs`, `tests/blind-review-verdict.test.mjs`
 - **Tracker:** AGYSWM-61; see ADR-005 and ADR-006

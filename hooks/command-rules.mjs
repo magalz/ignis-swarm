@@ -103,6 +103,7 @@ const EXPRESSION_COMMANDS = new Set(["iex", "invoke-expression"]);
 const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const EXEC_END = new Set([";", "+", "\\"]);
 const SH_COMMAND_FLAG = /^-[A-Za-z0-9]*c[A-Za-z0-9]*$/;
+const SH_LETTERS_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 const SH_SHORT_OPTIONS = /^[-+][A-Za-z0-9]*$/;
 const SH_LONG_OPTION = /^[-+]-(?:[A-Za-z_][\w-]*(?:=[\w-]+)?)?$/;
 const SH_OPTION_NAME = /^\w[\w-]*$/;
@@ -483,7 +484,11 @@ function shellPayload(words, start) {
 function readsStdin(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
-  if (names.some((name) => SH_FAMILY.has(name))) return !rest.some((word) => SH_COMMAND_FLAG.test(word.cmp));
+  if (names.some((name) => SH_FAMILY.has(name))) {
+    const end = rest.findIndex((word) => SH_OPTIONS_END.has(word.cmp));
+    const options = end === -1 ? rest : rest.slice(0, end);
+    return !options.some((word) => SH_LETTERS_COMMAND_FLAG.test(word.cmp));
+  }
   if (names.some((name) => POWERSHELL.has(name))) {
     return !rest.some((word) => isPowerShellFlag(word, "-command") || isPowerShellFlag(word, "-file"));
   }
