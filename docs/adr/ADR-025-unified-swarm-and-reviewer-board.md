@@ -32,8 +32,8 @@ ADR-020 introduced `ui://ignis-swarm/workers.html` and 9 worker tools inside `ig
 - `WorkerPool.snapshot` keeps the diff of the selected worker for 10 s, so most polls run no git. The end of a turn, an apply, a stop, a removal and the end of the process drop it. `worker_status` and `worker_apply_diff` always read anew (AGYSWM-192).
 
 ### 2. Strict DeepSeek-Only API Cost Boundary
-- `usage.estimatedCostUsd` and `totals.estimatedCostUsd` apply **exclusively** to `source === "deepseek"` workers.
-- Native `/swarm` workers and external/chain reviewers always carry `usage.estimatedCostUsd: null` at write time (`review-runs.mjs`), read time (`native-swarm.mjs`, `review-runs.mjs`), aggregation (`BoardAggregator`), and UI rendering (`ui/workers-panel.html` renders `DeepSeek Est. USD` and per-card `Est. $...` strictly when `worker.source === "deepseek"`, never rendering `$` or `Est. USD` on Native or Reviewer cards).
+- `usage.estimatedCostUsd` and `totals.estimatedCostUsd` apply **exclusively** to `source === "deepseek"` workers, which means workers of the plugin, on any provider (ADR-058). `usage.estimatedCostUsd` is null for a worker whose prices are unknown; `totals.costIncomplete` is then true.
+- Native `/swarm` workers and external/chain reviewers always carry `usage.estimatedCostUsd: null` at write time (`review-runs.mjs`), read time (`native-swarm.mjs`, `review-runs.mjs`), aggregation (`BoardAggregator`), and UI rendering (`ui/workers-panel.html` renders `Plugin Est. USD` and per-card `Est. $...` strictly when `worker.source === "deepseek"`, never rendering `$` or `Est. USD` on Native or Reviewer cards).
 
 ### 3. Read-Only Native `/swarm` Observer & Split Filesystem Security Boundary (`scripts/workers/native-swarm.mjs`)
 - Read `.system_generated/swarm/{swarm.json,members.json,plan.json,board.jsonl}` and `.system_generated/logs/transcript.jsonl` strictly read-only, degrading gracefully on missing or malformed host files.
