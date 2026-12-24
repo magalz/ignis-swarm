@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
-import { mkTemp, removeTree, waitUntil } from "./helpers.mjs";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { killIfOwn, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
 
-function writeMock(dir, name, { releaseFile = null, listReleaseFile = null } = {}) {
+function writeMock(dir, name, { releaseFile = null, listReleaseFile = null, startLog, holdFile } = {}) {
   const script = path.join(dir, `${name}.mjs`);
   fs.writeFileSync(
     script,
@@ -14,15 +15,23 @@ import fs from "node:fs";
 import readline from "node:readline";
 const releaseFile = ${JSON.stringify(releaseFile)};
 const listReleaseFile = ${JSON.stringify(listReleaseFile)};
+const holdFile = ${JSON.stringify(holdFile)};
+const stubborn = process.env.MOCK_STUBBORN === "1";
+if (stubborn) {
+  process.on("SIGTERM", () => {});
+  setInterval(() => {}, 1000);
+}
+fs.appendFileSync(${JSON.stringify(startLog)}, process.pid + "\\n");
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const timers = new Set();
-const whenFile = (file, fn) => {
-  if (!file || fs.existsSync(file)) {
+const whenFile = (file, fn) => when(() => !file || fs.existsSync(file), fn);
+const when = (ready, fn) => {
+  if (ready()) {
     fn();
     return;
   }
   const timer = setInterval(() => {
-    if (fs.existsSync(file)) {
+    if (ready()) {
       clearInterval(timer);
       timers.delete(timer);
       fn();
@@ -32,13 +41,14 @@ const whenFile = (file, fn) => {
 };
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("close", () => {
+  if (stubborn) return;
   for (const timer of timers) clearInterval(timer);
   timers.clear();
 });
 rl.on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
+    when(() => !fs.existsSync(holdFile), () => send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } }));
   } else if (msg.method === "tools/list") {
     const reply = () => send({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "slow", inputSchema: { type: "object" } }, { name: "fast", inputSchema: { type: "object" } }] } });
     whenFile(listReleaseFile, reply);
@@ -59,19 +69,23 @@ function setup(t, { servers, defaults = {}, gateList = false }) {
   const repos = [];
   const releaseFile = path.join(home, "release-slow");
   const listReleaseFile = gateList ? path.join(home, "release-list") : null;
+  const startLog = path.join(home, "started.log");
+  const holdFile = path.join(home, "hold-initialize");
+  const started = () => (fs.existsSync(startLog) ? fs.readFileSync(startLog, "utf8").trim().split("\n").map(Number) : []);
   const saved = { h: process.env.IGNIS_BROKER_HOME, d: process.env.IGNIS_BROKER_DATA };
   process.env.IGNIS_BROKER_HOME = home;
   process.env.IGNIS_BROKER_DATA = data;
   const sup = new Supervisor(home, data, 0);
   t.after(async () => {
     await sup.shutdown();
+    for (const pid of started()) killIfOwn(pid, home);
     if (saved.h === undefined) delete process.env.IGNIS_BROKER_HOME;
     else process.env.IGNIS_BROKER_HOME = saved.h;
     if (saved.d === undefined) delete process.env.IGNIS_BROKER_DATA;
     else process.env.IGNIS_BROKER_DATA = saved.d;
     for (const dir of [home, data, ...repos]) removeTree(dir);
   });
-  const script = writeMock(home, "mock", { releaseFile, listReleaseFile });
+  const script = writeMock(home, "mock", { releaseFile, listReleaseFile, startLog, holdFile });
   const entries = {};
   for (const [name, extra] of Object.entries(servers)) {
     entries[name] = {
@@ -79,6 +93,7 @@ function setup(t, { servers, defaults = {}, gateList = false }) {
       command: process.execPath,
       args: [script],
       perWorkspace: true,
+      startupTimeoutMs: 10_000,
       requestTimeoutMs: 10_000,
       ...extra,
     };
@@ -101,7 +116,9 @@ function setup(t, { servers, defaults = {}, gateList = false }) {
   const releaseList = () => {
     if (listReleaseFile) fs.writeFileSync(listReleaseFile, "1");
   };
-  return { sup, repo, call, home, rewrite, release, releaseList };
+  const hold = () => fs.writeFileSync(holdFile, "1");
+  const letIn = () => fs.rmSync(holdFile);
+  return { sup, repo, call, home, rewrite, release, releaseList, started, hold, letIn };
 }
 
 test("case variants of one workspace path share one pool entry", { skip: process.platform !== "win32" }, async (t) => {
@@ -388,5 +405,149 @@ test("a server whose shutdown fails late does not keep the others from stopping,
     assert.deepEqual([...sup.retiredEntries], [first]);
   } finally {
     first.adapter.shutdown = realShutdown;
+  }
+});
+
+const STUBBORN = { env: { MOCK_STUBBORN: "1" } };
+const isStopping = (err) => /broker is stopping/.test(err.message);
+const textOf = (res) => res.content[0].text;
+
+test("Supervisor.shutdown ends a server that is still being opened and refuses new connects", async (t) => {
+  const { sup, repo, call, started, hold } = setup(t, { servers: { a: {} } });
+  hold();
+  const w1 = repo();
+  const waiting = Promise.all([call("a", w1), call("a", w1)].map((promise) => assert.rejects(promise, isStopping)));
+  waiting.catch(() => {});
+  await waitUntil("the server to start", () => started().length === 1);
+
+  await sup.shutdown();
+  await waitUntil("the server to end", () => !isPidAlive(started()[0]), 1000);
+  await waiting;
+  await assert.rejects(call("a", w1), isStopping);
+  await assert.rejects(sup.list({ server: "a", cwd: repo() }), isStopping);
+
+  assert.equal(started().length, 1);
+  assert.equal(sup.pool.size, 0);
+  assert.equal(sup.retiredEntries.size, 0);
+  assert.deepEqual(sup.sweepErrors, []);
+});
+
+test("a server that answers while it is being ended is not pooled, and a second shutdown waits for its end", async (t) => {
+  const { sup, repo, call, started, hold, letIn } = setup(t, { servers: { a: STUBBORN } });
+  hold();
+  const waiting = assert.rejects(call("a", repo()), isStopping);
+  waiting.catch(() => {});
+  await waitUntil("the server to start", () => started().length === 1);
+
+  const first = sup.shutdown();
+  letIn();
+  await sup.shutdown({ atOnce: true });
+  await waitUntil("the server to end", () => !isPidAlive(started()[0]), 700);
+  await Promise.all([first, waiting]);
+  assert.equal(sup.pool.size, 0);
+});
+
+test("Supervisor.shutdown waits for a server whose connect has just failed", async (t) => {
+  const { sup, repo, call, started, hold } = setup(t, { servers: { a: { ...STUBBORN, startupTimeoutMs: 1500 } } });
+  hold();
+  const waiting = assert.rejects(call("a", repo()), isStopping);
+  waiting.catch(() => {});
+  await waitUntil("the server to start", () => started().length === 1);
+  const [{ adapter }] = [...sup.pendingConnects.values()];
+  await waitUntil("the failed connect to end its server", () => adapter.proc === null);
+  assert.equal(isPidAlive(started()[0]), true);
+
+  await sup.shutdown();
+  await waitUntil("the server to end", () => !isPidAlive(started()[0]), 700);
+  await waiting;
+});
+
+test("a connect that still makes room in the pool starts no server after shutdown began", async (t) => {
+  const { sup, repo, call, started } = setup(t, { servers: { a: {} }, defaults: { maxWorkspaceInstances: 1 } });
+  await call("a", repo());
+  const [entry] = [...sup.pool.values()];
+  const realShutdown = entry.adapter.shutdown.bind(entry.adapter);
+  let open;
+  const gate = new Promise((resolve) => (open = resolve));
+  entry.adapter.shutdown = async (options) => {
+    await gate;
+    await realShutdown(options);
+  };
+  const waiting = assert.rejects(call("a", repo()), isStopping);
+  waiting.catch(() => {});
+  await waitUntil("the eviction", () => sup.retiredEntries.has(entry));
+
+  const stopping = sup.shutdown();
+  open();
+  await Promise.all([stopping, waiting]);
+  assert.equal(started().length, 1);
+  assert.equal(sup.pool.size, 0);
+});
+
+test("restart ends a matching server that is still being opened, and its callers get one opened afterwards", async (t) => {
+  const { sup, repo, call, started, hold, letIn } = setup(t, { servers: { a: {} } });
+  hold();
+  const w1 = repo();
+  const calls = Promise.all([call("a", w1), call("a", w1)]);
+  calls.catch(() => {});
+  await waitUntil("the server to start", () => started().length === 1);
+
+  assert.deepEqual(await sup.restart({ server: "a", cwd: w1 }), { evicted: 1 });
+  await waitUntil("the first server to end", () => !isPidAlive(started()[0]), 1000);
+  letIn();
+  const results = await calls;
+
+  const [first, second, ...more] = started();
+  assert.notEqual(first, second);
+  assert.deepEqual(more, []);
+  assert.deepEqual(results.map(textOf), [`fast:${second}`, `fast:${second}`]);
+  assert.deepEqual([...sup.pool.values()].map((entry) => entry.inFlight), [0]);
+  assert.equal(sup.retiredEntries.size, 0);
+});
+
+test("restart leaves a server of another name or workspace that is still being opened", async (t) => {
+  const { sup, repo, call, started, hold, letIn } = setup(t, { servers: { a: {}, b: {} } });
+  hold();
+  const pending = call("a", repo());
+  pending.catch(() => {});
+  await waitUntil("the server to start", () => started().length === 1);
+
+  assert.deepEqual(await sup.restart({ server: "b" }), { evicted: 0 });
+  assert.deepEqual(await sup.restart({ server: "a", cwd: repo() }), { evicted: 0 });
+  letIn();
+
+  assert.equal(textOf(await pending), `fast:${started()[0]}`);
+  assert.equal(started().length, 1);
+});
+
+test("restart stops the servers at the same time", async (t) => {
+  const { sup, repo, call, started } = setup(t, { servers: { a: STUBBORN, b: STUBBORN, c: STUBBORN } });
+  const dir = repo();
+  for (const name of ["a", "b", "c"]) await call(name, dir);
+  const startedAt = performance.now();
+  assert.deepEqual(await sup.restart(), { evicted: 3 });
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 3 * 1500, `three servers took ${Math.round(elapsedMs)} ms, each one takes at least 1500 ms`);
+  await waitUntil("the servers to end", () => !started().some(isPidAlive), 5000);
+});
+
+test("restart reports the first failure and still ends the other servers", async (t) => {
+  const { sup, repo, call, started } = setup(t, { servers: { a: {}, b: {}, c: {} } });
+  const dir = repo();
+  for (const name of ["a", "b", "c"]) await call(name, dir);
+  const [a, , c] = [...sup.pool.values()];
+  const real = [a, c].map((entry) => entry.adapter.shutdown);
+  a.adapter.shutdown = async () => {
+    await waitUntil("server b to end", () => !isPidAlive(started()[1]), 5000);
+    throw new Error("a failed");
+  };
+  c.adapter.shutdown = async () => {
+    throw new Error("c failed");
+  };
+  try {
+    await assert.rejects(sup.restart(), /a failed/);
+    assert.deepEqual([...sup.retiredEntries], [a, c]);
+  } finally {
+    [a.adapter.shutdown, c.adapter.shutdown] = real;
   }
 });

@@ -11,12 +11,14 @@ import {
   truncateUtf8Buffer,
   validateWorkerId,
 } from "./constants.mjs";
-import { DIFF_FLAGS, gitEnv, gitToplevelAndHead, headSha } from "../lib/git-changes.mjs";
+import { DIFF_FLAGS, gitEnv, gitToplevelAndHead, headSha, nestedReposField, removeDir } from "../lib/git-changes.mjs";
 
 const FULL_PATCH_MAX_BUFFER = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const NUL = Buffer.from([0]);
 const SLASH = 0x2f;
+const SUBMODULE_MODE = "160000";
+const MAX_SNAPSHOT_NESTED_REPOS = 20;
 
 function runGit(cwd, args, { env, input, timeoutMs = DEFAULT_TIMEOUT_MS, maxBuffer = FULL_PATCH_MAX_BUFFER, extraEnv } = {}) {
   return spawnSync("git", ["-c", "core.quotePath=false", ...args], {
@@ -55,31 +57,21 @@ function splitNul(buffer) {
   return parts;
 }
 
-function parseNameStatusZ(buffer) {
+function parseRawZ(buffer) {
   const parts = splitNul(buffer).map((buf) => buf.toString("utf8"));
   const files = [];
+  const submodules = [];
   let i = 0;
   while (i < parts.length) {
-    const status = parts[i++];
-    if (!status) continue;
-    if (status.startsWith("R") || status.startsWith("C")) {
-      i++;
-      const newPath = parts[i++];
-      if (newPath) files.push({ path: newPath, status });
-    } else {
-      const filePath = parts[i++];
-      if (filePath) files.push({ path: filePath, status });
+    const [oldMode, newMode, , , status] = parts[i++].slice(1).split(" ");
+    const oldPath = /^[RC]/.test(status) ? parts[i++] : null;
+    const filePath = parts[i++];
+    files.push({ path: filePath, status });
+    if (oldMode === SUBMODULE_MODE || newMode === SUBMODULE_MODE) {
+      submodules.push(...(status.startsWith("R") ? [oldPath] : []), filePath);
     }
   }
-  return files;
-}
-
-function removeDirQuiet(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  } catch {
-    return;
-  }
+  return { files, submodules };
 }
 
 function resolveCanonicalPath(targetPath) {
@@ -109,7 +101,13 @@ function repoHashFor(canonicalRepoRoot) {
   return createHash("sha256").update(key).digest("hex").slice(0, 16);
 }
 
-function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, env }) {
+function pathspecsWithout(names, worktreePath, env) {
+  if (names.length === 0) return [];
+  const ignoresCase = firstLine(runGit(worktreePath, ["config", "--type=bool", "core.ignoreCase"], { env })) === "true";
+  return names.map((name) => `:(top,exclude,literal${ignoresCase ? ",icase" : ""})${name}`);
+}
+
+function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, leaveOutSubmodules = false, env }) {
   if (typeof worktreePath !== "string" || !worktreePath.trim()) {
     throw new WorkerError("validation", "worktreePath must be a non-empty string");
   }
@@ -118,7 +116,11 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     const listed = runGit(worktreePath, ["ls-files", "--others", "--exclude-standard", "-z"], { env });
     const listErr = gitError(listed, "ls-files");
     if (listErr) throw new Error(listErr);
-    const entries = splitNul(listed.stdout).filter((entry) => entry[entry.length - 1] !== SLASH);
+    const untracked = splitNul(listed.stdout);
+    const entries = untracked.filter((entry) => entry[entry.length - 1] !== SLASH);
+    const nestedRepos = untracked
+      .filter((entry) => entry[entry.length - 1] === SLASH)
+      .map((entry) => entry.toString("utf8", 0, entry.length - 1));
 
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-wt-index-"));
     const indexCopy = path.join(scratch, "index");
@@ -143,14 +145,13 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
       if (addErr) throw new Error(addErr);
     }
 
-    const nameStatusRes = runGit(
-      worktreePath,
-      ["diff", ...DIFF_FLAGS, "--name-status", "-z", baseRef, "--"],
-      { env, extraEnv: indexEnv },
-    );
-    const nameStatusErr = gitError(nameStatusRes, "diff --name-status");
-    if (nameStatusErr) throw new Error(nameStatusErr);
-    const files = parseNameStatusZ(nameStatusRes.stdout);
+    const rawRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, "--raw", "-z", baseRef, "--"], {
+      env,
+      extraEnv: indexEnv,
+    });
+    const rawErr = gitError(rawRes, "diff --raw");
+    if (rawErr) throw new Error(rawErr);
+    const { files, submodules } = parseRawZ(rawRes.stdout);
 
     const statRes = runGit(
       worktreePath,
@@ -161,9 +162,10 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     if (statErr) throw new Error(statErr);
     const stat = statRes.stdout.toString("utf8").trimEnd();
 
-    const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, "--binary", baseRef, "--"], {
+    const patchPaths = leaveOutSubmodules ? pathspecsWithout(submodules, worktreePath, env) : [];
+    const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, "--binary", baseRef, "--", ...patchPaths], {
       env,
-      extraEnv: indexEnv,
+      extraEnv: { ...indexEnv, GIT_LITERAL_PATHSPECS: "0" },
     });
     const diffErr = gitError(diffRes, "diff --binary");
     if (diffErr) throw new Error(diffErr);
@@ -173,9 +175,9 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     const truncated = Number.isFinite(maxBytes) && bytes > maxBytes;
     const patch = truncated ? truncateUtf8Buffer(patchBuf, maxBytes) : patchBuf.toString("utf8");
 
-    return { files, stat, patch, patchBuf, truncated, bytes };
+    return { files, submodules, nestedRepos, stat, patch, patchBuf, truncated, bytes };
   } finally {
-    if (scratch) removeDirQuiet(scratch);
+    if (scratch) removeDir(scratch);
   }
 }
 
@@ -225,13 +227,19 @@ export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
 }
 
 export function diffWorktree({ worktreePath, baseSha, maxBytes = MAX_DIFF_PREVIEW_BYTES, env } = {}) {
-  const { files, stat, patch, truncated, bytes } = collectWorktreeDiff({
+  const { files, stat, patch, truncated, bytes, nestedRepos } = collectWorktreeDiff({
     worktreePath,
     baseRef: baseSha || "HEAD",
     maxBytes,
     env,
   });
-  return { files, stat, patch, truncated, bytes };
+  return { files, stat, patch, truncated, bytes, ...nestedReposField({ nestedRepos }) };
+}
+
+export function capNestedRepos(diff) {
+  const more = (diff?.nestedRepos?.length ?? 0) - MAX_SNAPSHOT_NESTED_REPOS;
+  if (more <= 0) return diff;
+  return { ...diff, nestedRepos: diff.nestedRepos.slice(0, MAX_SNAPSHOT_NESTED_REPOS), nestedReposMore: more };
 }
 
 export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", env } = {}) {
@@ -245,18 +253,24 @@ export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "dif
   }
 
   const cleanEnv = gitEnv(env);
-  const { files, patchBuf } = collectWorktreeDiff({
+  const { files, submodules, nestedRepos, patchBuf } = collectWorktreeDiff({
     worktreePath,
     baseRef: baseSha || "HEAD",
     maxBytes: Infinity,
+    leaveOutSubmodules: true,
     env: cleanEnv,
   });
+  const answer = {
+    files,
+    ...(submodules.length > 0 ? { submodulesNotApplied: submodules } : {}),
+    ...nestedReposField({ nestedRepos }),
+  };
 
   const currentHeadSha = headSha(repoRoot, { env: cleanEnv });
   const baseDrifted = typeof baseSha === "string" && baseSha.length > 0 ? currentHeadSha !== baseSha : false;
 
   if (patchBuf.length === 0) {
-    return { ok: true, mode, baseDrifted, files };
+    return { ok: true, mode, baseDrifted, ...answer };
   }
 
   const checkRes = runGit(repoRoot, ["apply", "--check", "--binary"], { env: cleanEnv, input: patchBuf });
@@ -266,7 +280,7 @@ export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "dif
   }
 
   if (mode === "check") {
-    return { ok: true, mode: "check", baseDrifted, files };
+    return { ok: true, mode: "check", baseDrifted, ...answer };
   }
 
   const applyRes = runGit(repoRoot, ["apply", "--binary"], { env: cleanEnv, input: patchBuf });
@@ -275,7 +289,7 @@ export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "dif
     return { ok: false, mode: "apply", baseDrifted, error: applyErr };
   }
 
-  return { ok: true, mode: "apply", baseDrifted, files };
+  return { ok: true, mode: "apply", baseDrifted, ...answer };
 }
 
 export function removeWorktree({ dataDir, repoRoot, worktreePath, env } = {}) {
@@ -289,9 +303,7 @@ export function removeWorktree({ dataDir, repoRoot, worktreePath, env } = {}) {
 
   const cleanEnv = gitEnv(env);
   runGit(repoRoot, ["worktree", "remove", "--force", worktreePath], { env: cleanEnv });
-  if (fs.existsSync(worktreePath)) {
-    removeDirQuiet(worktreePath);
-  }
+  const removed = removeDir(worktreePath);
   runGit(repoRoot, ["worktree", "prune"], { env: cleanEnv });
-  return !fs.existsSync(worktreePath);
+  return removed;
 }

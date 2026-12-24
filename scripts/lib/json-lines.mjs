@@ -25,3 +25,8 @@ export function readLines(stream, onLine, onEnd) {
     stream.pause();
   };
 }
+
+export function jsonLine(message) {
+  const text = JSON.stringify(message).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  return `${text}\n`;
+}

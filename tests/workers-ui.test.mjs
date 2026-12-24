@@ -1656,6 +1656,21 @@ for (const action of ["send", "cancel", "stop"]) {
   });
 }
 
+test("offers Cancel Turn for a DeepSeek worker without capabilities only while its turn runs", async () => {
+  const panel = await bootReadyPanel();
+  const cancelBtn = panel.document.getElementById("btn-cancel");
+  for (const state of ["working", "starting", "waiting", "error", "stopped"]) {
+    const snapshot = makeSampleSnapshot();
+    snapshot.workers[0].state = state;
+    panel.deliverFromHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: snapshot },
+    });
+    assert.equal(cancelBtn.disabled, state !== "working", state);
+  }
+});
+
 test("clears the typed text only after the send worked", async () => {
   const panel = await bootReadyPanel();
   panel.input.value = "  focus on the parser ";
@@ -1837,4 +1852,24 @@ test("shows markup in the path of a failed removal as plain text", async () => {
   assert.equal(diffText, reason);
   assert.equal(document.querySelectorAll("img").length, 0);
   assert.equal(document.querySelectorAll("b").length, 0);
+});
+
+const nestedLine = ({ document }) => document.querySelectorAll(".diff-nested-repos").map((node) => node.textContent);
+
+test("names the nested repositories of a diff in one line, as text", async () => {
+  const markup = "<img src=x onerror=alert(1)>";
+  const panel = await showWorktreeError(null, { files: [], stat: "", patch: "", nestedRepos: ["deep/own", markup, "two\nlines", "a\u202eb\u2028c\u007f"] });
+  const lines = nestedLine(panel);
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].endsWith(`: "deep/own", "${markup}", "two\\nlines", "a\\u202eb\\u2028c\\u007f".`), lines[0]);
+  assert.equal(panel.diffText, lines[0]);
+  assert.equal(panel.document.querySelectorAll("img").length, 0);
+});
+
+test("names at most 20 nested repositories and counts the others, also those that the snapshot left out", async () => {
+  const nestedRepos = Array.from({ length: 22 }, (_, i) => `repo-${i}`);
+  const show = async (diff) => nestedLine(await showWorktreeError(null, { files: [], stat: "s", patch: "", ...diff }))[0];
+  assert.match(await show({ nestedRepos }), /"repo-19" and 2 more\.$/);
+  assert.match(await show({ nestedRepos: nestedRepos.slice(0, 20), nestedReposMore: 7 }), /"repo-19" and 7 more\.$/);
+  assert.equal(await show({}), undefined);
 });

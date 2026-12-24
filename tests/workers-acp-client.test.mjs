@@ -1,7 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -66,6 +66,8 @@ let cfg = {};
 try {
   cfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
 } catch {}
+
+if (cfg.ignoresSigterm) process.on("SIGTERM", () => {});
 
 if (cfg.staysWithChild) {
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", process.cwd()], {
@@ -822,6 +824,30 @@ describe("AcpWorkerClient", () => {
     assert.deepEqual(events.filter((ev) => ev.type === "message").map((ev) => ev.data.text), [text]);
   });
 
+  it("sends a prompt with U+2028 and U+2029 whole to a program that reads with readline", async () => {
+    const events = [];
+    const client = new AcpWorkerClient({
+      workerId: "w-separators",
+      cwd: makeWorkspace(),
+      model: "deepseek-flash",
+      gatewayUrl: "http://127.0.0.1:41234/v1",
+      gatewayToken: "gw-tok-separators",
+      agyCmd: mockScriptPath,
+      onEvent: (ev) => events.push(ev),
+    });
+    try {
+      await client.start();
+      let timer;
+      const late = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("the prompt got no answer")), 5000);
+      });
+      await Promise.race([client.prompt("a\u2028b\u2029c"), late]).finally(() => clearTimeout(timer));
+      assert.equal(events[0].data.text, "Thinking about a\u2028b\u2029c");
+    } finally {
+      await client.close();
+    }
+  });
+
   it("emits no event after close(), even when more updates have already arrived", async () => {
     const updates = Array.from({ length: 100 }, (_, i) => ({
       sessionUpdate: "agent_message_chunk",
@@ -1137,6 +1163,28 @@ describe("AcpWorkerClient permission requests", () => {
     const command = { name: "command", request: realCommandRequest("npm test") };
     await assertDecisions(cwd, [...table, { ...command, allow: true }], { sandbox: true });
     await assertDecisions(cwd, [...table, { ...command, allow: false }], { sandbox: false });
+  });
+
+  it("judges a command by the sandbox that agy runs in, which the mode sandbox always turns on", async () => {
+    const { cwd } = makeRepoWithOutside();
+    const cases = [
+      { permissionMode: "sandbox", sandbox: false, allow: true },
+      { permissionMode: "sandbox", sandbox: true, allow: true },
+      { permissionMode: "accept-edits", sandbox: false, allow: false },
+      { permissionMode: "accept-edits", sandbox: true, allow: true },
+    ];
+    for (const { allow, ...options } of cases) {
+      const name = `${options.permissionMode}, sandbox ${options.sandbox}`;
+      await assertDecisions(cwd, [{ name, request: realCommandRequest("npm test"), allow }], options);
+      const client = new AcpWorkerClient({ cwd, model: "deepseek-flash", agyCmd: mockScriptPath, ...options });
+      try {
+        await client.start();
+        const { args } = JSON.parse((await client.prompt("__INSPECT__")).text);
+        assert.equal(args.includes("--sandbox"), allow, name);
+      } finally {
+        await client.close();
+      }
+    }
   });
 
   it("refuses a read that leaves the workspace by any form of path", async () => {
@@ -1922,6 +1970,56 @@ describe("AcpWorkerClient close()", () => {
     assert.deepEqual([pid, left].map(isPidAlive), [true, true]);
     await client.close();
     await waitUntil("agy and its child to end", () => ![pid, left].some(isPidAlive), 5000);
+  });
+
+  // On Windows: answer every process start with a program that ends at once, and call `onStart` with what was asked.
+  function replaceSpawn(t, onStart = () => {}) {
+    const spawnNow = childProcess.spawn;
+    const { mock } = t.mock.method(childProcess, "spawn", (...call) => {
+      onStart(() => spawnNow(...call));
+      const early = new EventEmitter();
+      setImmediate(() => early.emit("exit", 0));
+      return early;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.restore();
+      syncBuiltinESMExports();
+    });
+  }
+
+  it("answers only when agy has ended, also when agy outlives the call that ends it", async (t) => {
+    const { client, cwd } = await startClient({ ignoresSigterm: true });
+    const { proc } = client;
+    t.after(() => killIfOwn(proc.pid, mockScriptPath));
+    if (process.platform === "win32") replaceSpawn(t, (startNow) => setTimeout(startNow, 300));
+    await client.close();
+    assert.notDeepEqual([proc.exitCode, proc.signalCode], [null, null]);
+    fs.rmSync(cwd, { recursive: true });
+  });
+
+  async function closeFakeProcess(pid) {
+    const client = new AcpWorkerClient({ workerId: "w-fake", cwd: tmpRoot, model: "deepseek-flash" });
+    const proc = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null, killed: false });
+    client.proc = proc;
+    const started = performance.now();
+    await client.close();
+    return { proc, tookMs: performance.now() - started };
+  }
+
+  it("answers after a short limit when agy does not end, and then no longer waits for its end", async (t) => {
+    const onWindows = process.platform === "win32";
+    if (onWindows) replaceSpawn(t);
+    else t.mock.method(process, "kill", () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
+    const { proc, tookMs } = await closeFakeProcess(4242);
+    assert.ok(tookMs > 500 && tookMs < 5000, `close() took ${tookMs} ms`);
+    // On Windows endChildTree leaves one listener of its own.
+    assert.equal(proc.listenerCount("exit"), onWindows ? 1 : 0);
+  });
+
+  it("answers at once for an agy that never started", async () => {
+    const { tookMs } = await closeFakeProcess(undefined);
+    assert.ok(tookMs < 500, `close() took ${tookMs} ms`);
   });
 
   it("ends what an agy that a signal has ended left in its group, and nothing on Windows", async (t) => {

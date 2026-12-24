@@ -14,6 +14,7 @@ import {
   isDisallowedReviewModel,
   MODEL_SLUG_RE,
 } from "./review-chain.mjs";
+import { jsonLine } from "./json-lines.mjs";
 import { readReviewToolsReport, reviewToolPermissions, writeReviewToolsFiles } from "./review-tools.mjs";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
@@ -568,10 +569,10 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
       isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-agy-cwd-"));
       cleanupDirs.push(isolatedDir);
     }
-    const stdinPayload = `${JSON.stringify({
+    const stdinPayload = jsonLine({
       event: "user",
       message: { content: formatAgyPromptMessage(prompt, invokeOptions?.input) },
-    })}\n`;
+    });
     return {
       cmd,
       args: buildAgyArgs(model, settingsPath, { sandbox: isAcceptance }),

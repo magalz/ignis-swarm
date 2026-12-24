@@ -10,7 +10,7 @@ import {
   normalizeHostPath,
   redactSecretValues,
 } from "./constants.mjs";
-import { diffWorktree } from "./worktree.mjs";
+import { capNestedRepos, diffWorktree } from "./worktree.mjs";
 import { gitEnv, gitToplevel } from "../lib/git-changes.mjs";
 
 const CWD_PREFERENCE_WINDOW_MS = 60_000;
@@ -582,6 +582,7 @@ function swarmMatchesCwd(candidate, cwd, platform) {
 
 function redactDiff(rawDiff, secrets) {
   if (!rawDiff) return null;
+  const { nestedRepos, nestedReposMore } = capNestedRepos(rawDiff);
   return {
     files: Array.isArray(rawDiff.files)
       ? rawDiff.files.map((f) => ({
@@ -593,6 +594,8 @@ function redactDiff(rawDiff, secrets) {
     patch: redactSecretValues(typeof rawDiff.patch === "string" ? rawDiff.patch : "", secrets),
     truncated: Boolean(rawDiff.truncated),
     bytes: nonNegativeInt(rawDiff.bytes),
+    ...(nestedRepos ? { nestedRepos: nestedRepos.map((name) => redactSecretValues(name, secrets)) } : {}),
+    ...(nestedReposMore ? { nestedReposMore } : {}),
   };
 }
 

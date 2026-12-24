@@ -168,15 +168,21 @@ test("the server receives notifications/cancelled for the timed-out request", as
   assert.ok(lines(m.files.methods).includes("notifications/cancelled"));
 });
 
-test("a transport crash still retries the call once", async (t) => {
+test("a call during which the server crashes is not repeated, and the next call reconnects", async (t) => {
   const { home, repo, sup, entry } = setup(t, { requestTimeoutMs: 5000 });
   const m = writeMock(home, "srv", { crashFirst: true, slowMs: 10 });
   fs.writeFileSync(
     path.join(home, "servers.json"),
     JSON.stringify({ version: 1, servers: { demo: entry(m.script) } })
   );
-  const res = await sup.call({ server: "demo", tool: "slow", arguments: {}, cwd: repo });
-  assert.equal(res.meta.retried, true);
+  const call = () => sup.call({ server: "demo", tool: "slow", arguments: {}, cwd: repo });
+  await assert.rejects(call, /may have run the tool, so the call was not repeated/);
+  assert.equal(lines(m.files.callIds).length, 1);
+  assert.equal(lines(m.files.spawns).length, 1);
+
+  const res = await call();
+  assert.equal(res.meta.retried, false);
   assert.match(res.content[0].text, /^slow:/);
+  assert.equal(lines(m.files.callIds).length, 2);
   assert.equal(lines(m.files.spawns).length, 2);
 });

@@ -46,6 +46,7 @@ const COMMAND_FLAGS = {
 const LIST_TIMEOUT_MS = 15_000;
 const INSTALL_TIMEOUT_MS = 120_000;
 const MAX_CAPTURE_BYTES = 65_536;
+const STOP_SIGNALS = process.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
 const SAFE_MARKETPLACE_SOURCE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULT_MANUAL_COMMAND = `agy plugin install ${PLUGIN_REPO_URL}`;
 
@@ -193,6 +194,7 @@ function runCommandBounded(command, args, { timeoutMs, cwd = os.tmpdir(), env = 
         env,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        detached: process.platform !== "win32",
         ...resolved.options,
       });
     } catch (err) {
@@ -212,16 +214,27 @@ function runCommandBounded(command, args, { timeoutMs, cwd = os.tmpdir(), env = 
     let settled = false;
     let timedOut = false;
 
+    const passOn = (signal) => {
+      try {
+        process.kill(-child.pid, signal);
+      } catch {}
+      process.kill(process.pid, signal);
+    };
+    for (const signal of STOP_SIGNALS) process.once(signal, passOn);
+
     const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      for (const signal of STOP_SIGNALS) process.off(signal, passOn);
       resolve(result);
     };
 
     const timer = setTimeout(() => {
       timedOut = true;
       void endChildTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
       finish({
         ok: false,
         exitCode: null,

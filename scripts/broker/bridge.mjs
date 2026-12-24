@@ -1,4 +1,4 @@
-import { readLines } from "../lib/json-lines.mjs";
+import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import { ensureDaemon } from "./lifecycle.mjs";
 
 function injectDefaultCwd(msg, defaultCwd) {
@@ -59,16 +59,16 @@ async function handle(home, dataDir, entryScript, msg, isNotification) {
   try {
     const out = await forward(home, dataDir, entryScript, msg);
     if (!isNotification && out !== null) {
-      process.stdout.write(`${JSON.stringify(out)}\n`);
+      process.stdout.write(jsonLine(out));
     }
   } catch (err) {
     if (!isNotification) {
       process.stdout.write(
-        `${JSON.stringify({
+        jsonLine({
           jsonrpc: "2.0",
           id: msg.id ?? null,
           error: { code: -32000, message: err.message || String(err) },
-        })}\n`
+        })
       );
     }
   }

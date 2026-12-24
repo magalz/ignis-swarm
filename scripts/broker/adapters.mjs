@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { readLines } from "../lib/json-lines.mjs";
+import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import { entryFolder, splitSearchPath } from "../lib/program-lookup.mjs";
 import { BROKER_VERSION, safeUrl } from "./config.mjs";
 
@@ -18,8 +18,19 @@ function isFile(filePath) {
   }
 }
 
+function mergeEnv(base, own) {
+  if (process.platform !== "win32") return { ...base, ...own };
+  const byName = new Map();
+  for (const entry of [...Object.entries(base), ...Object.entries(own)]) byName.set(entry[0].toUpperCase(), entry);
+  return Object.fromEntries(byName.values());
+}
+
+function windowsEnvValue(env, name) {
+  return env?.[name] ?? Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
+}
+
 function getWindowsPathExts(env) {
-  const raw = env?.PATHEXT || env?.PathExt || "";
+  const raw = windowsEnvValue(env, "PATHEXT") || "";
   const parsed = raw
     .split(";")
     .map((ext) => ext.trim().toLowerCase())
@@ -48,7 +59,7 @@ export function resolveWindowsExecutable(command, env = process.env) {
     return command;
   }
 
-  const pathVar = env?.PATH || env?.Path || "";
+  const pathVar = windowsEnvValue(env, "PATH") || "";
   const dirs = splitSearchPath(pathVar).map(entryFolder).filter(Boolean);
 
   for (const dir of dirs) {
@@ -65,11 +76,14 @@ export function resolveWindowsExecutable(command, env = process.env) {
   return command;
 }
 
-function quoteWindowsCmdArg(arg) {
+const CMD_ARG_NEEDS_QUOTES = /[\s&|<>^()%!,;]/;
+const CMD_PATH_NEEDS_QUOTES = /[\s&|<>^()%!,;=]/;
+
+function quoteWindowsCmdArg(arg, needsQuotes = CMD_ARG_NEEDS_QUOTES) {
   const s = String(arg);
   if (s.length === 0) return '""';
-  if (!/[\s&|<>^()%!,;]/.test(s)) return s;
-  return `"${s}"`;
+  if (!needsQuotes.test(s)) return s;
+  return `"${s.replace(/\\+$/, "$&$&").replaceAll("%", "%%cd:~,%")}"`;
 }
 
 export function unwrapNodeCmdShim(cmdPath) {
@@ -126,11 +140,11 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
         throw new BrokerError("protocol", "double quotes are not allowed in Windows batch arguments");
       }
     }
-    const comspec = env?.ComSpec || env?.COMSPEC || "cmd.exe";
-    const cmdLine = `"${[quoteWindowsCmdArg(resolved), ...safeArgs.map(quoteWindowsCmdArg)].join(" ")}"`;
+    const comspec = windowsEnvValue(env, "COMSPEC") || "cmd.exe";
+    const cmdLine = `"${[quoteWindowsCmdArg(resolved, CMD_PATH_NEEDS_QUOTES), ...safeArgs.map((arg) => quoteWindowsCmdArg(arg))].join(" ")}"`;
     return {
       command: comspec,
-      args: ["/d", "/s", "/c", cmdLine],
+      args: ["/d", "/e:on", "/v:off", "/s", "/c", cmdLine],
       options: { shell: false, windowsVerbatimArguments: true },
     };
   }
@@ -143,9 +157,10 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
 }
 
 export class BrokerError extends Error {
-  constructor(kind, message) {
+  constructor(kind, message, neverRan = false) {
     super(message);
     this.kind = kind;
+    this.neverRan = neverRan;
   }
 
   isRetryable() {
@@ -162,9 +177,12 @@ export class BrokerError extends Error {
   }
 }
 
+export const NOT_REPEATED = "; the server may have run the tool, so the call was not repeated";
+const NOT_CONNECTED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
 const STDIN_CLOSE_GRACE_MS = 1500;
+const TASKKILL_NO_PROCESS = 128;
 
 function signalTree(pid, signal) {
   try {
@@ -174,13 +192,14 @@ function signalTree(pid, signal) {
   try {
     process.kill(pid, signal);
     return true;
-  } catch {
+  } catch (err) {
+    if (err?.code === "EPERM") return null;
     return false;
   }
 }
 
 export function killProcessTree(pid) {
-  if (!pid) return Promise.resolve();
+  if (!pid) return Promise.resolve(true);
   if (process.platform === "win32") {
     return new Promise((resolve) => {
       try {
@@ -189,24 +208,25 @@ export function killProcessTree(pid) {
           windowsHide: true,
           timeout: KILL_TIMEOUT_MS,
         });
-        killer.on("error", () => resolve());
-        killer.on("exit", () => resolve());
+        killer.on("error", () => resolve(false));
+        killer.on("exit", (code) => resolve(code === 0 || code === TASKKILL_NO_PROCESS));
       } catch {
-        resolve();
+        resolve(false);
       }
     });
   }
-  if (!signalTree(pid, "SIGTERM")) return Promise.resolve();
+  const signalled = signalTree(pid, "SIGTERM");
+  if (!signalled) return Promise.resolve(signalled === false);
   return new Promise((resolve) => {
     const deadline = Date.now() + KILL_GRACE_MS;
     const poll = setInterval(() => {
-      if (!signalTree(pid, 0)) {
+      const running = signalTree(pid, 0);
+      if (!running) {
         clearInterval(poll);
-        resolve();
+        resolve(running === false);
       } else if (Date.now() >= deadline) {
         clearInterval(poll);
-        signalTree(pid, "SIGKILL");
-        resolve();
+        resolve(signalTree(pid, "SIGKILL") !== null);
       }
     }, 50);
   });
@@ -232,7 +252,7 @@ export async function endChildTree(child, { graceMs = 0 } = {}) {
 
 const MIN_SECRET_LENGTH = 4;
 
-function secretCandidates(config) {
+export function secretCandidates(config) {
   const found = [];
   const add = (v) => {
     if (typeof v === "string" && v.length >= MIN_SECRET_LENGTH) found.push(v);
@@ -247,12 +267,13 @@ function secretCandidates(config) {
   if (typeof config?.url === "string") {
     try {
       const u = new URL(config.url);
-      add(u.username);
-      add(u.password);
       for (const [, v] of u.searchParams) add(v);
-      for (const pair of u.search.replace(/^\?/, "").split("&")) {
-        const eq = pair.indexOf("=");
-        if (eq >= 0) add(pair.slice(eq + 1));
+      const pairs = u.search.slice(1).split("&").filter((pair) => pair.includes("="));
+      for (const v of [u.username, u.password, ...pairs.map((pair) => pair.slice(pair.indexOf("=") + 1))]) {
+        add(v);
+        try {
+          add(decodeURIComponent(v));
+        } catch {}
       }
     } catch {}
   }
@@ -266,8 +287,8 @@ export function redactSecrets(text, config) {
 }
 
 class McpAdapterBase {
-  _err(kind, message) {
-    return new BrokerError(kind, redactSecrets(message, this.redactConfig));
+  _err(kind, message, neverRan) {
+    return new BrokerError(kind, redactSecrets(message, this.redactConfig), neverRan);
   }
 
   async listTools() {
@@ -317,12 +338,13 @@ export class McpStdioAdapter extends McpAdapterBase {
 
   static async start(opts) {
     const adapter = new McpStdioAdapter(opts);
-    await adapter._connect();
+    await adapter.connect();
     return adapter;
   }
 
-  async _connect() {
-    const mergedEnv = { ...process.env, ...this.env };
+  async connect(signal) {
+    signal?.addEventListener("abort", () => this._failAll(signal.reason));
+    const mergedEnv = mergeEnv(process.env, this.env);
     const resolved = resolvePlatformCommand(this.command, this.args, mergedEnv);
     try {
       this.proc = spawn(resolved.command, resolved.args, {
@@ -475,11 +497,11 @@ export class McpStdioAdapter extends McpAdapterBase {
   _write(message, callback) {
     const stdin = this.proc?.stdin;
     if (!stdin || !this.alive || stdin.destroyed || !stdin.writable) {
-      callback?.(new Error("stdin is not writable"));
+      callback?.(Object.assign(new Error("stdin is not writable"), { code: "EPIPE" }));
       return;
     }
     try {
-      stdin.write(`${JSON.stringify(message)}\n`, callback);
+      stdin.write(jsonLine(message), callback);
     } catch (err) {
       callback?.(err);
     }
@@ -492,7 +514,7 @@ export class McpStdioAdapter extends McpAdapterBase {
   _request(method, params, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (!this.alive || !this.proc?.stdin) {
-        reject(this._err("transport", "stdio child is not alive"));
+        reject(this._err("transport", "stdio child is not alive", true));
         return;
       }
       const id = this.nextId++;
@@ -510,7 +532,7 @@ export class McpStdioAdapter extends McpAdapterBase {
         if (err && this.pending.delete(id)) {
           clearTimeout(timer);
           this.alive = false;
-          reject(this._err("transport", `stdin write error: ${err.message}`));
+          reject(this._err("transport", `stdin write error: ${err.message}`, err.code === "EPIPE"));
         }
       });
     });
@@ -581,11 +603,12 @@ export class McpHttpAdapter extends McpAdapterBase {
     this.startupTimeoutMs = startupTimeoutMs;
     this.requestTimeoutMs = requestTimeoutMs;
     this.sessionId = null;
+    this.redirected = false;
     this.nextId = 1;
     this.alive = true;
   }
 
-  static async connect(opts) {
+  static async connect({ signal, ...opts }) {
     const adapter = new McpHttpAdapter(opts);
     try {
       await adapter._request(
@@ -595,9 +618,10 @@ export class McpHttpAdapter extends McpAdapterBase {
           capabilities: {},
           clientInfo: { name: "ignis-broker", version: BROKER_VERSION },
         },
-        adapter.startupTimeoutMs
+        adapter.startupTimeoutMs,
+        signal
       );
-      await adapter._notify("notifications/initialized", {}, adapter.startupTimeoutMs);
+      await adapter._notify("notifications/initialized", {}, adapter.startupTimeoutMs, signal);
     } catch (err) {
       adapter.alive = false;
       throw adapter._err("startup", `HTTP MCP initialize failed: ${err.message}`);
@@ -605,7 +629,8 @@ export class McpHttpAdapter extends McpAdapterBase {
     return adapter;
   }
 
-  async _notify(method, params, timeoutMs) {
+  async _notify(method, params, timeoutMs, cancel) {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const headers = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
@@ -617,13 +642,14 @@ export class McpHttpAdapter extends McpAdapterBase {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       });
     } catch {}
   }
 
-  async _request(method, params, timeoutMs) {
+  async _request(method, params, timeoutMs, cancel) {
     const id = this.nextId++;
+    const timeout = AbortSignal.timeout(timeoutMs);
     const headers = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
@@ -631,8 +657,10 @@ export class McpHttpAdapter extends McpAdapterBase {
       ...(this.sessionId ? { "Mcp-Session-Id": this.sessionId } : {}),
     };
 
-    const throwIfTimeout = (err) => {
-      if (err?.name !== "TimeoutError" && err?.name !== "AbortError") return;
+    const redirect = method === "tools/call" && !this.redirected ? "manual" : "follow";
+
+    const throwIfTimeout = () => {
+      if (!timeout.aborted) return;
       if (method !== "initialize") {
         void this._notify("notifications/cancelled", { requestId: id, reason: "timeout" }, 5000);
       }
@@ -641,7 +669,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     const badResponse = (problem) => {
       const message = `HTTP response from ${safeUrl(this.url)} was ${problem}`;
       return method === "tools/call"
-        ? this._err("protocol", `${message}; the server may have run the tool, so the call was not repeated`)
+        ? this._err("protocol", `${message}${NOT_REPEATED}`)
         : this._err("transport", message);
     };
 
@@ -651,25 +679,30 @@ export class McpHttpAdapter extends McpAdapterBase {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        redirect,
+        signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       });
     } catch (err) {
-      throwIfTimeout(err);
+      throwIfTimeout();
       this.alive = false;
-      throw this._err("transport", `HTTP request failed: ${err.message}`);
+      const neverRan = redirect === "manual" && NOT_CONNECTED_CODES.has(err.cause?.code);
+      throw this._err("transport", `HTTP request failed: ${err.message}`, neverRan);
     }
 
+    if (method === "initialize") this.redirected = resp.redirected;
+    const sessionExpired = resp.status === 404 && !resp.redirected && Boolean(headers["Mcp-Session-Id"]);
     const sid = resp.headers.get("mcp-session-id");
     if (sid) this.sessionId = sid;
 
     if (resp.status === 404 || resp.status >= 500) {
       this.alive = false;
       const body = await resp.text().catch(() => "");
-      throw this._err("transport", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`);
+      throw this._err("transport", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`, sessionExpired);
     }
     if (!resp.ok) {
       const body = await resp.text().catch(() => "");
-      throw this._err("protocol", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`);
+      const suffix = method === "tools/call" && resp.status < 400 ? NOT_REPEATED : "";
+      throw this._err("protocol", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}${suffix}`);
     }
 
     const ct = (resp.headers.get("content-type") || "").toLowerCase();
@@ -677,7 +710,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     try {
       text = await resp.text();
     } catch (err) {
-      throwIfTimeout(err);
+      throwIfTimeout();
       this.alive = false;
       throw badResponse("incomplete");
     }
@@ -776,6 +809,8 @@ export async function tryCliFallback(kind, tool, args, cwd, timeoutMs = 30_000) 
       typeof timeoutMs === "number" && timeoutMs > 0
         ? setTimeout(() => {
             void endChildTree(proc);
+            proc.stdout.destroy();
+            proc.stderr.destroy();
             finish(reject, new BrokerError("timeout", `CLI fallback timeout after ${timeoutMs}ms`));
           }, timeoutMs)
         : null;

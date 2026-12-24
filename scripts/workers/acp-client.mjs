@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { readLines } from "../lib/json-lines.mjs";
+import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import "../lib/program-lookup.mjs";
 import {
   buildWorkerChildEnv,
@@ -18,6 +18,7 @@ import { detectCli } from "../broker/onboarding.mjs";
 const ACP_PROTOCOL_VERSION = 1;
 const STDERR_RING_LIMIT = 200;
 const EXIT_GRACE_MS = 2000;
+const CLOSE_WAIT_MS = 1000;
 const READ_KINDS = new Set(["read", "search"]);
 const WRITE_KINDS = new Set(["edit", "write", "delete", "move"]);
 const EXECUTE_KINDS = new Set(["execute", "bash", "shell", "terminal"]);
@@ -271,9 +272,6 @@ function buildCliArgs(permissionMode, sandbox) {
   if (permissionMode === "full") {
     return ["acp", "--dangerously-skip-permissions", "--disable-telemetry"];
   }
-  if (permissionMode === "sandbox") {
-    return ["acp", "--sandbox", "--disable-telemetry"];
-  }
   return ["acp", ...(sandbox ? ["--sandbox"] : []), "--disable-telemetry"];
 }
 
@@ -301,6 +299,19 @@ function resolveSpawnTarget(rawCmd, cliArgs, env) {
   return resolvePlatformCommand(resolvedCmd, cliArgs, env);
 }
 
+async function waitForExit(proc) {
+  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      proc.off("exit", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, CLOSE_WAIT_MS);
+    proc.once("exit", finish);
+  });
+}
+
 export class AcpWorkerClient {
   constructor({
     workerId,
@@ -326,7 +337,7 @@ export class AcpWorkerClient {
     this.gatewayUrl = gatewayUrl;
     this.gatewayToken = gatewayToken;
     this.permissionMode = permissionMode;
-    this.sandbox = Boolean(sandbox);
+    this.sandbox = permissionMode === "sandbox" || Boolean(sandbox);
     this.agyCmd = typeof agyCmd === "string" && agyCmd.trim() ? agyCmd.trim() : null;
     this.startupTimeoutMs =
       typeof startupTimeoutMs === "number" && Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
@@ -393,7 +404,7 @@ export class AcpWorkerClient {
       return;
     }
     try {
-      stdin.write(`${JSON.stringify(message)}\n`, callback);
+      stdin.write(jsonLine(message), callback);
     } catch (err) {
       callback?.(err);
     }
@@ -757,5 +768,6 @@ export class AcpWorkerClient {
       proc?.stdin?.end();
     } catch {}
     if (!treeFirst && stillRuns) await endChildTree(proc);
+    if (stillRuns) await waitForExit(proc);
   }
 }

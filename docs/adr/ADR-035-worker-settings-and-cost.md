@@ -22,7 +22,7 @@ The broker did not read the `workers` section of `onboarding.json`. A worker sta
 ## Decision
 - The settings of `/ignis-onboarding` are read at each spawn.
 - No file means off. A file that cannot be loaded refuses the spawn; it does not fall back to the defaults.
-- Only the spawn is gated. A running worker can always be read, cancelled and stopped; one that is still starting has no turn to cancel (ADR-049).
+- Only the spawn is gated. A running worker can always be read and stopped; a cancel needs a running turn (ADR-049).
 - The saved model and sandbox apply when the caller names none. The saved maximum of workers always applies. A worker that is starting counts once.
 - The DeepSeek key is read at each spawn too. A changed key goes to the running gateway, which uses it for the next request of every worker; the gateway is not restarted, and the old keys stay redacted.
 - Each turn is priced when it ends, at the rate of that moment, and added to the worker's cost. A turn that still runs is priced at the rate of the read.

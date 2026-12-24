@@ -558,6 +558,18 @@ describe("headless-cli: agy builders, parser, and acceptance helpers", () => {
     });
   }
 
+  it("agy gets a diff with U+2028 and U+2029 escaped, in one line", () => {
+    withTempDir((dir) => {
+      const diff = "+a\u2028b\u2029c";
+      const res = withEnv({ IGNIS_AGY_CMD: createEchoStub(dir) }, () =>
+        invokeBackend("agy", "Review.", "gemini-4-neon-high", null, { cwd: dir, input: diff, timeoutMs: 15_000 })
+      );
+      const { stdin } = JSON.parse(res.stdout);
+      assert.doesNotMatch(stdin, /[\u2028\u2029]/);
+      assertUntrustedBlock(JSON.parse(stdin).message.content, diff, `${HEADLESS_REVIEW_MARKER}\nReview.\n\n`);
+    });
+  });
+
   it("codex input that does not repeat the prompt is wrapped whole, after the prompt", () => {
     withTempDir((dir) => {
       const res = withEnv({ IGNIS_CODEX_CMD: createEchoStub(dir) }, () =>
