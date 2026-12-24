@@ -26,9 +26,9 @@ import {
   MAX_WORKERS_LIMIT,
   MODEL_ID_RE,
   VALID_WORKER_MODELS,
-  resolveDeepSeekApiKey,
+  resolveProviderKey,
 } from "../workers/constants.mjs";
-import { PROVIDER_IDS } from "../workers/providers/index.mjs";
+import { PROVIDER_IDS, READY_PROVIDER_IDS } from "../workers/providers/index.mjs";
 
 const VALID_TRACKER_KINDS = new Set(["none", "linear", "itsaplan", "github", "other"]);
 export const VALID_REVIEW_STRATEGIES = new Set([
@@ -46,7 +46,7 @@ const HEADLESS_STRATEGIES = new Set(["antigravity_first", "headless_always"]);
 const PLAN_NO_CHAIN_STRATEGIES = new Set(["disabled", "native_subagent"]);
 
 const VALID_HEADLESS_BACKENDS = new Set(["claude", "codex"]);
-const VALID_WORKER_PROVIDERS = new Set(["deepseek"]);
+const RETIRED_DEEPSEEK_MODELS = new Set(["deepseek-chat", "deepseek-reasoner"]);
 export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
   "disabled",
   "chain",
@@ -142,22 +142,48 @@ function isValidHeadlessModel(value) {
   );
 }
 
+function matches(value, pattern) {
+  return typeof value === "string" && pattern.test(value);
+}
+
+function isRetiredWorkerModel(provider, model) {
+  return (provider === null || provider === "deepseek") && RETIRED_DEEPSEEK_MODELS.has(model);
+}
+
 function normalizeWorkerChoice(stored) {
   if (!isPlainObject(stored)) {
     const { provider, defaultModel } = defaultOnboardingState().workers;
     return { provider, defaultModel };
   }
   const provider = PROVIDER_IDS.includes(stored.provider) ? stored.provider : null;
-  const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
-  let defaultModel = VALID_WORKER_MODELS.has(stored.defaultModel) ? stored.defaultModel : DEFAULT_WORKER_MODEL;
-  if (provider !== null && provider !== "deepseek") {
-    defaultModel = matches(stored.defaultModel, MODEL_ID_RE) ? stored.defaultModel : null;
+  if (!matches(stored.defaultModel, MODEL_ID_RE) || isRetiredWorkerModel(provider, stored.defaultModel)) {
+    return { provider, defaultModel: provider === null || provider === "deepseek" ? DEFAULT_WORKER_MODEL : null };
   }
   return {
     provider,
-    defaultModel,
+    defaultModel: stored.defaultModel,
     ...(matches(stored.defaultEffort, EFFORT_RE) ? { defaultEffort: stored.defaultEffort } : {}),
   };
+}
+
+function mergeWorkers(current, patch) {
+  if (!isPlainObject(patch)) return current;
+  const merged = { ...current, ...patch };
+  const isNewProvider = merged.provider !== current.provider;
+  if (isNewProvider && patch.defaultModel === undefined) {
+    throw new Error(
+      `invalid onboarding state: a new workers.provider needs workers.defaultModel, a model of ${merged.provider}; the saved model belongs to the old provider`
+    );
+  }
+  if (isRetiredWorkerModel(merged.provider, patch.defaultModel)) {
+    throw new Error(
+      `invalid onboarding state: workers.defaultModel "${patch.defaultModel}" is retired; choose another one, such as ${[...VALID_WORKER_MODELS].join(", ")}`
+    );
+  }
+  if ((isNewProvider || merged.defaultModel !== current.defaultModel) && patch.defaultEffort === undefined) {
+    delete merged.defaultEffort;
+  }
+  return merged;
 }
 
 function cloneChainStep(step) {
@@ -639,10 +665,7 @@ export function saveOnboardingState(dataDir, patch = {}) {
       ...current.updateAlerts,
       ...(isPlainObject(patch.updateAlerts) ? patch.updateAlerts : {}),
     },
-    workers: {
-      ...current.workers,
-      ...(isPlainObject(patch.workers) ? patch.workers : {}),
-    },
+    workers: mergeWorkers(current.workers, patch.workers),
   };
 
   if (merged.completed) {
@@ -796,8 +819,9 @@ function firstInputError(input) {
       "workers",
       [
         ["enabled", isBoolean, "a boolean"],
-        ["provider", (v) => VALID_WORKER_PROVIDERS.has(v), oneOf(VALID_WORKER_PROVIDERS)],
-        ["defaultModel", (v) => VALID_WORKER_MODELS.has(v), oneOf(VALID_WORKER_MODELS)],
+        ["provider", (v) => READY_PROVIDER_IDS.includes(v), oneOf(READY_PROVIDER_IDS)],
+        ["defaultModel", (v) => matches(v, MODEL_ID_RE), "a model id"],
+        ["defaultEffort", (v) => v === null || matches(v, EFFORT_RE), "null or one word, such as high"],
         [
           "maxWorkers",
           (v) => Number.isInteger(v) && v >= 1 && v <= MAX_WORKERS_LIMIT,
@@ -1026,14 +1050,13 @@ export function probeMcpsAndClis(home, fromMcpPath) {
 export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
   const onboarding = loadOnboardingState(dataDir);
   const agy = probeAgyModels();
+  const keys = Object.fromEntries(READY_PROVIDER_IDS.map((id) => [id, resolveProviderKey(id, home) !== null]));
   return {
     onboarding,
     ...probeMcpsAndClis(home, fromMcpPath),
     codex: probeCodexModels(codexHome),
     agy: { ...agy, reviewNotice: agyReviewNotice(agy), workerNotice: agyWorkerNotice(agy) },
     localBrokerConfig: probeLocalBrokerConfig(dataDir, cwd),
-    workers: {
-      deepseekKeySet: Boolean(resolveDeepSeekApiKey(home)),
-    },
+    workers: { deepseekKeySet: keys.deepseek, keys },
   };
 }
