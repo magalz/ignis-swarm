@@ -4,8 +4,8 @@ import { fileURLToPath } from "node:url";
 import { postToDaemon } from "./broker/bridge.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { ensureDaemon } from "./broker/lifecycle.mjs";
-import { boundedEcho, isMainModule } from "./lib/common.mjs";
-import { nestedReposNote } from "./lib/git-changes.mjs";
+import { isMainModule } from "./lib/common.mjs";
+import { nestedReposNote, printableName } from "./lib/git-changes.mjs";
 import {
   DEEPSEEK_MODELS,
   VALID_DIFF_MODES,
@@ -281,7 +281,7 @@ async function cmdCancel({ home, dataDir, flags, asJson }) {
 function leftOutLines({ submodulesNotApplied = [], nestedRepos = [] }) {
   const lines = [];
   if (submodulesNotApplied.length > 0) {
-    const named = submodulesNotApplied.slice(0, MAX_NAMED_SUBMODULES).map((name) => boundedEcho(name, Infinity));
+    const named = submodulesNotApplied.slice(0, MAX_NAMED_SUBMODULES).map(printableName);
     const more = submodulesNotApplied.length - named.length;
     lines.push(`Not applied, because an apply never changes a submodule: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`);
   }

@@ -237,7 +237,7 @@ function showNewlyMarked(root, output, baseRev, diffOptions, runDiff) {
   return { output: Buffer.from(shown.join(""), "latin1") };
 }
 
-function printableName(name) {
+export function printableName(name) {
   return JSON.stringify(name).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
     char.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")
   );
