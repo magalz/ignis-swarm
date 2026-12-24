@@ -1263,6 +1263,7 @@ function makeStandIn(baseUrl, extra = {}) {
   return {
     id: "openrouter",
     label: "Stand-in",
+    ready: true,
     baseUrl,
     chatPath: "/api/v1/chat/completions",
     headers: () => ({}),
@@ -1387,6 +1388,45 @@ describe("DeepSeekGateway routes", () => {
       assert.throws(() => addOther({ apiKey: " " }), /non-empty apiKey/);
       assert.throws(() => addOther({ effort: "max" }), /maker\/other-model:fast has no effort "max"/);
       assert.throws(() => addOther({ effort: "low", spec: { ...OTHER_SPEC, efforts: null } }), /has no effort "low"/);
+    });
+  });
+
+  it("refuses a route to a provider that is not ready", async () => {
+    await withRoutes({ standIn: { ready: false } }, async ({ addOther }) => {
+      assert.throws(() => addOther(), { name: "Error", message: "The provider Stand-in is not ready" });
+    });
+  });
+
+  for (const [label, spec] of [["no spec", undefined], ["a null spec", null], ["a spec without an id", {}], ["a spec with a blank id", { id: " " }]]) {
+    it(`refuses a route with ${label}`, async () => {
+      await withRoutes({}, async ({ addOther }) => {
+        for (const effort of [null, "high"]) {
+          assert.throws(() => addOther({ spec, effort }), { name: "Error", message: "A route needs the spec of its model, with an id" });
+        }
+      });
+    });
+  }
+
+  it("forgets its routes when it closes, and keeps their tokens and keys masked", async () => {
+    let raw = "";
+    const respond = (res) => {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end(raw);
+    };
+    await withRoutes({ respond }, async ({ gw, addOther }) => {
+      const old = addOther();
+      raw = `refused ${old} sk-other-2222`;
+      await gw.close();
+      const { url } = await gw.start();
+      const send = (token) =>
+        fetch(`${url}/v1/chat/completions`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ messages: FIRST_TURN }),
+          signal: AbortSignal.timeout(5000),
+        });
+      assert.equal((await send(old)).status, 401);
+      assert.equal(await (await send(gw.token)).text(), "refused *** ***");
     });
   });
 

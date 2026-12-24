@@ -1149,6 +1149,18 @@ describe("WorkerPool gateway routes", () => {
     await h.pool.shutdown();
   }));
 
+  it("removes the route of every worker at a shutdown, before its process has ended", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    await h.spawn("w2");
+    const releases = ["w1", "w2"].map((id) => holdClose(h.acp.clients.get(id)));
+    const shutdown = h.pool.shutdown();
+    const open = openTokens(h);
+    for (const release of releases) release();
+    await shutdown;
+    assert.deepEqual(open, []);
+  }));
+
   const fail = () => {
     throw new Error("cannot be made");
   };
