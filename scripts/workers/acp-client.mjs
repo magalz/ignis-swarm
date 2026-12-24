@@ -300,13 +300,15 @@ function resolveSpawnTarget(rawCmd, cliArgs, env) {
 }
 
 async function waitForExit(proc) {
-  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
   await new Promise((resolve) => {
-    const timer = setTimeout(resolve, CLOSE_WAIT_MS);
-    proc.once("exit", () => {
+    const finish = () => {
       clearTimeout(timer);
+      proc.off("exit", finish);
       resolve();
-    });
+    };
+    const timer = setTimeout(finish, CLOSE_WAIT_MS);
+    proc.once("exit", finish);
   });
 }
 
