@@ -473,6 +473,88 @@ for (const [how, stop] of [
   });
 }
 
+const CANCEL = "notifications/cancelled";
+const message = (method, params, id) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
+const toolCall = (id, name, args) => message("tools/call", { name, arguments: args }, id);
+const cancel = (requestId) => message(CANCEL, { requestId, reason: "not needed" });
+const answersTo = ({ lines }, id) => lines.map((line) => JSON.parse(line)).filter((msg) => msg.id === id);
+const unfinished = (name) => ({ name, exitCode: null, timedOut: false, durationMs: null });
+const WAIT_FOR_GO = `import fs from "node:fs"; fs.writeFileSync("waiting", "");
+  setInterval(() => { if (fs.existsSync("go")) process.exit(0); }, 50);`;
+
+test("a cancelled check ends with its child, gets no answer, is reported as not finished, and the next check runs", async (t) => {
+  const ctx = setup(t);
+  const server = start(t, ctx, [script("unit", TREE), script("quick", "")]);
+  server.raw(toolCall("run", "run_check", { name: "unit" }));
+  await waitUntil("the check to start", () => readPids(ctx.repo).length === 2, 5000);
+  const pids = readPids(ctx.repo);
+  server.raw(cancel("run"));
+  await waitUntil("both processes to end", () => !pids.some(isPidAlive), 5000);
+  assert.match((await server.call("run_check", { name: "quick" })).text, /^quick: exit code 0/);
+  assert.deepEqual(answersTo(server, "run"), []);
+  const [first, second, ...rest] = server.report().checks;
+  assert.deepEqual(first, unfinished("unit"));
+  assert.deepEqual({ name: second.name, exitCode: second.exitCode }, { name: "quick", exitCode: 0 });
+  assert.deepEqual(rest, []);
+});
+
+test("a check that is cancelled while it waits never starts, and the check behind it runs", async (t) => {
+  const ctx = setup(t);
+  const started = `import fs from "node:fs"; fs.writeFileSync("started", "");`;
+  const server = start(t, ctx, [script("first", WAIT_FOR_GO), script("second", started), script("third", "")]);
+  const first = server.call("run_check", { name: "first" });
+  server.raw(toolCall("queued", "run_check", { name: "second" }));
+  const third = server.call("run_check", { name: "third" });
+  await waitUntil("the first check to start", () => fs.existsSync(path.join(ctx.repo, "waiting")), 5000);
+  server.raw(cancel("queued"));
+  await server.request("ping");
+  fs.writeFileSync(path.join(ctx.repo, "go"), "");
+  assert.match((await first).text, /^first: exit code 0/);
+  assert.match((await third).text, /^third: exit code 0/);
+  assert.deepEqual(answersTo(server, "queued"), []);
+  assert.equal(fs.existsSync(path.join(ctx.repo, "started")), false);
+  assert.deepEqual(server.report().checks.map(({ name }) => name), ["first", "third"]);
+});
+
+test("a cancelled git call gets no answer and the server goes on", async (t) => {
+  const server = start(t, setup(t));
+  server.raw(`${toolCall("git", "git_show", { rev: "HEAD" })}\n${cancel("git")}`);
+  for (let i = 0; i < 3; i += 1) assert.match((await server.call("git_show", { rev: "HEAD" })).text, /initial commit/);
+  assert.deepEqual(answersTo(server, "git"), []);
+});
+
+test("a cancel that names no open request changes nothing, and initialize is never cancelled", async (t) => {
+  const ctx = setup(t);
+  const server = start(t, ctx, [script("unit", WAIT_FOR_GO)]);
+  server.raw(`${message("initialize", {}, "init")}\n${cancel("init")}`);
+  await server.request("ping");
+  assert.equal(answersTo(server, "init").length, 1);
+  server.raw(toolCall("1", "run_check", { name: "unit" }));
+  await waitUntil("the check to start", () => fs.existsSync(path.join(ctx.repo, "waiting")), 5000);
+  for (const id of [1, "init", "unknown", null, undefined, {}, ["1"]]) server.raw(cancel(id));
+  for (const params of [undefined, null, "1", 1, ["1"]]) server.raw(message(CANCEL, params));
+  server.raw(message(CANCEL, { requestId: "1" }, "with-id"));
+  await server.request("ping");
+  assert.equal(answersTo(server, "with-id")[0].error.code, -32601);
+  fs.writeFileSync(path.join(ctx.repo, "go"), "");
+  await waitUntil("the answer", () => answersTo(server, "1").length === 1, 5000);
+  assert.match(answersTo(server, "1")[0].result.content[0].text, /^unit: exit code 0/);
+  assert.equal(server.report().checks[0].exitCode, 0);
+});
+
+test("when stdin closes right after a cancel, the check and the server end", async (t) => {
+  const ctx = setup(t);
+  const server = start(t, ctx, [script("unit", TREE)]);
+  server.raw(toolCall("run", "run_check", { name: "unit" }));
+  await waitUntil("the check to start", () => readPids(ctx.repo).length === 2, 5000);
+  const pids = readPids(ctx.repo);
+  server.child.stdin.end(cancel("run"));
+  assert.equal(await server.exited, 0);
+  await waitUntil("both processes to end", () => !pids.some(isPidAlive), 5000);
+  assert.deepEqual(answersTo(server, "run"), []);
+  assert.deepEqual(server.report().checks, [unfinished("unit")]);
+});
+
 test("a check behind a script ends with the server also when the report folder is gone", async (t) => {
   const ctx = setup(t);
   const wrapper = path.join(mk(t), WIN ? "long.cmd" : "long.sh");
