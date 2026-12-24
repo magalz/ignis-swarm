@@ -305,6 +305,7 @@ test("session-start first-run notice leaks no MCP secret", () => {
 for (const [label, payload] of [
   ["a payload without user input", {}],
   ["a payload flagged isSubagent", { lastUserInput: "audit", isSubagent: true }],
+  ["a native swarm worker", { lastUserInput: "audit", conversationId: "worker", rootConversationId: "main" }],
 ]) {
   test(`session-start shows no first-run notice for ${label}`, () => {
     withIso((iso) => {
@@ -728,6 +729,7 @@ test("session-start starts no memtrace or broker process for a payload with a tr
 for (const [label, extra] of [
   ["isSubagent", { isSubagent: true }],
   ["a parentConversationId", { parentConversationId: "parent-1" }],
+  ["the two ids of a native swarm worker", { conversationId: "worker", rootConversationId: "main" }],
 ]) {
   test(`session-start starts no memtrace or broker process for a payload with ${label}`, () => {
     const sc = slowChecksScenario(SLOW_CHECK_MS);

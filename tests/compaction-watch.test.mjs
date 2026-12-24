@@ -123,6 +123,15 @@ test("compaction-watch skips subagents even above the threshold", (t) => {
   assert.deepEqual(runHook({ conversationId: "conv-sub", transcriptPath, isSubagent: true }, iso), {});
 });
 
+test("compaction-watch stays silent and keeps no state in a native swarm worker, and prompts its main session", (t) => {
+  const { iso, transcriptPath, statePath } = setup(t);
+  fs.writeFileSync(transcriptPath, userInput() + pad(1, 110 * KB));
+  const payload = { conversationId: "conv-native", rootConversationId: "conv-root", transcriptPath };
+  assert.deepEqual(runHook(payload, iso), {});
+  assert.equal(fs.existsSync(statePath("conv-native")), false);
+  assert.match(messageOf(runHook({ ...payload, conversationId: "conv-root" }, iso)), PROMPT_TAG);
+});
+
 test("compaction-watch stays silent in the session of a broker worker", (t) => {
   const { iso, transcriptPath } = setup(t);
   fs.writeFileSync(transcriptPath, userInput() + pad(1, 110 * KB));
