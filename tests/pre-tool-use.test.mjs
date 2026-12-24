@@ -1030,6 +1030,12 @@ const CONTINUED_DELETIONS = [
     "rm -rf \\\n/Us(ers)", "rm -rf \\\n.", "rm -rf \\\n./", "rm -rf \\\n=rm", "rm -rf \\\n../x", "rm -rf \\\na/../..",
   ].map((command) => [command, "deny", "deny"]),
   ["rm -r -i \\\n  ./build", null, null],
+  ...["\r", "\u00a0", "\ufeff", "\v", "\f"].flatMap((mark) => [
+    [`rm -rf \\\n  ./build${mark}`, "deny", "deny"],
+    [`rm -rf \\\n  ./build${mark}\n`, "deny", "deny"],
+  ]),
+  ...["\r", "\u00a0", "\ufeff"].map((mark) => [`${mark}rm -rf \\\n  ./build`, "deny", "deny"]),
+  [" \t\nrm -rf \\\n  ./build \t\n\n", "deny", null],
 
   ...["rm -rf", "rm -r", "sudo rm -rf", "/usr/bin/rm -rf"].flatMap((head) =>
     ["\n  /", "\r\n  /", "\n  /*", "\n  ~", "\r\n  $HOME", '\n  "$HOME"/*', "\n  ./a \\\n  ~/", "\n  C:\\"].map((next) => [
@@ -1365,7 +1371,11 @@ for (const [label, target] of [
   ["separators after a home variable", `$HOME${"/".repeat(100_000)}x`],
   ["separators after a folder of homes", `/home${"/".repeat(100_000)}x`],
   ["separators after a drive", `/c${"/".repeat(100_000)}x`],
-  ["separators only", `x${"/".repeat(100_000)}x`],
+  ["separators only", `"x${"/".repeat(100_000)}x"`],
+  ["steps that stay in place", `"x${"/.".repeat(50_000)}/x"`],
+  ["spaces before it", `${" ".repeat(100_000)}x`],
+  ["tabs and spaces inside", `x${" \t".repeat(50_000)}y`],
+  ["dots and letters", `${"a.".repeat(50_000)}x`],
   ["an unclosed home variable", `"\${HOME:?${"a".repeat(100_000)}"`],
 ]) {
   test(`evaluateCommand is quick on a long argument with ${label}`, () => {
@@ -1375,6 +1385,19 @@ for (const [label, target] of [
     assert.ok(elapsed < 2000, `took ${elapsed} ms`);
   });
 }
+
+test("evaluateCommand is quick on a deletion continued over many lines", () => {
+  for (const [command, onWindows, elsewhere] of [
+    [`rm -rf x${" \\\n".repeat(33_000)}y`, "deny", null],
+    [`rm -rf x${" \\\n".repeat(33_000)}/`, "deny", "deny"],
+    [`rm -rf \\\n x${" \n".repeat(50_000)}y`, "deny", "deny"],
+  ]) {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, WINDOWS ? onWindows : elsewhere);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+  }
+});
 
 test("evaluateCommand does not treat an empty home as a deletion target", () => {
   assert.equal(withFakeHome("", () => evaluateCommand("rm -rf build")), null);
