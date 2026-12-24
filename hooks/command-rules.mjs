@@ -89,8 +89,10 @@ const WIDE_PREFIX_WORDS = new Map([
   ["env", /^(?:-[uCPa]|--unset|--chdir|--argv0)$/],
   ["exec", /^-a$/],
   ["coproc", null],
+  ["builtin", null],
+  ["chroot", /^--(?:userspec|groups)$/],
 ]);
-const SPLIT_STRING = /^(?:-[i0v]*S|--split-string(?:=|$))(.*)$/s;
+const SPLIT_STRING = /^(?:-[i0v]*S|--split-string(?:=|$))/;
 const NAMED_COPROCESS_BODY = new Set(["if", "while", "until"]);
 const PREFIX_POSITIONALS = new Map([["timeout", 1], ["flock", 1], ["chroot", 1], ["ssh", 1]]);
 const SH_FAMILY = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
@@ -399,7 +401,10 @@ function commandStart(words) {
     const valueFlag = prefixes.get(prefix);
     i += 1;
     while (i < words.length && words[i].cmp.startsWith("-")) {
-      if (wide && prefix === "env" && SPLIT_STRING.test(words[i].text)) return i;
+      if (wide && prefix === "env" && SPLIT_STRING.test(words[i].cmp)) {
+        words[i].splitsString = true;
+        return i;
+      }
       i += takesNextWord(valueFlag, words[i].cmp) ? 2 : 1;
     }
     if (prefix === "coproc" && NAMED_COPROCESS_BODY.has(words[i + 1]?.text)) i += 1;
@@ -419,6 +424,18 @@ function joinWords(words) {
     .join(" ");
 }
 
+function literalWord({ text, quoted, partial }) {
+  const literal = quoted || text === "" || /[\s;&|()<>'"`$\\]/.test(text) ? `'${text.replaceAll("'", `'"'"'`)}'` : text;
+  return partial ? `$()${literal}` : literal;
+}
+
+function splitStringCommand({ text, cmp }, rest) {
+  const end = text.indexOf(cmp.startsWith("--") ? "=" : "S");
+  const attached = end === -1 ? "" : text.slice(end + 1);
+  const [script, after] = attached === "" ? [rest[0]?.text ?? "", rest.slice(1)] : [attached, rest];
+  return ["env", script, ...after.map(literalWord)].join(" ");
+}
+
 function isPowerShellFlag({ cmp }, full) {
   return cmp.length >= 2 && full.startsWith(cmp.toLowerCase());
 }
@@ -426,16 +443,10 @@ function isPowerShellFlag({ cmp }, full) {
 function shellPayload(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
-  if (wide) {
-    const split = SPLIT_STRING.exec(words[start].text);
-    if (split !== null) {
-      const script = split[1] || (rest.shift()?.text ?? "");
-      return `env ${script}${joinWords([{ text: "" }, ...rest])}`;
-    }
-    if (names.includes("eval")) {
-      if (rest[0]?.cmp === "--") rest.shift();
-      return rest.map(({ text }) => text).join(" ");
-    }
+  if (words[start].splitsString) return splitStringCommand(words[start], rest);
+  if (wide && names.includes("eval")) {
+    if (rest[0]?.cmp === "--") rest.shift();
+    return rest.map(({ text }) => text).join(" ");
   }
   if (names.some((name) => SH_FAMILY.has(name))) {
     const flag = rest.findIndex((word) => SH_COMMAND_FLAG.test(word.cmp));
