@@ -104,6 +104,7 @@ const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const EXEC_END = new Set([";", "+", "\\"]);
 const SH_COMMAND_FLAG = /^-[A-Za-z0-9]*c[A-Za-z0-9]*$/;
 const SH_LETTERS_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+const SH_STDIN_FLAG = /^-[A-Za-z]*s[A-Za-z]*$/;
 const SH_SHORT_OPTIONS = /^[-+][A-Za-z0-9]*$/;
 const SH_LONG_OPTION = /^[-+]-(?:[A-Za-z_][\w-]*(?:=[\w-]+)?)?$/;
 const SH_OPTION_NAME = /^\w[\w-]*$/;
@@ -485,7 +486,8 @@ function readsStdin(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
   if (names.some((name) => SH_FAMILY.has(name))) {
-    const end = rest.findIndex((word) => SH_OPTIONS_END.has(word.cmp));
+    const stdin = rest.findIndex((word) => SH_STDIN_FLAG.test(word.cmp));
+    const end = rest.findIndex((word, at) => SH_OPTIONS_END.has(word.cmp) || (stdin !== -1 && at > stdin && !isShellOption(word)));
     const options = end === -1 ? rest : rest.slice(0, end);
     return !options.some((word) => SH_LETTERS_COMMAND_FLAG.test(word.cmp));
   }
