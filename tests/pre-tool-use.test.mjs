@@ -1371,7 +1371,6 @@ for (const [command, plain] of [
     [`env -S 'rm -Recurse' ${target}`, "rm -rf /"],
   ]),
   ["env -S 'Remove-Item -Recurse' '-Path:C:\\'", "ls"],
-  ["env -S 'find .' '-exec' rm -rf / ';'", "find . '-exec' rm -rf / ';'"],
   ["env -S 'find .' -exec rm -rf / ';'", "rm -rf /"],
   ["env -S 'find .' -exec rm -rf / \\;", "rm -rf /"],
   ["env -S'rm -rf / /git'", "rm -rf /"],
@@ -1383,7 +1382,6 @@ for (const [command, plain] of [
   ["env -S'echo /rm' -rf /", "ls"],
   ["env -S'echo /git' reset --hard", "ls"],
   ["env --split-string='echo /git' reset --hard", "ls"],
-  ["env -S'echo /find' -exec rm -rf / ';'", "ls"],
   ["env -S'echo /iex' 'git reset --hard'", "ls"],
   ["env -S'echo /node' ignis-broker.mjs trust", "ls"],
   ["echo 'git reset --hard' | env -S'echo /bash'", "ls"],
@@ -1420,6 +1418,7 @@ for (const [command, plain] of [
 
 for (const command of [
   "sudo --user rm -rf /", "sudo -nu rm -rf /", "exec -a rm -rf /", "env -iu rm -rf /", "env --unset git reset --hard", "A[1]=/rm -rf /", "exec -a git push -f origin main", "env -S echo git reset --hard",
+  "env -S 'find .' '-exec' rm -rf / ';'", "env -S'echo /find' -exec rm -rf / ';'",
 ]) {
   test(`evaluateCommand still denies ${JSON.stringify(command)}`, () => {
     assert.equal(evaluateCommand(command)?.decision, "deny");

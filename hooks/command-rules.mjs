@@ -90,7 +90,7 @@ const WIDE_PREFIX_WORDS = new Map([
   ["exec", /^-a$/],
   ["coproc", null],
   ["builtin", null],
-  ["chroot", /^--(?:userspec|groups)$/],
+  ["chroot", /^(?:-[ugG]|--(?:userspec|groups))$/],
 ]);
 const SPLIT_STRING = /^(?:-[i0v]*S|--split-string(?:=|$))/;
 const NAMED_COPROCESS_BODY = new Set(["if", "while", "until"]);
@@ -246,7 +246,7 @@ function scan(script, escapes, stringMode, ticks) {
   };
   const opensGitArgument = () => {
     if (ticks !== TICK_ESCAPE || frame.unclear) return false;
-    frame.git ||= frame.words[commandStart(frame.words)]?.names.includes("git") === true;
+    frame.git ||= frame.words[commandStart(frame.words).start]?.names.includes("git") === true;
     return frame.git;
   };
   const skipHeredocs = (position) => {
@@ -401,16 +401,13 @@ function commandStart(words) {
     const valueFlag = prefixes.get(prefix);
     i += 1;
     while (i < words.length && words[i].cmp.startsWith("-")) {
-      if (wide && prefix === "env" && SPLIT_STRING.test(words[i].cmp)) {
-        words[i].splitsString = true;
-        return i;
-      }
+      if (wide && prefix === "env" && SPLIT_STRING.test(words[i].cmp)) return { start: i, splitsString: true };
       i += takesNextWord(valueFlag, words[i].cmp) ? 2 : 1;
     }
     if (prefix === "coproc" && NAMED_COPROCESS_BODY.has(words[i + 1]?.text)) i += 1;
     i += PREFIX_POSITIONALS.get(prefix) ?? 0;
   }
-  return i;
+  return { start: i, splitsString: false };
 }
 
 function joinWords(words) {
@@ -424,16 +421,10 @@ function joinWords(words) {
     .join(" ");
 }
 
-function literalWord({ text, quoted, partial }) {
-  const literal = quoted || text === "" || /[\s;&|()<>'"`$\\]/.test(text) ? `'${text.replaceAll("'", `'"'"'`)}'` : text;
-  return partial ? `$()${literal}` : literal;
-}
-
-function splitStringCommand({ text, cmp }, rest) {
-  const end = text.indexOf(cmp.startsWith("--") ? "=" : "S");
-  const attached = end === -1 ? "" : text.slice(end + 1);
-  const [script, after] = attached === "" ? [rest[0]?.text ?? "", rest.slice(1)] : [attached, rest];
-  return ["env", script, ...after.map(literalWord)].join(" ");
+function splitString([option, ...rest]) {
+  const end = option.text.indexOf(option.cmp.startsWith("--") ? "=" : "S");
+  const attached = end === -1 ? "" : option.text.slice(end + 1);
+  return attached === "" ? [rest[0]?.text ?? "", rest.slice(1)] : [attached, rest];
 }
 
 function isPowerShellFlag({ cmp }, full) {
@@ -443,7 +434,6 @@ function isPowerShellFlag({ cmp }, full) {
 function shellPayload(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
-  if (words[start].splitsString) return splitStringCommand(words[start], rest);
   if (wide && names.includes("eval")) {
     if (rest[0]?.cmp === "--") rest.shift();
     return rest.map(({ text }) => text).join(" ");
@@ -728,9 +718,15 @@ function evaluateSegment(segment, depth) {
   for (const doc of docs) {
     if (doc.expand && decided(evaluateScript(doc.text, depth + 1, true))) return verdict;
   }
-  const start = commandStart(words);
+  const { start, splitsString } = commandStart(words);
   if (start >= words.length) {
     if (words.length > 0) pipe.segs.push(segment);
+    return verdict;
+  }
+  if (splitsString) {
+    const [script, following] = splitString(words.slice(start));
+    if (decided(evaluateScript(`env ${script}`, depth + 1, false, { ...segment, words: following }))) return verdict;
+    pipe.segs.push(segment);
     return verdict;
   }
   const { names } = words[start];
@@ -765,18 +761,28 @@ function evaluateSegment(segment, depth) {
   return verdict;
 }
 
-function evaluateScript(script, depth, stringMode = false) {
+function continueSegment(segment, { words, docs, strings, pipe }) {
+  segment.words = segment.words.concat(words);
+  segment.docs = segment.docs.concat(docs);
+  segment.strings = segment.strings.concat(strings);
+  segment.pipe.segs = pipe.segs.slice();
+}
+
+function evaluateScript(script, depth, stringMode = false, following = null) {
   if (depth > MAX_DEPTH) return forceAsk(NESTING_REASON);
   const dialects = [
     [script.replace(/\\\r?\n/g, ""), true, TICK_SUBSTITUTE],
     [script.replace(/`\r?\n/g, ""), false, TICK_ESCAPE],
     [script.replace(/\^\r?\n/g, ""), false, TICK_LITERAL],
   ];
+  const followingWork = following === null ? 0 : following.words.reduce((sum, { text }) => sum + text.length + 1, following.pipe.segs.length);
   let verdict = null;
   for (const [joined, escapes, ticks] of dialects) {
-    work += joined.length;
+    work += joined.length + followingWork;
     if (work > MAX_WORK) return strongest(verdict, forceAsk(WORK_REASON));
-    for (const segment of scan(joined, escapes, stringMode, ticks)) {
+    const segments = scan(joined, escapes, stringMode, ticks);
+    if (following !== null) continueSegment(segments.at(-1), following);
+    for (const segment of segments) {
       verdict = strongest(verdict, evaluateSegment(segment, depth));
       if (verdict?.decision === "deny") return verdict;
     }
