@@ -1649,6 +1649,16 @@ describe("DeepSeekGateway errors inside an answer of 200", () => {
     }
   }
 
+  it("adds no choices to an error that came without them", async () => {
+    const respond = (res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { code: 429, message: "for acc-77" } }));
+    };
+    await withRoutes({ respond, standIn }, async ({ send, addOther }) => {
+      assert.deepEqual(await (await send(addOther())).json(), { error: { code: 429, message: RATE_SENTENCE } });
+    });
+  });
+
   it("does the same for an answer that is no stream", async () => {
     const respond = (res, body) => {
       res.writeHead(200, { "Content-Type": "application/json" });

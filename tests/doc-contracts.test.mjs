@@ -233,7 +233,8 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
 });
 
 test("every skill stays below the 24,000 bytes that Antigravity loads, also with Windows line ends", () => {
-  for (const name of fs.readdirSync(path.join(ROOT, "skills"))) {
+  const folders = fs.readdirSync(path.join(ROOT, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  for (const { name } of folders) {
     const content = readRepoFile("skills", name, "SKILL.md").replace(/\r?\n/g, "\r\n");
     const bytes = Buffer.byteLength(content, "utf8");
     assert.ok(bytes < 24_000, `skills/${name}/SKILL.md has ${bytes} bytes; move details to its references folder`);
