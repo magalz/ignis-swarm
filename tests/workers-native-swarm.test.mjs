@@ -462,8 +462,8 @@ describe("readNativeSwarmSnapshot multi-swarm selection and graceful fallbacks",
   });
 });
 
-describe("readNativeSwarmSnapshot read-only worktree diff and 2000ms cache", () => {
-  it("computes redacted read-only diff for share/branch worktrees with 2000ms TTL cache and skips inherit", () => {
+describe("readNativeSwarmSnapshot read-only worktree diff and 10 s cache", () => {
+  it("computes redacted read-only diff for share/branch worktrees with a 10 s cache and skips inherit", () => {
     const root = makeTempDir();
     const brainDir = path.join(root, "brain");
     try {
@@ -530,7 +530,7 @@ describe("readNativeSwarmSnapshot read-only worktree diff and 2000ms cache", () 
       assert.equal(fs.readFileSync(path.join(repoRoot, "app.mjs"), "utf8"), "export const v = 1;\n");
 
       fs.writeFileSync(path.join(worktreePath, "app.mjs"), "export const v = 999;\n", "utf8");
-      clock += 1_500;
+      clock += 9_999;
       const cachedSnap = readNativeSwarmSnapshot({
         brainDir,
         selectedId: "native:worker-share",
@@ -540,7 +540,7 @@ describe("readNativeSwarmSnapshot read-only worktree diff and 2000ms cache", () 
       assert.equal(cachedSnap.selected.diff.patch.includes("export const v = 2;"), true);
       assert.equal(cachedSnap.selected.diff.patch.includes("export const v = 999;"), false);
 
-      clock += 600;
+      clock += 1;
       const refreshedSnap = readNativeSwarmSnapshot({
         brainDir,
         selectedId: "native:worker-share",
@@ -572,6 +572,38 @@ describe("readNativeSwarmSnapshot read-only worktree diff and 2000ms cache", () 
         now,
       });
       assert.equal(nonNativeSelected.selected, null);
+    } finally {
+      removeDirQuiet(root);
+    }
+  });
+
+  it("needs no git for a second snapshot 3 s after the first, also when the folder is no repository", () => {
+    const root = makeTempDir();
+    const brainDir = path.join(root, "brain");
+    const noGit = path.join(root, "no-git");
+    const plainDir = path.join(root, "plain");
+    fs.mkdirSync(noGit);
+    fs.mkdirSync(plainDir);
+    try {
+      const { worktreePath } = createGitRepoWithWorktree(root);
+      fs.writeFileSync(path.join(worktreePath, "app.mjs"), "export const v = 2;\n", "utf8");
+      const member = (workspace) => ({ phase: "RUNNING", workspace_mode: "share", workspace });
+      createSwarmFixture(brainDir, "swarm-poll", {
+        membersJson: { members: { repo: member(worktreePath), plain: member(plainDir) } },
+      });
+      const read = (selectedId, ms, PATH) =>
+        readNativeSwarmSnapshot({ brainDir, selectedId, now: () => ms, env: { ...process.env, Path: PATH, PATH } }).selected.diff;
+      const withGit = process.env.PATH;
+
+      const first = read("native:repo", 1_000, withGit);
+      assert.equal(first.files.length, 1);
+      assert.deepEqual(read("native:repo", 4_000, noGit), first);
+      assert.equal(read("native:repo", 11_000, noGit), null, "without git a new diff is not possible");
+
+      assert.equal(read("native:plain", 1_000, withGit), null);
+      git(plainDir, ["init"]);
+      git(plainDir, ["commit", "--allow-empty", "-m", "initial"]);
+      assert.equal(read("native:plain", 4_000, withGit), null);
     } finally {
       removeDirQuiet(root);
     }
@@ -860,7 +892,7 @@ describe("readNativeSwarmSnapshot nested repositories", () => {
       });
       let clock = 1_700_000_000_000;
       const readDiff = () => {
-        clock += 5_000;
+        clock += 10_000;
         const now = () => clock;
         return readNativeSwarmSnapshot({ brainDir, selectedId: "native:w1", secrets: [secret], now }).selected.diff;
       };
