@@ -917,7 +917,7 @@ process.stdout.write("stdout echo ${dotenvSecret} and ${envDeepSeekSecret}\\nSta
         const rawDisk = fs.readFileSync(runFiles[0], "utf8");
         assert.equal(rawDisk.includes(dotenvSecret), false, `${spec.role} disk JSON leaked .env secret`);
         assert.equal(rawDisk.includes(envDeepSeekSecret), false, `${spec.role} disk JSON leaked DEEPSEEK_API_KEY`);
-        assert.ok(rawDisk.includes("***"));
+        assert.match(rawDisk, /stdout echo \[REDACTED\] and \[REDACTED\]/);
 
         const stored = JSON.parse(rawDisk);
         assert.equal(stored.state, "passed", `${spec.role} run did not complete: ${stored.reason}`);

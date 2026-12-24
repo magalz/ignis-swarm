@@ -5,7 +5,7 @@ import { brokerDataDir, brokerHome } from "../scripts/broker/config.mjs";
 import { readStdin, sanitizeConversationId } from "./lib.mjs";
 
 const REDACTED = "[REDACTED]";
-const MAX_SCANNED_CHARS = 8192;
+export const MAX_SCANNED_CHARS = 8192;
 const MAX_STORED_COMMAND_CHARS = 240;
 const MAX_STORED_ERROR_CHARS = 1000;
 const MAX_ERROR_DEPTH = 10;

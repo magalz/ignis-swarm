@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { redactSecrets } from "../../hooks/post-tool-use.mjs";
+import { MAX_SCANNED_CHARS, redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { isPlainObject, pause } from "../lib/common.mjs";
 import {
   MAX_REVIEW_EVENTS,
@@ -133,13 +133,19 @@ function longestPart(secrets, maxChars, matches) {
 }
 
 export function redactCliOutput(text, secrets) {
-  const present = secrets.filter((secret) => secret.length >= MIN_SECRET_PART_CHARS && text.includes(secret));
-  return redactSecrets(text)
+  const longestSecret = secrets.reduce((longest, secret) => Math.max(longest, secret.length), 0);
+  const scanned = text.slice(0, MAX_SCANNED_CHARS + longestSecret + 1);
+  const present = secrets.filter((secret) => secret.length >= MIN_SECRET_PART_CHARS && scanned.includes(secret));
+  return redactSecrets(scanned)
     .split(SHAPE_MASK)
-    .map((part, index) => {
-      const head = index === 0 ? 0 : longestPart(present, part.length, (s, n) => part.startsWith(s.slice(-n)));
+    .map((part, index, parts) => {
+      const isFirst = index === 0;
+      const isLast = index === parts.length - 1;
+      if (!isFirst && !isLast && part.length >= MIN_SECRET_PART_CHARS && present.some((s) => s.includes(part))) return "***";
+      const head = isFirst ? 0 : longestPart(present, part.length, (s, n) => part.startsWith(s.slice(-n)));
       const rest = part.slice(head);
-      const tail = longestPart(present, rest.length, (s, n) => rest.endsWith(s.slice(0, n)));
+      const isWholeEnd = isLast && text.length <= MAX_SCANNED_CHARS;
+      const tail = isWholeEnd ? 0 : longestPart(present, rest.length, (s, n) => rest.endsWith(s.slice(0, n)));
       const middle = redactSecretValues(rest.slice(0, rest.length - tail), present);
       return `${head ? "***" : ""}${middle}${tail ? "***" : ""}`;
     })
@@ -213,7 +219,7 @@ function normalizeSecrets(secrets) {
 
 function redactOptional(value, secrets) {
   if (value === undefined || value === null) return null;
-  return redactSecretValues(String(value), secrets);
+  return redactCliOutput(String(value), secrets);
 }
 
 function normalizeStep(step) {
@@ -540,7 +546,8 @@ export function createReviewRunRecorder({
     const pending = heldText[streamName] + text;
     const { held } = splitRedactedText(pending, secretList);
     const end = pending.length - held.length;
-    const cut = held ? pending.slice(0, end).lastIndexOf("\n") + 1 : end;
+    const lineStart = pending.slice(0, end).lastIndexOf("\n") + 1;
+    const cut = held && pending.length - lineStart <= MAX_SCANNED_CHARS ? lineStart : end;
     heldText[streamName] = pending.slice(cut);
     if (cut === 0) return;
     pushEvent(streamName, boundEventText(redactCliOutput(pending.slice(0, cut), secretList)));
@@ -551,10 +558,8 @@ export function createReviewRunRecorder({
     for (const [streamName, pending] of Object.entries(heldText)) {
       heldText[streamName] = "";
       if (!pending) continue;
-      const { held } = splitRedactedText(pending, secretList);
-      const hidden = held.length >= MIN_HELD_SECRET_CHARS ? held.length : 0;
-      const shown = redactCliOutput(pending.slice(0, pending.length - hidden), secretList);
-      pushEvent(streamName, boundEventText(`${shown}${hidden ? "***" : ""}`));
+      const { shown, held } = splitRedactedText(redactCliOutput(pending, secretList), secretList);
+      pushEvent(streamName, boundEventText(shown + (held.length >= MIN_HELD_SECRET_CHARS ? "***" : held)));
     }
   }
 
@@ -643,7 +648,7 @@ export function createReviewRunRecorder({
       reason !== undefined && reason !== null ? redactOptional(reason, secretList) : record.reason;
     const redactedPreview =
       outputPreview !== undefined && outputPreview !== null
-        ? truncateChars(redactSecretValues(String(outputPreview), secretList), MAX_REVIEW_OUTPUT_PREVIEW_CHARS)
+        ? truncateChars(redactCliOutput(String(outputPreview), secretList), MAX_REVIEW_OUTPUT_PREVIEW_CHARS)
         : record.outputPreview;
     const finalDuration =
       durationMs !== undefined && durationMs !== null
@@ -695,7 +700,7 @@ export function createReviewRunRecorder({
     const ts = new Date().toISOString();
     const redactedReason =
       typeof reason === "string" && reason.trim()
-        ? redactSecretValues(reason, secretList)
+        ? redactOptional(reason, secretList)
         : CANCEL_REASON_DEFAULT;
 
     const active = findActiveAttempt(record.attempts);

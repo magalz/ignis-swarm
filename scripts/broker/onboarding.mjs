@@ -7,6 +7,7 @@ import { resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs
 import { boundedEcho, isPlainObject, parseJsonObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import {
   DEFAULT_AGY_GEMINI_MODEL,
+  DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE0_EFFORT,
   DEFAULT_PHASE4_EFFORT,
   DEFAULT_WORKER_MODELS,
@@ -499,16 +500,17 @@ function storedFieldWarnings(stored, loaded, section) {
       code: "unknown_review_key",
       message: `unknown key ${boundedEcho(key)} in ${section} ignored${fallback} (known keys: ${knownKeys.join(", ")})`,
     }));
-  const checks = [["effort", (v) => VALID_REVIEW_EFFORTS.has(v), `${loaded.effort} is used`]];
+  const checks = [["effort", (v) => VALID_REVIEW_EFFORTS.has(v), `it loads as ${loaded.effort}`]];
   if (HEADLESS_STRATEGIES.has(loaded.strategy) && loaded.fallbackChain === null) {
     const withoutBackend =
       loaded.strategy === "headless_always"
         ? "the review is unconfigured until /ignis-onboarding is run"
         : "the external review step is dropped";
-    checks.unshift(
-      ["headlessBackend", (v) => VALID_HEADLESS_BACKENDS.has(v), withoutBackend],
-      ["headlessModel", isValidHeadlessModel, "the external CLI uses its default model"]
-    );
+    if (loaded.headlessBackend !== null) {
+      const withoutModel = loaded.headlessBackend === "claude" ? `${DEFAULT_CLAUDE_CLI_MODEL} is used` : "codex uses its own default model";
+      checks.unshift(["headlessModel", isValidHeadlessModel, withoutModel]);
+    }
+    checks.unshift(["headlessBackend", (v) => VALID_HEADLESS_BACKENDS.has(v), withoutBackend]);
   }
   for (const [key, ok, effect] of checks) {
     const value = stored[key] ?? "";

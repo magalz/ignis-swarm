@@ -119,12 +119,12 @@ describe("workers/review-runs lifecycle, persistence, redaction, and snapshot", 
     assert.equal(stored.attempts[0].provider, "claude");
     assert.equal(stored.attempts[0].status, "failed");
     assert.equal(stored.attempts[0].durationMs, 1234);
-    assert.equal(stored.attempts[0].reason.includes("***"), true);
+    assert.equal(stored.attempts[0].reason, "auth failed with [REDACTED]");
     assert.equal(stored.attempts[1].provider, "agy");
     assert.equal(stored.attempts[1].model, "gemini-4-neon-high");
     assert.equal(stored.events.length <= MAX_REVIEW_EVENTS, true);
     assert.equal(stored.outputPreview.length <= MAX_REVIEW_OUTPUT_PREVIEW_CHARS, true);
-    assert.equal(stored.outputPreview.includes("***"), true);
+    assert.match(stored.outputPreview, /^Findings with \[REDACTED\] and \[REDACTED\]\nx+$/);
     assert.deepEqual(stored.usage, {
       inputTokens: 1200,
       outputTokens: 350,
