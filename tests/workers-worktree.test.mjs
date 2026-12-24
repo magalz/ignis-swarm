@@ -628,6 +628,44 @@ describe("what an apply leaves out", () => {
     });
   }
 
+  for (const ignoresCase of [true, false]) {
+    it(`${ignoresCase ? "leaves out" : "applies"} a file in a folder named like a removed submodule in capitals when core.ignoreCase is ${ignoresCase}`, () => {
+      withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+        git(repoRoot, ["config", "core.ignoreCase", String(ignoresCase)]);
+        removeSubmodule(worktreePath);
+        fs.mkdirSync(path.join(worktreePath, "SUB"));
+        fs.writeFileSync(path.join(worktreePath, "SUB", "a.txt"), "by the worker\n");
+        assert.deepEqual(run("apply").submodulesNotApplied, ["sub"]);
+        assert.equal(fs.existsSync(path.join(repoRoot, "SUB", "a.txt")), !ignoresCase);
+      });
+    });
+  }
+
+  it("removes a file that the worker moved to the place of a submodule and keeps its content in the worktree", () => {
+    withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+      removeSubmodule(worktreePath);
+      fs.mkdirSync(path.join(worktreePath, "sub"));
+      git(worktreePath, ["mv", "hello.txt", "sub/hello.txt"]);
+      assert.deepEqual(run("apply").submodulesNotApplied, ["sub"]);
+      assert.equal(git(repoRoot, ["status", "--porcelain"]), "D hello.txt");
+      assert.deepEqual(fs.readdirSync(path.join(repoRoot, "sub")), [".git"]);
+      assert.equal(fs.existsSync(path.join(worktreePath, "sub", "hello.txt")), true);
+    });
+  });
+
+  it("names a submodule once when git reports a new one as its copy", () => {
+    withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+      git(repoRoot, ["config", "diff.renames", "copies"]);
+      const commit = git(worktreePath, ["rev-parse", "HEAD:sub"]);
+      moveSubmodule(worktreePath);
+      git(worktreePath, ["update-index", "--add", "--cacheinfo", `160000,${commit},copy`]);
+      fs.mkdirSync(path.join(worktreePath, "copy"));
+      const { files, submodulesNotApplied } = run("apply");
+      assert.deepEqual(files, [{ path: "copy", status: "C100" }, { path: "sub", status: "M" }]);
+      assert.deepEqual(submodulesNotApplied, ["copy", "sub"]);
+    });
+  });
+
   it("names a new folder that is a git repository of its own in the diff, the check and the apply", () => {
     withWorker(null, ({ repoRoot, worktreePath, baseSha, run }) => {
       makeRepo(path.join(worktreePath, "deep", "nésted one"));
