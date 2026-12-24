@@ -251,6 +251,9 @@ test("the answer to the question is shown as it is typed, and a key typed there 
     [["N", "\r"], "N"],
     [["n", "\x7f", "y", "\r"], "n\b \by"],
     [[KEY, "\r"], ""],
+    [["yes-secret-0123456789", "\r"], ""],
+    [["No9-secret-0123456789", "\r"], ""],
+    [["y", "k", "\r"], "y\b \b"],
   ]) {
     const { text } = await run(["set", "deepseek"], { replies: [`${KEY}\r`, reply] });
     assert.ok(text.includes(`[y/N] ${shown}\n`), JSON.stringify(text));
