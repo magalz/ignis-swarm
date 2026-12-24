@@ -13,6 +13,7 @@ import {
   VALID_REVIEW_RUN_ROLES,
   VALID_REVIEW_RUN_STATES,
   WorkerError,
+  cutsSecret,
   redactSecretValues,
   splitRedactedText,
   truncateUtf8,
@@ -27,7 +28,7 @@ const RETRY_BACKOFF_MS = Object.freeze([10, 20, 40, 60, 80]);
 const CANCEL_REASON_DEFAULT = "cancelled from Ignis Workers UI";
 const STALE_PID_REASON = "review process exited unexpectedly (stale PID)";
 const MIN_HELD_SECRET_CHARS = 8;
-const MIN_SECRET_PART_CHARS = 4;
+const MIN_SECRET_CHARS = 4;
 const SHAPE_MASK = "[REDACTED]";
 const EVENT_TRUNCATION_MARKER = "...[truncated]";
 const EVENT_TRUNCATION_MARKER_BYTES = Buffer.byteLength(EVENT_TRUNCATION_MARKER, "utf8");
@@ -122,34 +123,62 @@ function truncateChars(text, maxChars) {
   return text.length <= maxChars ? text : text.slice(0, maxChars);
 }
 
-function longestPart(secrets, maxChars, matches) {
-  let longest = 0;
-  for (const secret of secrets) {
-    for (let length = Math.min(secret.length, maxChars); length > longest; length -= 1) {
-      if (matches(secret, length)) longest = length;
-    }
+function markSecrets(text, secrets, heldLength) {
+  const longest = secrets.reduce((max, secret) => Math.max(max, secret.length), 0);
+  const marks = new Uint8Array(Math.min(text.length, MAX_SCANNED_CHARS + longest));
+  const window = text.slice(0, marks.length);
+  for (const secret of secrets.filter(({ length }) => length >= MIN_SECRET_CHARS)) {
+    for (let at = window.indexOf(secret); at !== -1; at = window.indexOf(secret, at + 1)) marks.fill(1, at, at + secret.length);
   }
-  return longest >= MIN_SECRET_PART_CHARS ? longest : 0;
+  return marks.fill(1, text.length - heldLength);
 }
 
-export function redactCliOutput(text, secrets) {
-  const longestSecret = secrets.reduce((longest, secret) => Math.max(longest, secret.length), 0);
-  const scanned = text.slice(0, MAX_SCANNED_CHARS + longestSecret + 1);
-  const present = secrets.filter((secret) => secret.length >= MIN_SECRET_PART_CHARS && scanned.includes(secret));
-  return redactSecrets(scanned)
-    .split(SHAPE_MASK)
-    .map((part, index, parts) => {
-      const isFirst = index === 0;
-      const isLast = index === parts.length - 1;
-      if (!isFirst && !isLast && part.length >= MIN_SECRET_PART_CHARS && present.some((s) => s.includes(part))) return "***";
-      const head = isFirst ? 0 : longestPart(present, part.length, (s, n) => part.startsWith(s.slice(-n)));
-      const rest = part.slice(head);
-      const isWholeEnd = isLast && text.length <= MAX_SCANNED_CHARS;
-      const tail = isWholeEnd ? 0 : longestPart(present, rest.length, (s, n) => rest.endsWith(s.slice(0, n)));
-      const middle = redactSecretValues(rest.slice(0, rest.length - tail), present);
-      return `${head ? "***" : ""}${middle}${tail ? "***" : ""}`;
+function possibleStarts(text, parts) {
+  const last = parts.length - 1;
+  const earliest = [];
+  let from = 0;
+  for (const part of parts) {
+    earliest.push(text.indexOf(part, from));
+    if (earliest.at(-1) === -1) return null;
+    from = earliest.at(-1) + part.length;
+  }
+  if (!text.startsWith(parts[0]) || !text.endsWith(parts[last])) return null;
+  const starts = [];
+  let to = text.length;
+  for (let index = last; index >= 0; index -= 1) {
+    const latest = text.lastIndexOf(parts[index], to - parts[index].length);
+    starts[index] = [index === last ? latest : earliest[index], index === 0 ? 0 : latest];
+    to = latest;
+  }
+  return starts;
+}
+
+export function redactCliOutput(text, secrets, heldLength = 0) {
+  const marks = markSecrets(text, secrets, heldLength);
+  const scanned = text.slice(0, MAX_SCANNED_CHARS);
+  const parts = redactSecrets(text).split(SHAPE_MASK);
+  const starts = possibleStarts(scanned, parts);
+  if (!starts) return SHAPE_MASK;
+  return parts
+    .map((part, index) => {
+      if (!part) return part;
+      const hidden = new Uint8Array(part.length);
+      const [earliest, latest] = starts[index];
+      for (let at = earliest; at !== -1 && at <= latest; at = scanned.indexOf(part, at + 1)) {
+        for (let i = 0; i < part.length; i += 1) hidden[i] |= marks[at + i];
+      }
+      let out = "";
+      for (let i = 0; i < part.length; i += 1) {
+        if (!hidden[i]) out += part[i];
+        else if (!hidden[i - 1]) out += "***";
+      }
+      return out;
     })
     .join(SHAPE_MASK);
+}
+
+function lineStartBefore(text, at) {
+  return text.slice(0, at).lastIndexOf("\n") + 1;
 }
 
 function boundEventText(text) {
@@ -546,7 +575,8 @@ export function createReviewRunRecorder({
     const pending = heldText[streamName] + text;
     const { held } = splitRedactedText(pending, secretList);
     const end = pending.length - held.length;
-    const lineStart = pending.slice(0, end).lastIndexOf("\n") + 1;
+    let lineStart = lineStartBefore(pending, end);
+    while (lineStart > 0 && cutsSecret(pending, lineStart, secretList)) lineStart = lineStartBefore(pending, lineStart - 1);
     const cut = held && pending.length - lineStart <= MAX_SCANNED_CHARS ? lineStart : end;
     heldText[streamName] = pending.slice(cut);
     if (cut === 0) return;
@@ -558,8 +588,9 @@ export function createReviewRunRecorder({
     for (const [streamName, pending] of Object.entries(heldText)) {
       heldText[streamName] = "";
       if (!pending) continue;
-      const { shown, held } = splitRedactedText(redactCliOutput(pending, secretList), secretList);
-      pushEvent(streamName, boundEventText(shown + (held.length >= MIN_HELD_SECRET_CHARS ? "***" : held)));
+      const { held } = splitRedactedText(pending, secretList);
+      const heldLength = held.length >= MIN_HELD_SECRET_CHARS ? held.length : 0;
+      pushEvent(streamName, boundEventText(redactCliOutput(pending, secretList, heldLength)));
     }
   }
 
@@ -715,6 +746,7 @@ export function createReviewRunRecorder({
     record.childPid = null;
     record.finishedAt = record.finishedAt ?? ts;
     record.updatedAt = ts;
+    releaseHeldText();
     pushEvent("cancel", { reason: redactedReason });
 
     writeJsonAtomic(cancelFile, { runId, cancelledAt: ts, reason: redactedReason });
