@@ -1591,6 +1591,7 @@ describe("DeepSeekGateway errors inside an answer of 200", () => {
   const failure = (code) => ({
     id: "c",
     error: { code, message: "raw sk-other-2222 for acc-77", metadata: { raw: "acc-77" } },
+    metadata: { workspace: "acc-77" },
     choices: [{ index: 0, delta: { content: "" }, finish_reason: "error" }],
   });
   const standIn = {
@@ -1633,7 +1634,10 @@ describe("DeepSeekGateway errors inside an answer of 200", () => {
     await withRoutes({ respond, standIn }, async ({ send, addOther }) => {
       const token = addOther();
       for (const [code, shown] of [[500, "raw *** for acc-77"], [429, RATE_SENTENCE]]) {
-        assert.equal((await (await send(token, { code })).json()).error.message, shown);
+        const text = await (await send(token, { code })).text();
+        const answer = JSON.parse(text);
+        assert.deepEqual([answer.id, answer.error.message, answer.choices.length], ["c", shown, 1]);
+        assert.equal(text.includes("acc-77"), code !== 429);
       }
     });
   });
