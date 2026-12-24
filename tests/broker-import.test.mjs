@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv, mkTemp, runNode } from "./helpers.mjs";
-import { resolveConfig, mergeServersConfig, importMcpConfig, writeDotenvSecrets } from "../scripts/broker/config.mjs";
+import { resolveConfig, mergeServersConfig, importMcpConfig, removeDotenvSecret, writeDotenvSecrets } from "../scripts/broker/config.mjs";
 
 const BROKER_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "ignis-broker.mjs");
 
@@ -334,6 +334,53 @@ test("writeDotenvSecrets never reuses a leftover temp file or its mode", { skip:
   assert.equal(fs.statSync(envPath).mode & 0o777, 0o600);
   assert.equal(fs.readFileSync(envPath, "utf8"), `IGNIS_S_K="${value}"\n`);
   assert.deepEqual(fs.readdirSync(home).filter((f) => f.endsWith(".tmp") && f !== path.basename(leftover)), []);
+});
+
+test("writing and removing a key leave every other byte of .env as it is", (t) => {
+  const home = mkTemp("ignis-dotenv-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const envPath = path.join(home, ".env");
+  const before = "# caf\xe9\r\nA=1\n";
+  const after = " B = '2' \r\n\n#K=no\nLAST=3";
+  const read = () => fs.readFileSync(envPath, "latin1");
+  fs.writeFileSync(envPath, `${before}K=old\r\n${after}`, "latin1");
+
+  writeDotenvSecrets(home, new Map([["K", "new"]]));
+  assert.equal(read(), `${before}K="new"\r\n${after}`);
+  assert.equal(removeDotenvSecret(home, "K"), true);
+  assert.equal(read(), `${before}${after}`);
+  assert.equal(removeDotenvSecret(home, "K"), false);
+  writeDotenvSecrets(home, new Map([["K", "\u20ac"]]));
+  assert.equal(read(), `${before}${after}\r\nK="\xe2\x82\xac"\r\n`);
+});
+
+test("removing a key without a .env file creates none", (t) => {
+  const home = mkTemp("ignis-dotenv-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  assert.equal(removeDotenvSecret(home, "K"), false);
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test("writing and removing a key keep a .env that is a symbolic link", (t) => {
+  const home = mkTemp("ignis-dotenv-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const envPath = path.join(home, ".env");
+  const target = path.join(home, "elsewhere", "secrets.env");
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, "A=1\n");
+  try {
+    fs.symlinkSync(target, envPath, "file");
+  } catch (err) {
+    if (err.code !== "EPERM") throw err;
+    t.skip("this user cannot make symbolic links");
+    return;
+  }
+  writeDotenvSecrets(home, new Map([["K", "v"]]));
+  assert.equal(fs.lstatSync(envPath).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(target, "utf8"), 'A=1\nK="v"\n');
+  assert.equal(removeDotenvSecret(home, "K"), true);
+  assert.equal(fs.lstatSync(envPath).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(target, "utf8"), "A=1\n");
 });
 
 const WRONG_SHAPES = {

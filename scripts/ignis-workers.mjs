@@ -15,6 +15,7 @@ import {
   validateWorkerModel,
 } from "./workers/constants.mjs";
 import { DeepSeekGateway, normalizeUpstreamBaseUrl } from "./workers/deepseek-gateway.mjs";
+import { runKeyCommand } from "./workers/provider-keys.mjs";
 
 const BROKER_ENTRY_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "ignis-broker.mjs");
 
@@ -22,6 +23,7 @@ const MAX_NAMED_SUBMODULES = 20;
 
 const BOOLEAN_FLAGS = new Set([
   "json",
+  "check",
   "dry-run",
   "diff",
   "no-sandbox",
@@ -333,6 +335,10 @@ async function cmdStop({ home, dataDir, flags, asJson }) {
   printOutput(res, asJson, [`stopped ${id}${wt}`]);
 }
 
+function cmdKey({ home, dataDir, positional, flags }) {
+  return runKeyCommand({ home, dataDir, positional, flags, terminal: process, env: process.env });
+}
+
 const COMMANDS = {
   gateway: cmdGateway,
   status: cmdStatus,
@@ -341,6 +347,7 @@ const COMMANDS = {
   cancel: cmdCancel,
   diff: cmdDiff,
   stop: cmdStop,
+  key: cmdKey,
 };
 
 const USAGE_TEXT = [
@@ -353,6 +360,9 @@ const USAGE_TEXT = [
   "  cancel  --id <id> [--json]   (fails when no turn is running)",
   "  diff    --id <id> [--mode diff|check|apply] [--json]",
   "  stop    --id <id> [--remove-worktree] [--json]",
+  "  key     set <provider>   (asks for the key; only in a terminal of your own)",
+  "  key     status [<provider>] [--check] [--json]",
+  "  key     remove <provider>",
 ].join("\n");
 
 export async function runCli(argv = process.argv.slice(2)) {
