@@ -29,6 +29,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
   VALID_EXECUTION_CONTEXTS,
+  assertTimeoutMs,
   collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
@@ -36,6 +37,7 @@ import {
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
+  parseTimeoutMs,
   parseVerdict,
   runSmokeTest,
 } from "./lib/headless-cli.mjs";
@@ -131,9 +133,7 @@ function validateOptions(rawOpts) {
   }
   const smokeTest = Boolean(rawOpts.smokeTest);
   const timeoutMs = rawOpts.timeoutMs ?? null;
-  if (timeoutMs !== null && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
-    throw new Error(`invalid --timeout-ms: ${rawOpts.timeoutMs}`);
-  }
+  if (timeoutMs !== null) assertTimeoutMs(timeoutMs);
   const plan = rawOpts.plan ?? null;
   if (plan !== null && (typeof plan !== "string" || !plan.trim())) {
     throw new Error("--plan requires a non-empty file path");
@@ -207,12 +207,7 @@ export function parseArgs(argv) {
       opts.startIndex = Number(raw.trim());
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
-      const raw = argv[++i];
-      const parsed = Number(raw);
-      if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error(`invalid --timeout-ms: ${raw}`);
-      }
-      opts.timeoutMs = parsed;
+      opts.timeoutMs = parseTimeoutMs(argv[++i]);
     } else if (arg === "--json") {
       opts.json = true;
     } else if (arg === "--smoke-test") {

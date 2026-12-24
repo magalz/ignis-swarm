@@ -23,6 +23,7 @@ import { redactCliOutput } from "../workers/review-runs.mjs";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
 export const DEFAULT_SMOKE_TIMEOUT_MS = 45_000;
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 export const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
 export const SMOKE_PROMPT = "Reply with the exact word: OK";
 export const VALID_BACKENDS = new Set(["auto", "native", "claude", "codex", "agy"]);
@@ -43,6 +44,20 @@ const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
+
+export function assertTimeoutMs(value) {
+  if (typeof value !== "number" || !(value > 0 && value <= MAX_TIMEOUT_MS)) {
+    throw new Error(`invalid --timeout-ms: ${value}`);
+  }
+}
+
+export function parseTimeoutMs(raw) {
+  const parsed = Number(raw);
+  if (raw.trim() === "" || !(parsed > 0 && parsed <= MAX_TIMEOUT_MS)) {
+    throw new Error(`invalid --timeout-ms: ${raw}`);
+  }
+  return parsed;
+}
 
 export function buildClaudeArgs(prompt, model, effort, mcpConfigPath) {
   return [

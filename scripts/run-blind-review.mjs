@@ -29,6 +29,7 @@ import {
   VALID_EXECUTION_CONTEXTS,
   buildClaudeArgs,
   buildCodexArgs,
+  assertTimeoutMs,
   collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
@@ -36,6 +37,7 @@ import {
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
+  parseTimeoutMs,
   parseVerdict,
   runSmokeTest,
 } from "./lib/headless-cli.mjs";
@@ -101,10 +103,7 @@ function validateCommonOptions(opts) {
   if (!Number.isInteger(opts.startIndex) || opts.startIndex < 0) {
     throw new Error(`invalid --start-index: ${opts.startIndex}`);
   }
-  const timeoutMs = opts.timeoutMs ?? null;
-  if (timeoutMs !== null && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
-    throw new Error(`invalid --timeout-ms: ${timeoutMs}`);
-  }
+  if (opts.timeoutMs !== null && opts.timeoutMs !== undefined) assertTimeoutMs(opts.timeoutMs);
 }
 
 export function parseArgs(argv) {
@@ -136,12 +135,7 @@ export function parseArgs(argv) {
       opts.startIndex = Number(raw);
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
-      const raw = argv[++i];
-      const parsed = Number(raw);
-      if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error(`invalid --timeout-ms: ${raw}`);
-      }
-      opts.timeoutMs = parsed;
+      opts.timeoutMs = parseTimeoutMs(argv[++i]);
     } else if (arg === "--fallback") {
       opts.fallback = true;
     } else if (arg === "--json") {

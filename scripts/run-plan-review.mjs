@@ -11,6 +11,7 @@ import { isMainModule, pause } from "./lib/common.mjs";
 import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
+  assertTimeoutMs,
   collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
@@ -18,6 +19,7 @@ import {
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
+  parseTimeoutMs,
   parseVerdict,
 } from "./lib/headless-cli.mjs";
 import {
@@ -75,9 +77,7 @@ function validateOptions(opts) {
     }
   }
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error(`invalid --timeout-ms: ${opts.timeoutMs}`);
-  }
+  assertTimeoutMs(timeoutMs);
   const hasPlan = opts.plan !== null && opts.plan !== undefined;
   const hasStdin = opts.stdin === true;
   if (hasPlan && hasStdin) {
@@ -121,12 +121,7 @@ export function parseArgs(argv) {
       opts[VALUE_FLAG_MAP[arg]] = argv[++i];
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
-      const raw = argv[++i];
-      const parsed = Number(raw);
-      if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error(`invalid --timeout-ms: ${raw}`);
-      }
-      opts.timeoutMs = parsed;
+      opts.timeoutMs = parseTimeoutMs(argv[++i]);
     } else if (arg === "--stdin") {
       opts.stdin = true;
     } else if (arg === "--fallback") {
