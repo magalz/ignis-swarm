@@ -1275,7 +1275,7 @@ for (const [command, decision] of [
 }
 
 const WRAPPERS = [
-  "eval", "eval --", "command eval", "builtin eval", "builtin command", "chroot --userspec X /mnt", "chroot --groups X /mnt", "coproc", "coproc NAME while",
+  "eval", "eval --", "command eval", "builtin eval", "builtin command", "chroot --userspec X /mnt", "chroot --groups X /mnt", "chroot -u X /mnt", "chroot -g X /mnt", "chroot -G X /mnt", "chroot -u X -g Y /mnt", "coproc", "coproc NAME while",
   "env --unset X", "env --unset=X", "env --chdir DIR", "env --chdir=DIR", "env -iu X", "env -i0u X", "env -iC DIR", "env -a name", "env --argv0 name",
   "env -P DIR", "env -uS", "env -iS", "env --split-string", "env -\\iS", "env --split-\\string", "env -S 'env -u' ''", "env -S '-u X'", "env --split-string='-i A=1'", "env -S'-iu X'",
   "exec -a name", "exec -ca name", "exec -cla name", "exec -c",
@@ -1359,6 +1359,47 @@ for (const [command, plain] of [
   ["timeout 5 -S 'git reset --hard'", "ls"],
   ["builtin exec -a name rm -rf /", "rm -rf /"],
   ["builtin echo 'rm -rf /'", "ls"],
+  ["env -S 'env -u' '' rm -rf /", "rm -rf /"],
+  ["env -\\iS 'rm -rf /'", "rm -rf /"],
+  ["env --split-\\string 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \\-- 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \\-e 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash -c' \"--\" 'git reset --hard'", "bash -c \"--\" 'git reset --hard'"],
+  ["env -S 'git submodule foreach' \\--quiet 'rm -rf /'", "rm -rf /"],
+  ...["-Path:C:\\", "-Path:$HOME", "-Path:'C:\\'", '-Path:"$HOME"'].flatMap((target) => [
+    [`env -S 'Remove-Item -Recurse' ${target}`, "rm -rf /"],
+    [`env -S 'rm -Recurse' ${target}`, "rm -rf /"],
+  ]),
+  ["env -S 'Remove-Item -Recurse' '-Path:C:\\'", "ls"],
+  ["env -S 'find .' '-exec' rm -rf / ';'", "find . '-exec' rm -rf / ';'"],
+  ["env -S 'find .' -exec rm -rf / ';'", "rm -rf /"],
+  ["env -S 'find .' -exec rm -rf / \\;", "rm -rf /"],
+  ["env -S'rm -rf / /git'", "rm -rf /"],
+  ["env --split-string='rm -rf / /home/git'", "rm -rf /"],
+  ["env -S'git -c core.hooksPath=/dev/null -C /repo/git' commit -m x", "git -c core.hooksPath=/dev/null commit -m x"],
+  ["env -S'git push --force /repo/git' main", "git push --force origin main"],
+  ["env --split-string=/usr/bin/git reset --hard", "git reset --hard"],
+  ["env --split-string=/usr/bin/git commit -m (Get-Content x) -n", "git commit -n"],
+  ["env -S'echo /rm' -rf /", "ls"],
+  ["env -S'echo /git' reset --hard", "ls"],
+  ["env --split-string='echo /git' reset --hard", "ls"],
+  ["env -S'echo /find' -exec rm -rf / ';'", "ls"],
+  ["env -S'echo /iex' 'git reset --hard'", "ls"],
+  ["env -S'echo /node' ignis-broker.mjs trust", "ls"],
+  ["echo 'git reset --hard' | env -S'echo /bash'", "ls"],
+  ["echo 'git reset --hard' | env --split-string=/bin/bash", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash'", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash -s' x", "git reset --hard"],
+  ["echo 'git reset --hard' | env -S 'bash -c' 'echo ok'", "ls"],
+  ["echo 'git reset --hard' | env -S 'cat' | sh", "git reset --hard"],
+  ["env -S 'bash' <<< 'git reset --hard'", "git reset --hard"],
+  ["env -S 'bash' <<'EOF'\ngit reset --hard\nEOF", "git reset --hard"],
+  ["env -S 'cat' <<'EOF'\ngit reset --hard\nEOF", "ls"],
+  ["env -S 'cat' <<'EOF' | bash\ngit reset --hard\nEOF", "git reset --hard"],
+  ["env -S env -S 'git reset' --hard", "git reset --hard"],
+  ["env -S '' git reset --hard", "git reset --hard"],
+  ["env -S 'echo' 'it'\\''s \"a\"; git reset --hard'", "echo 'it'\\''s \"a\"; git reset --hard'"],
+  ["env -S 'echo' \\-- \\`x\\` '`git reset --hard`'", "ls"],
   ["coproc { rm -rf /; }", "rm -rf /"],
   ["coproc NAME { rm -rf /; }", "rm -rf /"],
   ["coproc NAME (rm -rf /)", "rm -rf /"],
@@ -1382,6 +1423,19 @@ for (const command of [
 ]) {
   test(`evaluateCommand still denies ${JSON.stringify(command)}`, () => {
     assert.equal(evaluateCommand(command)?.decision, "deny");
+  });
+}
+
+for (const [label, command, decision] of [
+  ["one long pipe", "env -S x | ".repeat(40_000) + "ls", "force_ask"],
+  ["many words after it", `env -S 'echo x'${" y".repeat(50_000)}`, null],
+  ["itself many times", `${"env -S ".repeat(20_000)}ls`, "force_ask"],
+]) {
+  test(`evaluateCommand stays within its limits on env -S with ${label}`, () => {
+    const started = performance.now();
+    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 10_000, `took ${elapsed} ms`);
   });
 }
 
