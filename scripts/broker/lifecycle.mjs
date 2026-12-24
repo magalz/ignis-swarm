@@ -96,13 +96,13 @@ export function removeDaemonInfoIfOwner(dataDir, pid) {
   }
 }
 
-export async function probeHealth(info) {
+export async function probeHealth(info, timeoutMs = HEALTH_PROBE_MS) {
   if (!info?.port || !info?.token) return null;
   try {
     const resp = await fetch(`http://127.0.0.1:${info.port}/health`, {
       method: "GET",
       headers: { Authorization: `Bearer ${info.token}` },
-      signal: AbortSignal.timeout(HEALTH_PROBE_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok) return null;
     return await resp.json();
@@ -140,6 +140,7 @@ export function isPidAlive(pid) {
 }
 
 const HEALTH_PROBE_MS = 400;
+const BUSY_HEALTH_PROBE_MS = 5000;
 const SHUTDOWN_REQUEST_MS = 1500;
 const SHUTDOWN_WAIT_MS = 3000;
 const TERM_GRACE_MS = 1500;
@@ -150,6 +151,7 @@ const STATE_QUERY_MS = 1000;
 const IDENTITY_QUERY_MS = process.platform === "win32" ? 15_000 : 5000;
 const LOCK_MAX_HOLD_MS =
   HEALTH_PROBE_MS +
+  BUSY_HEALTH_PROBE_MS +
   2 * IDENTITY_QUERY_MS +
   SHUTDOWN_REQUEST_MS +
   SHUTDOWN_WAIT_MS +
@@ -307,23 +309,31 @@ async function waitUntilGone(pid, ms) {
   return true;
 }
 
+function taskkillFailed(pid) {
+  return new Error(`taskkill could not end ignis-broker daemon pid ${pid}: it or a server that it started may still run`);
+}
+
 async function killAndWait(pid) {
   if (process.platform === "win32") {
-    await killProcessTree(pid);
-    return waitUntilGone(pid, KILL_WAIT_MS);
+    const treeEnded = await killProcessTree(pid);
+    const gone = await waitUntilGone(pid, KILL_WAIT_MS);
+    if (treeEnded) return gone ? "stopped" : "alive";
+    if (!gone) throw taskkillFailed(pid);
+    return "servers-unknown";
   }
   try {
     process.kill(pid, "SIGTERM");
   } catch {}
-  if (await waitUntilGone(pid, TERM_GRACE_MS)) return true;
+  if (await waitUntilGone(pid, TERM_GRACE_MS)) return "stopped";
   try {
     process.kill(pid, "SIGKILL");
   } catch {}
-  return waitUntilGone(pid, KILL_WAIT_MS);
+  return (await waitUntilGone(pid, KILL_WAIT_MS)) ? "stopped" : "alive";
 }
 
 const BROKER_COMMAND = /ignis-broker\.mjs["']?\s+daemon(?:\s|$)/;
-const DATA_DIR_FLAG = /(?:^|\s)--data-dir\s+(["']?)/g;
+const DATA_DIR_FLAG = /(?:^|\s)(?:--data-dir\s+(["']?)|("?)--data-dir=(["']?))/g;
+const DATA_DIR_PREFIX = "--data-dir=";
 const PATH_END = /\s+-|$/g;
 
 function readArguments(pid) {
@@ -337,7 +347,10 @@ function readArguments(pid) {
 function foldersInArguments(args) {
   const command = args.findIndex((arg, i) => arg.endsWith("ignis-broker.mjs") && args[i + 1] === "daemon");
   if (command === -1) return null;
-  return args.slice(command + 2).filter((arg, i, rest) => rest[i - 1] === "--data-dir");
+  return args.slice(command + 2).flatMap((arg, i, rest) => {
+    if (rest[i - 1] === "--data-dir") return [arg];
+    return arg.startsWith(DATA_DIR_PREFIX) ? [arg.slice(DATA_DIR_PREFIX.length)] : [];
+  });
 }
 
 function queryCommandLine(pid) {
@@ -355,7 +368,8 @@ function foldersInCommandLine(line) {
   const rest = line.slice(command.index + command[0].length);
   return [...rest.matchAll(DATA_DIR_FLAG)].flatMap((flag) => {
     const after = rest.slice(flag.index + flag[0].length);
-    if (flag[1]) return after.split(flag[1], 1);
+    const quote = flag[1] || flag[2] || flag[3];
+    if (quote) return after.split(quote, 1);
     return [...after.matchAll(PATH_END)].map((end) => after.slice(0, end.index)).reverse();
   });
 }
@@ -400,7 +414,7 @@ async function shutdownAndKill(info, dataDir) {
   const identity = await confirmedIdentity(info, dataDir);
   if (identity === "dead") return "stopped";
   if (identity !== "broker") return "other";
-  return (await killAndWait(info.pid)) ? "stopped" : "alive";
+  return killAndWait(info.pid);
 }
 
 async function stopRegisteredDaemon(dataDir) {
@@ -409,6 +423,7 @@ async function stopRegisteredDaemon(dataDir) {
   const running = !(await hasEnded(info.pid));
   const outcome = await shutdownAndKill(info, dataDir);
   if (outcome === "alive") throw notExited(info.pid);
+  if (outcome === "servers-unknown") throw taskkillFailed(info.pid);
   removeDaemonInfoIfOwner(dataDir, info.pid);
   return running && outcome === "stopped";
 }
@@ -472,13 +487,15 @@ export async function ensureDaemon(home, dataDir, entryScript) {
   try {
     const recheck = readDaemonInfo(dataDir);
     if (recheck && !namesOtherFolder(recheck, dataDir)) {
-      const h = await probeHealth(recheck);
+      let h = await probeHealth(recheck);
+      const silentBroker = !h && (await confirmedIdentity(recheck, dataDir)) === "broker";
+      if (silentBroker) h = await probeHealth(recheck, BUSY_HEALTH_PROBE_MS);
       if (isReusable(recheck, h)) return recheck;
       if (h) {
         if ((await shutdownAndKill(recheck, dataDir)) === "alive") {
           throw new Error(`could not stop the outdated ignis-broker daemon pid ${recheck.pid}`);
         }
-      } else if ((await confirmedIdentity(recheck, dataDir)) === "broker" && !(await killAndWait(recheck.pid))) {
+      } else if (silentBroker && (await killAndWait(recheck.pid)) === "alive") {
         throw notExited(recheck.pid);
       }
     }

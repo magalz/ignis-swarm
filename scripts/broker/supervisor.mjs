@@ -1,5 +1,5 @@
 import path from "node:path";
-import { BrokerError, McpHttpAdapter, McpStdioAdapter, redactSecrets, tryCliFallback } from "./adapters.mjs";
+import { BrokerError, McpHttpAdapter, McpStdioAdapter, NOT_REPEATED, redactSecrets, tryCliFallback } from "./adapters.mjs";
 import { BROKER_VERSION, resolveConfig, resolveRepoRoot } from "./config.mjs";
 import { cleanupExpiredSpills, truncateContentBlocks } from "./spill.mjs";
 
@@ -92,11 +92,12 @@ export class Supervisor {
     this.pool = new Map();
     this.pendingConnects = new Map();
     this.retiredEntries = new Set();
+    this.stopping = false;
     this.recentFallbacks = [];
     this.sweepErrors = [];
   }
 
-  async _connectCandidate(candidate, defaults, cwd) {
+  async _connectCandidate(candidate, defaults, cwd, pending) {
     const cfg = candidate.config;
     const startupTimeoutMs = cfg.startupTimeoutMs ?? defaults.startupTimeoutMs;
     const requestTimeoutMs = cfg.requestTimeoutMs ?? defaults.requestTimeoutMs;
@@ -110,7 +111,7 @@ export class Supervisor {
         : cfg.perWorkspace && cwd
           ? resolveRepoRoot(cwd)
           : undefined;
-      return McpStdioAdapter.start({
+      pending.adapter = new McpStdioAdapter({
         command: cfg.command,
         args: cfg.args,
         env: cfg.env,
@@ -119,6 +120,8 @@ export class Supervisor {
         requestTimeoutMs,
         redact: cfg,
       });
+      await pending.adapter.connect(pending.cancel.signal);
+      return pending.adapter;
     }
 
     if (cfg.transport === "http") {
@@ -131,6 +134,7 @@ export class Supervisor {
         startupTimeoutMs,
         requestTimeoutMs,
         redact: cfg,
+        signal: pending.cancel.signal,
       });
     }
 
@@ -226,43 +230,59 @@ export class Supervisor {
       }
     }
 
-    const inflight = this.pendingConnects.get(keyInfo.key);
-    if (inflight) {
-      inflight.leases += 1;
-      if (inflight.entry) inflight.entry.inFlight += 1;
-      return inflight.promise;
-    }
+    if (this.stopping) throw new BrokerError("stopping", "the broker is stopping");
+    let pending = this.pendingConnects.get(keyInfo.key);
+    if (pending) pending.leases += 1;
+    else pending = this._startConnect(keyInfo, candidate, defaults, cwd, configDigest);
+    const entry = await pending.promise;
+    return entry ?? this._getOrConnect(keyInfo, candidate, defaults, cwd);
+  }
 
-    const pending = { entry: null, leases: 1, promise: null };
-    pending.promise = (async () => {
-      if (candidate.config.perWorkspace) {
-        await this._evictLruWorkspaceIfNeeded(defaults.maxWorkspaceInstances, keyInfo);
+  _startConnect(keyInfo, candidate, defaults, cwd, configDigest) {
+    const cancel = new AbortController();
+    const pending = { ...keyInfo, redact: candidate.config, adapter: null, leases: 1, cancel };
+    const cancellation = new Promise((resolve) => {
+      cancel.signal.addEventListener("abort", () => resolve(null));
+    });
+    pending.connecting = (async () => {
+      try {
+        if (candidate.config.perWorkspace) {
+          await this._evictLruWorkspaceIfNeeded(defaults.maxWorkspaceInstances, keyInfo);
+          if (cancel.signal.aborted) return null;
+        }
+
+        const adapter = await this._connectCandidate(candidate, defaults, cwd, pending);
+        if (cancel.signal.aborted) return null;
+        const entry = {
+          ...keyInfo,
+          adapter,
+          lastUsed: Date.now(),
+          inFlight: pending.leases,
+          redact: candidate.config,
+          cachedTools: null,
+          perWorkspace: candidate.config.perWorkspace,
+          configDigest,
+        };
+        this.pool.set(keyInfo.key, entry);
+        return entry;
+      } finally {
+        if (this.pendingConnects.get(keyInfo.key) === pending) this.pendingConnects.delete(keyInfo.key);
       }
-
-      const adapter = await this._connectCandidate(candidate, defaults, cwd);
-      const entry = {
-        ...keyInfo,
-        adapter,
-        lastUsed: Date.now(),
-        inFlight: pending.leases,
-        redact: candidate.config,
-        cachedTools: null,
-        perWorkspace: candidate.config.perWorkspace,
-        configDigest,
-      };
-      pending.entry = entry;
-      this.pool.set(keyInfo.key, entry);
-      return entry;
     })();
-
+    pending.promise = Promise.race([pending.connecting, cancellation]);
     this.pendingConnects.set(keyInfo.key, pending);
-    try {
-      return await pending.promise;
-    } finally {
-      if (this.pendingConnects.get(keyInfo.key) === pending) {
-        this.pendingConnects.delete(keyInfo.key);
-      }
-    }
+    return pending;
+  }
+
+  _cancelConnect(pending) {
+    this.pendingConnects.delete(pending.key);
+    pending.cancel.abort(new BrokerError("transport", "the connect was cancelled"));
+    const { key, server, source, scope, redact, adapter, connecting } = pending;
+    const shutdown = async (options) => {
+      if (!adapter) return;
+      await Promise.all([adapter.shutdown(options), connecting.catch(() => {})]);
+    };
+    return { key, server, source, scope, redact, inFlight: 0, adapter: { shutdown } };
   }
 
   async _evictEntry(entry) {
@@ -445,25 +465,29 @@ export class Supervisor {
       const candidate = chain[idx];
       const keyInfo = poolKeyString(candidate, req.cwd);
       let retried = false;
+      let mayHaveRun = false;
 
       try {
         let entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
-        let res;
-        try {
-          res = await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
-        } catch (err) {
-          if (
-            err instanceof BrokerError &&
-            err.kind === "transport" &&
-            resolved.defaults.retryOnTransportError
-          ) {
-            await this._evictEntry(entry);
-            retried = true;
-            entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
-            res = await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
-          } else {
+        const callTool = async () => {
+          mayHaveRun = true;
+          try {
+            return await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
+          } catch (err) {
+            mayHaveRun = !err.neverRan;
             throw err;
           }
+        };
+        let res;
+        try {
+          res = await callTool();
+        } catch (err) {
+          const reconnect = err.kind === "transport" && resolved.defaults.retryOnTransportError;
+          if (reconnect) await this._evictEntry(entry);
+          if (!reconnect || mayHaveRun) throw err;
+          retried = true;
+          entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
+          res = await callTool();
         }
 
         const trunc = truncateContentBlocks(
@@ -491,7 +515,10 @@ export class Supervisor {
         };
       } catch (err) {
         const bErr = sanitizeError(err, [candidate.config]);
-        if (bErr.kind === "timeout") throw bErr;
+        if (mayHaveRun && bErr.isFailoverEligible()) {
+          throw new BrokerError(bErr.kind, `${bErr.message}${NOT_REPEATED}`);
+        }
+        if (this.stopping) throw bErr;
         if (candidate.source === "local") localError = bErr.message;
         if (idx + 1 < chain.length && bErr.isFailoverEligible()) {
           this._recordFallback(
@@ -575,26 +602,16 @@ export class Supervisor {
 
   async restart(req = {}) {
     const targetScope = req.cwd ? resolveRepoRoot(req.cwd) : null;
-    const toRemove = [];
-    for (const entry of this.pool.values()) {
-      const serverMatch = !req.server || entry.server === req.server;
-      const scopeMatch = !targetScope || entry.scope === targetScope;
-      if (serverMatch && scopeMatch) {
-        toRemove.push(entry);
-      }
-    }
-    let failure = null;
-    for (const entry of toRemove) {
-      this._retire(entry);
-    }
-    for (const entry of toRemove) {
-      try {
-        await this._drain(entry, true);
-      } catch (err) {
-        failure ??= err;
-      }
-    }
-    if (failure) throw failure;
+    const matches = (item) =>
+      (!req.server || item.server === req.server) && (!targetScope || item.scope === targetScope);
+    const toRemove = [
+      ...[...this.pool.values()].filter(matches),
+      ...[...this.pendingConnects.values()].filter(matches).map((pending) => this._cancelConnect(pending)),
+    ];
+    for (const entry of toRemove) this._retire(entry);
+    const results = await Promise.allSettled(toRemove.map((entry) => this._drain(entry, true)));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
     return { evicted: toRemove.length };
   }
 
@@ -637,7 +654,9 @@ export class Supervisor {
   }
 
   async shutdown(options) {
-    const entries = [...this.pool.values(), ...this.retiredEntries];
+    this.stopping = true;
+    const connects = [...this.pendingConnects.values()].map((pending) => this._cancelConnect(pending));
+    const entries = [...this.pool.values(), ...this.retiredEntries, ...connects];
     for (const entry of entries) this._retire(entry);
     await Promise.all(
       entries.map(async (entry) => {

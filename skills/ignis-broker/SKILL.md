@@ -31,7 +31,8 @@ node "<broker-cli>" call <server> <tool> --args '{"key":"value"}'
 - In the global config, secrets referenced as `${VAR_NAME}` in `env` or `headers` are expanded inside the broker from `~/.ignis-broker/.env` or broker process environment. A local config is never expanded: `${VAR}` stays literal.
 - Windows: a server `command` without a folder is found only in `PATH`, not in the server's `cwd`; for a program there, write its relative name with the extension, or the full path. JSON needs each backslash doubled: `".\\server.exe"`, `".\\server.cmd"`. On every system, relative folders in the user's own `PATH` are ignored, and on Windows also entries in single quotes; write the full folder, without quotes or in double quotes. A `PATH` in the server's `env` is used as written.
 - Diagnostics and errors are masked: configured secrets and every own-env value of 4+ characters are redacted.
-- If a local config or local backend fails, the broker automatically falls back to the global definition and attaches `_meta`:
+- An error that says the server may have run the tool means that the broker did not repeat the call. Check whether the effect happened before you call the tool again.
+- If a local config fails, or a local backend fails before it can have run the tool, the broker automatically falls back to the global definition and attaches `_meta`:
   - `fallbackFrom: "local"` + `localError` → inform the user that local config/backend failed and global fallback was used.
   - `truncated: true` + `spillPath` → read targeted line ranges from `spillPath` with `read_file` instead of re-running with `full: true` unless needed.
 - A config change lets in-flight calls finish before the affected servers restart. `restart` stops busy servers at once. `stop` waits for the daemon to exit and fails, naming the pid, if it survives, or if it cannot confirm that the process is the daemon (it is then left running; follow the message).

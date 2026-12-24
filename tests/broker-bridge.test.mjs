@@ -200,13 +200,16 @@ function startBridge(t, env) {
     bridge.kill();
   });
   const lines = [];
+  const chunks = [];
+  bridge.stdout.on("data", (chunk) => chunks.push(chunk));
   const rl = readline.createInterface({ input: bridge.stdout });
   rl.on("line", (line) => {
     lines.push(JSON.parse(line));
   });
   const waitFor = (n) => waitUntil(`${n} bridge replies`, () => lines.length >= n);
   const exited = new Promise((resolve) => bridge.on("close", (code) => resolve(code)));
-  return { bridge, lines, waitFor, exited };
+  const raw = () => Buffer.concat(chunks).toString("utf8");
+  return { bridge, lines, raw, waitFor, exited };
 }
 
 const slowCall = (id) =>
@@ -275,4 +278,20 @@ test("e2e a tools/call with unescaped U+2028 and U+2029 gets its answer", { time
     [1]
   );
   assert.match(b.lines[0].result.content[0].text, /none/);
+});
+
+test("e2e the bridge escapes U+2028 and U+2029 in an answer and in an error", { timeout: 150_000 }, async (t) => {
+  const iso = setupBroker(t);
+  const call = (id, name) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "broker_call", arguments: { server: name, tool: "fast", arguments: {} } } })}\n`;
+  const answered = startBridge(t, iso.env);
+  answered.bridge.stdin.end(call(1, "none\u2028such\u2029server"));
+  assert.equal(await answered.exited, 0);
+  assert.match(answered.raw(), /none\\u2028such\\u2029server/);
+
+  const file = path.join(iso.dirs.root, "a file");
+  fs.writeFileSync(file, "");
+  const failed = startBridge(t, { ...iso.env, IGNIS_BROKER_DATA: path.join(file, "a\u2028b\u2029c") });
+  failed.bridge.stdin.end(call("x\u2028y", "none"));
+  assert.equal(await failed.exited, 0);
+  assert.match(failed.raw(), /"id":"x\\u2028y","error":/);
 });

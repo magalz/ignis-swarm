@@ -4,7 +4,7 @@ title: "A Stop Wins Over the Start of a Worker"
 status: accepted
 date: 2026-12-23
 superseded_by: null
-issues: [AGYSWM-211]
+issues: [AGYSWM-211, AGYSWM-257, AGYSWM-272]
 scope: [scripts/workers/pool.mjs, scripts/workers/acp-client.mjs, scripts/workers/board-aggregator.mjs]
 ---
 
@@ -19,7 +19,9 @@ A spawn waits until `agy acp` has answered the first requests. A stop in that ti
 - A worker that is stopped while it starts ends as `stopped`, without an error, and runs no turn. Its spawn ends with a `conflict` that says so.
 - The mark of a stop is that the worker no longer has its client. The state alone does not tell, because an exit of `agy` also sets it.
 - The first prompt is sent in the same step as that check, so no stop fits between them.
-- A cancel of a worker that is starting is refused with a `conflict`, records nothing, and is not offered in the panel.
+- A cancel of a worker that runs no turn (starting, waiting, error or stopped) is refused with a `conflict`, records nothing, and is not offered in the panel.
+- Every shutdown of the pool, also a second one after a crash, waits for all stops and closings that are running, the gateway included.
+- Once a shutdown began, a spawn is refused with a `conflict`, also one that was waiting for the gateway: it makes no worktree and starts no `agy`.
 - A client that is closed, or whose `agy` ends, while it sets the mode ends the start. A refusal or a timeout of the mode still costs only the mode.
 - `close()` of the client answers every caller only after the attempt to end `agy`.
 
@@ -33,6 +35,6 @@ A spawn waits until `agy acp` has answered the first requests. A stop in that ti
 - The first spawn of a daemon starts the gateway before the worker is listed. A stop in that short time answers `not_found` (AGYSWM-268).
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/workers/pool.mjs` (`spawn`, `cancel`, `#runTurn`), `scripts/workers/acp-client.mjs` (`start`, `close`), `scripts/workers/board-aggregator.mjs` (`deepSeekCapabilities`)
-- **Tests:** `tests/workers-pool.test.mjs`, `tests/workers-acp-client.test.mjs`, `tests/workers-board-aggregator.test.mjs`
-- **Tracker:** AGYSWM-211; follow-up AGYSWM-268
+- **Code / Contracts:** `scripts/workers/pool.mjs` (`spawn`, `cancel`, `shutdown`, `#runTurn`), `scripts/workers/acp-client.mjs` (`start`, `close`), `scripts/workers/board-aggregator.mjs` (`deepSeekCapabilities`)
+- **Tests:** `tests/workers-pool.test.mjs`, `tests/workers-acp-client.test.mjs`, `tests/workers-board-aggregator.test.mjs`, `tests/workers-cli.test.mjs`, `tests/workers-ui.test.mjs`
+- **Tracker:** AGYSWM-211, AGYSWM-257, AGYSWM-272; follow-up AGYSWM-268

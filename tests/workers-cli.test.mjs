@@ -7,6 +7,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
+import { nestedReposNote } from "../scripts/lib/git-changes.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -349,6 +350,55 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     }
   });
 
+  it("names in the text of an apply and a check what was left out, and changes nothing when nothing was", async () => {
+    const leftOut = {
+      submodulesNotApplied: ["libs/\u202eone", ...Array.from({ length: 21 }, (_, i) => `sub-${i}`)],
+      nestedRepos: ["deep/own repo", "two\nlines"],
+    };
+    const daemon = await startMockBrokerDaemon(({ body }) => ({
+      payload: { ok: true, mode: body.mode, baseDrifted: false, files: [], ...(body.id === "w-left" ? leftOut : {}) },
+    }));
+    try {
+      for (const [mode, status] of [["apply", "applied"], ["check", "clean"]]) {
+        const run = async (id) => {
+          const res = await runCliSubprocess(["diff", "--id", id, "--mode", mode], { env: daemon.env });
+          assert.equal(res.code, 0, res.stderr);
+          return res.stdout.trimEnd().split("\n");
+        };
+        assert.deepEqual(await run("w-all"), [`diff w-all (${mode}): ${status}`]);
+
+        const [first, submodules, repos, ...rest] = await run("w-left");
+        assert.equal(first, `diff w-left (${mode}): ${status}`);
+        assert.match(submodules, /^Not applied, .*submodule.*: "libs\/\\u202eone", "sub-0", .*"sub-18" and 2 more\.$/);
+        assert.match(repos, /not in the diff.*: "deep\/own repo", "two\\nlines"\.$/);
+        assert.deepEqual(rest, []);
+      }
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("names the nested repositories in the text of a diff before its patch", async () => {
+    const [stat, patch] = [" a.txt | 1 +", "diff --git a/a.txt b/a.txt\n+x"];
+    const nestedRepos = ["own"];
+    const note = nestedReposNote(nestedRepos);
+    const answers = {
+      "w-both": [{ stat, patch, nestedRepos }, `${stat}\n${note}\n${patch}\n`],
+      "w-only": [{ stat: "", patch: "", nestedRepos }, `diff w-only (diff): ok\n${note}\n`],
+      "w-none": [{ stat, patch }, `${stat}\n${patch}\n`],
+      "w-empty": [{ stat: "", patch: "" }, "diff w-empty (diff): ok\n"],
+    };
+    const daemon = await startMockBrokerDaemon(({ body }) => ({ payload: { ok: true, mode: body.mode, files: [], ...answers[body.id][0] } }));
+    try {
+      for (const [id, [, text]] of Object.entries(answers)) {
+        const res = await runCliSubprocess(["diff", "--id", id], { env: daemon.env });
+        assert.deepEqual([res.code, res.stdout], [0, text], res.stderr);
+      }
+    } finally {
+      await daemon.close();
+    }
+  });
+
   it("routes status, spawn, send, cancel, diff, and stop to /v1/workers/* with Bearer auth and exact JSON bodies", async () => {
     const daemon = await startMockBrokerDaemon(({ url, body }) => {
       if (url === "/v1/workers/status") {
@@ -643,6 +693,23 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       const errRes = await runCliSubprocess(["cancel", "--id", "missing-1"], { env: daemon.env });
       assert.notEqual(errRes.code, 0);
       assert.match(errRes.stderr, /HTTP 400/);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("ends a cancel without a turn with exit code 1 and the reason, also with --json", async () => {
+    const reason = 'Worker "w1" has no turn to cancel in state "waiting"';
+    const daemon = await startMockBrokerDaemon(() => ({ status: 409, payload: { error: reason } }));
+    try {
+      for (const extra of [[], ["--json"]]) {
+        const res = await runCliSubprocess(["cancel", "--id", "w1", ...extra], { env: daemon.env });
+        assert.equal(res.code, 1);
+        assert.equal(res.stdout, "");
+        assert.equal(res.stderr.trim(), `error: HTTP 409: ${JSON.stringify({ error: reason })}`);
+      }
+      const help = await runCliSubprocess(["--help"]);
+      assert.match(help.stdout, /cancel .*fails when no turn is running/);
     } finally {
       await daemon.close();
     }

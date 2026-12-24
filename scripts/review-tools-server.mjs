@@ -10,7 +10,7 @@ import { endChildTree, killProcessTree, resolvePlatformCommand } from "./broker/
 import { BROKER_VERSION } from "./broker/config.mjs";
 import { CONTROL_CHARS_RE, boundedEcho, isPlainObject } from "./lib/common.mjs";
 import { gitEnv } from "./lib/git-changes.mjs";
-import { readLines } from "./lib/json-lines.mjs";
+import { jsonLine, readLines } from "./lib/json-lines.mjs";
 import { REVIEW_TOOLS_SERVER_NAME, appendReviewToolsEvent, readReviewToolsConfig } from "./lib/review-tools.mjs";
 import { CHILD_ENV_ALLOWLIST, collectBrokerSecrets, redactSecretValues, splitRedactedText } from "./workers/constants.mjs";
 
@@ -450,7 +450,7 @@ async function answer({ id, method, params }) {
   } catch (err) {
     reply = { error: { code: -32603, message: redact(String(err?.message ?? err)) } };
   }
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
+  process.stdout.write(jsonLine({ jsonrpc: "2.0", id, ...reply }));
   if (method === "tools/list" && !readyReported) {
     readyReported = true;
     appendReviewToolsEvent(reportPath, { event: "ready" });

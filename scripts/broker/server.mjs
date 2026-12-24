@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrokerError } from "./adapters.mjs";
+import { BrokerError, redactSecrets, secretCandidates } from "./adapters.mjs";
 import { BROKER_VERSION, DEFAULT_CONFIG, resolveConfig } from "./config.mjs";
 import {
   generateToken,
@@ -12,7 +12,7 @@ import {
 } from "./lifecycle.mjs";
 import { Supervisor } from "./supervisor.mjs";
 import { BoardAggregator } from "../workers/board-aggregator.mjs";
-import { WORKERS_UI_MIME, WORKERS_UI_URI, WorkerError } from "../workers/constants.mjs";
+import { WORKERS_UI_MIME, WORKERS_UI_URI, WorkerError, collectBrokerSecrets } from "../workers/constants.mjs";
 import { DeepSeekGateway } from "../workers/deepseek-gateway.mjs";
 import {
   WORKER_TOOL_NAMES,
@@ -40,19 +40,54 @@ const CRASH_SHUTDOWN_MS = 5000;
 const IDLE_CHECK_MIN_MS = 250;
 const IDLE_CHECK_MAX_MS = 30_000;
 
-function appendDaemonLog(dataDir, err) {
+function listOrEmpty(read) {
+  try {
+    return [...read()];
+  } catch {
+    return [];
+  }
+}
+
+function knownServerConfigs({ home, dataDir, supervisor }) {
+  const held = [...supervisor.pool.values(), ...supervisor.retiredEntries, ...supervisor.pendingConnects.values()];
+  return [
+    ...listOrEmpty(() => [...resolveConfig(home, null, dataDir).candidates.values()].flat().map(({ config }) => config)),
+    ...held.map(({ redact }) => redact),
+  ];
+}
+
+function redactKnownSecrets(text, { token, ...sources }) {
+  return redactSecrets(text, {
+    secretValues: [token, ...collectBrokerSecrets(sources.home), ...knownServerConfigs(sources).flatMap(secretCandidates)],
+  });
+}
+
+function crashText(err, known) {
+  try {
+    return redactKnownSecrets(err instanceof Error ? err.stack || err.message : String(err), known);
+  } catch {
+    return "the text of the error could not be read or cleaned";
+  }
+}
+
+function appendDaemonLog(err, known) {
+  const { dataDir } = known;
   const file = path.join(dataDir, "daemon.log");
-  const detail = err instanceof Error ? err.stack || err.message : String(err);
-  const line = `${new Date().toISOString()} ${detail}\n`;
+  const line = `${new Date().toISOString()} ${crashText(err, known)}\n`;
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {}
+  }
   try {
     if (fs.statSync(file).size > DAEMON_LOG_MAX_BYTES) {
       const buf = fs.readFileSync(file);
-      fs.writeFileSync(file, buf.subarray(buf.length >> 1));
+      fs.writeFileSync(file, buf.subarray(buf.length >> 1), { mode: 0o600 });
     }
   } catch {}
   try {
     fs.mkdirSync(dataDir, { recursive: true });
-    fs.appendFileSync(file, line);
+    fs.appendFileSync(file, line, { mode: 0o600 });
   } catch {}
 }
 
@@ -106,7 +141,7 @@ export function metaToolsCatalog() {
     {
       name: "broker_call",
       description:
-        "Invoke a backend tool through the resilient supervisor (auto-reconnect, retry, local->global failover, and spill-to-file truncation).",
+        "Invoke a backend tool through the resilient supervisor (auto-reconnect, local->global failover, and spill-to-file truncation). A call that the server may already have run is not repeated, and the error says so.",
       inputSchema: {
         type: "object",
         properties: {
@@ -529,7 +564,7 @@ export async function runDaemon(home, dataDir, port = 0) {
   }
 
   async function crash(err) {
-    appendDaemonLog(dataDir, err);
+    appendDaemonLog(err, { home, dataDir, supervisor, token });
     shuttingDown = true;
     clearInterval(sweepTimer);
     clearTimeout(idleTimer);

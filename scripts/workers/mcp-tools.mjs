@@ -309,7 +309,7 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_cancel",
-      description: "Cancel the currently running turn on an active DeepSeek ACP worker.",
+      description: "Cancel the currently running turn on an active DeepSeek ACP worker. Fails when no turn is running.",
       inputSchema: {
         type: "object",
         properties: {
@@ -333,7 +333,8 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_apply_diff",
-      description: "Preview, check, or apply a worktree-isolated worker's changes to the base repository.",
+      description:
+        "Preview, check, or apply a worktree-isolated worker's changes to the base repository. submodulesNotApplied names the submodules whose change is not applied; nestedRepos names new folders that are git repositories of their own and are left out.",
       inputSchema: {
         type: "object",
         properties: {

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
@@ -12,7 +13,7 @@ import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { removeWorktree } from "../scripts/workers/worktree.mjs";
-import { removeTree } from "./helpers.mjs";
+import { describeRun, killIfOwn, removeTree, runNode, waitUntil } from "./helpers.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -124,6 +125,7 @@ function makeFakeWorktreeOps(tracker = {}) {
     },
     removeWorktree({ worktreePath }) {
       tracker.removed.push(worktreePath);
+      if (tracker.removeError) throw tracker.removeError;
       if (tracker.inUse) return false;
       tracker.existing.delete(worktreePath);
       return true;
@@ -1040,6 +1042,285 @@ describe("WorkerPool with a worker that is starting", () => {
   }));
 });
 
+const isWithoutTurn = (state) => (err) =>
+  err instanceof WorkerError && err.kind === "conflict" && err.message.includes("no turn to cancel") && err.message.includes(`"${state}"`);
+
+describe("WorkerPool cancel of a worker without a turn", () => {
+  for (const [state, end] of [
+    ["waiting", (h) => h.acp.clients.get("w1").resolvePrompt({ stopReason: "end_turn", usage: null, text: "" })],
+    ["error", (h) => h.acp.clients.get("w1").rejectPrompt(new Error("turn failed"))],
+    ["stopped", (h) => h.pool.stop({ id: "w1" })],
+  ]) {
+    it(`refuses the cancel of a worker that is ${state} in the pool and in both tools, and records no request`, withDir(makeEnabledDir, async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      await end(h);
+      await nextTick();
+      const before = await h.pool.status({ id: "w1" });
+      assert.equal(before.state, state);
+
+      await assert.rejects(h.pool.cancel({ id: "w1" }), isWithoutTurn(state));
+      await assert.rejects(handleWorkerToolCall(h.pool, "worker_cancel", { id: "w1" }), isWithoutTurn(state));
+      await assert.rejects(
+        handleWorkerToolCall(h.pool, "worker_ui_action", { action: "cancel", id: "w1" }),
+        isWithoutTurn(state),
+      );
+      assert.deepEqual(await h.pool.status({ id: "w1" }), before);
+      assert.equal(h.acp.clients.get("w1").cancelled, 0);
+      await h.pool.shutdown();
+    }));
+  }
+
+  it("either cancels or refuses when the turn ends in the same moment, and the worker stays usable", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const client = h.acp.clients.get("w1");
+    const outcomes = new Set();
+    for (let steps = 0; steps <= 8; steps += 1) {
+      client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" });
+      for (let i = 0; i < steps; i += 1) await null;
+      const { state } = await h.pool.status({ id: "w1", includeEvents: false });
+      const requests = async () =>
+        (await h.pool.status({ id: "w1" })).events.filter((ev) => ev.data.event === "cancel_requested").length;
+      const before = await requests();
+      const outcome = await h.pool.cancel({ id: "w1" }).then(() => "cancelled", (err) => {
+        assert.ok(isWithoutTurn("waiting")(err), `after ${steps} steps, seen as ${state}: ${err}`);
+        return "refused";
+      });
+      outcomes.add(outcome);
+      assert.equal((await requests()) - before, outcome === "cancelled" ? 1 : 0);
+      await nextTick();
+      assert.equal((await h.pool.send({ id: "w1", message: "More" })).state, "working");
+    }
+    assert.deepEqual([...outcomes], ["cancelled", "refused"]);
+    await h.pool.shutdown();
+  }));
+});
+
+function holdClose(client) {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  client.close = () => held;
+  return release;
+}
+
+async function hasSettled(promise) {
+  let settled = false;
+  promise.then(() => {
+    settled = true;
+  });
+  for (let i = 0; i < 3; i += 1) await nextTick();
+  return settled;
+}
+
+const CRASHING_DAEMON = `
+import fs from "node:fs";
+import path from "node:path";
+import { AcpWorkerClient } from ${JSON.stringify(new URL("../scripts/workers/acp-client.mjs", import.meta.url).href)};
+import { WorkerPool } from ${JSON.stringify(new URL("../scripts/workers/pool.mjs", import.meta.url).href)};
+const dir = import.meta.dirname;
+const pool = new WorkerPool({
+  home: dir,
+  dataDir: dir,
+  env: { DEEPSEEK_API_KEY: "test-key" },
+  gatewayFactory: () => ({ start: async () => ({ url: "http://127.0.0.1:1/v1", token: "gw-token" }), close: async () => {} }),
+  acpFactory: (options) => new AcpWorkerClient({ ...options, agyCmd: path.join(dir, "agy.mjs") }),
+});
+process.on("uncaughtException", async (err) => {
+  if (err.message !== "crash") console.error(err);
+  await Promise.race([pool.shutdown(), new Promise((resolve) => setTimeout(resolve, 5000))]);
+  process.exit(err.message === "crash" ? 7 : 1);
+});
+await pool.spawn({ id: "w1", task: "Work", cwd: dir, isolation: "shared" });
+while (!fs.existsSync(path.join(dir, "child.pid"))) await new Promise((resolve) => setTimeout(resolve, 25));
+pool.stop({ id: "w1" });
+process.nextTick(() => {
+  throw new Error("crash");
+});
+`;
+
+const AGY_WITH_A_CHILD = `
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+const file = import.meta.filename;
+const role = process.argv[2] === "child" ? "child" : "agy";
+process.on("SIGTERM", () => {});
+setTimeout(() => process.exit(), 60000);
+if (role === "agy") {
+  spawn(process.execPath, [file, "child"], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
+  readline.createInterface({ input: process.stdin }).on("line", (line) => {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined || method === "session/prompt") return;
+    const result = method === "initialize" ? { protocolVersion: 1 } : { sessionId: "sess-1" };
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+  });
+}
+const pidFile = path.join(path.dirname(file), role + ".pid");
+fs.writeFileSync(pidFile + ".tmp", String(process.pid));
+fs.renameSync(pidFile + ".tmp", pidFile);
+`;
+
+const isBrokerStopping = (err) =>
+  err instanceof WorkerError && err.kind === "conflict" && /broker is stopping/.test(err.message);
+
+describe("WorkerPool shutdown while a worker is ending", () => {
+  it("waits for a stop that is running and for the removal of its worktree", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    const release = holdClose(h.acp.clients.get("w1"));
+    const stopping = h.pool.stop({ id: "w1", removeWorktree: true });
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    release();
+    await shutdown;
+    assert.equal(h.worktrees.removed.length, 1);
+    const { state, worktreeRemoved } = await stopping;
+    assert.deepEqual([state, worktreeRemoved], ["stopped", true]);
+  }));
+
+  it("waits for a stop that is running when its ID is in use again", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w2");
+    const releaseOld = holdClose(h.acp.clients.get("w2"));
+    const stoppingOld = h.pool.stop({ id: "w2" });
+    await h.spawn("w2");
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    releaseOld();
+    await shutdown;
+    await stoppingOld;
+    assert.equal(h.acp.clients.get("w2").closed, true);
+  }));
+
+  it("ends also when the stop it waits for fails", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    let fail;
+    h.acp.clients.get("w1").close = () => new Promise((resolve, reject) => {
+      fail = reject;
+    });
+    const stopping = h.pool.stop({ id: "w1" });
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    fail(new Error("kill failed"));
+    await shutdown;
+    assert.equal((await stopping).state, "stopped");
+    assert.equal(h.gateway.closed, 1);
+  }));
+
+  it("ends also when the removal of the worktree throws, and the stop tells its caller", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    h.worktrees.removeError = new Error("removal failed");
+    const release = holdClose(h.acp.clients.get("w1"));
+    const refused = assert.rejects(h.pool.stop({ id: "w1", removeWorktree: true }), /removal failed/);
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    release();
+    await shutdown;
+    await refused;
+    assert.equal(h.gateway.closed, 1);
+  }));
+
+  it("waits in a second shutdown for the workers and the gateway that the first one closes", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const releaseWorker = holdClose(h.acp.clients.get("w1"));
+    const releaseGateway = holdClose(h.gateway.instances[0]);
+    const first = h.pool.shutdown();
+    const second = h.pool.shutdown();
+    assert.equal(await hasSettled(second), false);
+    releaseWorker();
+    assert.equal(await hasSettled(second), false);
+    const third = h.pool.shutdown();
+    assert.equal(await hasSettled(third), false);
+    releaseGateway();
+    await Promise.all([first, second, third]);
+  }));
+
+  it("refuses a spawn that waits for the gateway, closes that gateway and starts nothing", withDir(makeEnabledDir, async (tmp) => {
+    const tracker = {};
+    const makeGateway = makeFakeGatewayFactory(tracker);
+    let gatewayStarts;
+    const h = makePoolHarness(tmp, {
+      gatewayFactory: (opts) => {
+        const gateway = makeGateway(opts);
+        const start = gateway.start.bind(gateway);
+        gateway.start = () => new Promise((resolve) => {
+          gatewayStarts = () => resolve(start());
+        });
+        return gateway;
+      },
+    });
+    const refused = assert.rejects(h.spawn("w1", { isolation: "worktree" }), isBrokerStopping);
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    gatewayStarts();
+    await shutdown;
+    assert.equal(tracker.closed, 1);
+    await refused;
+    assert.deepEqual([h.worktrees.created, h.acp.spawnCount, h.pool.hasActiveWorkers()], [[], 0, false]);
+  }));
+
+  it("refuses a spawn that has the gateway but no worker yet, and every spawn after a shutdown", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const refused = assert.rejects(h.spawn("w2", { isolation: "worktree" }), isBrokerStopping);
+    await h.pool.shutdown();
+    await refused;
+    await assert.rejects(h.spawn("w3", { isolation: "worktree" }), isBrokerStopping);
+    assert.deepEqual([h.worktrees.created, h.acp.spawnCount, h.gateway.created, h.gateway.closed], [[], 1, 1, 1]);
+  }));
+
+  it("waits for a start that is being given up", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const held = await h.spawnHeld("held-1");
+    const release = holdClose(held.client);
+    held.fail(new Error("initialize timed out"));
+    await nextTick();
+    const shutdown = h.pool.shutdown();
+    assert.equal(await hasSettled(shutdown), false);
+    release();
+    await shutdown;
+    await assert.rejects(held.pending, /initialize timed out/);
+  }));
+
+  it("answers a second stop at once, and a stop after a shutdown", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const release = holdClose(h.acp.clients.get("w1"));
+    const first = h.pool.stop({ id: "w1" });
+    assert.equal((await h.pool.stop({ id: "w1" })).state, "stopped");
+    assert.equal(await hasSettled(first), false);
+    release();
+    await first;
+    await h.pool.shutdown();
+    assert.equal((await h.pool.stop({ id: "w1" })).state, "stopped");
+  }));
+
+  it("leaves no agy and no child of it when the daemon crashes during a stop", withDir(makeEnabledDir, async (tmp) => {
+    fs.writeFileSync(path.join(tmp, "agy.mjs"), AGY_WITH_A_CHILD);
+    const daemon = path.join(tmp, "daemon.mjs");
+    fs.writeFileSync(daemon, CRASHING_DAEMON);
+    const run = runNode(daemon, [], { cwd: tmp, timeoutMs: 30_000 });
+    const pids = ["agy.pid", "child.pid"]
+      .map((name) => path.join(tmp, name))
+      .filter((file) => fs.existsSync(file))
+      .map((file) => Number(fs.readFileSync(file, "utf8")));
+    try {
+      assert.equal(run.status, 7, describeRun(run));
+      assert.equal(pids.length, 2);
+      await waitUntil("agy and its child to end", () => !pids.some(isPidAlive), 5000);
+    } finally {
+      for (const pid of pids) killIfOwn(pid, tmp);
+    }
+  }));
+});
+
 const isStillInUse = (worktreePath) => (err) =>
   err instanceof WorkerError &&
   err.kind === "conflict" &&
@@ -1542,4 +1823,22 @@ describe("WorkerPool with a changed API key", () => {
       },
     ));
   }
+});
+
+describe("WorkerPool snapshot with nested repositories", () => {
+  it("stays within its size limit with thousands of them, and the diff of the worker still names all", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const nestedRepos = Array.from({ length: 5000 }, (_, i) => `${"deep/".repeat(30)}repo-${i}`);
+    h.worktrees.nextDiff = { files: [], stat: "", patch: "", truncated: false, bytes: 0, nestedRepos };
+    await h.spawn("w1", { isolation: "worktree" });
+    const board = new BoardAggregator({ workerPool: h.pool, home: tmp, dataDir: tmp, brainDir: path.join(tmp, "brain"), env: {} });
+    for (const source of [h.pool, board]) {
+      const snapshot = await source.snapshot({ selectedId: "w1" });
+      assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_SNAPSHOT_BYTES);
+      const { diff } = snapshot.selected;
+      assert.deepEqual([diff.nestedRepos, diff.nestedReposMore], [nestedRepos.slice(0, 20), 4980]);
+    }
+    assert.equal((await h.pool.diff({ id: "w1" })).nestedRepos.length, 5000);
+    await h.pool.shutdown();
+  }));
 });
