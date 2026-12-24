@@ -47,7 +47,7 @@ A reviewer cannot be added with `fork`. `swarm{action:"model", name:"all"}` with
 - A damaged `planReview` chain makes Phase 0 unconfigured (`blocked`). A `planReview` that is not an object stays disabled, with a warning.
 - A legacy strategy with a damaged chain is unconfigured too. Without a chain it keeps its old default.
 - `strategy: "chain"` with a null or missing chain gives no loader warning; session start reports Phase 4 as unconfigured.
-- A damaged `headlessBackend`, `headlessModel` or `effort`, and an unknown key directly in `reviewRouting` or `planReview`, still load as if they were missing. Each gives one warning that says what is used instead. The two headless fields give a warning only when the strategy reads them. These warnings never refuse a save (AGYSWM-200).
+- A damaged `headlessBackend`, `headlessModel` or `effort`, and an unknown key directly in `reviewRouting` or `planReview`, still load as if they were missing. Each gives one warning that says what is used instead. The two headless fields give a warning only when the strategy reads them. These warnings never refuse a save (AGYSWM-200). A save whose input has an unknown key in `reviewRouting` is refused, as for `planReview` (AGYSWM-300).
 
 ### 5. Saves over damaged settings
 While a stored chain is damaged, a save that neither replaces that chain nor changes that section to a strategy that needs no chain is refused with `not saved:` and the stored problem. This includes `ignis-update disable`, an exception to ADR-019: the save would replace the damaged chain with something the user did not choose. The way out is to correct the chain with `/ignis-onboarding`. An unknown `reviewRouting.strategy` already behaved this way (ADR-023).

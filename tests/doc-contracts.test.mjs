@@ -736,13 +736,13 @@ test("skills/ignis-swarm/SKILL.md Phase 1 requires unconditional worker_board au
   for (const anchor of ["Est. USD", "estimatedCostUsd: null"]) {
     assert.ok(
       skill.includes(anchor),
-      `skills/ignis-swarm/SKILL.md missing DeepSeek-only cost anchor: ${anchor}`
+      `skills/ignis-swarm/SKILL.md missing cost anchor: ${anchor}`
     );
   }
   assert.match(
     skill,
-    /exclusively to DeepSeek/i,
-    "skills/ignis-swarm/SKILL.md must state Est. USD applies exclusively to DeepSeek agents"
+    /shown for plugin workers only/i,
+    "skills/ignis-swarm/SKILL.md must state that Est. USD is shown for plugin workers only"
   );
 });
 
@@ -799,8 +799,8 @@ test("model-routing.md and README.md document unified Mission Control and DeepSe
     );
     assert.match(
       content,
-      /exclusively to DeepSeek/i,
-      `${label} must state Est. USD applies exclusively to DeepSeek Direct API agents`
+      /shown for plugin workers only/i,
+      `${label} must state that Est. USD is shown for plugin workers only`
     );
   }
 });
