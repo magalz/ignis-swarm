@@ -398,7 +398,7 @@ describe("review runners: a --timeout-ms that a timer cannot hold", () => {
   ]) {
     it(`is refused by the ${role} runner on the command line`, async () => {
       await withEnv(async ({ iso, repo }) => {
-        for (const value of ["0", "-5", "abc", "Infinity", "", " ", "2147483648"]) {
+        for (const value of ["0", "-5", "abc", "Infinity", "", " ", "1.5", "2147483648"]) {
           const res = runNode(runner, [`--${input}`, "HEAD", "--cwd", repo, "--timeout-ms", value], {
             env: { ...iso.env, ...NO_CLI },
           });
@@ -416,7 +416,7 @@ describe("review runners: a --timeout-ms that a timer cannot hold", () => {
           { IGNIS_BROKER_HOME: iso.dirs.brokerHome, IGNIS_BROKER_DATA: iso.dirs.brokerData, ...NO_CLI },
           async () => {
             for (const run of runs) {
-              for (const timeoutMs of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "1000", 2_147_483_648]) {
+              for (const timeoutMs of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "1000", 1.5, 2_147_483_648]) {
                 await assert.rejects(
                   async () => run({ [input]: "HEAD", cwd: repo, timeoutMs }),
                   { message: `invalid --timeout-ms: ${timeoutMs}` }

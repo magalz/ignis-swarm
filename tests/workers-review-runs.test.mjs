@@ -20,6 +20,7 @@ import {
   cancelReviewRun,
   createReviewRunRecorder,
   readReviewRunsSnapshot,
+  redactCliOutput,
 } from "../scripts/workers/review-runs.mjs";
 import { isolatedEnv, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
@@ -783,7 +784,47 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(streamed(["abcd"], [`used ${token} and abcd\n`]), "used [REDACTED] and ***\n");
     assert.equal(streamed(["6-known-value"], [`one\nused ${token}`, " end\n"]), "one\nused [REDACTED] end\n");
     assert.equal(streamed(["6-known-value"], [`used ${token}`]), "used [REDACTED]");
+    assert.equal(streamed(["34567890-known-value"], ["used ghp_abc12345678901234567890"]), "used [REDACTED]");
     assert.equal(streamed(["first part;second-part-9"], ["password=first pa", "rt;second-part-9 end\n"]), "password=[REDACTED]*** end\n");
+  });
+
+  it("masks every part of a known value that shapes split, and only that", () => {
+    const known = "token=aaaa1111 mid=REAL-PART password=bbbb2222";
+    assert.equal(redactCliOutput(`got ${known} end`, [known]), "got ***[REDACTED]***[REDACTED] end");
+    assert.equal(
+      redactCliOutput("failed: secret-value-1234; retrying secret", ["secret-value-1234"]),
+      "failed: ***; retrying secret"
+    );
+  });
+
+  it("masks token shapes in the answer preview, the verdict and every reason of the record", () => {
+    const shaped = "Authorization: Bearer bearer-record-value-1";
+    for (const end of [
+      (recorder) => recorder.finish({ verdict: "ISSUES", reason: shaped, outputPreview: `Quoted ${shaped}` }),
+      (recorder) => recorder.stepFailed(0, null, shaped, 1),
+      (recorder) => recorder.handoff(shaped),
+      (recorder) => recorder.cancel(shaped),
+    ]) {
+      const dataDir = makeTempDir();
+      const recorder = createReviewRunRecorder({ dataDir, role: "blind" });
+      end(recorder);
+      const raw = fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8");
+      assert.match(raw, /Authorization: Bearer \[REDACTED\]/);
+      assert.equal(raw.includes("bearer-record"), false, end.toString());
+    }
+  });
+
+  it("does not hold back a long line because its end could be the start of a known value", () => {
+    const dataDir = makeTempDir();
+    const recorder = createReviewRunRecorder({ dataDir, role: "blind", secrets: ["known-value-1"] });
+    recorder.pushStream("stdout", `${"x".repeat(9000)}kno`);
+    recorder.pushStream("stdout", "wn-value-1 end\n");
+    recorder.finish({ state: "blocked", reason: "failed" });
+    const raw = fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8");
+    const events = JSON.parse(raw).events.filter((event) => event.type === "stdout").map((event) => event.data);
+    assert.equal(events.length, 2);
+    assert.match(events[0], /^x+\.\.\.\[truncated\]$/);
+    assert.equal(events[1], "*** end\n");
   });
 
   it("caps giant pushStream chunks to MAX_REVIEW_EVENT_BYTES with truncation marker and redacts before truncating", async () => {
