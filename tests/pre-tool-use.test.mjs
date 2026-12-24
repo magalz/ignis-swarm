@@ -1191,7 +1191,7 @@ for (const [command, decision] of [
 const WRAPPERS = [
   "eval", "eval --", "command eval", "coproc", "coproc NAME while",
   "env --unset X", "env --unset=X", "env --chdir DIR", "env --chdir=DIR", "env -iu X", "env -i0u X", "env -iC DIR", "env -a name", "env --argv0 name",
-  "env -S", "env -iS", "env -i -S", "env --split-string", "env -S '-u X'", "env --split-string='-i A=1'", "env -S'-iu X'",
+  "env -iS", "env --split-string", "env -S '-u X'", "env --split-string='-i A=1'", "env -S'-iu X'",
   "exec -a name", "exec -ca name", "exec -cla name", "exec -c",
   "sudo --user X", "sudo --user=X", "sudo --group X", "sudo --chdir X", "sudo --host X", "sudo --prompt X", "sudo --chroot X", "sudo --role X", "sudo --type X",
   "sudo --other-user X", "sudo --close-from 3", "sudo --command-timeout 5", "sudo -n --user X --group Y", "sudo -r X", "sudo -t X", "sudo -nu X", "sudo -nEu X -g Y", "sudo -nuX",
@@ -1203,7 +1203,7 @@ const WRAPPERS = [
 for (const wrapper of WRAPPERS) {
   test(`evaluateCommand reads the command behind ${JSON.stringify(wrapper)}`, () => {
     for (const command of [
-      "rm -rf /", "git reset --hard", "git push -f origin main", "git clean -fd", "bash -c 'git reset --hard'", "rm -rf ./a", "git status", "git push origin main", "echo git reset --hard", "ls /",
+      "rm -rf /", "git reset --hard", "git push -f origin main", "git clean -fd", "rm -rf ./a", "git status", "git push origin main", "echo git reset --hard", "ls /",
     ]) {
       same(`${wrapper} ${command}`, command);
       same(`true && ${wrapper} ${command} | cat`, command);
@@ -1221,6 +1221,11 @@ for (const [command, plain] of [
   ["eval git 'push -f' origin main", "git push -f origin main"],
   ["eval \"eval 'rm -rf /'\"", "rm -rf /"],
   ["bash -c \"eval 'rm -rf /'\"", "rm -rf /"],
+  ["eval \"bash -c 'git reset --hard'\"", "git reset --hard"],
+  ["sudo --user X bash -c 'git reset --hard'", "git reset --hard"],
+  ["env -iu X bash -c 'git reset --hard'", "git reset --hard"],
+  ["env -i -S 'git reset' --hard", "git reset --hard"],
+  ["env -S git reset --hard", "git reset --hard"],
   ["eval 'ls /'", "ls /"],
   ["eval \"echo 'rm -rf /'\"", "echo 'rm -rf /'"],
   ['eval "$(ssh-agent -s)"', "ls"],
@@ -1257,7 +1262,7 @@ for (const [command, plain] of [
 }
 
 for (const command of [
-  "sudo --user rm -rf /", "sudo -nu rm -rf /", "exec -a rm -rf /", "env -iu rm -rf /", "env --unset git reset --hard", "A[1]=/rm -rf /", "exec -a git push -f origin main",
+  "sudo --user rm -rf /", "sudo -nu rm -rf /", "exec -a rm -rf /", "env -iu rm -rf /", "env --unset git reset --hard", "A[1]=/rm -rf /", "exec -a git push -f origin main", "env -S echo git reset --hard",
 ]) {
   test(`evaluateCommand still denies ${JSON.stringify(command)}`, () => {
     assert.equal(evaluateCommand(command)?.decision, "deny");

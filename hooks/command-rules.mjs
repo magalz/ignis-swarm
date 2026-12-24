@@ -77,6 +77,17 @@ const PREFIX_WORDS = new Map([
   ["do", null],
   ["!", null],
 ]);
+const SUDO_VALUE_OPTION = /^(?:-[ughpCDRTUrtac]|--(?:user|group|host|prompt|close-from|chdir|chroot|command-timeout|other-user|role|type|auth-type|login-class))$/;
+const WIDE_PREFIX_WORDS = new Map([
+  ...PREFIX_WORDS,
+  ["sudo", SUDO_VALUE_OPTION],
+  ["doas", SUDO_VALUE_OPTION],
+  ["env", /^(?:-[uCPa]|--unset|--chdir|--argv0)$/],
+  ["exec", /^-a$/],
+  ["coproc", null],
+]);
+const SPLIT_STRING = /^(?:-[i0v]*S|--split-string(?:=|$))(.*)$/s;
+const NAMED_COPROCESS_BODY = new Set(["if", "while", "until"]);
 const PREFIX_POSITIONALS = new Map([["timeout", 1], ["flock", 1], ["chroot", 1], ["ssh", 1]]);
 const SH_FAMILY = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const POWERSHELL = new Set(["pwsh", "powershell"]);
@@ -88,6 +99,7 @@ const EXEC_END = new Set([";", "+", "\\"]);
 const SH_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 const CMD_FLAG = /^\/[ck]$/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const WIDE_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=/s;
 const HEREDOC_OPERATOR = /-?[ \t]*(?:'([A-Za-z_][\w.-]*)'|"([A-Za-z_][\w.-]*)"|([A-Za-z_][\w.-]*))/y;
 const DELIMITER_LINE = /^\t*[A-Za-z_][\w.-]*$/;
 const ESCAPABLE = "\"'\\;()`";
@@ -102,6 +114,7 @@ const MAX_WORK = 3_000_000;
 const FILE_NUMBER = /^(?:\d+|\*)$/;
 let work = 0;
 let dropsFiles = false;
+let wide = false;
 
 const deny = (reason) => ({ decision: "deny", reason });
 const forceAsk = (reason) => ({ decision: "force_ask", reason });
@@ -362,20 +375,30 @@ function scan(script, escapes, stringMode, ticks) {
   return segments;
 }
 
+function takesNextWord(valueFlag, option) {
+  if (valueFlag === null) return false;
+  if (!wide || option.startsWith("--")) return valueFlag.test(option);
+  return option.split("").findIndex((letter, at) => at > 0 && valueFlag.test(`-${letter}`)) === option.length - 1;
+}
+
 function commandStart(words) {
+  const prefixes = wide ? WIDE_PREFIX_WORDS : PREFIX_WORDS;
+  const assignment = wide ? WIDE_ASSIGNMENT : ASSIGNMENT;
   let i = 0;
   while (i < words.length) {
-    if (ASSIGNMENT.test(words[i].cmp)) {
+    if (assignment.test(words[i].cmp)) {
       i += 1;
       continue;
     }
-    const prefix = words[i].names.find((name) => PREFIX_WORDS.has(name));
+    const prefix = words[i].names.find((name) => prefixes.has(name));
     if (prefix === undefined) break;
-    const valueFlag = PREFIX_WORDS.get(prefix);
+    const valueFlag = prefixes.get(prefix);
     i += 1;
     while (i < words.length && words[i].cmp.startsWith("-")) {
-      i += valueFlag?.test(words[i].cmp) ? 2 : 1;
+      if (wide && prefix === "env" && SPLIT_STRING.test(words[i].text)) return i;
+      i += takesNextWord(valueFlag, words[i].cmp) ? 2 : 1;
     }
+    if (prefix === "coproc" && NAMED_COPROCESS_BODY.has(words[i + 1]?.text)) i += 1;
     i += PREFIX_POSITIONALS.get(prefix) ?? 0;
   }
   return i;
@@ -399,6 +422,17 @@ function isPowerShellFlag({ cmp }, full) {
 function shellPayload(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
+  if (wide) {
+    const split = SPLIT_STRING.exec(words[start].text);
+    if (split !== null) {
+      const script = split[1] || (rest.shift()?.text ?? "");
+      return `env ${script}${joinWords([{ text: "" }, ...rest])}`;
+    }
+    if (names.includes("eval")) {
+      if (rest[0]?.cmp === "--") rest.shift();
+      return rest.map(({ text }) => text).join(" ");
+    }
+  }
   if (names.some((name) => SH_FAMILY.has(name))) {
     const flag = rest.findIndex((word) => SH_COMMAND_FLAG.test(word.cmp));
     if (flag === -1) return null;
@@ -733,16 +767,22 @@ function onlyDeletesRelativePaths(script) {
   return (command === "rm" || command === "rmdir") && args.every((word) => RELATIVE_WORD.test(word));
 }
 
-function readCommand(commandLine, withoutFiles) {
+function readCommand(commandLine, withoutFiles, withMoreWrappers) {
   work = 0;
   dropsFiles = withoutFiles;
+  wide = withMoreWrappers;
   return evaluateScript(commandLine, 0);
 }
 
 export function evaluateCommand(commandLine) {
   if (typeof commandLine !== "string" || !commandLine.trim()) return null;
   if (process.platform !== "win32" && onlyDeletesRelativePaths(commandLine)) return null;
-  const verdict = readCommand(commandLine, false);
-  if (verdict?.decision === "deny" || !/[<>]/.test(commandLine)) return verdict;
-  return strongest(verdict, readCommand(commandLine, true));
+  let verdict = null;
+  for (const withMoreWrappers of [false, true]) {
+    for (const withoutFiles of /[<>]/.test(commandLine) ? [false, true] : [false]) {
+      verdict = strongest(verdict, readCommand(commandLine, withoutFiles, withMoreWrappers));
+      if (verdict?.decision === "deny") return verdict;
+    }
+  }
+  return verdict;
 }
