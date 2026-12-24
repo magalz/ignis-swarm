@@ -803,6 +803,17 @@
     margin-bottom: 6px;
   }
 
+  .diff-removal-help {
+    font-size: 11px;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    margin-bottom: 6px;
+  }
+
+  .diff-retry-removal {
+    margin-bottom: 8px;
+  }
+
   .diff-truncated,
   .diff-nested-repos {
     font-size: 11px;
@@ -1014,6 +1025,7 @@
   let queuedSnapshotOpts = null;
   let pollTimerId = null;
   let sendInFlight = false;
+  let removalInFlight = false;
   let statusMessage = { text: "", isError: false };
   let snapshotErrorShown = false;
 
@@ -1939,6 +1951,12 @@
     );
   }
 
+  function canRetryRemoval(worker) {
+    return Boolean(
+      worker && worker.worktreeError && worker.state === "stopped" && getWorkerSource(worker) === "deepseek"
+    );
+  }
+
   function renderDiff(worker, selected) {
     clearNode(elPaneDiff);
     const diff = selected && selected.diff ? selected.diff : null;
@@ -1951,6 +1969,21 @@
       removalError.className = "diff-removal-error";
       removalError.textContent = String(worktreeError);
       elPaneDiff.appendChild(removalError);
+    }
+    if (canRetryRemoval(worker)) {
+      const help = document.createElement("div");
+      help.className = "diff-removal-help";
+      help.textContent =
+        "A program may still be using the folder: end it and try again. " +
+        "The removal deletes the folder with all changes in it that were not applied, so save first what you still need.";
+      elPaneDiff.appendChild(help);
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "btn btn-danger diff-retry-removal";
+      retryBtn.textContent = "Retry removal";
+      retryBtn.disabled = removalInFlight;
+      retryBtn.addEventListener("click", () => retryRemoval());
+      elPaneDiff.appendChild(retryBtn);
     }
 
     const nestedText = diff ? nestedReposText(diff) : "";
@@ -2162,7 +2195,8 @@
     const caps = getWorkerCapabilities(worker);
     if (action === "send" && !caps.send) return false;
     if (action === "cancel" && !caps.cancel) return false;
-    if (action === "stop" && !caps.stop) return false;
+    const isRemoval = Boolean(extraArgs && extraArgs.removeWorktree);
+    if (action === "stop" && !(isRemoval ? canRetryRemoval(worker) : caps.stop)) return false;
     const actionGen = viewGeneration;
     const args = Object.assign({ action, id: worker.id, sourceFilter: activeSourceFilter }, extraArgs || {});
     if (activeSwarmId) {
@@ -2172,6 +2206,9 @@
       const result = await callTool("worker_ui_action", args);
       if (result && result.structuredContent) {
         applySnapshot(result.structuredContent, actionGen);
+        const answered = Array.isArray(result.structuredContent.workers) ? result.structuredContent.workers : [];
+        const removed = answered.find((w) => w && w.id === worker.id);
+        if (isRemoval && removed && removed.worktreeError) throw new Error(String(removed.worktreeError));
       }
       showStatus("Action '" + action + "' sent to " + worker.id, false);
       return true;
@@ -2179,6 +2216,15 @@
       showStatus("Action '" + action + "' failed for " + worker.id + ": " + actionErrorText(err), true);
       return false;
     }
+  }
+
+  async function retryRemoval() {
+    if (removalInFlight) return;
+    removalInFlight = true;
+    renderDetails();
+    await runWorkerAction("stop", { removeWorktree: true });
+    removalInFlight = false;
+    renderDetails();
   }
 
   async function sendSteeringNote() {
