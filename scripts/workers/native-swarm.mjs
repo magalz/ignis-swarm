@@ -14,7 +14,7 @@ import { capNestedRepos, diffWorktree } from "./worktree.mjs";
 import { gitEnv, gitToplevel } from "../lib/git-changes.mjs";
 
 const CWD_PREFERENCE_WINDOW_MS = 60_000;
-const DIFF_CACHE_TTL_MS = 2_000;
+const DIFF_CACHE_TTL_MS = 10_000;
 const MAX_TRANSCRIPT_CACHE_ENTRIES = 64;
 const MAX_DIFF_CACHE_ENTRIES = 64;
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
@@ -615,8 +615,11 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
     return redactDiff(cached.diff, secrets);
   }
 
+  const remember = (diff) =>
+    lruSet(diffCache, cacheKey, { expiresAt: nowMs + DIFF_CACHE_TTL_MS, diff }, MAX_DIFF_CACHE_ENTRIES);
   const cleanEnv = resolveGitEnv(env);
   const top = gitToplevel(worktreePath, { env: cleanEnv });
+  if (top.notGit) remember(null);
   if (top.notGit || top.error || !top.root) {
     return null;
   }
@@ -627,12 +630,7 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
       maxBytes: MAX_DIFF_PREVIEW_BYTES,
       env: cleanEnv,
     });
-    lruSet(
-      diffCache,
-      cacheKey,
-      { expiresAt: nowMs + DIFF_CACHE_TTL_MS, diff: rawDiff },
-      MAX_DIFF_CACHE_ENTRIES,
-    );
+    remember(rawDiff);
     return redactDiff(rawDiff, secrets);
   } catch {
     return null;
