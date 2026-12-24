@@ -108,7 +108,7 @@ describe("DeepSeek model list", () => {
 
   it("gives the two models with their live limits, levels and known prices", () => {
     const specs = readModels(listOf(FLASH_ENTRY, PRO_ENTRY));
-    const shared = { contextWindow: 1048576, maxOutputTokens: 393216, efforts: ["low", "high", "max"], defaultEffort: "high" };
+    const shared = { contextWindow: 1048576, maxOutputTokens: 393216, efforts: ["low", "high", "max"], defaultEffort: "high", format: "chat" };
     assert.deepEqual(specs, [
       { id: "deepseek-flash", name: "DeepSeek-V4.1-Flash", ...shared, prices: flashPrices },
       {

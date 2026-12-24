@@ -86,7 +86,7 @@ export async function listProviderModels(
   const kept = keptLists.get(keptAs);
   if (kept && Number(now()) < kept.expiresAt) return kept.list;
 
-  const headers = { ...entry.headers({ sessionId: crypto.randomUUID() }), Authorization: `Bearer ${apiKey}` };
+  const headers = { ...entry.headers({ sessionId: crypto.randomUUID() }), ...entry.authHeaders(apiKey) };
   const answers = await Promise.all(
     entry.listRequests.map(async ({ name, path }) => ({ name, ...(await requestList(`${baseUrl}${path}`, headers, fetchImpl)) })),
   );

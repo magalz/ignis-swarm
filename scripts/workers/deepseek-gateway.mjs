@@ -541,7 +541,7 @@ export class DeepSeekGateway {
           headers: {
             ...headers,
             ...route.entry.headers({ sessionId: route.sessionId }),
-            Authorization: `Bearer ${route.apiKey}`,
+            ...route.entry.authHeaders(route.apiKey),
           },
           redirect: "error",
           body: JSON.stringify(request),

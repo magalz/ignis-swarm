@@ -42,6 +42,7 @@ function readModel(entry, details) {
     maxOutputTokens: positiveInt(details?.maxOutputTokens),
     efforts: efforts.length > 0 ? Object.freeze(efforts) : null,
     defaultEffort: null,
+    format: "chat",
     prices: readPrices(details?.pricing),
   });
 }
@@ -121,6 +122,7 @@ export const provider = Object.freeze({
   readModels,
   chatPath: CHAT_PATH,
   headers: ({ sessionId }) => ({ "CommandCode-Session-Id": sessionId }),
+  authHeaders: (key) => ({ Authorization: `Bearer ${key}` }),
   adaptRequest,
   retryRequest: () => null,
   keepsReasoning: false,

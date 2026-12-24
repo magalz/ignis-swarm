@@ -123,7 +123,7 @@ async function checkProviderKey(entry, key, baseUrl, env) {
       headers: {
         ...entry.headers({ sessionId: crypto.randomUUID() }),
         ...(body ? { "Content-Type": "application/json" } : {}),
-        Authorization: `Bearer ${key}`,
+        ...entry.authHeaders(key),
       },
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error",
