@@ -1717,6 +1717,7 @@ for (const args of [
   ["daemon", "--data-dir", "--port", "0"],
   ["daemon", "--data-dir", "relative"],
   ["status", "--data-dir=relative"],
+  ...(process.platform === "win32" ? [["daemon", "--data-dir", "\\no-drive"], ["status", "--data-dir=/no-drive"]] : []),
   ["onboarding", "--skip", "--data-dir", "relative"],
 ]) {
   test(`${JSON.stringify(args)} is refused, starts nothing and writes nothing`, (t) => {
