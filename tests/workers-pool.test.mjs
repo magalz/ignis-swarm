@@ -12,8 +12,10 @@ import { DEEPSEEK_MODELS, MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
+import { listProviderModels } from "../scripts/workers/provider-models.mjs";
+import { providerOf } from "../scripts/workers/providers/index.mjs";
 import { removeWorktree } from "../scripts/workers/worktree.mjs";
-import { describeRun, killIfOwn, removeTree, runNode, waitUntil } from "./helpers.mjs";
+import { describeRun, killIfOwn, listServer, removeTree, runNode, waitUntil } from "./helpers.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -425,7 +427,7 @@ describe("WorkerPool", () => {
         (err) => err instanceof WorkerError && err.kind === "validation",
       );
       await assert.rejects(
-        () => pool.spawn({ id: "w1", task: "x", model: "gpt-4", cwd: tmp }),
+        () => pool.spawn({ id: "w1", task: "x", model: "-gpt-4", cwd: tmp }),
         (err) => err instanceof WorkerError && err.kind === "validation" && /Invalid worker model/.test(err.message),
       );
       await assert.rejects(
@@ -756,7 +758,12 @@ const PEAK_COST = 1.506;
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 
-function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory, resolveModel } = {}) {
+const noList = async () => assert.fail("the model list was asked for");
+const TWO_KEYS = { DEEPSEEK_API_KEY: "sk-test", OPENROUTER_API_KEY: "sk-openrouter" };
+const WITHOUT_PRICES = { ...DEEPSEEK_MODELS["deepseek-v4-pro"], id: "maker/no-prices", prices: null };
+const listOf = (...models) => async () => ({ models, source: "live", error: null });
+
+function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory, listModels = noList } = {}) {
   const gateway = {};
   const worktrees = {};
   const acp = {};
@@ -769,7 +776,7 @@ function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gate
     env,
     now,
     gatewayFactory: gatewayFactory ?? fakeGatewayFactory,
-    resolveModel,
+    listModels,
     worktreeOps: makeFakeWorktreeOps(worktrees),
     acpFactory: (opts) => {
       const client = acpFactory(opts);
@@ -962,6 +969,169 @@ describe("WorkerPool saved settings", () => {
   ));
 });
 
+const listedModel = (id, reasoning) => ({
+  id,
+  supported_parameters: ["tools"],
+  architecture: { output_modalities: ["text"] },
+  reasoning,
+});
+const LISTED = {
+  data: [
+    listedModel("maker/levels", { supported_efforts: ["low", "high"], default_effort: "high" }),
+    listedModel("maker/no-default", { supported_efforts: ["low"] }),
+    listedModel("maker/no-levels"),
+  ],
+};
+
+describe("WorkerPool provider, model and effort of a spawn", () => {
+  const savedOpenRouter = { maxWorkers: 8, provider: "openrouter", defaultModel: "maker/levels", defaultEffort: "low" };
+
+  const withProvider = (saved, run, answer = { json: LISTED }) => async (t) => {
+    const server = await listServer(t, () => answer);
+    const listed = [];
+    const listModels = (id, options) => {
+      listed.push(id);
+      return listProviderModels(id, { ...options, entryOf: (name) => ({ ...providerOf(name), baseUrl: server.url, baseUrlEnv: null }) });
+    };
+    const tmp = makeEnabledDir(saved);
+    try {
+      const h = makePoolHarness(tmp, { env: TWO_KEYS, listModels });
+      await run({ ...h, tmp, server, listed });
+      await h.pool.shutdown();
+    } finally {
+      removeTree(tmp);
+    }
+  };
+  const chosen = ({ provider, model, effort }) => [provider, model, effort];
+  const refused = async (h, request, pattern) => {
+    await assert.rejects(h.spawn("refused", { isolation: "worktree", ...request }), (err) => {
+      assert.ok(err instanceof WorkerError, err.stack);
+      assert.match(err.message, pattern);
+      assert.ok(err.message.length < 400, err.message);
+      return true;
+    });
+    assert.deepEqual([h.worktrees.created, h.acp.spawnCount, h.gateway.added], [[], 0, []]);
+    assert.equal(h.pool.hasActiveWorkers(), false);
+  };
+
+  for (const [label, saved] of [["DeepSeek", { maxWorkers: 8 }], ["another provider", savedOpenRouter]]) {
+    it(`runs a built-in model on DeepSeek without asking for the list when ${label} is saved`, withProvider(saved, async (h) => {
+      for (const model of ["deepseek-flash", "deepseek-v4-pro"]) {
+        assert.deepEqual(chosen(await h.spawn(model, { model })), ["deepseek", model, null]);
+        assert.deepEqual(chosen(await h.spawn(`${model}-2`, { model, provider: "deepseek", effort: "max" })), ["deepseek", model, "max"]);
+      }
+      assert.deepEqual(h.listed, []);
+    }));
+  }
+
+  it("uses the saved provider for another model, and the saved effort only with the saved model", withProvider(savedOpenRouter, async (h) => {
+    assert.deepEqual(chosen(await h.spawn("w1", { model: "maker/no-default" })), ["openrouter", "maker/no-default", null]);
+    assert.deepEqual(chosen(await h.spawn("w2", { model: "maker/levels" })), ["openrouter", "maker/levels", "high"]);
+    assert.deepEqual(chosen(await h.spawn("w3")), ["openrouter", "maker/levels", "low"]);
+    assert.deepEqual(chosen(await h.spawn("w4", { provider: "openrouter" })), ["openrouter", "maker/levels", "low"]);
+    assert.deepEqual(chosen(await h.spawn("w5", { effort: "high" })), ["openrouter", "maker/levels", "high"]);
+    assert.deepEqual([...new Set(h.listed)], ["openrouter"]);
+    assert.equal(h.server.requests.length, 1);
+    assert.equal(h.acp.clients.get("w1").opts.model, "maker/no-default");
+    assert.deepEqual(h.gateway.added.map((route) => [route.provider, route.spec.id, route.effort]).slice(0, 3), [
+      ["openrouter", "maker/no-default", null],
+      ["openrouter", "maker/levels", "high"],
+      ["openrouter", "maker/levels", "low"],
+    ]);
+  }));
+
+  it("uses the provider of the request before the saved one, and sends no effort for a model without levels", withProvider({}, async (h) => {
+    const spawned = await h.spawn("w1", { provider: "openrouter", model: "maker/no-levels" });
+    assert.deepEqual(chosen(spawned), ["openrouter", "maker/no-levels", null]);
+  }));
+
+  it("keeps the saved provider for a saved model that has the name of a built-in one", withProvider(
+    { provider: "openrouter", defaultModel: "deepseek-flash" },
+    async (h) => {
+      assert.deepEqual(chosen(await h.spawn("w1")), ["openrouter", "deepseek-flash", null]);
+      assert.deepEqual(chosen(await h.spawn("w2", { model: "deepseek-flash" })), ["deepseek", "deepseek-flash", null]);
+      assert.deepEqual(h.listed, ["openrouter"]);
+    },
+    { json: { data: [listedModel("deepseek-flash")] } },
+  ));
+
+  it("asks for the provider of another model when none is saved, and lists nothing", withProvider({}, async (h) => {
+    fs.writeFileSync(path.join(h.tmp, "onboarding.json"), JSON.stringify({ version: 1, workers: { enabled: true } }));
+    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode/);
+    assert.deepEqual(h.listed, []);
+    assert.deepEqual(chosen(await h.spawn("w1")), ["deepseek", "deepseek-flash", null]);
+  }));
+
+  it("asks for a model when the provider of the request is not the saved one", withProvider({}, async (h) => {
+    await refused(h, { provider: "openrouter" }, /model.*ignis-workers models --provider openrouter/);
+    assert.deepEqual(h.listed, []);
+  }));
+
+  it("never looks for a model at another provider than the chosen one", withProvider({}, async (h) => {
+    await refused(h, { model: "maker/other" }, /DeepSeek has no model "maker\/other".*ignis-workers models --provider deepseek/);
+    assert.deepEqual(h.listed, ["deepseek"]);
+  }, { json: { data: [{ id: "deepseek-flash" }] } }));
+
+  for (const [label, request, pattern] of [
+    ["an effort that a listed model does not have", { provider: "openrouter", model: "maker/levels", effort: "max" }, /"max".*low, high/],
+    ["an effort that a built-in model does not have", { model: "deepseek-flash", effort: "medium" }, /"medium".*low, high, max/],
+    ["any effort for a model without known levels", { provider: "openrouter", model: "maker/no-levels", effort: "low" }, /no known effort levels/],
+    ["a model that the provider does not have", { provider: "openrouter", model: "maker/gone" }, /OpenRouter has no model "maker\/gone".*ignis-workers models --provider openrouter/],
+    ["an unknown provider", { provider: "nobody", model: "maker/levels" }, /nknown provider/],
+  ]) {
+    it(`refuses ${label} before the worktree and the route are made`, withProvider({}, (h) => refused(h, request, pattern)));
+  }
+
+  it("says that the list cannot be read, and the built-in models still start", withProvider({}, async (h) => {
+    await refused(h, { provider: "openrouter", model: "maker/levels" }, /list of OpenRouter could not be read.*HTTP 503/);
+    await refused(
+      h,
+      { provider: "deepseek", model: "deepseek-new" },
+      /deepseek-new.*deepseek-flash, deepseek-v4-pro.*list of DeepSeek could not be read.*HTTP 503/,
+    );
+    assert.deepEqual(chosen(await h.spawn("w1", { model: "deepseek-flash" })), ["deepseek", "deepseek-flash", null]);
+  }, { status: 503, json: { error: "text of the provider" } }));
+
+  it("reserves the ID and the place before the list is there, and gives them free when it fails", withDir(
+    () => makeEnabledDir({ maxWorkers: 1 }),
+    async (tmp) => {
+      const waiting = [];
+      const h = makePoolHarness(tmp, {
+        env: TWO_KEYS,
+        listModels: () => new Promise((resolve, reject) => waiting.push({ resolve, reject })),
+      });
+      const request = { provider: "openrouter", model: WITHOUT_PRICES.id };
+      const first = h.spawn("w1", request);
+      first.catch(() => {});
+      await nextTick();
+      assert.equal(waiting.length, 1);
+      await assert.rejects(h.spawn("w1", request), /already starting/);
+      await assert.rejects(h.spawn("w2", { model: "deepseek-flash" }), isLimitError(1));
+      waiting[0].reject(new WorkerError("config", "no list"));
+      await assert.rejects(first, /no list/);
+
+      const second = h.spawn("w1", request);
+      await nextTick();
+      waiting[1].resolve({ models: [WITHOUT_PRICES], source: "live", error: null });
+      assert.equal((await second).model, WITHOUT_PRICES.id);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("starts nothing when the broker stops during the wait for the list", withDir(makeEnabledDir, async (tmp) => {
+    let answer;
+    const h = makePoolHarness(tmp, { env: TWO_KEYS, listModels: () => new Promise((resolve) => (answer = resolve)) });
+    const pending = h.spawn("w1", { provider: "openrouter", model: WITHOUT_PRICES.id });
+    pending.catch(() => {});
+    await nextTick();
+    await h.pool.shutdown();
+    assert.equal(typeof answer, "function");
+    answer({ models: [WITHOUT_PRICES], source: "live", error: null });
+    await assert.rejects(pending, /broker is stopping/);
+    assert.deepEqual([h.gateway.created, h.acp.spawnCount], [0, 0]);
+  }));
+});
+
 const isStoppedWhileStarting = (err) =>
   err instanceof WorkerError && err.kind === "conflict" && /stopped while it was starting/.test(err.message);
 
@@ -1063,16 +1233,13 @@ describe("WorkerPool gateway routes", () => {
   const openTokens = (h) => [...h.gateway.routes.keys()];
 
   it("gives each worker a route of its own with its provider, model, effort and key", withDir(makeEnabledDir, async (tmp) => {
-    const spec = DEEPSEEK_MODELS["deepseek-v4-pro"];
+    const spec = WITHOUT_PRICES;
     const h = makePoolHarness(tmp, {
       env: { DEEPSEEK_API_KEY: "sk-deepseek", OPENROUTER_API_KEY: "sk-openrouter" },
-      resolveModel: (model) =>
-        model === spec.id
-          ? { provider: "openrouter", spec, effort: "high" }
-          : { provider: "deepseek", spec: DEEPSEEK_MODELS[model], effort: null },
+      listModels: listOf(spec),
     });
     await h.spawn("w1");
-    await h.spawnHeld("held-1", { model: spec.id });
+    await h.spawnHeld("held-1", { provider: "openrouter", model: spec.id });
     assert.deepEqual(
       h.gateway.added.map((route) => [route.provider, route.spec.id, route.effort, route.apiKey]),
       [["deepseek", "deepseek-flash", null, "sk-deepseek"], ["openrouter", spec.id, "high", "sk-openrouter"]],
@@ -1087,12 +1254,11 @@ describe("WorkerPool gateway routes", () => {
   }));
 
   it("asks for the key of the provider of the worker", withDir(makeEnabledDir, async (tmp) => {
-    const h = makePoolHarness(tmp, {
-      resolveModel: (model) => ({ provider: "openrouter", spec: DEEPSEEK_MODELS[model], effort: null }),
-    });
-    await assert.rejects(h.spawn("w1", { wait: false }), {
+    const h = makePoolHarness(tmp);
+    await assert.rejects(h.spawn("w1", { provider: "openrouter", model: "maker/any" }), {
       name: "WorkerError",
-      message: "OPENROUTER_API_KEY not configured in environment or ~/.ignis-broker/.env",
+      message:
+        "OPENROUTER_API_KEY not configured in environment or ~/.ignis-broker/.env; save it with: ignis-workers key set openrouter",
     });
     assert.equal(h.gateway.created, 0);
   }));
@@ -1407,6 +1573,7 @@ describe("WorkerPool shutdown while a worker is ending", () => {
       },
     });
     const refused = assert.rejects(h.spawn("w1", { isolation: "worktree" }), isBrokerStopping);
+    await nextTick();
     const shutdown = h.pool.shutdown();
     assert.equal(await hasSettled(shutdown), false);
     gatewayStarts();
@@ -1653,11 +1820,7 @@ describe("WorkerPool worktree removal", () => {
 });
 
 describe("WorkerPool cost", () => {
-  const withoutPricesOfPro = (model) => ({
-    provider: "deepseek",
-    spec: model === "deepseek-v4-pro" ? { ...DEEPSEEK_MODELS[model], prices: null } : DEEPSEEK_MODELS[model],
-    effort: null,
-  });
+  const withoutPrices = { env: TWO_KEYS, now: () => OFF_PEAK, listModels: listOf(WITHOUT_PRICES) };
 
   it("names the provider and no effort in the summary, and has complete totals of 0 without workers", withDir(
     makeEnabledDir,
@@ -1674,8 +1837,8 @@ describe("WorkerPool cost", () => {
   it("keeps the cost of a worker without known prices null before, during and after a turn", withDir(
     makeEnabledDir,
     async (tmp) => {
-      const h = makePoolHarness(tmp, { now: () => OFF_PEAK, resolveModel: withoutPricesOfPro });
-      await h.spawn("w1", { model: "deepseek-v4-pro" });
+      const h = makePoolHarness(tmp, withoutPrices);
+      await h.spawn("w1", { provider: "openrouter", model: WITHOUT_PRICES.id });
       const client = h.acp.clients.get("w1");
       assert.equal(await h.cost("w1"), null);
       client.emit("usage", MILLION_TOKENS_USAGE);
@@ -1693,9 +1856,12 @@ describe("WorkerPool cost", () => {
   it("sums the known costs and marks the totals incomplete when one worker has no known prices", withDir(
     makeEnabledDir,
     async (tmp) => {
-      const h = makePoolHarness(tmp, { now: () => OFF_PEAK, resolveModel: withoutPricesOfPro });
-      for (const [id, model] of [["known", "deepseek-flash"], ["unknown", "deepseek-v4-pro"]]) {
-        await h.spawn(id, { model });
+      const h = makePoolHarness(tmp, withoutPrices);
+      for (const [id, request] of [
+        ["known", { model: "deepseek-flash" }],
+        ["unknown", { provider: "openrouter", model: WITHOUT_PRICES.id }],
+      ]) {
+        await h.spawn(id, request);
         h.acp.clients.get(id).resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
         await nextTick();
       }

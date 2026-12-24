@@ -8,6 +8,8 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { nestedReposNote } from "../scripts/lib/git-changes.mjs";
+import { PROVIDER_KEY_NAMES } from "../scripts/workers/providers/index.mjs";
+import { listServer, mk } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -495,7 +497,11 @@ describe("ignis-workers CLI — daemon subcommands", () => {
           "--task",
           "Implement feature X",
           "--model",
-          "deepseek-v4-pro",
+          "maker/any:free",
+          "--provider",
+          "openrouter",
+          "--effort",
+          "low",
           "--cwd",
           targetCwd,
           "--isolation",
@@ -515,7 +521,9 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       assert.deepEqual(daemon.requests.at(-1).body, {
         id: "worker-1",
         task: "Implement feature X",
-        model: "deepseek-v4-pro",
+        provider: "openrouter",
+        model: "maker/any:free",
+        effort: "low",
         cwd: targetCwd,
         isolation: "worktree",
         permissionMode: "sandbox",
@@ -636,15 +644,19 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     }
   });
 
-  it("refuses a retired model in spawn, lists the accepted names, and sends nothing to the daemon", async () => {
+  it("refuses a malformed model or effort and an unknown provider in spawn, and sends nothing to the daemon", async () => {
     const daemon = await startMockBrokerDaemon(() => ({ payload: { ok: true } }));
     try {
-      for (const model of ["deepseek-chat", "deepseek-reasoner"]) {
-        const res = await runCliSubprocess(["spawn", "--id", "w1", "--task", "x", "--model", model], {
+      for (const [flag, value, pattern] of [
+        ["--model", "a b", /Invalid worker model/],
+        ["--effort", "a b", /Invalid effort/],
+        ["--provider", "nobody", /nknown provider.*deepseek, openrouter, opencode/],
+      ]) {
+        const res = await runCliSubprocess(["spawn", "--id", "w1", "--task", "x", flag, value], {
           env: daemon.env,
         });
         assert.equal(res.code, 1);
-        assert.match(res.stderr, new RegExp(`${model}.*deepseek-flash, deepseek-v4-pro`));
+        assert.match(res.stderr, pattern);
       }
       assert.deepEqual(daemon.requests, []);
     } finally {
@@ -744,7 +756,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     assert.notEqual(badId.code, 0);
     assert.match(badId.stderr, /Invalid worker ID/i);
 
-    const badModel = await runCliSubprocess(["spawn", "--id", "w1", "--task", "hi", "--model", "gpt-4o"]);
+    const badModel = await runCliSubprocess(["spawn", "--id", "w1", "--task", "hi", "--model", "gpt 4o"]);
     assert.notEqual(badModel.code, 0);
     assert.match(badModel.stderr, /Invalid worker model/i);
 
@@ -769,6 +781,61 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     const unknownCmd = await runCliSubprocess(["nope"]);
     assert.notEqual(unknownCmd.code, 0);
     assert.match(unknownCmd.stderr, /unknown command/i);
+  });
+});
+
+describe("ignis-workers CLI — models subcommand", () => {
+  const withoutKeys = Object.fromEntries(PROVIDER_KEY_NAMES.map((name) => [name, ""]));
+
+  it("shows the models of a provider with a key, and the built-in ones when the list cannot be read", async (t) => {
+    const home = mk(t, "ignis-workers-models-");
+    const live = { id: "deepseek-new", context_window: 1000, max_output_tokens: 200, effort: { supported_levels: ["low"] } };
+    let answer = { json: { data: [live] } };
+    const server = await listServer(t, () => answer);
+    const env = {
+      ...withoutKeys,
+      IGNIS_BROKER_HOME: home,
+      IGNIS_BROKER_DATA: home,
+      DEEPSEEK_API_KEY: "sk-models-secret",
+      DEEPSEEK_BASE_URL: server.url,
+    };
+
+    const human = await runCliSubprocess(["models"], { env });
+    assert.equal(human.code, 0, human.stderr);
+    assert.match(human.stdout, /DeepSeek \(deepseek\)[^]*deepseek-new.*1000.*200.*low.*no estimate/);
+    assert.equal(server.requests[0].authorization, "Bearer sk-models-secret");
+
+    answer = { status: 500 };
+    const res = await runCliSubprocess(["models", "--provider", "deepseek", "--json"], { env });
+    assert.equal(res.code, 0, res.stderr);
+    const [entry, ...others] = JSON.parse(res.stdout).providers;
+    assert.deepEqual([others, entry.id, entry.source], [[], "deepseek", "builtin"]);
+    assert.match(entry.error, /HTTP 500/);
+    assert.deepEqual(
+      entry.models.map(({ id, contextWindow, maxOutputTokens }) => ({ id, contextWindow, maxOutputTokens })),
+      [
+        { id: "deepseek-flash", contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+        { id: "deepseek-v4-pro", contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      ],
+    );
+    assert.ok(!`${human.stdout}${res.stdout}`.includes("sk-models-secret"));
+  });
+
+  it("says how to save a key when there is none, and refuses an unknown provider", async (t) => {
+    const home = mk(t, "ignis-workers-models-");
+    const env = { ...withoutKeys, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home };
+    for (const [args, pattern] of [
+      [[], /ignis-workers key set <provider>/],
+      [["--provider", "openrouter"], /ignis-workers key set openrouter/],
+      [["--provider", "nobody"], /nknown provider/],
+    ]) {
+      const res = await runCliSubprocess(["models", ...args], { env });
+      assert.equal(res.code, 1);
+      assert.match(res.stderr, pattern);
+    }
+    const help = await runCliSubprocess(["--help"]);
+    assert.match(help.stdout, /models +\[--provider <provider>\] \[--json\]/);
+    assert.match(help.stdout, /spawn .*\[--provider <provider>\].*\[--effort <level>\]/);
   });
 });
 

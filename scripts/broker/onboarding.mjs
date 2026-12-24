@@ -22,10 +22,13 @@ import { readTrustedLocalConfig } from "./trust.mjs";
 import {
   DEFAULT_MAX_WORKERS,
   DEFAULT_WORKER_MODEL,
+  EFFORT_RE,
   MAX_WORKERS_LIMIT,
+  MODEL_ID_RE,
   VALID_WORKER_MODELS,
   resolveDeepSeekApiKey,
 } from "../workers/constants.mjs";
+import { PROVIDER_IDS } from "../workers/providers/index.mjs";
 
 const VALID_TRACKER_KINDS = new Set(["none", "linear", "itsaplan", "github", "other"]);
 export const VALID_REVIEW_STRATEGIES = new Set([
@@ -139,8 +142,22 @@ function isValidHeadlessModel(value) {
   );
 }
 
-function normalizeWorkerModel(stored) {
-  return VALID_WORKER_MODELS.has(stored) ? stored : DEFAULT_WORKER_MODEL;
+function normalizeWorkerChoice(stored) {
+  if (!isPlainObject(stored)) {
+    const { provider, defaultModel } = defaultOnboardingState().workers;
+    return { provider, defaultModel };
+  }
+  const provider = PROVIDER_IDS.includes(stored.provider) ? stored.provider : null;
+  const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
+  let defaultModel = VALID_WORKER_MODELS.has(stored.defaultModel) ? stored.defaultModel : DEFAULT_WORKER_MODEL;
+  if (provider !== null && provider !== "deepseek") {
+    defaultModel = matches(stored.defaultModel, MODEL_ID_RE) ? stored.defaultModel : null;
+  }
+  return {
+    provider,
+    defaultModel,
+    ...(matches(stored.defaultEffort, EFFORT_RE) ? { defaultEffort: stored.defaultEffort } : {}),
+  };
 }
 
 function cloneChainStep(step) {
@@ -433,12 +450,7 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
         typeof raw.workers?.enabled === "boolean"
           ? raw.workers.enabled
           : base.workers.enabled,
-      provider:
-        typeof raw.workers?.provider === "string" &&
-        VALID_WORKER_PROVIDERS.has(raw.workers.provider)
-          ? raw.workers.provider
-          : base.workers.provider,
-      defaultModel: normalizeWorkerModel(raw.workers?.defaultModel),
+      ...normalizeWorkerChoice(raw.workers),
       maxWorkers:
         Number.isInteger(raw.workers?.maxWorkers) &&
         raw.workers.maxWorkers >= 1 &&

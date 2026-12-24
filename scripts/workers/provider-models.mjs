@@ -1,0 +1,210 @@
+import crypto from "node:crypto";
+import {
+  DEEPSEEK_MODELS,
+  EFFORT_RE,
+  MODEL_ID_RE,
+  VALID_WORKER_MODELS,
+  WorkerError,
+  resolveProviderKey,
+  validateWorkerProvider,
+} from "./constants.mjs";
+import { normalizeUpstreamBaseUrl } from "./deepseek-gateway.mjs";
+import { READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
+
+const LIST_TIMEOUT_MS = 15_000;
+const LIST_TTL_MS = 10 * 60_000;
+const MAX_LIST_BYTES = 8 * 1024 * 1024;
+const MAX_LINES_PER_PROVIDER = 200;
+
+const keptLists = new Map();
+
+export function providerBaseUrl(entry, env) {
+  if (!entry.baseUrlEnv) return entry.baseUrl;
+  return normalizeUpstreamBaseUrl(env[entry.baseUrlEnv] || entry.baseUrl).replace(/\/v1$/, "");
+}
+
+async function readBody(resp) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of resp.body ?? []) {
+    bytes += chunk.length;
+    if (bytes > MAX_LIST_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function requestList(url, headers, fetchImpl) {
+  const failed = (problem) => ({ json: null, problem });
+  let text;
+  try {
+    const resp = await fetchImpl(url, { headers, redirect: "error", signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
+    if (resp.status !== 200) {
+      await resp.body?.cancel();
+      return failed(resp.status === 401 ? "the provider refused the key" : `HTTP ${resp.status}`);
+    }
+    text = await readBody(resp);
+  } catch (err) {
+    return failed(err?.name === "TimeoutError" ? "no answer within 15 seconds" : "the connection failed");
+  }
+  if (text === null) return failed("the answer is larger than 8 MB");
+  try {
+    return { json: JSON.parse(text), problem: null };
+  } catch {
+    return failed("the answer is not valid JSON");
+  }
+}
+
+function usableSpec(spec) {
+  const efforts = (spec.efforts ?? []).filter((level) => EFFORT_RE.test(level));
+  return Object.freeze({
+    ...spec,
+    efforts: efforts.length > 0 ? Object.freeze(efforts) : null,
+    defaultEffort: efforts.includes(spec.defaultEffort) ? spec.defaultEffort : null,
+  });
+}
+
+function readUsableModels(entry, lists) {
+  try {
+    return entry
+      .readModels(lists)
+      .filter((spec) => MODEL_ID_RE.test(spec.id))
+      .map(usableSpec);
+  } catch {
+    return [];
+  }
+}
+
+export async function listProviderModels(
+  providerId,
+  { apiKey, env = process.env, fetchImpl = fetch, now = () => new Date(), entryOf = providerOf },
+) {
+  const entry = entryOf(providerId);
+  const baseUrl = providerBaseUrl(entry, env);
+  const keptAs = JSON.stringify([providerId, baseUrl, apiKey]);
+  const kept = keptLists.get(keptAs);
+  if (kept && Number(now()) < kept.expiresAt) return kept.list;
+
+  const headers = { ...entry.headers({ sessionId: crypto.randomUUID() }), Authorization: `Bearer ${apiKey}` };
+  const answers = await Promise.all(
+    entry.listRequests.map(async ({ name, path }) => ({ name, ...(await requestList(`${baseUrl}${path}`, headers, fetchImpl)) })),
+  );
+  const models = readUsableModels(entry, Object.fromEntries(answers.map(({ name, json }) => [name, json])));
+  const problem = answers.find((answer) => answer.problem)?.problem;
+
+  if (models.length === 0) {
+    const error = `The model list of ${entry.label} could not be read: ${problem ?? "it has no usable model"}`;
+    if (entry.builtinModels.length === 0) throw new WorkerError("config", error);
+    return { models: entry.builtinModels, source: "builtin", error };
+  }
+  const list = Object.freeze({ models: Object.freeze(models), source: "live", error: null });
+  if (!problem) keptLists.set(keptAs, { list, expiresAt: Number(now()) + LIST_TTL_MS });
+  return list;
+}
+
+function listHint(provider) {
+  return `list the models with: ignis-workers models --provider ${provider}`;
+}
+
+export function chooseWorkerModel({ provider, model, effort }, saved) {
+  const usesSaved = model === undefined && (provider === undefined || provider === saved.provider);
+  const chosenModel = usesSaved ? saved.defaultModel : model;
+  const isBuiltin = VALID_WORKER_MODELS.has(chosenModel);
+  const chosenProvider =
+    provider ?? (isBuiltin && !usesSaved ? "deepseek" : saved.provider) ?? (isBuiltin ? "deepseek" : null);
+  if (chosenProvider === null) {
+    throw new WorkerError(
+      "validation",
+      `The model "${chosenModel}" needs a provider, and none is saved; give the provider (one of: ${READY_PROVIDER_IDS.join(", ")})`,
+    );
+  }
+  validateWorkerProvider(chosenProvider);
+  if (!chosenModel) {
+    throw new WorkerError(
+      "validation",
+      `No model is saved for ${providerOf(chosenProvider).label}; give the model, and ${listHint(chosenProvider)}`,
+    );
+  }
+  return { provider: chosenProvider, model: chosenModel, effort: effort ?? (usesSaved ? saved.defaultEffort : undefined) };
+}
+
+async function findListedModel({ provider, model }, listModels, options) {
+  const { models, error } = await listModels(provider, options);
+  const spec = models.find(({ id }) => id === model);
+  if (spec) return spec;
+  if (error) {
+    const known = models.map(({ id }) => id).join(", ");
+    throw new WorkerError("config", `The model "${model}" is not a built-in one (${known}), and no other can be used now. ${error}`);
+  }
+  throw new WorkerError("validation", `${providerOf(provider).label} has no model "${model}" for workers; ${listHint(provider)}`);
+}
+
+export async function findWorkerModel(choice, listModels, options) {
+  const { provider, model, effort } = choice;
+  const isBuiltin = provider === "deepseek" && VALID_WORKER_MODELS.has(model);
+  const spec = isBuiltin ? DEEPSEEK_MODELS[model] : await findListedModel(choice, listModels, options);
+  if (effort === undefined) return { spec, effort: isBuiltin ? null : spec.defaultEffort };
+  if (!spec.efforts) {
+    throw new WorkerError("validation", `The model "${model}" has no known effort levels, so no effort can be asked for; leave it out`);
+  }
+  if (!spec.efforts.includes(effort)) {
+    throw new WorkerError("validation", `The model "${model}" has no effort "${effort}" (accepted levels: ${spec.efforts.join(", ")})`);
+  }
+  return { spec, effort };
+}
+
+export function requireProviderKey(provider, home, env) {
+  const apiKey = resolveProviderKey(provider, home, env);
+  if (!apiKey) {
+    throw new WorkerError(
+      "config",
+      `${providerOf(provider).keyName} not configured in environment or ~/.ignis-broker/.env; save it with: ignis-workers key set ${provider}`,
+    );
+  }
+  return apiKey;
+}
+
+export async function readProviderModels({ home, env, provider, listModels = listProviderModels }) {
+  if (provider !== undefined) requireProviderKey(validateWorkerProvider(provider), home, env);
+  const asked = (provider === undefined ? READY_PROVIDER_IDS : [provider])
+    .map((id) => ({ id, apiKey: resolveProviderKey(id, home, env) }))
+    .filter(({ apiKey }) => apiKey);
+  if (asked.length === 0) {
+    throw new WorkerError("config", "No provider has a key; save one with: ignis-workers key set <provider>");
+  }
+  return Promise.all(
+    asked.map(async ({ id, apiKey }) => {
+      const { label } = providerOf(id);
+      try {
+        const { models, source, error } = await listModels(id, { apiKey, env });
+        return { id, label, source, error, models };
+      } catch (err) {
+        return { id, label, source: null, error: err.message, models: [] };
+      }
+    }),
+  );
+}
+
+function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices }) {
+  const levels = efforts ? `effort ${efforts.join(", ")}${defaultEffort ? ` (default ${defaultEffort})` : ""}` : "no known effort levels";
+  const cached = prices && prices.cachedReadUsdPer1M !== null ? `, cached ${prices.cachedReadUsdPer1M}` : "";
+  const price = prices
+    ? `USD per 1M tokens: input ${prices.inputUsdPer1M}${cached}, output ${prices.outputUsdPer1M}`
+    : "no estimate of the cost";
+  return `  ${id}: context ${contextWindow ?? "unknown"}, output ${maxOutputTokens ?? "unknown"}; ${levels}; ${price}`;
+}
+
+export function modelLines(providers) {
+  return providers.flatMap(({ id, label, source, error, models }) => {
+    const title = `${label} (${id})`;
+    if (source === null) return [`${title}: ${error}`];
+    const room = MAX_LINES_PER_PROVIDER - 1;
+    const shown = models.length > room ? models.slice(0, room - 1) : models;
+    const left = models.length - shown.length;
+    return [
+      `${title}: ${models.length} ${source === "builtin" ? "built-in " : ""}models${error ? `. ${error}` : ""}`,
+      ...shown.map(modelLine),
+      ...(left > 0 ? [`  and ${left} more; --json shows all of them`] : []),
+    ];
+  });
+}

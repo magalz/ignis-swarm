@@ -1383,7 +1383,25 @@ test("parseOnboardingInput rejects invalid workers values and unknown keys", () 
   );
 });
 
-test("loadOnboardingState normalizes invalid stored workers fields back to defaults", () => {
+test("the saved worker provider, model and effort load as they are for every provider", () => {
+  const load = (workers) => {
+    let loaded;
+    withIso((iso) => {
+      fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
+      fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, workers }));
+      const { provider, defaultModel, defaultEffort } = loadOnboardingState(iso.dirs.brokerData).workers;
+      loaded = [provider, defaultModel, defaultEffort];
+    });
+    return loaded;
+  };
+  const saved = { provider: "openrouter", defaultModel: "maker/any:free", defaultEffort: "low" };
+  assert.deepEqual(load(saved), ["openrouter", "maker/any:free", "low"]);
+  assert.deepEqual(load({ ...saved, defaultModel: "a b", defaultEffort: "a b" }), ["openrouter", null, undefined]);
+  assert.deepEqual(load({ provider: "deepseek", defaultModel: "maker/any" }), ["deepseek", "deepseek-flash", undefined]);
+  assert.deepEqual(load({ enabled: true }), [null, "deepseek-flash", undefined]);
+});
+
+test("loadOnboardingState normalizes invalid stored workers fields back to defaults, and an unknown provider to none", () => {
   withIso((iso) => {
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
     fs.writeFileSync(
@@ -1403,7 +1421,7 @@ test("loadOnboardingState normalizes invalid stored workers fields back to defau
     const state = loadOnboardingState(iso.dirs.brokerData);
     assert.deepEqual(state.workers, {
       enabled: false,
-      provider: "deepseek",
+      provider: null,
       defaultModel: "deepseek-flash",
       maxWorkers: 4,
       sandbox: true,
