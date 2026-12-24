@@ -200,6 +200,37 @@ test("git_show gives a merge commit as its diff against the first parent", async
   assert.match(result.tools.find(({ name }) => name === "git_show").description, /first parent/);
 });
 
+test("git_show says when lines are left out, and the way it names shows the lines of a marked text file", async (t) => {
+  const ctx = setup(t, { files: { "old.txt": "one\n", ".gitattributes": "old.txt -diff\n" } });
+  const before = commit(ctx.repo, ctx.env, { "old.txt": "two\n" }, "marked before");
+  const files = { "old.txt": "three\n", "new.txt": "fresh\n", "bin.dat": Buffer.from([1, 0, 2]), ".gitattributes": "*.txt binary\n" };
+  const here = commit(ctx.repo, ctx.env, files, "marked here");
+  const { call } = start(t, ctx);
+  for (const [hash, names] of [[before, ["old.txt"]], [here, ["old.txt", "new.txt", "bin.dat"]]]) {
+    const { parts } = await call("git_show", { rev: hash });
+    for (const name of names) assert.match(parts[0], new RegExp(`^Binary files .*b/${name} differ$`, "m"));
+    assert.equal(parts.length, 2, parts[0]);
+    assert.match(parts[1], /is binary or .*marks it as binary.*git_show with path/);
+    assert.ok(parts[1].includes(`rev ${hash} `) && parts[1].includes(`rev ${hash}^ `), parts[1]);
+  }
+  assert.equal((await call("git_show", { rev: here, path: "old.txt" })).text, "three\n");
+  assert.equal((await call("git_show", { rev: `${here}^`, path: "old.txt" })).text, "two\n");
+  assert.match((await call("git_show", { rev: here, path: "bin.dat" })).text, /The file is binary/);
+  commit(ctx.repo, ctx.env, { "plain.md": "Binary files a and b differ\n" }, "nothing is left out");
+  assert.equal((await call("git_show", { rev: "HEAD" })).parts.length, 1);
+});
+
+test("git_show tells of left out lines in the part of a long patch that has them", async (t) => {
+  const long = Array.from({ length: 6000 }, (_, i) => `line ${i + 1}\n`).join("");
+  const { call } = start(t, setup(t, { files: { "a.txt": long, "z.txt": "hidden\n", ".gitattributes": "z.txt -diff\n" } }));
+  const first = await call("git_show", { rev: "HEAD" });
+  assert.equal(first.parts.length, 2);
+  assert.doesNotMatch(first.parts[1], /binary/);
+  const last = await call("git_show", { rev: "HEAD", offset: Number(/offset (\d+)/.exec(first.parts[1])[1]) });
+  assert.match(last.parts[0], /^Binary files .*z\.txt differ$/m);
+  assert.match(last.parts.at(-1), /marks it as binary/);
+});
+
 test("git_show gives a submodule change that the repository asks to ignore or to expand", async (t) => {
   const ctx = setup(t, { files: { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' } });
   const [before, after] = ["a".repeat(40), "b".repeat(40)];
