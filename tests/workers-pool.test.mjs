@@ -34,6 +34,9 @@ function makeFakeGatewayFactory(tracker = {}) {
   tracker.started = 0;
   tracker.closed = 0;
   tracker.instances = [];
+  tracker.added = [];
+  tracker.routes = new Map();
+  tracker.keys = [];
 
   return (opts) => {
     tracker.created += 1;
@@ -43,7 +46,19 @@ function makeFakeGatewayFactory(tracker = {}) {
       opts,
       url: "http://127.0.0.1:43210",
       port: 43210,
-      token: "gw-secret-token-123456",
+      token: "gw-main-token-000000",
+      addRoute(route) {
+        const token = `gw-secret-token-${123_456 + tracker.added.length}`;
+        tracker.added.push({ token, ...route });
+        tracker.routes.set(token, route);
+        return { token };
+      },
+      removeRoute(token) {
+        tracker.routes.delete(token);
+      },
+      setProviderKey(provider, apiKey) {
+        tracker.keys.push([provider, apiKey]);
+      },
       async start() {
         tracker.started += 1;
         running = true;
@@ -1043,6 +1058,134 @@ describe("WorkerPool with a worker that is starting", () => {
   }));
 });
 
+describe("WorkerPool gateway routes", () => {
+  const tokenOf = (h, id) => h.acp.clients.get(id).opts.gatewayToken;
+  const openTokens = (h) => [...h.gateway.routes.keys()];
+
+  it("gives each worker a route of its own with its provider, model, effort and key", withDir(makeEnabledDir, async (tmp) => {
+    const spec = DEEPSEEK_MODELS["deepseek-v4-pro"];
+    const h = makePoolHarness(tmp, {
+      env: { DEEPSEEK_API_KEY: "sk-deepseek", OPENROUTER_API_KEY: "sk-openrouter" },
+      resolveModel: (model) =>
+        model === spec.id
+          ? { provider: "openrouter", spec, effort: "high" }
+          : { provider: "deepseek", spec: DEEPSEEK_MODELS[model], effort: null },
+    });
+    await h.spawn("w1");
+    await h.spawnHeld("held-1", { model: spec.id });
+    assert.deepEqual(
+      h.gateway.added.map((route) => [route.provider, route.spec.id, route.effort, route.apiKey]),
+      [["deepseek", "deepseek-flash", null, "sk-deepseek"], ["openrouter", spec.id, "high", "sk-openrouter"]],
+    );
+    const [first, second] = h.gateway.added;
+    assert.match(first.sessionId, /^[0-9a-f-]{36}$/);
+    assert.notEqual(first.sessionId, second.sessionId);
+    assert.deepEqual([tokenOf(h, "w1"), tokenOf(h, "held-1")], [first.token, second.token]);
+    assert.deepEqual(h.gateway.keys, [["deepseek", "sk-deepseek"], ["openrouter", "sk-openrouter"]]);
+    assert.equal(h.gateway.instances[0].opts.apiKey, undefined);
+    await h.pool.shutdown();
+  }));
+
+  it("asks for the key of the provider of the worker", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp, {
+      resolveModel: (model) => ({ provider: "openrouter", spec: DEEPSEEK_MODELS[model], effort: null }),
+    });
+    await assert.rejects(h.spawn("w1", { wait: false }), {
+      name: "WorkerError",
+      message: "OPENROUTER_API_KEY not configured in environment or ~/.ignis-broker/.env",
+    });
+    assert.equal(h.gateway.created, 0);
+  }));
+
+  it("removes the route at a stop, before the process has ended, and lets other workers start meanwhile", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      await h.spawn("w2");
+      const old = h.acp.clients.get("w1");
+      const release = holdClose(old);
+      const stopping = h.pool.stop({ id: "w1" });
+      assert.deepEqual(openTokens(h), [tokenOf(h, "w2")]);
+
+      await h.spawn("w3");
+      await h.spawn("w1");
+      const open = ["w2", "w3", "w1"].map((id) => tokenOf(h, id));
+      assert.deepEqual(openTokens(h), open);
+      release();
+      await stopping;
+      old.triggerExit({ code: 1, signal: null, error: new Error("late exit") });
+      assert.deepEqual(openTokens(h), open);
+      await h.pool.shutdown();
+    },
+  ));
+
+  for (const [label, info] of [
+    ["with an error", { code: 1, signal: null, error: new Error("crash") }],
+    ["with code 0", { code: 0, signal: null, error: null }],
+  ]) {
+    it(`removes the route when the process exits ${label}, and keeps its token masked`, withDir(makeEnabledDir, async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      await h.spawn("w2");
+      h.acp.clients.get("w1").triggerExit(info);
+      assert.deepEqual(openTokens(h), [tokenOf(h, "w2")]);
+      h.acp.clients.get("w2").emit("tool_call", { title: `${tokenOf(h, "w1")} ${tokenOf(h, "w2")}` });
+      assert.equal((await h.pool.status({ id: "w2" })).events.at(-1).data.title, "*** ***");
+      await h.pool.shutdown();
+    }));
+  }
+
+  it("removes the route when the start fails, before the process has ended", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const held = await h.spawnHeld("held-1");
+    assert.equal(openTokens(h).length, 1);
+    const release = holdClose(held.client);
+    held.fail(new Error("initialize timed out"));
+    await nextTick();
+    assert.deepEqual(openTokens(h), []);
+    release();
+    await assert.rejects(held.pending, /initialize timed out/);
+    await h.pool.shutdown();
+  }));
+
+  it("removes the route of every worker at a shutdown, before its process has ended", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    await h.spawn("w2");
+    const releases = ["w1", "w2"].map((id) => holdClose(h.acp.clients.get(id)));
+    const shutdown = h.pool.shutdown();
+    const open = openTokens(h);
+    for (const release of releases) release();
+    await shutdown;
+    assert.deepEqual(open, []);
+  }));
+
+  const fail = () => {
+    throw new Error("cannot be made");
+  };
+  for (const [part, options] of [
+    ["client", { acpFactory: fail }],
+    ["worktree", { worktreeOps: { createWorktree: fail } }],
+  ]) {
+    it(`leaves no route when the ${part} of the worker cannot be made`, withDir(makeEnabledDir, async (tmp) => {
+      const gateway = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: makeFakeGatewayFactory(gateway),
+        worktreeOps: makeFakeWorktreeOps(),
+        acpFactory: makeFakeAcpFactory(),
+        ...options,
+      });
+      await assert.rejects(pool.spawn({ id: "w1", task: "Work", cwd: tmp }), /cannot be made/);
+      assert.deepEqual([gateway.added.length, gateway.routes.size], [1, 0]);
+      await pool.shutdown();
+    }));
+  }
+});
+
 const isWithoutTurn = (state) => (err) =>
   err instanceof WorkerError && err.kind === "conflict" && err.message.includes("no turn to cancel") && err.message.includes(`"${state}"`);
 
@@ -1126,7 +1269,13 @@ const pool = new WorkerPool({
   home: dir,
   dataDir: dir,
   env: { DEEPSEEK_API_KEY: "test-key" },
-  gatewayFactory: () => ({ start: async () => ({ url: "http://127.0.0.1:1/v1", token: "gw-token" }), close: async () => {} }),
+  gatewayFactory: () => ({
+    start: async () => ({ url: "http://127.0.0.1:1/v1", token: "gw-token" }),
+    close: async () => {},
+    addRoute: () => ({ token: "gw-route-token" }),
+    removeRoute: () => {},
+    setProviderKey: () => {},
+  }),
   acpFactory: (options) => new AcpWorkerClient({ ...options, agyCmd: path.join(dir, "agy.mjs") }),
 });
 process.on("uncaughtException", async (err) => {

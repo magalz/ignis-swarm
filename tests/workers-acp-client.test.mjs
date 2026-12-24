@@ -1909,6 +1909,9 @@ describe("AcpWorkerClient usage updates", () => {
       gatewayFactory: () => ({
         start: async () => ({ url: "http://127.0.0.1:41234/v1", token: "gw-tok-pool" }),
         close: async () => {},
+        addRoute: () => ({ token: "gw-tok-route" }),
+        removeRoute: () => {},
+        setProviderKey: () => {},
       }),
       acpFactory: (options) => new AcpWorkerClient({ ...options, agyCmd: mockScriptPath }),
     });
@@ -2067,6 +2070,9 @@ describe("AcpWorkerClient while agy leaves the start without an answer", () => {
       gatewayFactory: () => ({
         start: async () => ({ url: "http://127.0.0.1:41234/v1", token: "gw-tok-pool" }),
         close: async () => {},
+        addRoute: () => ({ token: "gw-tok-route" }),
+        removeRoute: () => {},
+        setProviderKey: () => {},
       }),
       acpFactory: (options) => {
         const client = new AcpWorkerClient({ ...options, agyCmd: mockScriptPath, ...clientOptions });

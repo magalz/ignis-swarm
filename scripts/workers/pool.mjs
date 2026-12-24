@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
@@ -13,7 +14,7 @@ import {
   boundSnapshotPayload,
   estimateCostUsd,
   redactSecretValues,
-  resolveDeepSeekApiKey,
+  resolveProviderKey,
   splitRedactedText,
   sumWorkerCosts,
   truncateUtf8,
@@ -37,8 +38,6 @@ const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
 const MASKED_HELD_CHARS = 8;
-const MISSING_KEY_ERROR =
-  "DEEPSEEK_API_KEY not configured in environment or ~/.ignis-broker/.env";
 const WORKERS_OFF_ERROR = "DeepSeek workers are turned off; turn them on with /ignis-onboarding";
 
 function nonNegativeInt(value) {
@@ -121,8 +120,8 @@ export class WorkerPool {
   #gateway = null;
   #gatewayStartPromise = null;
   #gatewayInfo = null;
-  #apiKey = null;
-  #usedApiKeys = new Set();
+  #providerKeys = new Map();
+  #usedSecrets = new Set();
   #workers = new Map();
   #pendingSpawns = new Set();
   #closings = new Set();
@@ -160,20 +159,13 @@ export class WorkerPool {
     };
   }
 
-  #secrets() {
-    const list = [...this.#usedApiKeys];
-    if (this.#gatewayInfo?.token) list.push(this.#gatewayInfo.token);
-    return list;
-  }
-
   #redact(text) {
-    return redactSecretValues(String(text ?? ""), this.#secrets());
+    return redactSecretValues(String(text ?? ""), this.#usedSecrets);
   }
 
   #redactEnded(text) {
-    const secrets = this.#secrets();
-    const { shown, held } = splitRedactedText(String(text ?? ""), secrets);
-    return shown + endHeldText(held, secrets);
+    const { shown, held } = splitRedactedText(String(text ?? ""), this.#usedSecrets);
+    return shown + endHeldText(held, this.#usedSecrets);
   }
 
   #activeCount() {
@@ -219,12 +211,8 @@ export class WorkerPool {
     return settings;
   }
 
-  async #ensureGateway(apiKey) {
-    const changed = apiKey !== this.#apiKey;
-    this.#apiKey = apiKey;
-    this.#usedApiKeys.add(apiKey);
+  async #ensureGateway() {
     if (this.#gateway && this.#gatewayInfo) {
-      if (changed) this.#gateway.setApiKey(apiKey);
       return this.#gatewayInfo;
     }
     if (this.#gatewayStartPromise) {
@@ -232,11 +220,10 @@ export class WorkerPool {
     }
     this.#gatewayStartPromise = (async () => {
       try {
-        const gw = this.#gatewayFactory({ apiKey });
+        const gw = this.#gatewayFactory({});
         const info = await gw.start();
         if (this.#shuttingDown) await gw.close();
         this.#requireNotShuttingDown();
-        if (this.#apiKey !== apiKey) gw.setApiKey(this.#apiKey);
         this.#gateway = gw;
         this.#gatewayInfo = info;
         return info;
@@ -251,13 +238,29 @@ export class WorkerPool {
     return this.#gatewayStartPromise;
   }
 
+  #openRoute({ provider, spec, effort }) {
+    const { token } = this.#gateway.addRoute({
+      provider,
+      spec,
+      effort,
+      apiKey: this.#providerKeys.get(provider),
+      sessionId: crypto.randomUUID(),
+    });
+    this.#usedSecrets.add(token);
+    return token;
+  }
+
+  #closeRoute(token) {
+    this.#gateway?.removeRoute(token);
+  }
+
   #pushEvent(worker, type, data) {
     worker.eventSeq += 1;
     const event = {
       seq: worker.eventSeq,
       ts: new Date().toISOString(),
       type: String(type || "info"),
-      data: sanitizeValue(data ?? {}, this.#secrets()),
+      data: sanitizeValue(data ?? {}, this.#usedSecrets),
     };
     worker.events.push(event);
     if (worker.events.length > MAX_EVENTS_PER_WORKER) {
@@ -267,7 +270,7 @@ export class WorkerPool {
   }
 
   #pushText(worker, type, data) {
-    const { shown, held } = splitRedactedText(worker.heldText[type] + data.text, this.#secrets());
+    const { shown, held } = splitRedactedText(worker.heldText[type] + data.text, this.#usedSecrets);
     worker.heldText[type] = held;
     if (shown) this.#pushEvent(worker, type, { ...data, text: shown });
   }
@@ -275,7 +278,7 @@ export class WorkerPool {
   #releaseHeldText(worker) {
     for (const [type, held] of Object.entries(worker.heldText)) {
       worker.heldText[type] = "";
-      if (held) this.#pushEvent(worker, type, { text: endHeldText(held, this.#secrets()) });
+      if (held) this.#pushEvent(worker, type, { text: endHeldText(held, this.#usedSecrets) });
     }
   }
 
@@ -492,9 +495,12 @@ export class WorkerPool {
     const { provider, spec, effort } = this.#resolveModel(model);
     const sandbox = requestedSandbox ?? settings.sandbox;
 
-    const apiKey = resolveDeepSeekApiKey(this.#home, this.#env ?? process.env);
+    const apiKey = resolveProviderKey(provider, this.#home, this.#env ?? process.env);
     if (!apiKey) {
-      throw new WorkerError("config", MISSING_KEY_ERROR);
+      throw new WorkerError(
+        "config",
+        `${providerOf(provider).keyName} not configured in environment or ~/.ignis-broker/.env`,
+      );
     }
 
     if (this.#pendingSpawns.has(id)) {
@@ -530,10 +536,15 @@ export class WorkerPool {
 
     let worker;
     let client;
+    let routeToken = null;
     this.#pendingSpawns.add(id);
     try {
-      const gwInfo = await this.#ensureGateway(apiKey);
+      this.#providerKeys.set(provider, apiKey);
+      this.#usedSecrets.add(apiKey);
+      const gwInfo = await this.#ensureGateway();
       this.#requireNotShuttingDown();
+      this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider));
+      routeToken = this.#openRoute({ provider, spec, effort });
       const targetCwd = path.resolve(cwd || process.cwd());
 
       let workerCwd = targetCwd;
@@ -585,6 +596,7 @@ export class WorkerPool {
         heldText: { thought: "", message: "" },
         client: null,
         activeTurn: null,
+        routeToken,
       };
 
       client = this.#acpFactory({
@@ -592,7 +604,7 @@ export class WorkerPool {
         cwd: workerCwd,
         model,
         gatewayUrl: gwInfo.url,
-        gatewayToken: gwInfo.token,
+        gatewayToken: routeToken,
         permissionMode,
         sandbox,
         onEvent: (ev) => {
@@ -610,6 +622,7 @@ export class WorkerPool {
           this.#pushEvent(worker, ev.type, ev.data);
         },
         onExit: (info) => {
+          this.#closeRoute(routeToken);
           worker.shownDiff = null;
           this.#releaseHeldText(worker);
           if (worker.state === "stopped" || (worker.state === "error" && !info?.error)) return;
@@ -628,6 +641,9 @@ export class WorkerPool {
 
       worker.client = client;
       this.#workers.set(id, worker);
+    } catch (err) {
+      if (routeToken) this.#closeRoute(routeToken);
+      throw err;
     } finally {
       this.#pendingSpawns.delete(id);
     }
@@ -638,6 +654,7 @@ export class WorkerPool {
       if (worker.client === client) {
         const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
         this.#failWorker(worker, safeMsg);
+        this.#closeRoute(routeToken);
         try {
           await client.close();
         } catch {}
@@ -760,6 +777,7 @@ export class WorkerPool {
 
   async #stopWorker({ id, removeWorktree: shouldRemove = false } = {}) {
     const worker = this.#requireWorker(id);
+    this.#closeRoute(worker.routeToken);
     worker.state = "stopped";
     worker.updatedAt = new Date().toISOString();
 
@@ -809,12 +827,11 @@ export class WorkerPool {
     let selected = null;
     if (resolvedSelectedId !== null) {
       const worker = this.#workers.get(resolvedSelectedId);
-      const secrets = this.#secrets();
       const recentEvents = worker.events.slice(-MAX_SNAPSHOT_EVENTS).map((ev) => ({
         seq: ev.seq,
         ts: ev.ts,
         type: ev.type,
-        data: sanitizeValue(ev.data, secrets, MAX_EVENT_STRING_BYTES),
+        data: sanitizeValue(ev.data, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
       }));
       const diff = this.#getSnapshotDiff(worker);
       selected = {
@@ -843,6 +860,7 @@ export class WorkerPool {
     this.#shuttingDown = true;
     if (this.#gatewayStartPromise) this.#trackClosing(this.#gatewayStartPromise);
     for (const worker of this.#workers.values()) {
+      this.#closeRoute(worker.routeToken);
       if (ACTIVE_STATES.has(worker.state)) {
         worker.state = "stopped";
         worker.updatedAt = new Date().toISOString();
