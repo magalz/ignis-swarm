@@ -4,7 +4,7 @@ title: "A Tool Call Whose HTTP Answer Is Lost Is Not Repeated"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-205]
+issues: [AGYSWM-205, AGYSWM-210]
 scope: [scripts/broker/adapters.mjs]
 ---
 
@@ -33,4 +33,4 @@ After an HTTP server sends the headers of a `tools/call`, it may already have ru
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/adapters.mjs` (`McpHttpAdapter`, `parseSseJsonRpc`), `scripts/broker/supervisor.mjs` (`call`)
 - **Tests:** `tests/broker-supervisor.test.mjs`
-- **Tracker:** AGYSWM-205; follow-up AGYSWM-210
+- **Tracker:** AGYSWM-205, AGYSWM-210

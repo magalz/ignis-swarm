@@ -4,7 +4,7 @@ title: "Zero-Dependency Node.js ESM Dual-Interface Broker Daemon"
 status: accepted
 date: 2026-11-26
 superseded_by: null
-issues: [AGYSWM-58]
+issues: [AGYSWM-58, AGYSWM-189]
 scope: [scripts/ignis-broker.mjs, scripts/broker, mcp_config.json]
 ---
 
@@ -34,4 +34,4 @@ Both the stateless `mcp-bridge` and the CLI subcommands call `ensureDaemon()` (`
 ## Verification & Links
 - **Code / Contracts:** `mcp_config.json`, `scripts/broker/config.mjs` (`brokerHome`, `brokerDataDir`), `scripts/broker/lifecycle.mjs` (`ensureDaemon`), `scripts/broker/bridge.mjs`, `scripts/broker/server.mjs`
 - **Tests:** `tests/broker-lifecycle.test.mjs`, `tests/broker-bridge.test.mjs`, `tests/broker-e2e.test.mjs`
-- **Tracker:** AGYSWM-58 (this rewrite corrects the data-directory claim)
+- **Tracker:** AGYSWM-189; AGYSWM-58 (this rewrite corrects the data-directory claim)

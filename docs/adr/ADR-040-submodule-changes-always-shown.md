@@ -4,7 +4,7 @@ title: "Submodule Changes Are Always Shown to Reviewers"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-227]
+issues: [AGYSWM-227, AGYSWM-238]
 scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-acceptance-review.mjs]
 ---
 
@@ -30,10 +30,10 @@ scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-a
 - A changed submodule shows as `-dirty`, without its lines (AGYSWM-237).
 - A submodule inside a submodule can still hide a change (AGYSWM-237).
 - The snapshot does not notice a second change in a submodule that was already dirty (AGYSWM-237).
-- A worker's apply does not touch a submodule: its change stays out of the patch, and the answers of `check` and `apply` name it in `submodulesNotApplied` (AGYSWM-238).
+- A worker's apply does not touch a submodule: its change stays out of the patch, and the answers of `check` and `apply` name it in `submodulesNotApplied`. This holds too when files take the place of a submodule or a submodule takes the place of files: nothing at that path is applied. A file that the worker moved to such a path is removed from its old place by the apply; its content stays in the worktree of the worker (AGYSWM-238).
 - Other ways to keep lines out of a diff are the subject of ADR-050.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/lib/git-changes.mjs` (`DIFF_FLAGS`, `collectChanges`), `scripts/workers/worktree.mjs`, `scripts/run-acceptance-review.mjs` (`snapshotWorkingTree`)
 - **Tests:** `tests/git-changes.test.mjs`, `tests/workers-worktree.test.mjs`, `tests/acceptance-review-runner.test.mjs`
-- **Tracker:** AGYSWM-227; follow-ups AGYSWM-237, AGYSWM-238
+- **Tracker:** AGYSWM-227, AGYSWM-238; follow-up AGYSWM-237

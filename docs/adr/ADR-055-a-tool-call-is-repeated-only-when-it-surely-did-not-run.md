@@ -21,7 +21,7 @@ After a transport error the broker sent the same `tools/call` again: to the same
 3. **Repeat only when the call surely did not reach the tool (chosen).**
 
 ## Decision
-- A `tools/call` is repeated only after: a connection that was refused or not made in time, a host name that is not found, a server that did not start or was gone before the request was written, or HTTP 404 without a redirect to a request that carried a session id. A tool call does not follow a redirect, unless `initialize` was redirected too; then a refused connection does not count as sure.
+- A `tools/call` is repeated only after: a connection that was refused or not made in time, a host name that is not found, a server that did not start or was gone before the request was written, or HTTP 404 without a redirect to a request that carried a session id. A tool call does not follow a redirect, unless `initialize` was redirected too; then a connection error does not count as sure.
 - After any other failure the error goes to the caller and says that the server may have run the tool. This covers HTTP 5xx, a connection lost after the request was sent, a time limit, a stdio server that ends during the call, and every case we cannot place.
 - The adapter marks the error (`neverRan`, false unless it is sure); the supervisor decides in one place.
 - The broken connection still leaves the pool, so the next call connects again. `tools/list` changes nothing on the server and keeps the retry of ADR-002.
