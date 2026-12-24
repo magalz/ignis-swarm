@@ -2236,7 +2236,8 @@
   }
 
   function handleIncomingMessage(event) {
-    const msg = event && event.data;
+    if (!event || !event.source || event.source !== window.parent) return;
+    const msg = event.data;
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
 
     if (msg.method && msg.id !== undefined) {
