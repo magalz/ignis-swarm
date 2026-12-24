@@ -105,6 +105,7 @@ describe("OpenCode model list", () => {
         maxOutputTokens: 384000,
         efforts: ["low", "high", "max"],
         defaultEffort: null,
+        format: "chat",
         prices: { inputUsdPer1M: 0.12, cachedReadUsdPer1M: 0.0024, outputUsdPer1M: 0.48 },
       },
       {
@@ -114,6 +115,7 @@ describe("OpenCode model list", () => {
         maxOutputTokens: 1048576,
         efforts: ["low", "high", "max"],
         defaultEffort: "max",
+        format: "chat",
         prices: { inputUsdPer1M: 2, cachedReadUsdPer1M: 0.2, outputUsdPer1M: 10 },
       },
     ]);

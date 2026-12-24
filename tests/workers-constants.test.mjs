@@ -71,6 +71,7 @@ describe("workers/constants frozen exports", () => {
       maxOutputTokens: 384_000,
       efforts: ["low", "high", "max"],
       defaultEffort: "high",
+      format: "chat",
       prices: { inputUsdPer1M: 0.15, cachedReadUsdPer1M: 0.003, outputUsdPer1M: 0.6 },
     });
     assert.deepEqual(DEEPSEEK_MODELS["deepseek-v4-pro"], {
@@ -80,6 +81,7 @@ describe("workers/constants frozen exports", () => {
       maxOutputTokens: 384_000,
       efforts: ["low", "high", "max"],
       defaultEffort: "high",
+      format: "chat",
       prices: { inputUsdPer1M: 0.66, cachedReadUsdPer1M: 0.022, outputUsdPer1M: 1.98 },
     });
   });

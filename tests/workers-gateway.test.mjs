@@ -1290,6 +1290,7 @@ function makeStandIn(baseUrl, extra = {}) {
     baseUrl,
     chatPath: "/api/v1/chat/completions",
     headers: () => ({}),
+    authHeaders: (key) => ({ Authorization: `Bearer ${key}` }),
     adaptRequest: (body, { effort }) => (effort === null ? body : { ...body, reasoning_effort: effort }),
     retryRequest: () => null,
     keepsReasoning: true,
@@ -1355,6 +1356,14 @@ describe("DeepSeekGateway routes", () => {
       const sent = (id) => seen[id].map(({ url, headers }) => [url, headers.authorization, headers["x-session"]]);
       assert.deepEqual(sent("deepseek"), [["/v1/chat/completions", "Bearer sk-deepseek-1111", undefined]]);
       assert.deepEqual(sent("openrouter"), [["/api/v1/chat/completions", "Bearer sk-other-2222", "session-1"]]);
+    });
+  });
+
+  it("sends the key in the authentication headers of the provider", async () => {
+    await withRoutes({ standIn: { authHeaders: (key) => ({ "x-api-key": key }) } }, async ({ seen, send, addOther }) => {
+      assert.equal((await send(addOther())).status, 200);
+      const [{ headers }] = seen.openrouter;
+      assert.deepEqual([headers["x-api-key"], headers.authorization], ["sk-other-2222", undefined]);
     });
   });
 

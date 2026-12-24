@@ -56,6 +56,12 @@ test("every list of the provider is asked for with the key, and one that failed 
   assert.equal(server.requests.length, 4, "a list with a part missing was kept");
 });
 
+test("a list is asked for with the authentication headers of its provider", async (t) => {
+  const { server, list } = await setup(t, { authHeaders: (key) => ({ Authorization: `Token ${key}` }) });
+  await list();
+  assert.deepEqual(server.requests.map((r) => r.authorization), [`Token ${KEY}`]);
+});
+
 test("a list is kept for 10 minutes per key", async (t) => {
   const { server, list } = await setup(t);
   let at = 1_000_000;

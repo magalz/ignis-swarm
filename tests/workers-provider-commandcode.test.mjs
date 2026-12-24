@@ -91,6 +91,7 @@ describe("Command Code model list", () => {
         maxOutputTokens: 131072,
         efforts: ["low", "high", "max"],
         defaultEffort: null,
+        format: "chat",
         prices: { inputUsdPer1M: 0.15, cachedReadUsdPer1M: 0.03, outputUsdPer1M: 0.5 },
       },
       {
@@ -100,6 +101,7 @@ describe("Command Code model list", () => {
         maxOutputTokens: null,
         efforts: ["off", "high"],
         defaultEffort: null,
+        format: "chat",
         prices: { inputUsdPer1M: 0.14, cachedReadUsdPer1M: 0.0028, outputUsdPer1M: 0.28 },
       },
     ]);
@@ -117,7 +119,7 @@ describe("Command Code model list", () => {
   });
 
   it("gives the same models without levels and prices when the fuller view is missing or has another shape", () => {
-    const bare = { maxOutputTokens: null, efforts: null, defaultEffort: null, prices: null };
+    const bare = { maxOutputTokens: null, efforts: null, defaultEffort: null, format: "chat", prices: null };
     const expected = [GLM, MIMO].map(({ id, name, context_length: contextWindow }) => ({ id, name, contextWindow, ...bare }));
     for (const client of [undefined, null, [], "x", { data: {} }, { models: [GLM_CLIENT] }, { data: [] }]) {
       assert.deepEqual(commandcode.readModels({ models: { data: [GLM, HAIKU, MIMO] }, client }), expected, JSON.stringify(client));

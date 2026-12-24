@@ -78,6 +78,12 @@ describe("provider registry", () => {
     );
   });
 
+  it("gives each provider its own authentication headers for a key", () => {
+    for (const { id, authHeaders } of PROVIDERS.values()) {
+      assert.deepEqual(authHeaders?.("sk-1"), { Authorization: "Bearer sk-1" }, id);
+    }
+  });
+
   it("gives an entry by its id and refuses an unknown id", () => {
     assert.equal(providerOf("deepseek").label, "DeepSeek");
     for (const bad of ["other", "", "constructor", undefined, null]) {
@@ -124,7 +130,7 @@ describe("DeepSeek model list", () => {
   });
 
   it("gives null for limits, levels and a default that the entry does not state", () => {
-    const bare = { name: "deepseek-v5", contextWindow: null, maxOutputTokens: null, efforts: null, defaultEffort: null, prices: null };
+    const bare = { name: "deepseek-v5", contextWindow: null, maxOutputTokens: null, efforts: null, defaultEffort: null, format: "chat", prices: null };
     assert.deepEqual(readModels(listOf({ id: "deepseek-v5" })), [{ id: "deepseek-v5", ...bare }]);
     const odd = { id: "deepseek-v5", context_window: -1, max_output_tokens: "many", effort: { supported_levels: [], default_level: "high" } };
     assert.deepEqual(readModels(listOf(odd)), [{ id: "deepseek-v5", ...bare }]);
