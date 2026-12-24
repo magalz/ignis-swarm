@@ -372,12 +372,14 @@ function bootPanelSandbox() {
 
   vm.runInNewContext(scriptCode, sandbox, { filename: "workers-panel.inline.js" });
 
-  function deliverFromHost(data) {
+  function deliverFrom(source, data) {
     const list = winListeners.get("message") || [];
     for (const fn of list) {
-      fn({ data: structuredClone(data), source: windowObj.parent });
+      fn({ data: structuredClone(data), source });
     }
   }
+
+  const deliverFromHost = (data) => deliverFrom(windowObj.parent, data);
 
   function tickIntervals() {
     for (const entry of [...intervals.values()]) {
@@ -423,6 +425,7 @@ function bootPanelSandbox() {
     document,
     byId,
     postedMessages,
+    deliverFrom,
     deliverFromHost,
     tickIntervals,
     advanceTime,
@@ -1945,4 +1948,36 @@ test("a page that is hidden at the start polls only after it is shown, and not b
   setPageHidden(panel, false);
   assert.equal(snapshotCalls().length, 1);
   assert.equal(panel.intervals.size, 1);
+});
+
+test("ignores every message that does not come from the parent window", async () => {
+  const panel = await bootReadyPanel();
+  panel.tickIntervals();
+  const callId = panel.snapshotCalls()[0].id;
+  const sent = panel.postedMessages.length;
+  const before = panel.document.body.textContent;
+  const empty = makeSampleSnapshot({ workers: [], selected: null });
+
+  for (const source of [undefined, null, { postMessage() {} }]) {
+    for (const message of [
+      { id: 901, method: "ping" },
+      { id: 902, method: "unknown" },
+      { id: callId, result: { structuredContent: empty } },
+      { method: "ui/notifications/tool-result", params: { structuredContent: empty } },
+      { method: "ui/notifications/tool-input", params: { arguments: { selectedId: "w-beta", sourceFilter: "native" } } },
+      { method: "ui/notifications/host-context-changed", params: { theme: "light" } },
+    ]) {
+      panel.deliverFrom(source, { jsonrpc: "2.0", ...message });
+    }
+  }
+  await flushPromises();
+
+  assert.equal(panel.postedMessages.length, sent, "no answer");
+  assert.equal(panel.document.body.textContent, before);
+  assert.equal(panel.document.documentElement.dataset.theme, "dark");
+
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: makeSampleSnapshot() });
+  panel.tickIntervals();
+  const next = panel.snapshotCalls()[1];
+  assert.deepEqual(next.params.arguments, { sourceFilter: "all", selectedId: "w-alpha" });
 });
