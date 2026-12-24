@@ -27,6 +27,7 @@ const GIT_BASH_DRIVE = /^\/([A-Za-z])(?=\/|$)/;
 const CMD_TARGET = /^(?:[A-Za-z]:|%USERPROFILE%)[\\/]*(?:\*(?:\.\*)?)?$/i;
 const RM_CLUSTER = /^[dfiIPrRvWx]*$/;
 const CMD_SWITCHES = /^(?:\/[a-z?])+$/i;
+const OUTER_SPACE = /^[ \t\n]+|(?<![ \t\n])[ \t\n]+$/g;
 const LINE_JOINING_SPACE = /[ \t]+(?:\\\n[ \t]*)*/;
 const RELATIVE_WORD = /^(?!\/|[./]*$)(?!.*\.\.)[\w@./-]+$/;
 const POWERSHELL_PARAMETER = /^-([A-Za-z]+)(?::(.*))?$/s;
@@ -773,7 +774,7 @@ function evaluateScript(script, depth, stringMode = false) {
 }
 
 function onlyDeletesRelativePaths(script) {
-  const [command, ...args] = script.trim().split(LINE_JOINING_SPACE);
+  const [command, ...args] = script.replace(OUTER_SPACE, "").split(LINE_JOINING_SPACE);
   return (command === "rm" || command === "rmdir") && args.every((word) => RELATIVE_WORD.test(word));
 }
 
