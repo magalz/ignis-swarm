@@ -1281,9 +1281,11 @@ export async function runAcceptanceReviewAsync(rawOpts) {
       recorder.cancel(chainResult.reason);
     }
   } else if (chainResult.swarmHandoff) {
+    const handoffIndex = opts.startIndex + chainResult.attempts.length;
+    recorder.stepStart(handoffIndex, effectiveSteps[handoffIndex]);
     recorder.handoff(chainResult.reason);
     recorder.finish({
-      state: "blocked",
+      state: "handoff",
       verdict: null,
       reason: chainResult.reason,
       outputPreview: "",
