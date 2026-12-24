@@ -2664,3 +2664,230 @@ test("onboarding --get surfaces warnings for unknown planReview or reviewRouting
     assert.ok(warned.warnings.some((m) => /planReview\.strategy/.test(m)));
   });
 });
+
+const KNOWN_REVIEW_KEYS = "known keys: strategy, fallbackChain, headlessBackend, headlessModel, effort";
+const UNCONFIGURED_UNTIL = "the review is unconfigured until /ignis-onboarding is run";
+
+for (const [label, section, damaged, field, expected] of [
+  [
+    "a headlessModel that is no slug, with headless_always",
+    "reviewRouting",
+    { strategy: "headless_always", headlessBackend: "claude", headlessModel: "gpt 5" },
+    "headlessModel",
+    'invalid reviewRouting.headlessModel "gpt 5" ignored; opus is used',
+  ],
+  [
+    "a headlessModel that is no slug, with codex",
+    "reviewRouting",
+    { strategy: "antigravity_first", headlessBackend: "codex", headlessModel: "gpt 5" },
+    "headlessModel",
+    'invalid reviewRouting.headlessModel "gpt 5" ignored; codex uses its own default model',
+  ],
+  [
+    "a refused headlessModel, with headless_always",
+    "planReview",
+    { strategy: "headless_always", headlessBackend: "claude", headlessModel: "gemini-helium-high" },
+    "headlessModel",
+    'invalid planReview.headlessModel "gemini-helium-high" ignored; opus is used',
+  ],
+  [
+    "a misspelled headlessBackend, with antigravity_first",
+    "reviewRouting",
+    { strategy: "antigravity_first", headlessBackend: "cluade" },
+    "headlessBackend",
+    'invalid reviewRouting.headlessBackend "cluade" ignored; the external review step is dropped',
+  ],
+  ...["reviewRouting", "planReview"].map((section) => [
+    "a misspelled headlessBackend, with headless_always",
+    section,
+    { strategy: "headless_always", headlessBackend: "cluade" },
+    "headlessBackend",
+    `invalid ${section}.headlessBackend "cluade" ignored; ${UNCONFIGURED_UNTIL}`,
+  ]),
+  ...["reviewRouting", "planReview"].flatMap((section) => [
+    [
+      "a misspelled effort, without a strategy",
+      section,
+      { effort: "hgih" },
+      "effort",
+      `invalid ${section}.effort "hgih" ignored; it loads as medium`,
+    ],
+    [
+      "a misspelled effort, with a valid chain",
+      section,
+      { strategy: "chain", fallbackChain: [NEON_STEP], effort: "hgih" },
+      "effort",
+      `invalid ${section}.effort "hgih" ignored; it loads as medium`,
+    ],
+    [
+      "an effort that is not text",
+      section,
+      { effort: { toString: 1, valueOf: 1 } },
+      "effort",
+      `invalid ${section}.effort (not a string) ignored; it loads as medium`,
+    ],
+    [
+      "a misspelled key, with a strategy",
+      section,
+      { strategy: "chain", fallbackChian: [NEON_STEP] },
+      "fallbackChian",
+      `unknown key "fallbackChian" in ${section} ignored (${KNOWN_REVIEW_KEYS})`,
+    ],
+  ]),
+  [
+    "a misspelled key, without a strategy",
+    "reviewRouting",
+    { fallbackChian: [{ provider: "codex" }] },
+    "fallbackChian",
+    `unknown key "fallbackChian" in reviewRouting ignored; the default strategy "chain" is used (${KNOWN_REVIEW_KEYS})`,
+  ],
+  [
+    "a misspelled key, without a strategy",
+    "planReview",
+    { fallbackChian: [{ provider: "codex" }] },
+    "fallbackChian",
+    `unknown key "fallbackChian" in planReview ignored; the default strategy "disabled" is used (${KNOWN_REVIEW_KEYS})`,
+  ],
+]) {
+  test(`a stored ${section} with ${label} loads as if the field were missing and warns once`, () => {
+    withIso((iso) => {
+      const { [field]: _dropped, ...without } = damaged;
+      const clean = loadRaw(iso, { [section]: without });
+      const diag = loadRaw(iso, { [section]: damaged });
+      assert.deepEqual(diag.state, clean.state);
+      assert.deepEqual(clean.warnings, []);
+      assert.deepEqual(diag.warnings, [
+        { code: field === "fallbackChian" ? "unknown_review_key" : "invalid_review_field", message: expected },
+      ]);
+    });
+  });
+}
+
+test("each damaged review field gets its own warning, after the warning of a damaged chain, at --get too", () => {
+  withIso((iso) => {
+    const { warnings } = loadRaw(iso, {
+      reviewRouting: { strategy: "antigravity_first", headlessBackend: "claude", headlessModel: "gpt 5", effort: "hgih", efort: "low" },
+      planReview: { strategy: "chain", fallbackChain: [{ provider: "cluade" }], effort: "hgih" },
+    });
+    assert.deepEqual(
+      warnings.map((w) => [w.code, /(reviewRouting|planReview)/.exec(w.message)[1]]),
+      [
+        ["invalid_review_chain", "planReview"],
+        ["unknown_review_key", "reviewRouting"],
+        ["invalid_review_field", "reviewRouting"],
+        ["invalid_review_field", "reviewRouting"],
+        ["invalid_review_field", "planReview"],
+      ]
+    );
+    assert.deepEqual(onbJson(iso, ["--get"]).warnings, warnings.map((w) => w.message));
+  });
+});
+
+test("the damaged review field warnings bound and escape stored text", () => {
+  const long = `bad\n${"x".repeat(500)}`;
+  withIso((iso) => {
+    const { warnings } = loadRaw(iso, {
+      reviewRouting: { strategy: "antigravity_first", headlessBackend: long, effort: long, [long]: 1 },
+      planReview: { strategy: "headless_always", headlessBackend: "claude", headlessModel: long },
+    });
+    assert.equal(warnings.length, 4);
+    for (const { message } of warnings) {
+      assert.ok(message.includes(`"bad\\n${"x".repeat(60)}..."`), message);
+      assert.equal(message.includes("\n"), false);
+      assert.ok(message.length < 260, message);
+    }
+  });
+});
+
+test("damaged headless fields that the strategy does not read, and unknown keys elsewhere, do not warn", () => {
+  const headless = { headlessBackend: "cluade", headlessModel: "gpt 5" };
+  for (const sections of [
+    { reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP], ...headless } },
+    { reviewRouting: { strategy: "antigravity_gemini_only", ...headless } },
+    { reviewRouting: { strategy: "antigravity_first", fallbackChain: [NEON_STEP], ...headless } },
+    { reviewRouting: { strategy: "headless_always", headlessModel: "gpt 5" } },
+    { planReview: { strategy: "disabled", ...headless } },
+    { planReview: { strategy: "native_subagent", ...headless } },
+    { planReview: { strategy: "headless_always", fallbackChain: [NEON_STEP], ...headless } },
+    { memtrace: { enabled: true, extra: 1 }, workers: { extra: 1 }, extra: 1 },
+  ]) {
+    withIso((iso) => assert.deepEqual(loadRaw(iso, sections).warnings, [], JSON.stringify(sections)));
+  }
+});
+
+test("missing, null and empty review fields do not warn", () => {
+  for (const strategy of ["antigravity_first", "headless_always"]) {
+    for (const empty of [undefined, null, ""]) {
+      withIso((iso) => {
+        const section = { strategy, headlessBackend: empty, headlessModel: empty, effort: empty };
+        assert.deepEqual(loadRaw(iso, { reviewRouting: section }).warnings, []);
+        assert.deepEqual(loadRaw(iso, { planReview: { ...section, strategy: "headless_always" } }).warnings, []);
+      });
+    }
+  }
+});
+
+test("review sections as v1.0.0 to v1.4.0 wrote them do not warn", () => {
+  const external = [
+    { headlessBackend: null, headlessModel: null },
+    { headlessBackend: "claude", headlessModel: null },
+    { headlessBackend: "claude", headlessModel: "claude-opus-4-6" },
+    { headlessBackend: "codex", headlessModel: "gpt-6.2-sol" },
+  ];
+  for (const fields of external) {
+    for (const strategy of ["antigravity_gemini_only", "antigravity_first", "headless_always"]) {
+      for (const planStrategy of [null, "disabled", "native_subagent", "native_first", "headless_always"]) {
+        withIso((iso) => {
+          const { warnings } = loadRaw(iso, {
+            reviewRouting: { strategy, ...fields, effort: "high" },
+            ...(planStrategy ? { planReview: { strategy: planStrategy, ...fields, effort: "medium" } } : {}),
+          });
+          assert.deepEqual(warnings, [], `${strategy} ${planStrategy} ${JSON.stringify(fields)}`);
+        });
+      }
+    }
+  }
+});
+
+test("a file that the current save writes does not warn", () => {
+  const legacy = { fallbackChain: null, headlessBackend: "claude", headlessModel: "opus", effort: "max" };
+  for (const patch of [
+    {},
+    ...CHAIN_CASES.map(([, fallbackChain]) => ({
+      reviewRouting: { strategy: "chain", fallbackChain, effort: "low" },
+      planReview: { strategy: "chain", fallbackChain, effort: "xhigh" },
+    })),
+    { reviewRouting: { strategy: "antigravity_first", ...legacy }, planReview: { strategy: "headless_always", ...legacy } },
+    { reviewRouting: { strategy: "headless_always", ...legacy }, planReview: { strategy: "native_subagent" } },
+  ]) {
+    withIso((iso) => {
+      saveOnboardingInput(iso.dirs.brokerData, parseOnboardingInput(JSON.stringify(patch)));
+      assert.deepEqual(loadOnboardingWithDiagnostics(iso.dirs.brokerData).warnings, [], JSON.stringify(patch));
+    });
+  }
+});
+
+test("a save over damaged review fields works and leaves a file without warnings", () => {
+  const damaged = { strategy: "chain", fallbackChain: [NEON_STEP], effort: "hgih", efort: "low" };
+  for (const patch of [{ memtrace: { enabled: false } }, { reviewRouting: { effort: "high" }, planReview: { effort: "high" } }]) {
+    withIso((iso) => {
+      assert.equal(loadRaw(iso, { reviewRouting: damaged, planReview: damaged }).warnings.length, 4);
+      const saved = saveOnboardingState(iso.dirs.brokerData, patch);
+      for (const section of ["reviewRouting", "planReview"]) {
+        assert.deepEqual(saved[section].fallbackChain, [NEON_STEP]);
+        assert.equal(saved[section].effort, patch[section]?.effort ?? "medium");
+      }
+      assert.deepEqual(loadOnboardingWithDiagnostics(iso.dirs.brokerData).warnings, []);
+    });
+  }
+});
+
+test("a refused save does not blame a damaged review field for a missing chain", () => {
+  withIso((iso) => {
+    loadRaw(iso, { reviewRouting: { strategy: "chain", fallbackChian: [NEON_STEP], effort: "hgih" } });
+    assert.throws(
+      () => saveOnboardingState(iso.dirs.brokerData, { memtrace: { enabled: false } }),
+      /^Error: reviewRouting\.fallbackChain must be an array$/
+    );
+  });
+});

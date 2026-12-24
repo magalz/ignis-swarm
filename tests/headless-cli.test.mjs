@@ -19,8 +19,10 @@ import {
   buildClaudeAcceptanceArgs,
   buildClaudeArgs,
   buildCodexArgs,
+  collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
+  failedCallReason,
   formatAgyPromptMessage,
   invokeBackend,
   invokeBackendAsync,
@@ -218,6 +220,15 @@ describe("headless-cli: invokeCli and invokeBackend", () => {
     });
   });
 
+  it("invokeCli returns an answer of more than 1 MiB", () => {
+    withTempDir((dir) => {
+      const stub = writeStub(dir, "long-answer.mjs", 'process.stdout.write("a".repeat(3 * 1024 * 1024));\n');
+      const res = invokeCli(stub, [], { cwd: dir, timeoutMs: 15_000 });
+      assert.equal(res.error?.code, undefined);
+      assert.equal(res.stdout.length, 3 * 1024 * 1024);
+    });
+  });
+
   it("invokeCli returns ENOENT error object when a bare CLI binary is missing", () => {
     const res = invokeCli("ignis-missing-cli-binary-9999", [], {
       cwd: process.cwd(),
@@ -338,6 +349,118 @@ describe("headless-cli: parseVerdict and noVerdictReason", () => {
   });
 });
 
+describe("headless-cli: secrets in the reason of a failed review", () => {
+  const SECRET = "known-review-value-1234567890";
+  const reason = (output, env = {}) =>
+    withEnv({ IGNIS_REVIEW_TEST_API_KEY: SECRET, ...env }, () => noVerdictReason(output));
+
+  it("noVerdictReason masks a known secret and a token shape", () => {
+    assert.equal(
+      reason(`used ${SECRET} and ghp_reviewTokenShape1234567890abcd here`),
+      "headless reviewer returned no verdict (no clean final Status line): used *** and [REDACTED] here"
+    );
+  });
+
+  it("noVerdictReason masks a secret that its cut would split", () => {
+    for (const [secret, end] of [
+      [SECRET, "567890"],
+      ["ghp_reviewTokenShape1234567890abcd", "7890abcd"],
+    ]) {
+      const text = reason(`${"words ".repeat(2000)}${secret} ${"y".repeat(190)}`);
+      assert.equal(text.includes(end), false, text);
+      assert.ok(text.endsWith("y".repeat(190)));
+    }
+  });
+
+  const TOKEN = "ghp_abcd123456789012345678901234";
+  const failed = (stderr, env = {}) =>
+    withEnv({ IGNIS_REVIEW_TEST_API_KEY: SECRET, ...env }, () => failedCallReason("claude", { status: 1, stderr }));
+
+  it("a short known value inside a token does not uncover the rest of the token", () => {
+    const env = { IGNIS_REVIEW_TEST_API_KEY: "abcd" };
+    assert.equal(failed(`used ${TOKEN} and abcd`, env), "claude exited with status 1: used [REDACTED] and ***");
+    assert.match(reason(`used ${TOKEN} and abcd`, env), /: used \[REDACTED\] and \*\*\*$/);
+  });
+
+  it("a known value is masked whole when a shape covers only a part of it", () => {
+    for (const [value, printed, expected] of [
+      ["first part;second-part-9", "password=first part;second-part-9 end", "password=[REDACTED]*** end"],
+      ["postgres://user:pass@db.internal/main", "at postgres://user:pass@db.internal/main end", "at ***[REDACTED]*** end"],
+    ]) {
+      const env = { IGNIS_REVIEW_TEST_API_KEY: value };
+      assert.equal(failed(printed, env), `claude exited with status 1: ${expected}`);
+      assert.ok(reason(printed, env).endsWith(`: ${expected}`));
+    }
+  });
+
+  it("noVerdictReason masks a known value that holds more than one space", () => {
+    assert.match(reason("is two  spaces-value here", { IGNIS_REVIEW_TEST_API_KEY: "two  spaces-value" }), /: is \*\*\* here$/);
+  });
+
+  it("noVerdictReason says that an end without spaces is not shown", () => {
+    assert.equal(
+      reason("x".repeat(5000)),
+      "headless reviewer returned no verdict (no clean final Status line; its end has no spaces and is not shown)"
+    );
+  });
+
+  it("failedCallReason masks a call error, an agy error with exit code 0 and a token at the cut", () => {
+    withEnv({ IGNIS_REVIEW_TEST_API_KEY: SECRET }, () => {
+      assert.equal(failedCallReason("claude", { error: new Error(`no ${SECRET}`), status: null }), "no ***");
+      assert.equal(
+        failedCallReason("agy", { status: 0, parsedAgyResult: { ok: false, error: `no ${SECRET} ${TOKEN}` } }),
+        "no *** [REDACTED]"
+      );
+      assert.equal(failedCallReason("agy", { status: 0, parsedAgyResult: { ok: true } }), null);
+      assert.equal(failedCallReason("claude", { status: 0, stderr: "note" }), null);
+    });
+    assert.equal(failed(`${"x".repeat(385)} ${TOKEN}`), `claude exited with status 1: ${"x".repeat(385)} [REDACTED]`);
+  });
+
+  it("collectReviewSecrets takes the extra secrets as nothing, a string or a list", () => {
+    const base = collectReviewSecrets();
+    assert.deepEqual(collectReviewSecrets(null), base);
+    for (const extra of ["my-secret-value", ["my-secret-value"], new Set(["my-secret-value"])]) {
+      assert.deepEqual(collectReviewSecrets(extra).filter((value) => !base.includes(value)), ["my-secret-value"]);
+    }
+  });
+
+  it("collectReviewSecrets leaves out environment values that are no secret", () => {
+    for (const value of ["true", "False", "null", "none", "32000", "-1"]) {
+      const secrets = withEnv({ TOKENIZERS_PARALLELISM: value }, () => collectReviewSecrets());
+      assert.equal(secrets.includes(value), false, value);
+    }
+    assert.equal(withEnv({ DEEPSEEK_API_KEY: "12345678" }, () => collectReviewSecrets()).includes("12345678"), true);
+  });
+
+  it("the working folder in PWD is not taken for a secret", () => {
+    assert.match(reason("cannot read /work/project/a.js", { PWD: "/work/project", OLDPWD: "/work" }), /\/work\/project\/a\.js$/);
+  });
+
+  for (const [backend, model, variable] of [
+    ["claude", "opus", "IGNIS_CLAUDE_CMD"],
+    ["codex", null, "IGNIS_CODEX_CMD"],
+    ["agy", "gemini-4-neon-high", "IGNIS_AGY_CMD"],
+  ]) {
+    it(`a failed smoke test of ${backend} masks what the CLI printed`, () => {
+      withTempDir((dir) => {
+        const stub = writeStub(
+          dir,
+          "leaky-smoke.mjs",
+          `process.stdout.write("out ${SECRET}\\n");
+process.stderr.write("err ${SECRET}\\n");
+process.exitCode = 1;
+`
+        );
+        const res = withEnv({ [variable]: stub, IGNIS_REVIEW_TEST_API_KEY: SECRET }, () =>
+          runSmokeTest({ backend, model, cwd: dir, timeoutMs: 15_000 })
+        );
+        assert.deepEqual(res, { ok: false, backend, model, output: "out ***", stderr: "err ***" });
+      });
+    });
+  }
+});
+
 describe("headless-cli: runSmokeTest", () => {
   it("succeeds for claude and verifies the temp empty MCP config exists during execution", () => {
     withTempDir((dir) => {
@@ -384,6 +507,25 @@ process.stdout.write(stdin === ${JSON.stringify(SMOKE_PROMPT)} ? "OK\\n" : "WRON
         output: "OK",
         stderr: "",
       });
+    });
+  });
+
+  it("succeeds for codex in a folder that is not in a git repository", () => {
+    withTempDir((dir) => {
+      const stub = writeStub(
+        dir,
+        "codex-needs-git.mjs",
+        `if (process.argv.includes("--skip-git-repo-check")) process.stdout.write("OK\\n");
+else {
+  process.stderr.write("Not inside a trusted directory and --skip-git-repo-check was not specified.\\n");
+  process.exitCode = 1;
+}
+`
+      );
+      const res = withEnv({ IGNIS_CODEX_CMD: stub }, () =>
+        runSmokeTest({ backend: "codex", cwd: dir, timeoutMs: 15_000 })
+      );
+      assert.deepEqual(res, { ok: true, backend: "codex", model: null, output: "OK", stderr: "" });
     });
   });
 

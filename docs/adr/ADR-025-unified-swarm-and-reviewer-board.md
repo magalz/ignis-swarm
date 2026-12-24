@@ -4,7 +4,7 @@ title: "Unified Swarm and Reviewer Mission Control Board"
 status: accepted
 date: 2026-12-10
 superseded_by: null
-issues: [AGYSWM-166, AGYSWM-167, AGYSWM-168, AGYSWM-169, AGYSWM-170, AGYSWM-171, AGYSWM-172, AGYSWM-173, AGYSWM-174, AGYSWM-175]
+issues: [AGYSWM-166, AGYSWM-167, AGYSWM-168, AGYSWM-169, AGYSWM-170, AGYSWM-171, AGYSWM-172, AGYSWM-173, AGYSWM-174, AGYSWM-175, AGYSWM-193]
 scope: [scripts/workers/constants.mjs, scripts/workers/pool.mjs, scripts/workers/native-swarm.mjs, scripts/workers/review-runs.mjs, scripts/workers/board-aggregator.mjs, scripts/workers/mcp-tools.mjs, scripts/broker/server.mjs, scripts/lib/headless-cli.mjs, scripts/run-plan-review.mjs, scripts/run-blind-review.mjs, scripts/run-acceptance-review.mjs, hooks/session-start.mjs, ui/workers-panel.html, skills/ignis-swarm/SKILL.md, skills/ignis-swarm/references/model-routing.md, README.md, SECURITY.md]
 ---
 
@@ -44,6 +44,8 @@ ADR-020 introduced `ui://ignis-swarm/workers.html` and 9 worker tools inside `ig
 ### 4. Level 2 Async Review Streaming, Fail-Open Telemetry & Cooperative PID-Safe Cancel (`scripts/lib/headless-cli.mjs`, `scripts/workers/review-runs.mjs`, `scripts/run-*-review.mjs`)
 - Add `invokeCliAsync`, `invokeBackendAsync`, and `executeFallbackChainAsync` alongside 100% backwards-compatible synchronous exports (`invokeCli`, `invokeBackend`, `executeFallbackChain`, `runSmokeTest`, `runPlanReview`, `runBlindReview`, `runAcceptanceReview`), sharing pure prompt/parsing/formatting helpers inside each runner to prevent drift.
 - Persist atomic `0o600` run records under `<dataDir>/review-runs/<runId>.json` (resolved via shared `brokerDataDir(brokerHome())`) with `400ms` throttled stream flushes, immediate flushes on state transitions, 5x Windows/POSIX `EPERM`/`EBUSY`/`EACCES` retry backoff (`10..80ms`), stale-PID reconciliation (`state: "blocked"` when both `runnerPid` and `childPid` are dead), and TTL (`24h`) / count (`MAX_REVIEW_RUNS = 20`) pruning that always preserves active `"running"` runs.
+- The states of a run are `running`, `passed`, `issues`, `blocked`, `handoff` and `cancelled`. `handoff` means that the step was given to a swarm worker: it is a finished state and not a failure. Old records are pruned when the panel reads them and when a review starts (AGYSWM-193).
+- Mask secrets in what a review CLI prints before it is stored or shown. The environment variables that count as secrets are found with the audit log's own rule for names, so there is no second list. `PWD` and `OLDPWD` are left out, because that rule reads `pwd` as "password" and every path would be masked (AGYSWM-193).
 - Keep telemetry strictly fail-open: an unwritable `IGNIS_BROKER_DATA` directory never changes exit codes or stdout JSON/text of any review runner, and `run-blind-review.mjs` retains its diff-only isolation boundary.
 - Implement cooperative PID-safe cancellation: `cancelReviewRun` atomically writes `<runId>.cancel`, transitions `<runId>.json` to `"cancelled"`, and signals no process (ADR-048). Inside the runner, `watchCancel(abortController)` detects `.cancel` (it looks every `200ms`), aborts `invokeCliAsync` with full process-tree cleanup (`taskkill /T /F` on Windows, process-group kill on POSIX), guarantees `finally` temp-dir cleanup in `invokeBackendAsync`, halts `executeFallbackChainAsync` without advancing to step `i + 1` (ADR-048 names one exception), and enforces a monotonic terminal guard so `"cancelled"` is never overwritten by `"blocked"`.
 

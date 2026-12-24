@@ -32,7 +32,7 @@ The change under review writes `.gitattributes`. A line such as `*.js -diff` mad
 - A change with a real binary file costs two more git calls. A very large one next to a newly marked rename can make the diff too large. The reviewers report it, and the stop gate holds the turn and asks for a manual review.
 - A native or swarm reviewer does not get the diff of the runner: it runs `git diff` itself. Its instructions tell it to read a marked text file with `git diff --text`, and the coordinator passes on the names in `nestedRepos` (`agents/blind-edge-hunter.md`, `skills/ignis-review`). Nothing enforces either.
 - Still hidden, though the diff names the file: a UTF-16 file that the change gives both `working-tree-encoding` and a mark, a marked file whose name is not valid UTF-8, and a file renamed from one that is binary at the base, when a NUL byte is in or next to a changed part (AGYSWM-275). With git before 2.41 the last limit holds for every newly marked file.
-- `git_show` of the review tools and the diff of a worker still follow the marks (AGYSWM-275).
+- The diff of a worker still follows the marks (AGYSWM-275). `git_show` of the review tools follows them too, but says that lines are left out and how to read them (AGYSWM-242).
 - The flags `assume-unchanged` and `skip-worktree`, and submodules that are not initialized, can hide a change. They are local to one clone and cannot arrive with a commit.
 
 ## Verification & Links

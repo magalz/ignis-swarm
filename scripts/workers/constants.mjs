@@ -36,7 +36,7 @@ export const VALID_WORKER_ERROR_KINDS = new Set(["validation", "config", "not_fo
 export const VALID_WORKER_SOURCES = new Set(["deepseek", "native", "reviewer"]);
 export const VALID_SOURCE_FILTERS = new Set(["all", "deepseek", "native", "reviewer"]);
 export const VALID_REVIEW_RUN_ROLES = new Set(["plan", "blind", "acceptance"]);
-export const VALID_REVIEW_RUN_STATES = new Set(["running", "passed", "issues", "blocked", "cancelled"]);
+export const VALID_REVIEW_RUN_STATES = new Set(["running", "passed", "issues", "blocked", "handoff", "cancelled"]);
 
 export class WorkerError extends Error {
   constructor(kind, message) {
@@ -349,16 +349,53 @@ export function redactSecretValues(text, secrets) {
   return result;
 }
 
-export function splitRedactedText(text, secrets) {
-  const redacted = redactSecretValues(text, secrets);
-  let heldLength = 0;
+export function cutsSecret(text, at, secrets) {
+  return redactionCandidates(secrets).some((s) => text.slice(Math.max(0, at - s.length + 1), at + s.length - 1).includes(s));
+}
+
+export function markSecrets(text, secrets) {
+  const marks = new Uint8Array(text.length);
   for (const secret of redactionCandidates(secrets)) {
-    for (let length = Math.min(secret.length - 1, redacted.length); length > heldLength; length -= 1) {
-      if (redacted.endsWith(secret.slice(0, length))) heldLength = length;
+    let end = 0;
+    for (let at = text.indexOf(secret); at !== -1; at = text.indexOf(secret, at + 1)) {
+      marks.fill(1, Math.max(at, end), at + secret.length);
+      end = at + secret.length;
     }
   }
-  const cut = redacted.length - heldLength;
-  return { shown: redacted.slice(0, cut), held: redacted.slice(cut) };
+  return marks;
+}
+
+export function hideMarked(text, marks) {
+  let out = "";
+  for (let at = 0; at < text.length; ) {
+    const from = marks.indexOf(1, at);
+    if (from === -1 || from >= text.length) return out + text.slice(at);
+    out += `${text.slice(at, from)}***`;
+    const to = marks.indexOf(0, from);
+    at = to === -1 ? text.length : to;
+  }
+  return out;
+}
+
+export function heldSuffixLength(text, secrets) {
+  const candidates = redactionCandidates(secrets);
+  let heldLength = 0;
+  for (const secret of candidates) {
+    for (let length = Math.min(secret.length - 1, text.length); length > heldLength; length -= 1) {
+      if (text.endsWith(secret.slice(0, length))) heldLength = length;
+    }
+  }
+  if (heldLength === 0) return 0;
+  const cut = text.length - heldLength;
+  const cutSecretStarts = candidates
+    .map((secret) => text.indexOf(secret, cut - secret.length + 1))
+    .filter((start) => start !== -1);
+  return text.length - Math.min(cut, ...cutSecretStarts);
+}
+
+export function splitRedactedText(text, secrets) {
+  const cut = text.length - heldSuffixLength(text, secrets);
+  return { shown: hideMarked(text.slice(0, cut), markSecrets(text, secrets)), held: text.slice(cut) };
 }
 
 function jsonByteLength(obj) {

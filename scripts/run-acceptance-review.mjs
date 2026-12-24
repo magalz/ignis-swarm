@@ -29,11 +29,15 @@ import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
   VALID_EXECUTION_CONTEXTS,
+  assertTimeoutMs,
+  collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
+  failedCallReason,
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
+  parseTimeoutMs,
   parseVerdict,
   runSmokeTest,
 } from "./lib/headless-cli.mjs";
@@ -46,8 +50,7 @@ import {
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
 import { parseChecks } from "./lib/review-tools.mjs";
-import { collectBrokerSecrets } from "./workers/constants.mjs";
-import { createReviewRunRecorder } from "./workers/review-runs.mjs";
+import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
 
@@ -130,9 +133,7 @@ function validateOptions(rawOpts) {
   }
   const smokeTest = Boolean(rawOpts.smokeTest);
   const timeoutMs = rawOpts.timeoutMs ?? null;
-  if (timeoutMs !== null && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
-    throw new Error(`invalid --timeout-ms: ${rawOpts.timeoutMs}`);
-  }
+  if (timeoutMs !== null) assertTimeoutMs(timeoutMs);
   const plan = rawOpts.plan ?? null;
   if (plan !== null && (typeof plan !== "string" || !plan.trim())) {
     throw new Error("--plan requires a non-empty file path");
@@ -206,12 +207,7 @@ export function parseArgs(argv) {
       opts.startIndex = Number(raw.trim());
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
-      const raw = argv[++i];
-      const parsed = Number(raw);
-      if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error(`invalid --timeout-ms: ${raw}`);
-      }
-      opts.timeoutMs = parsed;
+      opts.timeoutMs = parseTimeoutMs(argv[++i]);
     } else if (arg === "--json") {
       opts.json = true;
     } else if (arg === "--smoke-test") {
@@ -794,22 +790,10 @@ function parseAcceptanceStepResult(step, resolvedModel, resolvedEffort, res) {
     };
   }
 
-  if (res.error) {
-    return { ok: false, reason: res.error.message };
-  }
+  const failure = failedCallReason(step.provider, res);
+  if (failure !== null) return { ok: false, reason: failure };
 
   if (step.provider === "agy") {
-    if (res.status !== 0) {
-      const detail = (
-        (res.stderr || "").trim() ||
-        res.parsedAgyResult?.error ||
-        (res.stdout || "").trim()
-      ).slice(0, 400);
-      return { ok: false, reason: `agy exited with status ${res.status}: ${detail}` };
-    }
-    if (!res.parsedAgyResult?.ok) {
-      return { ok: false, reason: res.parsedAgyResult?.error || "agy returned invalid result" };
-    }
     const output = res.parsedAgyResult.response;
     const verdict = parseVerdict(output);
     if (verdict === null) {
@@ -823,11 +807,6 @@ function parseAcceptanceStepResult(step, resolvedModel, resolvedEffort, res) {
       stderr: res.stderr || "",
       usage: res.parsedAgyResult.usage ?? null,
     };
-  }
-
-  if (res.status !== 0) {
-    const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
-    return { ok: false, reason: `${step.provider} exited with status ${res.status}: ${detail}` };
   }
 
   const isClaude = step.provider === "claude";
@@ -1235,8 +1214,9 @@ export async function runAcceptanceReviewAsync(rawOpts) {
     repoRoot: extracted.snapshot.root ?? null,
     headSha: extracted.snapshot.headSha ?? null,
     chain: effectiveSteps,
-    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
+    secrets: collectReviewSecrets(rawOpts?.secrets),
   });
+  removeOldReviewRuns(brokerDataDir(home));
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;
   let chainResult;
@@ -1297,9 +1277,11 @@ export async function runAcceptanceReviewAsync(rawOpts) {
       recorder.cancel(chainResult.reason);
     }
   } else if (chainResult.swarmHandoff) {
+    const handoffIndex = opts.startIndex + chainResult.attempts.length;
+    recorder.stepStart(handoffIndex, effectiveSteps[handoffIndex]);
     recorder.handoff(chainResult.reason);
     recorder.finish({
-      state: "blocked",
+      state: "handoff",
       verdict: null,
       reason: chainResult.reason,
       outputPreview: "",

@@ -200,6 +200,45 @@ test("git_show gives a merge commit as its diff against the first parent", async
   assert.match(result.tools.find(({ name }) => name === "git_show").description, /first parent/);
 });
 
+test("git_show says when lines are left out, and the way it names shows the lines of a marked text file", async (t) => {
+  const ctx = setup(t, { files: { "old.txt": "one\n", ".gitattributes": "old.txt -diff\n" } });
+  const before = commit(ctx.repo, ctx.env, { "old.txt": "two\n" }, "marked before");
+  const files = { "old.txt": "three\n", "new.txt": "fresh\n", "bin.dat": Buffer.from([1, 0, 2]), ".gitattributes": "*.txt binary\n" };
+  const here = commit(ctx.repo, ctx.env, files, "marked here");
+  const { call } = start(t, ctx);
+  for (const [hash, names] of [[before, ["old.txt"]], [here, ["old.txt", "new.txt", "bin.dat"]]]) {
+    const { parts } = await call("git_show", { rev: hash });
+    for (const name of names) assert.match(parts[0], new RegExp(`^Binary files .*b/${name} differ$`, "m"));
+    assert.equal(parts.length, 2, parts[0]);
+    assert.match(parts[1], /is binary or .*marks it as binary.*git_show with path.*first commit has none/);
+    assert.ok(parts[1].includes(`rev ${hash} `) && parts[1].includes(`rev ${hash}^ `), parts[1]);
+  }
+  assert.equal((await call("git_show", { rev: here, path: "old.txt" })).text, "three\n");
+  assert.equal((await call("git_show", { rev: `${here}^`, path: "old.txt" })).text, "two\n");
+  assert.match((await call("git_show", { rev: here, path: "bin.dat" })).text, /The file is binary/);
+  commit(ctx.repo, ctx.env, { "plain.md": "Binary files a and b differ\n" }, "nothing is left out");
+  assert.equal((await call("git_show", { rev: "HEAD" })).parts.length, 1);
+});
+
+test("git_show tells of left out lines in the part of a long patch that has them", async (t) => {
+  const long = Array.from({ length: 6000 }, (_, i) => `line ${i + 1}\n`).join("");
+  const { call } = start(t, setup(t, { files: { "a.txt": long, "z.txt": "hidden\n", ".gitattributes": "z.txt -diff\n" } }));
+  const first = await call("git_show", { rev: "HEAD" });
+  assert.equal(first.parts.length, 2);
+  assert.doesNotMatch(first.parts[1], /binary/);
+  const last = await call("git_show", { rev: "HEAD", offset: Number(/offset (\d+)/.exec(first.parts[1])[1]) });
+  assert.match(last.parts[0], /^Binary files .*z\.txt differ$/m);
+  assert.match(last.parts.at(-1), /marks it as binary/);
+});
+
+test("git_show keeps the limit when a full part of a patch has left out lines", async (t) => {
+  const long = Array.from({ length: 6000 }, (_, i) => `line ${i + 1}\n`).join("");
+  const { call } = start(t, setup(t, { files: { "a.txt": "hidden\n", "z.txt": long, ".gitattributes": "a.txt -diff\n" } }));
+  const { parts } = await call("git_show", { rev: "HEAD" });
+  assert.equal(parts.length, 3);
+  assert.match(parts[2], /marks it as binary/);
+});
+
 test("git_show gives a submodule change that the repository asks to ignore or to expand", async (t) => {
   const ctx = setup(t, { files: { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' } });
   const [before, after] = ["a".repeat(40), "b".repeat(40)];
@@ -472,6 +511,89 @@ for (const [how, stop] of [
     assert.deepEqual(server.report().checks, [{ name: "unit", exitCode: null, timedOut: false, durationMs: null }]);
   });
 }
+
+const CANCEL = "notifications/cancelled";
+const message = (method, params, id) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
+const toolCall = (id, name, args) => message("tools/call", { name, arguments: args }, id);
+const cancel = (requestId) => message(CANCEL, { requestId, reason: "not needed" });
+const answersTo = ({ lines }, id) => lines.map((line) => JSON.parse(line)).filter((msg) => msg.id === id);
+const unfinished = (name) => ({ name, exitCode: null, timedOut: false, durationMs: null });
+const WAIT_FOR_GO = `import fs from "node:fs"; fs.writeFileSync("waiting", "");
+  setInterval(() => { if (fs.existsSync("go")) process.exit(0); }, 50);`;
+
+test("a cancelled check ends with its child, gets no answer, is reported as not finished, and the next check runs", async (t) => {
+  const ctx = setup(t);
+  const server = start(t, ctx, [script("unit", TREE), script("quick", "")]);
+  server.raw(toolCall("run", "run_check", { name: "unit" }));
+  await waitUntil("the check to start", () => readPids(ctx.repo).length === 2, 5000);
+  const pids = readPids(ctx.repo);
+  server.raw(cancel("run"));
+  await waitUntil("both processes to end", () => !pids.some(isPidAlive), 5000);
+  assert.match((await server.call("run_check", { name: "quick" })).text, /^quick: exit code 0/);
+  assert.deepEqual(answersTo(server, "run"), []);
+  const [first, second, ...rest] = server.report().checks;
+  assert.deepEqual(first, unfinished("unit"));
+  assert.deepEqual({ name: second.name, exitCode: second.exitCode }, { name: "quick", exitCode: 0 });
+  assert.deepEqual(rest, []);
+});
+
+test("a check that is cancelled while it waits never starts, and the check behind it runs", async (t) => {
+  const ctx = setup(t);
+  const started = `import fs from "node:fs"; fs.writeFileSync("started", "");`;
+  const server = start(t, ctx, [script("first", WAIT_FOR_GO), script("second", started), script("third", "")]);
+  const first = server.call("run_check", { name: "first" });
+  server.raw(toolCall("queued", "run_check", { name: "second" }));
+  const third = server.call("run_check", { name: "third" });
+  await waitUntil("the first check to start", () => fs.existsSync(path.join(ctx.repo, "waiting")), 5000);
+  server.raw(cancel("queued"));
+  await server.request("ping");
+  fs.writeFileSync(path.join(ctx.repo, "go"), "");
+  assert.match((await first).text, /^first: exit code 0/);
+  assert.match((await third).text, /^third: exit code 0/);
+  assert.deepEqual(answersTo(server, "queued"), []);
+  assert.equal(fs.existsSync(path.join(ctx.repo, "started")), false);
+  assert.deepEqual(server.report().checks.map(({ name }) => name), ["first", "third"]);
+});
+
+test("a cancelled git call gets no answer and the server goes on", async (t) => {
+  const server = start(t, setup(t));
+  server.raw(`${toolCall("git", "git_show", { rev: "HEAD" })}\n${cancel("git")}`);
+  for (let i = 0; i < 3; i += 1) assert.match((await server.call("git_show", { rev: "HEAD" })).text, /initial commit/);
+  assert.deepEqual(answersTo(server, "git"), []);
+});
+
+test("a cancel that names no open request changes nothing, and initialize is never cancelled", async (t) => {
+  const ctx = setup(t);
+  const server = start(t, ctx, [script("unit", WAIT_FOR_GO)]);
+  server.raw(`${message("initialize", {}, "init")}\n${cancel("init")}`);
+  await server.request("ping");
+  assert.equal(answersTo(server, "init").length, 1);
+  server.raw(toolCall("1", "run_check", { name: "unit" }));
+  await waitUntil("the check to start", () => fs.existsSync(path.join(ctx.repo, "waiting")), 5000);
+  for (const id of [1, "init", "unknown", null, undefined, {}, ["1"]]) server.raw(cancel(id));
+  for (const params of [undefined, null, "1", 1, ["1"]]) server.raw(message(CANCEL, params));
+  server.raw(message(CANCEL, { requestId: "1" }, "with-id"));
+  server.raw(message(CANCEL, { requestId: "1" }, null));
+  await server.request("ping");
+  assert.equal(answersTo(server, "with-id")[0].error.code, -32601);
+  fs.writeFileSync(path.join(ctx.repo, "go"), "");
+  await waitUntil("the answer", () => answersTo(server, "1").length === 1, 5000);
+  assert.match(answersTo(server, "1")[0].result.content[0].text, /^unit: exit code 0/);
+  assert.equal(server.report().checks[0].exitCode, 0);
+});
+
+test("when stdin closes right after a cancel, the check and the server end", async (t) => {
+  const ctx = setup(t);
+  const server = start(t, ctx, [script("unit", TREE)]);
+  server.raw(toolCall("run", "run_check", { name: "unit" }));
+  await waitUntil("the check to start", () => readPids(ctx.repo).length === 2, 5000);
+  const pids = readPids(ctx.repo);
+  server.child.stdin.end(cancel("run"));
+  assert.equal(await server.exited, 0);
+  await waitUntil("both processes to end", () => !pids.some(isPidAlive), 5000);
+  assert.deepEqual(answersTo(server, "run"), []);
+  assert.deepEqual(server.report().checks, [unfinished("unit")]);
+});
 
 test("a check behind a script ends with the server also when the report folder is gone", async (t) => {
   const ctx = setup(t);
