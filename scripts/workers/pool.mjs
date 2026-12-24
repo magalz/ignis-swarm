@@ -81,8 +81,8 @@ function truncateChars(text, maxChars) {
   return text.slice(0, maxChars);
 }
 
-function endHeldText(held) {
-  return held.length >= MASKED_HELD_CHARS ? "***" : held;
+function endHeldText(held, secrets) {
+  return held.length >= MASKED_HELD_CHARS ? "***" : redactSecretValues(held, secrets);
 }
 
 function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
@@ -163,8 +163,9 @@ export class WorkerPool {
   }
 
   #redactEnded(text) {
-    const { shown, held } = splitRedactedText(String(text ?? ""), this.#secrets());
-    return shown + endHeldText(held);
+    const secrets = this.#secrets();
+    const { shown, held } = splitRedactedText(String(text ?? ""), secrets);
+    return shown + endHeldText(held, secrets);
   }
 
   #activeCount() {
@@ -266,7 +267,7 @@ export class WorkerPool {
   #releaseHeldText(worker) {
     for (const [type, held] of Object.entries(worker.heldText)) {
       worker.heldText[type] = "";
-      if (held) this.#pushEvent(worker, type, { text: endHeldText(held) });
+      if (held) this.#pushEvent(worker, type, { text: endHeldText(held, this.#secrets()) });
     }
   }
 

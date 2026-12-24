@@ -4,7 +4,7 @@ title: "The Claude Acceptance Reviewer Has No Shell and Gets Its Tools From a Se
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-216, AGYSWM-223, AGYSWM-224]
+issues: [AGYSWM-216, AGYSWM-223, AGYSWM-224, AGYSWM-242]
 scope: [scripts/review-tools-server.mjs, scripts/lib/review-tools.mjs, scripts/lib/headless-cli.mjs, scripts/run-acceptance-review.mjs]
 ---
 
@@ -33,6 +33,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - `claude` runs with `--restricted`, `--tools Read,Grep,Glob`, `--strict-mcp-config` and an MCP config that names one server, `ignis-review`, written for that call.
 - The server offers `git_log` and `git_show`. It offers `run_check` only when there are checks.
 - `git_show` shows a merge as its diff against the first parent. Submodule changes are always shown. `refs/replace` is ignored.
+- When a patch has a `Binary files ... differ` line, `git_show` adds that lines are left out and how to read the file: with `path`, at the commit and at its first parent (AGYSWM-242).
 - Paths are relative to the repository root and taken literally. An answer is at most 50,000 characters, and each tool sets `_meta["anthropic/maxResultSizeChars"]` to that number, so Claude Code keeps it in the conversation even above 25,000 tokens. A check returns the end of its output, with known broker secrets masked.
 
 **Not ready**
@@ -54,6 +55,7 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 **End of the review**
 - At its own time limit a check gets SIGTERM first on POSIX, and SIGKILL 1.5 s later. When the server ends on POSIX, it stops the process groups of its checks with SIGKILL at once: the runner kills the server itself 1.5 s after SIGTERM, so a longer wait would leave the check running. On Windows `taskkill` ends the process tree in both cases, unless the check has already exited (ADR-045).
 - The server reports each check when it starts and again when it ends. A check without the second event is in `checks` with `exitCode: null`, `timedOut: false` and `durationMs: null`: it did not finish. The server writes nothing while it stops, because the runner reads the report and removes its folder as soon as `claude` ends.
+- When the client cancels a call (`notifications/cancelled`), the server sends no answer for it. A running check is ended with its children as at its time limit and is reported as a check that did not finish. A check that still waits never starts and is not in the report. A cancelled git command runs on until it ends or reaches its 30 s (AGYSWM-242).
 
 **Git and program lookup**
 - The server searches only the absolute folders of `PATH`, with the code that every hook and script uses. On Windows, `scripts/lib/program-lookup.mjs` sets `NoDefaultCurrentDirectoryInExePath`, so a program in the working folder is not started (ADR-039).
@@ -81,4 +83,4 @@ This changes the headless Claude acceptance step only. Codex, `agy`, the blind r
 - **Code / Contracts:** `scripts/review-tools-server.mjs`, `scripts/lib/review-tools.mjs` (`parseChecks`, `writeReviewToolsFiles`, `readReviewToolsReport`), `scripts/lib/headless-cli.mjs` (`buildClaudeAcceptanceArgs`, `withReviewTools`), `scripts/run-acceptance-review.mjs` (`loadChecksFile`, `claudeAcceptancePrompt`, `parseAcceptanceStepResult`)
 - **Tests:** `tests/review-tools-server.test.mjs`, `tests/review-tools.test.mjs`, `tests/headless-cli.test.mjs`, `tests/acceptance-review-runner.test.mjs`, `tests/review-runs-integration.test.mjs`
 - **Real `claude` 2.1.356, Windows, 2026-12-22:** three reviews ran their checks and ended in a verdict, one of them on this change. With the server file removed, the step failed with "the review tools server did not start, so the reviewer worked without its tools". Asked directly, `Read`, `Grep`, `Glob` and `git_show` refused a file outside the repository. The automated tests use stand-in CLIs.
-- **Tracker:** AGYSWM-216, AGYSWM-223, AGYSWM-224
+- **Tracker:** AGYSWM-216, AGYSWM-223, AGYSWM-224, AGYSWM-242

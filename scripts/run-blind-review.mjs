@@ -29,11 +29,15 @@ import {
   VALID_EXECUTION_CONTEXTS,
   buildClaudeArgs,
   buildCodexArgs,
+  assertTimeoutMs,
+  collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
+  failedCallReason,
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
+  parseTimeoutMs,
   parseVerdict,
   runSmokeTest,
 } from "./lib/headless-cli.mjs";
@@ -45,8 +49,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
-import { collectBrokerSecrets } from "./workers/constants.mjs";
-import { createReviewRunRecorder } from "./workers/review-runs.mjs";
+import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
 
@@ -100,6 +103,7 @@ function validateCommonOptions(opts) {
   if (!Number.isInteger(opts.startIndex) || opts.startIndex < 0) {
     throw new Error(`invalid --start-index: ${opts.startIndex}`);
   }
+  if (opts.timeoutMs !== null && opts.timeoutMs !== undefined) assertTimeoutMs(opts.timeoutMs);
 }
 
 export function parseArgs(argv) {
@@ -131,7 +135,7 @@ export function parseArgs(argv) {
       opts.startIndex = Number(raw);
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
-      opts.timeoutMs = Number(argv[++i]);
+      opts.timeoutMs = parseTimeoutMs(argv[++i]);
     } else if (arg === "--fallback") {
       opts.fallback = true;
     } else if (arg === "--json") {
@@ -145,9 +149,7 @@ export function parseArgs(argv) {
 
   validateCommonOptions(opts);
 
-  if (opts.timeoutMs === null || Number.isNaN(opts.timeoutMs) || opts.timeoutMs <= 0) {
-    opts.timeoutMs = opts.smokeTest ? DEFAULT_SMOKE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
-  }
+  opts.timeoutMs ??= opts.smokeTest ? DEFAULT_SMOKE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 
   return opts;
 }
@@ -460,22 +462,10 @@ function parseBlindStepResult(step, resolvedModel, resolvedEffort, res) {
       reason: res.error?.message || "cancelled from Ignis Workers UI",
     };
   }
-  if (res.error) {
-    return { ok: false, reason: res.error.message };
-  }
+  const failure = failedCallReason(step.provider, res);
+  if (failure !== null) return { ok: false, reason: failure };
 
   if (step.provider === "agy") {
-    if (res.status !== 0) {
-      const detail = (
-        (res.stderr || "").trim() ||
-        (res.parsedAgyResult && !res.parsedAgyResult.ok ? res.parsedAgyResult.error : "") ||
-        (res.stdout || "").trim()
-      ).slice(0, 400);
-      return { ok: false, reason: `agy exited with status ${res.status}: ${detail}` };
-    }
-    if (!res.parsedAgyResult?.ok) {
-      return { ok: false, reason: res.parsedAgyResult?.error || "agy stream-json output was invalid" };
-    }
     const output = res.parsedAgyResult.response;
     const verdict = parseVerdict(output);
     if (verdict === null) {
@@ -491,10 +481,6 @@ function parseBlindStepResult(step, resolvedModel, resolvedEffort, res) {
     };
   }
 
-  if (res.status !== 0) {
-    const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
-    return { ok: false, reason: `${step.provider} exited with status ${res.status}: ${detail}` };
-  }
   const output = res.stdout || "";
   const verdict = parseVerdict(output);
   if (verdict === null) {
@@ -593,6 +579,7 @@ function resolveBlindExecution(rawOpts) {
   };
 
   validateCommonOptions(opts);
+  opts.timeoutMs ??= DEFAULT_TIMEOUT_MS;
 
   if (opts.smokeTest) {
     if (opts.backend !== "claude" && opts.backend !== "codex" && opts.backend !== "agy") {
@@ -742,8 +729,9 @@ export async function runBlindReviewAsync(rawOpts) {
     repoRoot: extracted.snapshot.root ?? null,
     headSha: extracted.snapshot.headSha ?? null,
     chain: steps,
-    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
+    secrets: collectReviewSecrets(rawOpts?.secrets),
   });
+  removeOldReviewRuns(brokerDataDir(home));
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;
   let chainResult;
@@ -798,9 +786,11 @@ export async function runBlindReviewAsync(rawOpts) {
       recorder.cancel(chainResult.reason);
     }
   } else if (chainResult.swarmHandoff) {
+    const handoffIndex = opts.startIndex + chainResult.attempts.length;
+    recorder.stepStart(handoffIndex, steps[handoffIndex]);
     recorder.handoff(chainResult.reason);
     recorder.finish({
-      state: "blocked",
+      state: "handoff",
       verdict: null,
       reason: chainResult.reason,
       outputPreview: "",

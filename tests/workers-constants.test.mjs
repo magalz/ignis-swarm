@@ -106,7 +106,7 @@ describe("workers/constants frozen exports", () => {
     assert.deepEqual([...VALID_WORKER_SOURCES], ["deepseek", "native", "reviewer"]);
     assert.deepEqual([...VALID_SOURCE_FILTERS], ["all", "deepseek", "native", "reviewer"]);
     assert.deepEqual([...VALID_REVIEW_RUN_ROLES], ["plan", "blind", "acceptance"]);
-    assert.deepEqual([...VALID_REVIEW_RUN_STATES], ["running", "passed", "issues", "blocked", "cancelled"]);
+    assert.deepEqual([...VALID_REVIEW_RUN_STATES], ["running", "passed", "issues", "blocked", "handoff", "cancelled"]);
     assert.deepEqual(SWARM_ID_RE, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
     assert.deepEqual(NATIVE_MEMBER_ID_RE, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
     assert.deepEqual(REVIEW_RUN_ID_RE, /^[a-z0-9][a-z0-9_-]{0,63}$/);
@@ -489,6 +489,10 @@ describe("splitRedactedText", () => {
     ["holds the longest end of a secret that repeats its own start", "a abcabcab", ["abcabcabX"], "a ", "abcabcab"],
     ["does not hold a start that goes on differently", "a sk-abX", [long], "a sk-abX", ""],
     ["masks the longer of two secrets that start alike", `a ${long} b`, [short, long], "a *** b", ""],
+    ["holds a start that has a shorter secret in it", "x abcdefgh", ["abcdefghijkl", "efgh"], "x ", "abcdefgh"],
+    ["holds all of a complete secret whose end starts a secret", "a abcabc", ["abcabc"], "a ", "abcabc"],
+    ["holds a bounded end of a long run of one secret", "-".repeat(9000), ["----"], "***", "------"],
+    ["masks all of a chain of secrets that its cut goes through", "a 11AA22BB33", ["11AA22", "22BB33", "33CC44"], "a ***", "22BB33"],
     ["ignores secrets shorter than 4 characters", "a xy", ["xyz"], "a xy", ""],
     ["returns the text without secrets", "plain", null, "plain", ""],
   ]) {

@@ -16,7 +16,7 @@ import { CHILD_ENV_ALLOWLIST, collectBrokerSecrets, redactSecretValues, splitRed
 
 const WINDOWS = process.platform === "win32";
 const MAX_ANSWER_CHARS = 50_000;
-const NOTE_CHARS = 500;
+const NOTE_CHARS = 700;
 const MAX_BODY_CHARS = MAX_ANSWER_CHARS - NOTE_CHARS;
 const MAX_GIT_BYTES = 64 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 30_000;
@@ -37,6 +37,7 @@ const PATCH_FLAGS = [
 
 const { root, checks, reportPath } = readReviewToolsConfig(process.argv[2]);
 const running = new Set();
+const openRequests = new Map();
 const never = new Promise(() => {});
 let stopping = false;
 let readyReported = false;
@@ -96,7 +97,7 @@ function spawnInRoot(command, args, env) {
   });
 }
 
-async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData }) {
+async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData, signal }) {
   if (stopping) await never;
   const startedAt = performance.now();
   const outcome = { exitCode: null, timedOut: false, error: null };
@@ -124,6 +125,7 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
       outcome.timedOut = true;
       resolve();
     }, timeoutMs);
+    signal?.addEventListener("abort", resolve);
     for (const stream of ["stdout", "stderr"]) {
       child[stream].on("data", (data) => {
         bytes += data.length;
@@ -145,7 +147,7 @@ async function run(command, args, { env, timeoutMs, maxBytes = Infinity, onData 
     });
   });
   clearTimeout(timer);
-  if (outcome.timedOut || outcome.error) await stopTree(child);
+  if (signal?.aborted || outcome.timedOut || outcome.error) await stopTree(child);
   await Promise.race([closing, delay(CLOSE_GRACE_MS, undefined, { ref: false })]);
   if (!closed) {
     child.stdout.destroy();
@@ -261,13 +263,18 @@ async function gitLog({ rev = "HEAD", path: given, maxCount = 30 }) {
   return next !== null || cutLine ? [body, "The list was cut: ask for fewer commits."] : [body];
 }
 
+function leftOutNote(commit) {
+  return `Where the patch says "Binary files ... differ", the changed lines are left out: the file is binary or a Git attribute marks it as binary. To read a marked text file, call git_show with path (the name without a/ or b/), once with rev ${commit} and once with rev ${commit}^ for the file before the change (the first commit has none).`;
+}
+
 async function gitShow({ rev, path: given, offset }) {
   const target = given === undefined ? null : relativePath(given);
   const commit = await resolveCommit(rev);
   if (target === null) {
     const format = "--format=commit %H%nAuthor: %an <%ae>%nDate: %aI%n%n%B";
     const shown = await gitOutput("show", ...HISTORY_FLAGS, ...PATCH_FLAGS, format, commit, "--");
-    return pagedAnswer(shown.toString("utf8"), offset);
+    const parts = pagedAnswer(shown.toString("utf8"), offset);
+    return `\n${parts[0]}`.includes("\nBinary files ") ? [...parts, leftOutNote(commit)] : parts;
   }
   const found = await git("rev-parse", "--verify", "--quiet", "--end-of-options", `${commit}:./${target === "." ? "" : target}`);
   const object = found.stdout.toString("utf8").trim();
@@ -319,8 +326,9 @@ function tailCollector() {
   };
 }
 
-async function runCheck({ name }) {
+async function runCheck({ name }, signal) {
   if (stopping) await never;
+  if (signal.aborted) return [];
   const { command, timeoutMs } = checks.find((check) => check.name === name);
   const output = tailCollector();
   appendReviewToolsEvent(reportPath, { event: "started", name });
@@ -328,7 +336,9 @@ async function runCheck({ name }) {
     env: checkEnv(),
     timeoutMs,
     onData: output.push,
+    signal,
   });
+  if (signal.aborted) return [];
   appendReviewToolsEvent(reportPath, { event: "check", name, exitCode, timedOut, durationMs });
   if (error) throw new Refusal(`${name}: could not start, ${durationMs} ms: ${echo(error.message)}.`);
   const { tail, cut } = output.end();
@@ -337,8 +347,8 @@ async function runCheck({ name }) {
   return [`${name}: ${result}, ${durationMs} ms\n${note}${tail}`];
 }
 
-function queueCheck(args) {
-  const result = checkQueue.then(() => runCheck(args));
+function queueCheck(args, signal) {
+  const result = checkQueue.then(() => runCheck(args, signal));
   checkQueue = result.catch(() => {});
   return result;
 }
@@ -411,13 +421,13 @@ function validateArguments({ properties, required = [] }, args) {
   }
 }
 
-async function callTool(params) {
+async function callTool(params, signal) {
   try {
     const tool = TOOLS.find(({ name }) => name === params?.name);
     if (!tool) throw new Refusal(`The tool ${echo(params?.name)} does not exist.`);
     const args = params.arguments ?? {};
     validateArguments(tool.inputSchema, args);
-    const parts = await tool.handler(args);
+    const parts = await tool.handler(args, signal);
     return { content: parts.map((text) => ({ type: "text", text: text.toWellFormed() })), isError: false };
   } catch (err) {
     if (!(err instanceof Refusal)) throw err;
@@ -442,14 +452,18 @@ const METHODS = {
 };
 
 async function answer({ id, method, params }) {
+  const request = new AbortController();
+  if (method !== "initialize") openRequests.set(id, request);
   let reply;
   try {
     reply = Object.hasOwn(METHODS, method)
-      ? { result: await METHODS[method](params) }
+      ? { result: await METHODS[method](params, request.signal) }
       : { error: { code: -32601, message: "Method not found" } };
   } catch (err) {
     reply = { error: { code: -32603, message: redact(String(err?.message ?? err)) } };
   }
+  if (openRequests.get(id) === request) openRequests.delete(id);
+  if (request.signal.aborted) return;
   process.stdout.write(jsonLine({ jsonrpc: "2.0", id, ...reply }));
   if (method === "tools/list" && !readyReported) {
     readyReported = true;
@@ -467,8 +481,9 @@ function parseLine(line) {
 
 function receive(line) {
   const msg = parseLine(line);
-  if (!isPlainObject(msg) || typeof msg.method !== "string" || msg.id === undefined || msg.id === null) return;
-  void answer(msg);
+  if (!isPlainObject(msg) || typeof msg.method !== "string") return;
+  if (msg.id !== undefined && msg.id !== null) void answer(msg);
+  else if (msg.id === undefined && msg.method === "notifications/cancelled") openRequests.get(msg.params?.requestId)?.abort();
 }
 
 async function stop() {
