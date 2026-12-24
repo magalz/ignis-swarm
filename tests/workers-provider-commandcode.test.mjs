@@ -246,6 +246,13 @@ describe("Command Code key check", () => {
     assert.deepEqual(asks([mimo, glm, unpriced]), wordFor(MIMO.id));
   });
 
+  it("does not ask a free model, which may answer without a balance", () => {
+    const [glm] = read([GLM], [GLM_CLIENT]);
+    const free = { ...glm, id: "small:free", prices: { inputUsdPer1M: 0, cachedReadUsdPer1M: null, outputUsdPer1M: 0 } };
+    assert.deepEqual(asks([free, glm]), wordFor(GLM.id));
+    assert.deepEqual(asks([free]), wordFor("deepseek/deepseek-v4-flash-fast"));
+  });
+
   it("asks a fixed small model when no model or no price is known", () => {
     for (const models of [null, [], read([GLM])]) {
       assert.deepEqual(asks(models), wordFor("deepseek/deepseek-v4-flash-fast"));
