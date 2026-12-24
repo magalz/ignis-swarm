@@ -472,6 +472,6 @@ describe("anthropic-format: the remembered blocks", () => {
       { messages: [USER, { role: "assistant", content: "Done." }] },
       { reasoning: remembered(content, "end_turn") },
     );
-    assert.deepEqual(request.messages[1].content, [{ ...content[0], ...MARK }, THINKING]);
+    assert.deepEqual(request.messages[1].content, content);
   });
 });
