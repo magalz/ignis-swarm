@@ -401,11 +401,11 @@ export class DeepSeekGateway {
   }
 
   #safeFailure(route, status, answer) {
-    const { code } = answer.error;
+    const { id, object, created, model, choices, error } = answer;
+    const { code } = error;
     const sentence = this.#explain(route, Number.isInteger(code) ? code : status, answer);
-    return this.#redact(
-      JSON.stringify(sentence === null ? answer : { ...answer, error: { code, message: sentence } }),
-    );
+    const shown = { id, object, created, model, choices, error: { code, message: sentence } };
+    return this.#redact(JSON.stringify(sentence === null ? answer : shown));
   }
 
   #handleUnexpectedError(res, err) {
