@@ -891,6 +891,12 @@ export function readReviewRunsSnapshot({
   return { workers, selected };
 }
 
+export function removeOldReviewRuns(dataDir) {
+  try {
+    readReviewRunsSnapshot({ dataDir });
+  } catch {}
+}
+
 function requireRunInState(filePath, runId, allowedStates) {
   const raw = readRecordOrNull(filePath);
   if (!raw) {

@@ -47,7 +47,7 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
-import { createReviewRunRecorder } from "./workers/review-runs.mjs";
+import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
 
@@ -729,6 +729,7 @@ export async function runBlindReviewAsync(rawOpts) {
     chain: steps,
     secrets: collectReviewSecrets(rawOpts?.secrets),
   });
+  removeOldReviewRuns(brokerDataDir(home));
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;
   let chainResult;

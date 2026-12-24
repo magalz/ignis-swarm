@@ -48,7 +48,7 @@ import {
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
 import { parseChecks } from "./lib/review-tools.mjs";
-import { createReviewRunRecorder } from "./workers/review-runs.mjs";
+import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
 
@@ -1221,6 +1221,7 @@ export async function runAcceptanceReviewAsync(rawOpts) {
     chain: effectiveSteps,
     secrets: collectReviewSecrets(rawOpts?.secrets),
   });
+  removeOldReviewRuns(brokerDataDir(home));
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;
   let chainResult;
