@@ -2129,12 +2129,19 @@ test("shows a Markdown link of the last answer as its label, with the address as
   const file = "file:///C:/Repos/demo/count.mjs";
   for (const [answer, text, links] of [
     ["Wrote [count.mjs](" + file + ").", "Wrote count.mjs.", [["count.mjs", file]]],
-    ["[a](x) and [b](y)", "a and b", [["a", "x"], ["b", "y"]]],
+    ["[a](x.y) and [b](#top), [c](docs/z)", "a and b, c", [["a", "x.y"], ["b", "#top"], ["c", "docs/z"]]],
     ["[a](x(1).mjs)", "a", [["a", "x(1).mjs"]]],
     ["[a](<C:/My Files/x.mjs>)", "a", [["a", "C:/My Files/x.mjs"]]],
-    ['[a](x "a title")', "a", [["a", "x"]]],
-    ["[list[0]](x)", "list[0]", [["list[0]", "x"]]],
-    ["[open [a](x)", "[open a", [["a", "x"]]],
+    ['[a](x.y "a title")', "a", [["a", "x.y"]]],
+    ["[list[0]](x.y)", "list[0]", [["list[0]", "x.y"]]],
+    ["[open [a](x.y)", "[open a", [["a", "x.y"]]],
+    ["([a](x.y))", "(a)", [["a", "x.y"]]],
+    ["[`a.mjs`](x.y)", "`a.mjs`", [["`a.mjs`", "x.y"]]],
+    ["one ` and [a](x.y)", "one ` and a", [["a", "x.y"]]],
+    ["`` one ` and [a](x.y)", "`` one ` and a", [["a", "x.y"]]],
+    ["`[c](x.y)` [a](x.y) `[c](x.y)`", "`[c](x.y)` a `[c](x.y)`", [["a", "x.y"]]],
+    ["one ` here\n\n[a](x.y)\n\nand ` there", "one ` here\n\na\n\nand ` there", [["a", "x.y"]]],
+    ["\\`[a](x.y)`", "\\`a`", [["a", "x.y"]]],
     ["[<b>bold</b>](javascript:alert(1))", "<b>bold</b>", [["<b>bold</b>", "javascript:alert(1)"]]],
   ]) {
     const { preview, document } = await showAnswer(answer);
@@ -2145,8 +2152,12 @@ test("shows a Markdown link of the last answer as its label, with the address as
 
 test("leaves a text that is not a complete link as it is", async () => {
   for (const answer of [
-    "plain", "[a]", "[a] (x)", "[a](x", "[a](x(1)", "[a]()", "[](x)", "a](x)", "[a](see the notes)",
-    "[a\nb](x)", "[a](x\ny)", "\\[a](x)", "[a][b]", "](", "[[[", ")](",
+    "plain", "[a]", "[a] (x.y)", "[a](x.y", "[a](x.y(1)", "[a]()", "[](x.y)", "a](x.y)", "[a](see the notes.)",
+    "[a\nb](x.y)", "[a](x.y\nz)", "\\[a](x.y)", "[a][b]", "](", "[[[", ")](",
+    "arr[i](x)", "arr[i](x.y)", "_[i](x.y)", "f2[i](x.y)", "ação[i](x.y)", "m[0][i](x.y)", "get()[i](x.y)",
+    "[i](x)", "[i](<x y>)", '[i](x "a.b")', "[done](yes)",
+    "`[a](x.y)`", "``[a](x.y) ` [b](x.y)``", "`a\\` `[a](x.y)`", "[a](x.y `)`", "[a `](x.y)`",
+    "```js\nconst a = 1;\n\n[a](x.y)\n```",
   ]) {
     assert.deepEqual((await showAnswer(answer)).preview, { text: answer, links: [], clickable: 0 }, answer);
   }
@@ -2183,8 +2194,14 @@ test("reads a very long answer without delay", async () => {
     "](".repeat(size),
     "[a](".repeat(size),
     "[".repeat(size) + "](".repeat(size),
-    "[a](x ".repeat(size) + ")".repeat(size),
+    "[a](x. ".repeat(size) + ")".repeat(size),
     "(".repeat(size) + "[a](" + ")".repeat(size),
+    "`".repeat(size) + "[".repeat(size) + "](",
+    "`[".repeat(size) + "](",
+    "`` ` ".repeat(size) + "[a](x.y)",
+    "[a](x.y) " + "\n ".repeat(size),
+    "[a](x.y)" + "\n".repeat(size),
+    Array.from({ length: 440 }, (_, i) => "`".repeat(i + 1)).join(" ") + "[a](x.y)",
   ]) {
     const started = performance.now();
     const { preview } = await showAnswer(answer);
