@@ -2221,3 +2221,20 @@ test("reads a very long answer without delay", async () => {
     assert.ok(preview.text.length > 0);
   }
 });
+
+test("shows the text of an event as text, and other data with all its fields", async () => {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  snapshot.selected.events = [
+    { id: 1, seq: 40, ts: "2026-12-09T21:34:00.000Z", type: "thought", data: { text: "I read\nthe <b>file</b>" } },
+    { id: 41, seq: 41, ts: "2026-12-09T21:34:01.000Z", type: "tool_call", data: { title: "read", status: "pending" } },
+    { id: 42, seq: 42, ts: "2026-12-09T21:34:02.000Z", type: "error", data: { message: "it broke" } },
+  ];
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  assert.deepEqual(panel.document.querySelectorAll(".event-body").map((node) => node.textContent), [
+    "I read\nthe <b>file</b>",
+    '{"title":"read","status":"pending"}',
+    "it broke",
+  ]);
+  assert.deepEqual(panel.document.querySelectorAll(".event-type").map((node) => node.textContent), ["#1 thought", "#41 tool_call", "#42 error"]);
+});

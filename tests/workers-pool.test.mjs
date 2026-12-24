@@ -2074,6 +2074,103 @@ describe("WorkerPool streamed text", () => {
   }));
 });
 
+describe("WorkerPool feed", () => {
+  const rows = (events) => events.map((ev) => [ev.type, ev.data.text ?? ev.data.title]);
+  const stream = (s, type, text, size = 5) => {
+    for (const piece of inPieces(text, size)) s.client.emit(type, { text: piece });
+  };
+
+  it("joins the consecutive pieces of one kind into one event, around a tool call in its place", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    stream(s, "thought", "First I read the file.");
+    s.client.emit("tool_call", { title: "read" });
+    stream(s, "thought", "Now I know enough.");
+    stream(s, "message", "The file is fine.");
+    const expected = [
+      ["thought", "First I read the file."],
+      ["tool_call", "read"],
+      ["thought", "Now I know enough."],
+      ["message", "The file is fine."],
+    ];
+    assert.deepEqual(rows(await s.events()), expected);
+    assert.deepEqual(rows((await s.pool.snapshot({ selectedId: "w1" })).selected.events), expected);
+    await s.pool.shutdown();
+  }));
+
+  it("keeps the earlier tool calls of the turn behind a long thought, in events of at most 4 KB", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    const long = "Então, 1 é 1. 😀 ".repeat(1500);
+    s.client.emit("tool_call", { title: "read" });
+    for (const piece of long.match(/[^]{1,7}/gu)) s.client.emit("thought", { text: piece });
+    s.client.emit("message", { text: long });
+    for (const events of [await s.events(), (await s.pool.snapshot({ selectedId: "w1" })).selected.events]) {
+      assert.deepEqual(rows(events)[0], ["tool_call", "read"]);
+      for (const type of ["thought", "message"]) {
+        const texts = events.filter((ev) => ev.type === type).map((ev) => ev.data.text);
+        assert.equal(texts.join(""), long);
+        assert.equal(texts.length, Math.ceil(Buffer.byteLength(long) / 4096));
+        assert.ok(texts.every((text) => Buffer.byteLength(text) <= 4096));
+      }
+    }
+    await s.pool.shutdown();
+  }));
+
+  it("masks a secret split across pieces in the joined text", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    stream(s, "thought", `the key ${STREAMED_SECRET} is set`);
+    assert.deepEqual(rows(await s.events()), [["thought", "the key *** is set"]]);
+    await s.pool.shutdown();
+  }));
+
+  it("starts a new event with each turn, so that a secret split by the end of a turn is not joined", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("message", { text: `one ${STREAMED_SECRET.slice(0, 7)}` });
+    s.client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "" });
+    await nextTick();
+    await s.pool.send({ id: "w1", message: "More" });
+    s.client.emit("message", { text: `${STREAMED_SECRET.slice(7)} two` });
+    const texts = rows(await s.events()).map(([, text]) => text);
+    assert.deepEqual(texts, [`one ${STREAMED_SECRET.slice(0, 7)}`, `${STREAMED_SECRET.slice(7)} two`]);
+    await s.pool.shutdown();
+  }));
+
+  it("gives a reader that asks after the last number all text once, also while the text grows", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    const seen = new Map();
+    let last = 0;
+    const read = async () => {
+      const events = await s.events();
+      const seqs = events.map((ev) => ev.seq);
+      assert.deepEqual(seqs, [...new Set(seqs)].sort((a, b) => a - b));
+      const fresh = events.filter((ev) => ev.seq > last);
+      for (const ev of fresh) seen.set(ev.id, ev);
+      last = seqs.at(-1) ?? last;
+      return fresh;
+    };
+    for (const [n, piece] of inPieces("I look at the parser and then at its tests. ".repeat(250), 50).entries()) {
+      s.client.emit("thought", { text: piece });
+      if (n % 3 === 0) assert.equal((await read()).length > 0, true, "the running text is not in the feed");
+      if (n === 100) s.client.emit("tool_call", { title: "read" });
+    }
+    await read();
+    assert.deepEqual(await read(), []);
+    assert.deepEqual(rows([...seen.values()]), rows(await s.events()));
+    assert.equal(await s.text("thought"), "I look at the parser and then at its tests. ".repeat(250));
+    assert.equal(seen.size, (await s.events()).length);
+    await s.pool.shutdown();
+  }));
+
+  it("does not change an event that was already given out", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("thought", { text: "one" });
+    const [given] = await s.events();
+    s.client.emit("thought", { text: " two" });
+    assert.equal(given.data.text, "one");
+    assert.deepEqual(rows(await s.events()), [["thought", "one two"]]);
+    await s.pool.shutdown();
+  }));
+});
+
 describe("WorkerPool with a changed API key", () => {
   it("masks a complete short key at the end of a turn, in the events and in the response", withDir(makeEnabledDir, async (tmp) => {
     const h = makePoolHarness(tmp, { env: { DEEPSEEK_API_KEY: "abcabc" } });
