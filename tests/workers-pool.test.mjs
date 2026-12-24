@@ -1058,7 +1058,7 @@ describe("WorkerPool provider, model and effort of a spawn", () => {
 
   it("asks for the provider of another model when none is saved, and lists nothing", withProvider({}, async (h) => {
     fs.writeFileSync(path.join(h.tmp, "onboarding.json"), JSON.stringify({ version: 1, workers: { enabled: true } }));
-    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode/);
+    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode, commandcode/);
     assert.deepEqual(h.listed, []);
     assert.deepEqual(chosen(await h.spawn("w1")), ["deepseek", "deepseek-flash", null]);
   }));
@@ -1995,6 +1995,17 @@ describe("WorkerPool streamed text", () => {
     assert.equal("eventsLeftOut" in (await s.pool.status({ id: "w1", includeEvents: false })), false);
   }));
 
+  it("shortens a long text inside an event, so that it does not push the events out of a status", withDir(makeEnabledDir, async (tmp) => {
+    const s = await startStream(tmp);
+    s.client.emit("tool_call", { title: "before" });
+    s.client.emit("tool_update", { rawOutput: "x".repeat(200 * 1024) });
+    const { events, eventsLeftOut } = await s.pool.status({ id: "w1" });
+    assert.deepEqual([events.length, eventsLeftOut], [2, 0]);
+    assert.equal(events[0].data.title, "before");
+    assert.ok(Buffer.byteLength(events[1].data.rawOutput, "utf8") <= 5000);
+    await s.pool.shutdown();
+  }));
+
   for (const size of [1, 7, 8]) {
     for (const type of ["message", "thought"]) {
       it(`never shows a secret that arrives in ${type} pieces of ${size}`, withDir(makeEnabledDir, async (tmp) => {
@@ -2207,12 +2218,13 @@ describe("WorkerPool with a changed API key", () => {
   const secondKey = `${firstKey}-second`;
   const saveKey = (dir, key) => fs.writeFileSync(path.join(dir, ".env"), key ? `DEEPSEEK_API_KEY=${key}\n` : "");
 
-  function makeKeyHarness(tmp, beforeStart = async () => {}) {
+  function makeKeyHarness(tmp, beforeStart = async () => {}, listModels = noList) {
     const seen = [];
     let created = 0;
     saveKey(tmp, firstKey);
     const h = makePoolHarness(tmp, {
       env: {},
+      listModels,
       gatewayFactory: (opts) => {
         created += 1;
         const gateway = new DeepSeekGateway({
@@ -2297,6 +2309,49 @@ describe("WorkerPool with a changed API key", () => {
       await h.pool.shutdown();
     }
   }));
+
+  const listed = { models: [WITHOUT_PRICES], source: "live", error: null };
+  for (const [label, finish, expected] of [
+    ["keeps the key in use when the spawn with a newer key is refused", async ({ older, newer, spawns }) => {
+      newer.reject(new WorkerError("config", "the key was refused"));
+      await assert.rejects(spawns.newer, /the key was refused/);
+      older.resolve(listed);
+      await spawns.older;
+    }, firstKey],
+    ["keeps the newest key when a spawn with an older one ends later", async ({ older, newer, spawns }) => {
+      newer.resolve(listed);
+      await spawns.newer;
+      older.resolve(listed);
+      await spawns.older;
+    }, secondKey],
+  ]) {
+    it(label, withDir(() => makeEnabledDir({ maxWorkers: 3 }), async (tmp) => {
+      const waiting = [];
+      const h = makeKeyHarness(tmp, undefined, () => new Promise((resolve, reject) => waiting.push({ resolve, reject })));
+      const save = (key) => fs.writeFileSync(path.join(tmp, ".env"), `OPENROUTER_API_KEY=${key}\n`);
+      const startHeld = (id) => {
+        const spawned = h.spawn(id, { provider: "openrouter", model: WITHOUT_PRICES.id });
+        spawned.catch(() => {});
+        return spawned;
+      };
+      try {
+        save(firstKey);
+        const first = startHeld("w1");
+        await nextTick();
+        waiting[0].resolve(listed);
+        await first;
+        const spawns = { older: startHeld("w2") };
+        save(secondKey);
+        spawns.newer = startHeld("w3");
+        await nextTick();
+        await finish({ older: waiting[1], newer: waiting[2], spawns });
+        assert.equal(await h.keyUsedBy("w1"), expected);
+        assert.equal(await h.keyUsedBy("w2"), expected);
+      } finally {
+        await h.pool.shutdown();
+      }
+    }));
+  }
 
   for (const [label, id, kind, prepare] of [
     ["workers are off", "w2", "config", (dir) => saveWorkerSettings(dir, { enabled: false })],

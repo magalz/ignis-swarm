@@ -1133,6 +1133,8 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
   for (const [kind, finish] of [
     ["loses its connection", (res) => setTimeout(() => res.destroy(), 50)],
     ["ends without [DONE]", (res) => res.end()],
+    ["has an error before [DONE]", (res) =>
+      res.end(`data: ${JSON.stringify({ error: { code: 429, message: "slow down" }, choices: [] })}\n\ndata: [DONE]\n\n`)],
   ]) {
     it(`does not store the reasoning of a stream that ${kind}`, async () => {
       const toolCall = { index: 0, id: "call_cut", type: "function", function: { name: "read", arguments: "{}" } };
@@ -1159,6 +1161,27 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
       });
     });
   }
+
+  it("does not store the reasoning of an answer that is no stream and has an error", async () => {
+    let turn = 0;
+    const respond = (res) => {
+      turn += 1;
+      if (turn > 1) {
+        answerJson(res, { content: "ok" });
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        error: { code: 429, message: "slow down" },
+        choices: [{ index: 0, message: { role: "assistant", reasoning_content: "Half a thou", content: "Partial" } }],
+      }));
+    };
+    await withGateway({ respond }, async ({ ask }) => {
+      await ask({ tools: TOOLS, messages: FIRST_TURN });
+      const seen = await ask({ tools: TOOLS, messages: [{ role: "assistant", content: "Partial" }] });
+      assert.equal("reasoning_content" in seen.messages[0], false);
+    });
+  });
 
   it("stores a complete stream when the client leaves right after [DONE]", async () => {
     let turn = 0;
@@ -1591,6 +1614,7 @@ describe("DeepSeekGateway errors inside an answer of 200", () => {
   const failure = (code) => ({
     id: "c",
     error: { code, message: "raw sk-other-2222 for acc-77", metadata: { raw: "acc-77" } },
+    metadata: { workspace: "acc-77" },
     choices: [{ index: 0, delta: { content: "" }, finish_reason: "error" }],
   });
   const standIn = {
@@ -1633,7 +1657,10 @@ describe("DeepSeekGateway errors inside an answer of 200", () => {
     await withRoutes({ respond, standIn }, async ({ send, addOther }) => {
       const token = addOther();
       for (const [code, shown] of [[500, "raw *** for acc-77"], [429, RATE_SENTENCE]]) {
-        assert.equal((await (await send(token, { code })).json()).error.message, shown);
+        const text = await (await send(token, { code })).text();
+        const answer = JSON.parse(text);
+        assert.deepEqual([answer.id, answer.error.message, answer.choices.length], ["c", shown, 1]);
+        assert.equal(text.includes("acc-77"), code !== 429);
       }
     });
   });

@@ -6,7 +6,6 @@ import path from "node:path";
 import {
   DEEPSEEK_MODELS,
   DEFAULT_WORKER_MODEL,
-  PEAK_PRICE_FACTOR,
   WORKER_ID_RE,
   VALID_WORKER_MODELS,
   VALID_PERMISSION_MODES,
@@ -38,7 +37,6 @@ import {
   REVIEW_RUN_TTL_MS,
   validateWorkerId,
   validateModelId,
-  validateWorkerModel,
   validateWorkerProvider,
   validatePermissionAndIsolation,
   parseBoardItemId,
@@ -51,7 +49,6 @@ import {
   truncateUtf8Buffer,
   truncateUtf8,
   estimateCostUsd,
-  isPeakHour,
   collectBrokerSecrets,
   resolveDeepSeekApiKey,
   resolveProviderKey,
@@ -59,6 +56,7 @@ import {
   redactSecretValues,
   splitRedactedText,
 } from "../scripts/workers/constants.mjs";
+import { PEAK_PRICE_FACTOR, isPeakHour } from "../scripts/workers/providers/deepseek.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
 
 describe("workers/constants frozen exports", () => {
@@ -141,30 +139,6 @@ describe("validateWorkerId", () => {
           assert.ok(err instanceof WorkerError);
           assert.equal(err.kind, "validation");
           assert.equal(err.message, `Invalid worker ID: ${String(bad)}`);
-          return true;
-        },
-      );
-    }
-  });
-});
-
-describe("validateWorkerModel", () => {
-  it("accepts known DeepSeek models", () => {
-    assert.equal(validateWorkerModel("deepseek-flash"), "deepseek-flash");
-    assert.equal(validateWorkerModel("deepseek-v4-pro"), "deepseek-v4-pro");
-  });
-
-  it("rejects retired models, unknown models and non-strings with the accepted names", () => {
-    for (const bad of ["deepseek-chat", "deepseek-reasoner", "gpt-4o", "deepseek-v9", "", null, undefined, 42]) {
-      assert.throws(
-        () => validateWorkerModel(bad),
-        (err) => {
-          assert.ok(err instanceof WorkerError);
-          assert.equal(err.kind, "validation");
-          assert.equal(
-            err.message,
-            `Invalid worker model: ${String(bad)} (accepted models: deepseek-flash, deepseek-v4-pro)`,
-          );
           return true;
         },
       );

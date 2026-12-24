@@ -120,6 +120,7 @@ export class WorkerPool {
   #gatewayStartPromise = null;
   #gatewayInfo = null;
   #providerKeys = new Map();
+  #keyReads = 0;
   #usedSecrets = new Set();
   #workers = new Map();
   #pendingSpawns = new Set();
@@ -242,7 +243,7 @@ export class WorkerPool {
       provider,
       spec,
       effort,
-      apiKey: this.#providerKeys.get(provider),
+      apiKey: this.#providerKeys.get(provider).apiKey,
       sessionId: crypto.randomUUID(),
     });
     this.#usedSecrets.add(token);
@@ -267,6 +268,10 @@ export class WorkerPool {
       worker.events.splice(0, worker.events.length - MAX_EVENTS_PER_WORKER);
     }
     worker.updatedAt = event.ts;
+  }
+
+  #shownEvent({ id, seq, ts, type, data }) {
+    return { id, seq, ts, type, data: sanitizeValue(data, this.#usedSecrets, MAX_EVENT_STRING_BYTES) };
   }
 
   #pushText(worker, type, data) {
@@ -527,6 +532,8 @@ export class WorkerPool {
     const sandbox = requestedSandbox ?? settings.sandbox;
     const env = this.#env ?? process.env;
     const apiKey = requireProviderKey(provider, this.#home, env);
+    this.#keyReads += 1;
+    const keyRead = this.#keyReads;
 
     if (this.#pendingSpawns.has(id)) {
       throw new WorkerError("conflict", `Worker "${id}" is already starting`);
@@ -564,13 +571,15 @@ export class WorkerPool {
     let routeToken = null;
     this.#pendingSpawns.add(id);
     try {
-      this.#providerKeys.set(provider, apiKey);
       this.#usedSecrets.add(apiKey);
       const { spec, effort } = await findWorkerModel(choice, this.#listModels, { apiKey, env });
       this.#requireNotShuttingDown();
+      if (keyRead > (this.#providerKeys.get(provider)?.keyRead ?? 0)) {
+        this.#providerKeys.set(provider, { apiKey, keyRead });
+      }
       const gwInfo = await this.#ensureGateway();
       this.#requireNotShuttingDown();
-      this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider));
+      this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider).apiKey);
       routeToken = this.#openRoute({ provider, spec, effort });
       const targetCwd = path.resolve(cwd || process.cwd());
 
@@ -743,7 +752,7 @@ export class WorkerPool {
       const worker = this.#requireWorker(id);
       const out = this.#workerSummary(worker);
       if (includeEvents) {
-        const kept = { events: worker.events.map((ev) => ({ ...ev })) };
+        const kept = { events: worker.events.map((ev) => this.#shownEvent(ev)) };
         trimArrayTailToFit(kept, kept, "events", MAX_STATUS_EVENTS_BYTES);
         out.events = kept.events;
         out.eventsLeftOut = worker.events.length - kept.events.length;
@@ -858,13 +867,7 @@ export class WorkerPool {
     let selected = null;
     if (resolvedSelectedId !== null) {
       const worker = this.#workers.get(resolvedSelectedId);
-      const recentEvents = worker.events.slice(-MAX_SNAPSHOT_EVENTS).map((ev) => ({
-        id: ev.id,
-        seq: ev.seq,
-        ts: ev.ts,
-        type: ev.type,
-        data: sanitizeValue(ev.data, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
-      }));
+      const recentEvents = worker.events.slice(-MAX_SNAPSHOT_EVENTS).map((ev) => this.#shownEvent(ev));
       const diff = this.#getSnapshotDiff(worker);
       selected = {
         id: worker.id,
