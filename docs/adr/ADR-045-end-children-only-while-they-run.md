@@ -4,7 +4,7 @@ title: "On Windows a Child Is Ended Only While It Still Runs"
 status: accepted
 date: 2026-12-23
 superseded_by: null
-issues: [AGYSWM-252, AGYSWM-196, AGYSWM-190]
+issues: [AGYSWM-252, AGYSWM-196, AGYSWM-190, AGYSWM-254]
 scope: [scripts/broker/adapters.mjs, scripts/broker/supervisor.mjs, scripts/broker/server.mjs, scripts/workers/acp-client.mjs, scripts/workers/pool.mjs, scripts/lib/headless-cli.mjs, scripts/ignis-update.mjs, scripts/review-tools-server.mjs, hooks/session-start.mjs]
 ---
 
@@ -44,4 +44,4 @@ While Node has not reported the exit of a child, it holds a handle to it, and Wi
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/adapters.mjs` (`endChildTree`, `STDIN_CLOSE_GRACE_MS`, `McpStdioAdapter.shutdown`), `scripts/broker/server.mjs` (`CRASH_SHUTDOWN_MS`), `scripts/broker/supervisor.mjs` (`shutdown`), `scripts/workers/acp-client.mjs` (`close`), `scripts/workers/pool.mjs` (`onExit`)
 - **Tests:** `tests/broker-kill-tree.test.mjs`, `tests/broker-supervisor.test.mjs`, `tests/broker-idle.test.mjs`, `tests/broker-pool.test.mjs`, `tests/broker-protocol.test.mjs`, `tests/headless-cli.test.mjs`, `tests/review-tools-server.test.mjs`, `tests/session-start.test.mjs`, `tests/update-cli.test.mjs`, `tests/workers-acp-client.test.mjs`, `tests/workers-pool.test.mjs`
-- **Tracker:** AGYSWM-252, AGYSWM-196, AGYSWM-190; follow-up AGYSWM-254
+- **Tracker:** AGYSWM-252, AGYSWM-196, AGYSWM-190, AGYSWM-254

@@ -607,33 +607,62 @@ describe("what an apply leaves out", () => {
     });
   });
 
-  it("applies the files of a submodule that became a plain folder", () => {
-    const recordSubmodule = ({ repoRoot }) => {
-      git(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${LIB_COMMIT},sub`]);
-      git(repoRoot, ["commit", "-m", "record sub"]);
-      fs.mkdirSync(path.join(repoRoot, "sub"));
-    };
-    withWorker(recordSubmodule, ({ repoRoot, worktreePath, run }) => {
+  for (const [kind, name, files] of [
+    ["file", "sub", [{ path: "hello.txt", status: "M" }, { path: "sub", status: "T" }]],
+    ["folder", "sub/a.txt", [{ path: "hello.txt", status: "M" }, { path: "sub", status: "D" }, { path: "sub/a.txt", status: "A" }]],
+  ]) {
+    it(`leaves a submodule alone that the worker replaced by a ${kind}, names it and applies the rest`, () => {
+      withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+        const sub = path.join(repoRoot, "sub");
+        const before = fs.readdirSync(sub);
+        removeSubmodule(worktreePath);
+        fs.mkdirSync(path.dirname(path.join(worktreePath, name)), { recursive: true });
+        fs.writeFileSync(path.join(worktreePath, name), "by the worker\n");
+        fs.writeFileSync(path.join(worktreePath, "hello.txt"), "by the worker\n");
+        for (const mode of ["check", "apply"]) {
+          assert.deepEqual(run(mode), { ok: true, mode, baseDrifted: false, files, submodulesNotApplied: ["sub"] });
+        }
+        assert.deepEqual(fs.readdirSync(sub), before);
+        assert.equal(git(repoRoot, ["status", "--porcelain"]), "M hello.txt");
+      });
+    });
+  }
+
+  for (const ignoresCase of [true, false]) {
+    it(`${ignoresCase ? "leaves out" : "applies"} a file in a folder named like a removed submodule in capitals when core.ignoreCase is ${ignoresCase}`, () => {
+      withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+        git(repoRoot, ["config", "core.ignoreCase", String(ignoresCase)]);
+        removeSubmodule(worktreePath);
+        fs.mkdirSync(path.join(worktreePath, "SUB"));
+        fs.writeFileSync(path.join(worktreePath, "SUB", "a.txt"), "by the worker\n");
+        assert.deepEqual(run("apply").submodulesNotApplied, ["sub"]);
+        assert.equal(fs.existsSync(path.join(repoRoot, "SUB", "a.txt")), !ignoresCase);
+      });
+    });
+  }
+
+  it("removes a file that the worker moved to the place of a submodule and keeps its content in the worktree", () => {
+    withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
       removeSubmodule(worktreePath);
       fs.mkdirSync(path.join(worktreePath, "sub"));
-      fs.writeFileSync(path.join(worktreePath, "sub", "a.txt"), "vendored\n");
-      const { ok, submodulesNotApplied } = run("apply");
-      assert.deepEqual({ ok, submodulesNotApplied }, { ok: true, submodulesNotApplied: ["sub"] });
-      assert.equal(fs.readFileSync(path.join(repoRoot, "sub", "a.txt"), "utf8"), "vendored\n");
+      git(worktreePath, ["mv", "hello.txt", "sub/hello.txt"]);
+      assert.deepEqual(run("apply").submodulesNotApplied, ["sub"]);
+      assert.equal(git(repoRoot, ["status", "--porcelain"]), "D hello.txt");
+      assert.deepEqual(fs.readdirSync(path.join(repoRoot, "sub")), [".git"]);
+      assert.equal(fs.existsSync(path.join(worktreePath, "sub", "hello.txt")), true);
     });
   });
 
-  it("does not name a submodule that became a file, because the file is applied", () => {
-    const recordSubmodule = ({ repoRoot }) => {
-      git(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${LIB_COMMIT},sub`]);
-      git(repoRoot, ["commit", "-m", "record sub"]);
-      fs.mkdirSync(path.join(repoRoot, "sub"));
-    };
-    withWorker(recordSubmodule, ({ repoRoot, worktreePath, run }) => {
-      removeSubmodule(worktreePath);
-      fs.writeFileSync(path.join(worktreePath, "sub"), "a file now\n");
-      assert.deepEqual(run("apply"), { ok: true, mode: "apply", baseDrifted: false, files: [{ path: "sub", status: "T" }] });
-      assert.equal(fs.readFileSync(path.join(repoRoot, "sub"), "utf8"), "a file now\n");
+  it("names a submodule once when git reports a new one as its copy", () => {
+    withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+      git(repoRoot, ["config", "diff.renames", "copies"]);
+      const commit = git(worktreePath, ["rev-parse", "HEAD:sub"]);
+      moveSubmodule(worktreePath);
+      git(worktreePath, ["update-index", "--add", "--cacheinfo", `160000,${commit},copy`]);
+      fs.mkdirSync(path.join(worktreePath, "copy"));
+      const { files, submodulesNotApplied } = run("apply");
+      assert.deepEqual(files, [{ path: "copy", status: "C100" }, { path: "sub", status: "M" }]);
+      assert.deepEqual(submodulesNotApplied, ["copy", "sub"]);
     });
   });
 

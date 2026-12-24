@@ -442,7 +442,8 @@ async function main() {
   const home = brokerHome();
   const chosen = flags["data-dir"];
   if (chosen !== undefined) {
-    if (typeof chosen !== "string" || !path.isAbsolute(chosen)) {
+    const noDrive = process.platform === "win32" && path.parse(String(chosen)).root.length <= 1;
+    if (typeof chosen !== "string" || !path.isAbsolute(chosen) || noDrive) {
       throw new Error("--data-dir needs an absolute folder, as in --data-dir <absolute path>");
     }
     process.env.IGNIS_BROKER_DATA = path.resolve(chosen);

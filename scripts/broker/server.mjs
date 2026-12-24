@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrokerError, redactSecrets } from "./adapters.mjs";
+import { BrokerError, redactSecrets, secretCandidates } from "./adapters.mjs";
 import { BROKER_VERSION, DEFAULT_CONFIG, resolveConfig } from "./config.mjs";
 import {
   generateToken,
@@ -48,13 +48,6 @@ function listOrEmpty(read) {
   }
 }
 
-function urlSecrets(raw) {
-  const url = new URL(raw);
-  const pairs = url.search.slice(1).split("&").filter((pair) => pair.includes("="));
-  const values = [url.username, url.password, ...pairs.map((pair) => pair.slice(pair.indexOf("=") + 1))];
-  return [...values, ...url.searchParams.values(), ...values.flatMap((value) => listOrEmpty(() => [decodeURIComponent(value)]))];
-}
-
 function knownServerConfigs({ home, dataDir, supervisor }) {
   const held = [...supervisor.pool.values(), ...supervisor.retiredEntries, ...supervisor.pendingConnects.values()];
   return [
@@ -64,17 +57,8 @@ function knownServerConfigs({ home, dataDir, supervisor }) {
 }
 
 function redactKnownSecrets(text, { token, ...sources }) {
-  const configs = knownServerConfigs(sources);
-  const collect = (read) => configs.flatMap((config) => listOrEmpty(() => read(config)));
   return redactSecrets(text, {
-    secretValues: [
-      token,
-      ...collectBrokerSecrets(sources.home),
-      ...collect((config) => config.secretValues),
-      ...collect((config) => urlSecrets(config.url)),
-    ],
-    env: collect((config) => Object.values(config.env)),
-    headers: collect((config) => Object.values(config.headers)),
+    secretValues: [token, ...collectBrokerSecrets(sources.home), ...knownServerConfigs(sources).flatMap(secretCandidates)],
   });
 }
 

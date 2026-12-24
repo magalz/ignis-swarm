@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { McpStdioAdapter } from "../scripts/broker/adapters.mjs";
+import { McpStdioAdapter, redactSecrets } from "../scripts/broker/adapters.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
@@ -151,6 +151,14 @@ test("a local literal url secret is not in _meta.localError after failing over t
   assert.ok(res.meta.localError, dump);
   assert.ok(!dump.includes(LIT), dump);
   assert.ok(dump.includes("127.0.0.1"), dump);
+});
+
+test("a user name, a password and a query value of a url are masked as written and decoded", () => {
+  const raw = ["us%40er-1", "pa%3Ass-2", "va+lue%2F3"];
+  const url = `http://${raw[0]}:${raw[1]}@127.0.0.1/mcp?k=${raw[2]}`;
+  for (const value of [...raw, ...raw.map(decodeURIComponent), "va lue/3"]) {
+    assert.equal(redactSecrets(`a=${value};`, { url }), "a=***;", value);
+  }
 });
 
 test("a stdio server that prints its env token to stderr and exits leaks nothing", async (t) => {

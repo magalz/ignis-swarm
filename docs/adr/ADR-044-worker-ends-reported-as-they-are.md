@@ -4,7 +4,7 @@ title: "The End of a DeepSeek Worker Is Reported as It Is"
 status: accepted
 date: 2026-12-23
 superseded_by: null
-issues: [AGYSWM-191, AGYSWM-249]
+issues: [AGYSWM-191, AGYSWM-249, AGYSWM-282]
 scope: [scripts/workers/acp-client.mjs, scripts/workers/pool.mjs, scripts/workers/worktree.mjs, scripts/workers/deepseek-gateway.mjs, scripts/ignis-workers.mjs, ui/workers-panel.html]
 ---
 
@@ -34,4 +34,4 @@ Three ends were reported wrongly. A prompt stayed pending after `agy` exited, be
 ## Verification & Links
 - **Code / Contracts:** `scripts/workers/acp-client.mjs` (`EXIT_GRACE_MS`), `scripts/workers/worktree.mjs` (`removeWorktree`), `scripts/workers/pool.mjs` (`stop`, `diff`), `scripts/workers/deepseek-gateway.mjs`
 - **Tests:** `tests/workers-acp-client.test.mjs`, `tests/workers-pool.test.mjs`, `tests/workers-worktree.test.mjs`, `tests/workers-gateway.test.mjs`, `tests/workers-cli.test.mjs`, `tests/workers-ui.test.mjs`
-- **Tracker:** AGYSWM-191, AGYSWM-249; follow-up AGYSWM-278
+- **Tracker:** AGYSWM-191, AGYSWM-249, AGYSWM-282; follow-up AGYSWM-278
