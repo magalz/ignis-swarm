@@ -103,6 +103,7 @@ const EXPRESSION_COMMANDS = new Set(["iex", "invoke-expression"]);
 const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const EXEC_END = new Set([";", "+", "\\"]);
 const SH_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+const SH_OPTION = /^(?:--|[-+][A-Za-z]*)$/;
 const CMD_FLAG = /^\/[ck]$/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WIDE_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=/s;
@@ -431,6 +432,18 @@ function isPowerShellFlag({ cmp }, full) {
   return cmp.length >= 2 && full.startsWith(cmp.toLowerCase());
 }
 
+function shellScript(rest, flag) {
+  let at = flag;
+  let option;
+  do {
+    option = rest[at];
+    at += 1;
+    const names = SH_OPTION.test(option.cmp) ? option.cmp.replace(/[^o]/gi, "").length : 0;
+    for (let left = names; left > 0 && /^\w+$/.test(rest[at]?.cmp ?? ""); left -= 1) at += 1;
+  } while (option.cmp !== "--" && at < rest.length && (SH_OPTION.test(rest[at].cmp) || (!rest[at].quoted && rest[at].cmp.startsWith("-"))));
+  return rest[at]?.text ?? null;
+}
+
 function shellPayload(words, start) {
   const { names } = words[start];
   const rest = words.slice(start + 1);
@@ -440,13 +453,7 @@ function shellPayload(words, start) {
   }
   if (names.some((name) => SH_FAMILY.has(name))) {
     const flag = rest.findIndex((word) => SH_COMMAND_FLAG.test(word.cmp));
-    if (flag === -1) return null;
-    let at = flag + 1;
-    while (at < rest.length && !rest[at].quoted && rest[at].cmp.startsWith("-")) {
-      at += 1;
-      if (rest[at - 1].cmp === "--") break;
-    }
-    return rest[at]?.text ?? null;
+    return flag === -1 ? null : shellScript(rest, flag);
   }
   if (names.some((name) => POWERSHELL.has(name))) {
     const flag = rest.findIndex((word) => isPowerShellFlag(word, "-command"));
