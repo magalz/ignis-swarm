@@ -240,6 +240,15 @@ test("a gateway that cannot start is closed, and the error does not show the key
   assert.equal(closed, 1);
 });
 
+test("an address that the gateway refuses gives a WorkerError", async (t) => {
+  const opening = openReviewGateway({
+    step: { provider: "deepseek", model: "deepseek-flash" },
+    home: mk(t, "ignis-review-gateway-"),
+    env: { DEEPSEEK_API_KEY: KEY, DEEPSEEK_BASE_URL: "http://example.com" },
+  });
+  await assert.rejects(opening, { name: "WorkerError", message: /^The gateway of the reviewer did not start: Non-HTTPS upstream URL/ });
+});
+
 test("the key saved in the home and the address of DEEPSEEK_BASE_URL are used", async (t) => {
   const provider = await startProvider(t, answer(USAGE));
   const home = mk(t, "ignis-review-gateway-");

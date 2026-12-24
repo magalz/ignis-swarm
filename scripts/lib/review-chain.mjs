@@ -1,3 +1,4 @@
+import { EFFORT_RE, MODEL_ID_RE, READY_PROVIDER_IDS } from "../workers/providers/index.mjs";
 import { isPlainObject } from "./common.mjs";
 
 export const VALID_CHAIN_PROVIDERS = new Set(["claude", "codex", "agy"]);
@@ -71,12 +72,12 @@ export function reviewChainNotices(chain) {
   return [...new Set(chain.map((step) => reviewModelNotice(step?.model)).filter(Boolean))];
 }
 
-function validateModelValue(model, where, { required }) {
+function validateModelValue(model, where, { required, pattern = MODEL_SLUG_RE }) {
   if (model === undefined || model === null) {
     return required ? `${where}.model must be a non-empty model slug` : null;
   }
-  if (typeof model !== "string" || !MODEL_SLUG_RE.test(model)) {
-    return `${where}.model must match ${MODEL_SLUG_RE}`;
+  if (typeof model !== "string" || !pattern.test(model)) {
+    return `${where}.model must match ${pattern}`;
   }
   if (isDisallowedReviewModel(model)) {
     return `${where}.model "${model}" is disallowed for review`;
@@ -84,12 +85,12 @@ function validateModelValue(model, where, { required }) {
   return null;
 }
 
-export function isProviderStep() {
-  return false;
+export function isProviderStep(step) {
+  return READY_PROVIDER_IDS.includes(step?.provider);
 }
 
 export function executionBackendOf(step) {
-  return step.provider;
+  return isProviderStep(step) ? "agy" : step.provider;
 }
 
 export function validateChainStep(step, where = "step") {
@@ -101,8 +102,18 @@ export function validateChainStep(step, where = "step") {
       return `${where}.${key} is not a supported chain step property`;
     }
   }
+  if (isProviderStep(step)) {
+    const modelError = validateModelValue(step.model, where, { required: true, pattern: MODEL_ID_RE });
+    if (modelError) return modelError;
+    if (step.effort !== undefined && step.effort !== null) {
+      if (typeof step.effort !== "string" || !EFFORT_RE.test(step.effort)) {
+        return `${where}.effort must match ${EFFORT_RE}`;
+      }
+    }
+    return null;
+  }
   if (typeof step.provider !== "string" || !VALID_CHAIN_PROVIDERS.has(step.provider)) {
-    return `${where}.provider must be one of ${[...VALID_CHAIN_PROVIDERS].join(", ")}`;
+    return `${where}.provider must be one of ${[...VALID_CHAIN_PROVIDERS, ...READY_PROVIDER_IDS].join(", ")}`;
   }
   if (step.provider === "agy") {
     const modelError = validateModelValue(step.model, where, { required: true });
@@ -160,9 +171,9 @@ export function normalizeChainStep(step, { defaultEffort = "medium" } = {}) {
     };
   }
   return {
-    provider: "agy",
+    provider: step.provider,
     model: step.model,
-    effort: null,
+    effort: step.effort ?? null,
   };
 }
 
@@ -265,14 +276,8 @@ export function extractSwarmHandoffSegment(steps, startIndex = 0) {
 }
 
 function formatSingleStep(step) {
-  if (step.provider === "claude") {
-    const base = step.model ? `claude/${step.model}` : "claude";
-    return step.effort ? `${base}(${step.effort})` : base;
-  }
-  if (step.provider === "codex") {
-    return step.model ? `codex/${step.model}` : "codex";
-  }
-  return step.model ? `agy/${step.model}` : "agy";
+  const base = step.model ? `${step.provider}/${step.model}` : step.provider;
+  return step.effort ? `${base}(${step.effort})` : base;
 }
 
 export function formatChainSummary(steps) {

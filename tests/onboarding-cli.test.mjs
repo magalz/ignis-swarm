@@ -2130,7 +2130,7 @@ for (const value of [5, null, [], "x"]) {
 }
 
 const DAMAGED_CHAIN_CASES = [
-  ["an unknown provider", [NEON_STEP, { provider: "cluade" }, NEON_STEP], "[1].provider must be one of claude, codex, agy"],
+  ["an unknown provider", [NEON_STEP, { provider: "cluade" }, NEON_STEP], "[1].provider must be one of claude, codex, agy, deepseek, openrouter, opencode, commandcode"],
   ["agy without a model", [{ provider: "agy" }, NEON_STEP], "[0].model must be a non-empty model slug"],
   ["a step that is not an object", [NEON_STEP, NEON_STEP, "s3cret-marker"], "[2] must be a plain object"],
   [
