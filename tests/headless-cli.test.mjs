@@ -438,6 +438,25 @@ process.stdout.write(stdin === ${JSON.stringify(SMOKE_PROMPT)} ? "OK\\n" : "WRON
     });
   });
 
+  it("succeeds for codex in a folder that is not in a git repository", () => {
+    withTempDir((dir) => {
+      const stub = writeStub(
+        dir,
+        "codex-needs-git.mjs",
+        `if (process.argv.includes("--skip-git-repo-check")) process.stdout.write("OK\\n");
+else {
+  process.stderr.write("Not inside a trusted directory and --skip-git-repo-check was not specified.\\n");
+  process.exitCode = 1;
+}
+`
+      );
+      const res = withEnv({ IGNIS_CODEX_CMD: stub }, () =>
+        runSmokeTest({ backend: "codex", cwd: dir, timeoutMs: 15_000 })
+      );
+      assert.deepEqual(res, { ok: true, backend: "codex", model: null, output: "OK", stderr: "" });
+    });
+  });
+
   it("returns ok: false when binary is missing or output does not contain OK", () => {
     withTempDir((dir) => {
       const missing = withEnv({ IGNIS_CLAUDE_CMD: "ignis-missing-smoke-binary-9999" }, () =>
