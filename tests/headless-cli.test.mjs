@@ -338,6 +338,57 @@ describe("headless-cli: parseVerdict and noVerdictReason", () => {
   });
 });
 
+describe("headless-cli: secrets in the reason of a failed review", () => {
+  const SECRET = "known-review-value-1234567890";
+  const reason = (output, env = {}) =>
+    withEnv({ IGNIS_REVIEW_TEST_API_KEY: SECRET, ...env }, () => noVerdictReason(output));
+
+  it("noVerdictReason masks a known secret and a token shape", () => {
+    assert.equal(
+      reason(`used ${SECRET} and ghp_reviewTokenShape1234567890abcd here`),
+      "headless reviewer returned no verdict (no clean final Status line): used *** and [REDACTED] here"
+    );
+  });
+
+  it("noVerdictReason masks a secret that its cut would split", () => {
+    for (const [secret, end] of [
+      [SECRET, "567890"],
+      ["ghp_reviewTokenShape1234567890abcd", "7890abcd"],
+    ]) {
+      const text = reason(`${"words ".repeat(2000)}${secret} ${"y".repeat(190)}`);
+      assert.equal(text.includes(end), false, text);
+      assert.ok(text.endsWith("y".repeat(190)));
+    }
+  });
+
+  it("the working folder in PWD is not taken for a secret", () => {
+    assert.match(reason("cannot read /work/project/a.js", { PWD: "/work/project", OLDPWD: "/work" }), /\/work\/project\/a\.js$/);
+  });
+
+  for (const [backend, model, variable] of [
+    ["claude", "opus", "IGNIS_CLAUDE_CMD"],
+    ["codex", null, "IGNIS_CODEX_CMD"],
+    ["agy", "gemini-4-neon-high", "IGNIS_AGY_CMD"],
+  ]) {
+    it(`a failed smoke test of ${backend} masks what the CLI printed`, () => {
+      withTempDir((dir) => {
+        const stub = writeStub(
+          dir,
+          "leaky-smoke.mjs",
+          `process.stdout.write("out ${SECRET}\\n");
+process.stderr.write("err ${SECRET}\\n");
+process.exitCode = 1;
+`
+        );
+        const res = withEnv({ [variable]: stub, IGNIS_REVIEW_TEST_API_KEY: SECRET }, () =>
+          runSmokeTest({ backend, model, cwd: dir, timeoutMs: 15_000 })
+        );
+        assert.deepEqual(res, { ok: false, backend, model, output: "out ***", stderr: "err ***" });
+      });
+    });
+  }
+});
+
 describe("headless-cli: runSmokeTest", () => {
   it("succeeds for claude and verifies the temp empty MCP config exists during execution", () => {
     withTempDir((dir) => {

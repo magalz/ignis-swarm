@@ -733,6 +733,26 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.ok(snap.selected.events[1].data.reason.includes("***"));
   });
 
+  it("masks token shapes and a known secret that arrives in two pieces, and keeps the rest of the text", () => {
+    const dataDir = makeTempDir();
+    const secret = "known-stream-secret-554433";
+    const recorder = createReviewRunRecorder({ dataDir, role: "blind", secrets: [secret] });
+    recorder.pushStream("stderr", "Authorization: Bearer bearer-stream-value-1 end\n");
+    recorder.pushStream("stdout", `before ${secret.slice(0, 15)}`);
+    recorder.pushStream("stdout", `${secret.slice(15)} after k`);
+    recorder.stepFailed(0, null, "failed", 1);
+    recorder.pushStream("stdout", `last ${secret.slice(0, 15)}`);
+    recorder.finish({ state: "blocked", reason: "failed" });
+
+    const raw = fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8");
+    assert.equal(raw.includes("bearer-stream"), false);
+    assert.equal(raw.includes("known-stream"), false);
+    const events = JSON.parse(raw).events;
+    const text = (type) => events.filter((event) => event.type === type).map((event) => event.data).join("");
+    assert.equal(text("stderr"), "Authorization: Bearer [REDACTED] end\n");
+    assert.equal(text("stdout"), "before *** after klast ***");
+  });
+
   it("caps giant pushStream chunks to MAX_REVIEW_EVENT_BYTES with truncation marker and redacts before truncating", async () => {
     const dataDir = makeTempDir();
     const secret = "sk-giant-chunk-secret-554433";
