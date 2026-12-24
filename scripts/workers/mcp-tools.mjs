@@ -333,7 +333,8 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_apply_diff",
-      description: "Preview, check, or apply a worktree-isolated worker's changes to the base repository.",
+      description:
+        "Preview, check, or apply a worktree-isolated worker's changes to the base repository. submodulesNotApplied names the submodules whose change is not applied; nestedRepos names new folders that are git repositories of their own and are left out.",
       inputSchema: {
         type: "object",
         properties: {

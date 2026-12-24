@@ -448,6 +448,230 @@ describe("applyWorktreeDiff", () => {
   });
 });
 
+describe("what an apply leaves out", () => {
+  const LIB_COMMIT = "b".repeat(40);
+
+  function withWorker(prepare, fn) {
+    const fx = makeTempFixture();
+    try {
+      prepare?.(fx);
+      const { worktreePath, baseSha } = createWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, workerId: "worker-01" });
+      const run = (mode) => applyWorktreeDiff({ repoRoot: fx.repoRoot, worktreePath, baseSha, mode });
+      return fn({ ...fx, worktreePath, baseSha, run });
+    } finally {
+      fx.cleanup();
+    }
+  }
+
+  function makeRepo(dir, commits = 1) {
+    fs.mkdirSync(dir, { recursive: true });
+    git(dir, ["init"]);
+    for (let i = 1; i <= commits; i += 1) git(dir, ["commit", "--allow-empty", "-m", `commit ${i}`]);
+  }
+
+  function addSubmodule({ base, repoRoot }) {
+    const lib = path.join(base, "lib");
+    makeRepo(lib, 2);
+    git(repoRoot, ["-c", "protocol.file.allow=always", "submodule", "add", lib, "sub"]);
+    git(path.join(repoRoot, "sub"), ["checkout", "--detach", "HEAD~1"]);
+    git(repoRoot, ["add", "."]);
+    git(repoRoot, ["commit", "-m", "add sub"]);
+  }
+
+  function moveSubmodule(worktreePath) {
+    git(worktreePath, ["-c", "protocol.file.allow=always", "submodule", "update", "--init", "sub"]);
+    git(path.join(worktreePath, "sub"), ["checkout", "--detach", "origin/HEAD"]);
+  }
+
+  function removeSubmodule(worktreePath) {
+    git(worktreePath, ["update-index", "--force-remove", "sub"]);
+    fs.rmdirSync(path.join(worktreePath, "sub"));
+  }
+
+  for (const [name, change, status] of [["moved", moveSubmodule, "M"], ["removed", removeSubmodule, "D"]]) {
+    it(`names a submodule that the worker ${name} as not applied and applies the rest`, () => {
+      withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+        const sub = path.join(repoRoot, "sub");
+        const commit = git(sub, ["rev-parse", "HEAD"]);
+        change(worktreePath);
+        fs.writeFileSync(path.join(worktreePath, "hello.txt"), "by the worker\n");
+        const answer = {
+          ok: true,
+          baseDrifted: false,
+          files: [{ path: "hello.txt", status: "M" }, { path: "sub", status }],
+          submodulesNotApplied: ["sub"],
+        };
+
+        assert.deepEqual(run("check"), { ...answer, mode: "check" });
+        assert.deepEqual(run("apply"), { ...answer, mode: "apply" });
+        assert.equal(fs.readFileSync(path.join(repoRoot, "hello.txt"), "utf8"), "by the worker\n");
+        assert.equal(git(sub, ["rev-parse", "HEAD"]), commit);
+        assert.equal(git(repoRoot, ["status", "--porcelain"]), "M hello.txt");
+      });
+    });
+  }
+
+  it("names a submodule that is the only change, and shows in the diff what moved", () => {
+    withWorker(addSubmodule, ({ worktreePath, run }) => {
+      moveSubmodule(worktreePath);
+      assert.match(run("diff").patch, /^\+Subproject commit /m);
+      const { ok, submodulesNotApplied } = run("apply");
+      assert.deepEqual({ ok, submodulesNotApplied }, { ok: true, submodulesNotApplied: ["sub"] });
+    });
+  });
+
+  it("names a submodule that the worker added and makes no empty folder for it", () => {
+    withWorker(null, ({ repoRoot, worktreePath, run }) => {
+      git(worktreePath, ["update-index", "--add", "--cacheinfo", `160000,${LIB_COMMIT},added`]);
+      fs.mkdirSync(path.join(worktreePath, "added"));
+      const { ok, submodulesNotApplied } = run("apply");
+      assert.deepEqual({ ok, submodulesNotApplied }, { ok: true, submodulesNotApplied: ["added"] });
+      assert.equal(fs.existsSync(path.join(repoRoot, "added")), false);
+    });
+  });
+
+  function recordInPlaceOf(worktreePath, name) {
+    git(worktreePath, ["rm", "-r", "--quiet", name]);
+    git(worktreePath, ["update-index", "--add", "--cacheinfo", `160000,${LIB_COMMIT},${name}`]);
+    fs.mkdirSync(path.join(worktreePath, name));
+  }
+
+  for (const [kind, mode, tracked] of [["file", "100644", "thing"], ["link", "120000", "thing"], ["folder", "100644", "thing/a.txt"]]) {
+    it(`keeps a ${kind} of the base that the worker replaced by a submodule, and applies the rest`, () => {
+      const addTracked = ({ base, repoRoot }) => {
+        const content = path.join(base, "content");
+        fs.writeFileSync(content, "hello.txt");
+        const blob = git(repoRoot, ["hash-object", "-w", "--no-filters", content]);
+        git(repoRoot, ["update-index", "--add", "--cacheinfo", `${mode},${blob},${tracked}`]);
+        git(repoRoot, ["commit", "-m", `add a ${kind}`]);
+        git(repoRoot, ["checkout", "--", tracked]);
+      };
+      withWorker(addTracked, ({ repoRoot, worktreePath, run }) => {
+        recordInPlaceOf(worktreePath, "thing");
+        fs.writeFileSync(path.join(worktreePath, "hello.txt"), "by the worker\n");
+        for (const applyMode of ["check", "apply"]) {
+          const { ok, submodulesNotApplied } = run(applyMode);
+          assert.deepEqual({ ok, submodulesNotApplied }, { ok: true, submodulesNotApplied: ["thing"] });
+        }
+        assert.equal(fs.lstatSync(path.join(repoRoot, tracked)).isDirectory(), false);
+        assert.equal(git(repoRoot, ["status", "--porcelain"]), "M hello.txt");
+      });
+    });
+  }
+
+  it("applies the files that the worker moved out of a folder it replaced by a submodule", () => {
+    const addFolder = ({ repoRoot }) => {
+      fs.mkdirSync(path.join(repoRoot, "thing"));
+      fs.writeFileSync(path.join(repoRoot, "thing", "a.txt"), "content of a\n");
+      git(repoRoot, ["add", "."]);
+      git(repoRoot, ["commit", "-m", "add a folder"]);
+    };
+    withWorker(addFolder, ({ repoRoot, worktreePath, run }) => {
+      fs.copyFileSync(path.join(worktreePath, "thing", "a.txt"), path.join(worktreePath, "moved.txt"));
+      recordInPlaceOf(worktreePath, "thing");
+      assert.deepEqual(run("apply").submodulesNotApplied, ["thing"]);
+      for (const name of ["moved.txt", "thing/a.txt"]) {
+        assert.equal(fs.readFileSync(path.join(repoRoot, name), "utf8"), "content of a\n");
+      }
+    });
+  });
+
+  it("names both places of a submodule that the worker moved to another folder", () => {
+    withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+      const commit = git(worktreePath, ["rev-parse", "HEAD:sub"]);
+      removeSubmodule(worktreePath);
+      git(worktreePath, ["update-index", "--add", "--cacheinfo", `160000,${commit},moved`]);
+      fs.mkdirSync(path.join(worktreePath, "moved"));
+      assert.deepEqual(run("apply"), {
+        ok: true,
+        mode: "apply",
+        baseDrifted: false,
+        files: [{ path: "moved", status: "R100" }],
+        submodulesNotApplied: ["sub", "moved"],
+      });
+      assert.equal(fs.existsSync(path.join(repoRoot, "moved")), false);
+      assert.equal(git(repoRoot, ["status", "--porcelain"]), "");
+    });
+  });
+
+  it("names a submodule with a change that is not committed in it", () => {
+    withWorker(addSubmodule, ({ repoRoot, worktreePath, run }) => {
+      const sub = path.join(worktreePath, "sub");
+      git(worktreePath, ["-c", "protocol.file.allow=always", "submodule", "update", "--init", "sub"]);
+      fs.writeFileSync(path.join(sub, "new.txt"), "new\n");
+      git(sub, ["add", "new.txt"]);
+      assert.match(run("diff").patch, /^\+Subproject commit .*-dirty$/m);
+      const { ok, submodulesNotApplied } = run("apply");
+      assert.deepEqual({ ok, submodulesNotApplied }, { ok: true, submodulesNotApplied: ["sub"] });
+      assert.equal(git(repoRoot, ["status", "--porcelain"]), "");
+    });
+  });
+
+  it("applies the files of a submodule that became a plain folder", () => {
+    const recordSubmodule = ({ repoRoot }) => {
+      git(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${LIB_COMMIT},sub`]);
+      git(repoRoot, ["commit", "-m", "record sub"]);
+      fs.mkdirSync(path.join(repoRoot, "sub"));
+    };
+    withWorker(recordSubmodule, ({ repoRoot, worktreePath, run }) => {
+      removeSubmodule(worktreePath);
+      fs.mkdirSync(path.join(worktreePath, "sub"));
+      fs.writeFileSync(path.join(worktreePath, "sub", "a.txt"), "vendored\n");
+      const { ok, submodulesNotApplied } = run("apply");
+      assert.deepEqual({ ok, submodulesNotApplied }, { ok: true, submodulesNotApplied: ["sub"] });
+      assert.equal(fs.readFileSync(path.join(repoRoot, "sub", "a.txt"), "utf8"), "vendored\n");
+    });
+  });
+
+  it("does not name a submodule that became a file, because the file is applied", () => {
+    const recordSubmodule = ({ repoRoot }) => {
+      git(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${LIB_COMMIT},sub`]);
+      git(repoRoot, ["commit", "-m", "record sub"]);
+      fs.mkdirSync(path.join(repoRoot, "sub"));
+    };
+    withWorker(recordSubmodule, ({ repoRoot, worktreePath, run }) => {
+      removeSubmodule(worktreePath);
+      fs.writeFileSync(path.join(worktreePath, "sub"), "a file now\n");
+      assert.deepEqual(run("apply"), { ok: true, mode: "apply", baseDrifted: false, files: [{ path: "sub", status: "T" }] });
+      assert.equal(fs.readFileSync(path.join(repoRoot, "sub"), "utf8"), "a file now\n");
+    });
+  });
+
+  it("names a new folder that is a git repository of its own in the diff, the check and the apply", () => {
+    withWorker(null, ({ repoRoot, worktreePath, baseSha, run }) => {
+      makeRepo(path.join(worktreePath, "deep", "nésted one"));
+      fs.writeFileSync(path.join(worktreePath, "hello.txt"), "by the worker\n");
+      const files = [{ path: "hello.txt", status: "M" }];
+      const nestedRepos = ["deep/nésted one"];
+
+      for (const diff of [diffWorktree({ worktreePath, baseSha }), run("diff")]) {
+        assert.deepEqual([diff.files, diff.nestedRepos], [files, nestedRepos]);
+      }
+      for (const mode of ["check", "apply"]) {
+        assert.deepEqual(run(mode), { ok: true, mode, baseDrifted: false, files, nestedRepos });
+      }
+      assert.equal(fs.existsSync(path.join(repoRoot, "deep")), false);
+    });
+  });
+
+  it("names a repository of its own that is the only change", () => {
+    withWorker(null, ({ worktreePath, run }) => {
+      makeRepo(path.join(worktreePath, "nested"));
+      assert.deepEqual(run("apply"), { ok: true, mode: "apply", baseDrifted: false, files: [], nestedRepos: ["nested"] });
+    });
+  });
+
+  it("adds no field to the answers when nothing is left out", () => {
+    withWorker(null, ({ worktreePath, run }) => {
+      git(worktreePath, ["mv", "hello.txt", "renamed.txt"]);
+      const files = [{ path: "renamed.txt", status: "R100" }];
+      assert.deepEqual(Object.keys(run("diff")), ["ok", "mode", "files", "stat", "patch", "truncated", "bytes"]);
+      assert.deepEqual(run("diff").files, files);
+      for (const mode of ["check", "apply"]) assert.deepEqual(run(mode), { ok: true, mode, baseDrifted: false, files });
+    });
+  });
+});
+
 describe("removeWorktree result", () => {
   it("returns true when the folder is gone, also for a worktree that git no longer knows", () => {
     const fx = makeTempFixture();
@@ -464,6 +688,31 @@ describe("removeWorktree result", () => {
       fx.cleanup();
     }
   });
+
+  it(
+    "removes a folder that a process holds for a moment",
+    { skip: process.platform !== "win32" && "a folder in use can be removed on POSIX" },
+    async () => {
+      const fx = makeTempFixture();
+      let ended;
+      try {
+        const { worktreePath } = createWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, workerId: "worker-brief" });
+        const user = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setTimeout(() => {}, 600)"], {
+          cwd: worktreePath,
+          stdio: ["ignore", "pipe", "ignore"],
+          windowsHide: true,
+        });
+        ended = once(user, "exit");
+        await once(user.stdout, "data");
+
+        assert.equal(removeWorktree({ dataDir: fx.dataDir, repoRoot: fx.repoRoot, worktreePath }), true);
+        assert.equal(fs.existsSync(worktreePath), false);
+      } finally {
+        await ended;
+        fx.cleanup();
+      }
+    },
+  );
 
   it(
     "returns false while a process works in the folder and true once it has ended",

@@ -803,9 +803,11 @@
     margin-bottom: 6px;
   }
 
-  .diff-truncated {
+  .diff-truncated,
+  .diff-nested-repos {
     font-size: 11px;
     color: var(--state-waiting);
+    overflow-wrap: anywhere;
     margin-bottom: 6px;
   }
 
@@ -1919,6 +1921,23 @@
     }).catch(() => {});
   }
 
+  function nestedReposText(diff) {
+    const all = Array.isArray(diff.nestedRepos) ? diff.nestedRepos : [];
+    if (all.length === 0) return "";
+    const names = all.slice(0, 20).map((name) =>
+      JSON.stringify(String(name)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
+        char.split("").map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join("")
+      )
+    );
+    const more = all.length - names.length + (Number(diff.nestedReposMore) || 0);
+    return (
+      "Not in the diff, because these new folders are git repositories or worktrees of their own: " +
+      names.join(", ") +
+      (more > 0 ? " and " + String(more) + " more" : "") +
+      "."
+    );
+  }
+
   function renderDiff(worker, selected) {
     clearNode(elPaneDiff);
     const diff = selected && selected.diff ? selected.diff : null;
@@ -1933,7 +1952,9 @@
       elPaneDiff.appendChild(removalError);
     }
 
-    if (!diff || (files.length === 0 && !diff.patch && !diff.stat)) {
+    const nestedText = diff ? nestedReposText(diff) : "";
+
+    if (!diff || (files.length === 0 && !diff.patch && !diff.stat && !nestedText)) {
       if (worktreeError) return;
       const empty = document.createElement("div");
       empty.className = "empty-state";
@@ -1977,6 +1998,13 @@
       warn.className = "diff-truncated";
       warn.textContent = "Diff preview truncated (" + String(diff.bytes || 0) + " bytes).";
       elPaneDiff.appendChild(warn);
+    }
+
+    if (nestedText) {
+      const nested = document.createElement("div");
+      nested.className = "diff-nested-repos";
+      nested.textContent = nestedText;
+      elPaneDiff.appendChild(nested);
     }
 
     if (diff.stat) {

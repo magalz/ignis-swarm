@@ -841,3 +841,43 @@ describe("readNativeSwarmSnapshot transcript tail, LRU cache, malformed files, a
     }
   });
 });
+
+describe("readNativeSwarmSnapshot nested repositories", () => {
+  it("names the first 20 with secrets redacted and counts the rest", () => {
+    const root = makeTempDir();
+    const brainDir = path.join(root, "brain");
+    try {
+      const { worktreePath } = createGitRepoWithWorktree(root, "share-wt");
+      const secret = "ghp_supersecret_token_999";
+      createSwarmFixture(brainDir, "swarm-nested", {
+        swarmJson: { version: 1, swarm_id: "swarm-nested" },
+        membersJson: {
+          title: "Nested Swarm",
+          members: {
+            w1: { role: "worker", phase: "RUNNING", wake_mode: "working", workspace_mode: "share", workspace: worktreePath },
+          },
+        },
+      });
+      let clock = 1_700_000_000_000;
+      const readDiff = () => {
+        clock += 5_000;
+        const now = () => clock;
+        return readNativeSwarmSnapshot({ brainDir, selectedId: "native:w1", secrets: [secret], now }).selected.diff;
+      };
+      const none = readDiff();
+      assert.deepEqual([none.files, Object.hasOwn(none, "nestedRepos")], [[], false]);
+
+      const first = path.join(worktreePath, `a-${secret}`);
+      fs.mkdirSync(first);
+      git(first, ["init"]);
+      assert.deepEqual(readDiff().nestedRepos, ["a-***"]);
+
+      const more = Array.from({ length: 21 }, (_, i) => `b-${String(i).padStart(2, "0")}`);
+      for (const name of more) fs.cpSync(first, path.join(worktreePath, name), { recursive: true });
+      const { nestedRepos, nestedReposMore } = readDiff();
+      assert.deepEqual({ nestedRepos, nestedReposMore }, { nestedRepos: ["a-***", ...more.slice(0, 19)], nestedReposMore: 2 });
+    } finally {
+      removeDirQuiet(root);
+    }
+  });
+});

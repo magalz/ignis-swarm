@@ -21,6 +21,7 @@ import {
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import {
   applyWorktreeDiff,
+  capNestedRepos,
   createWorktree,
   diffWorktree,
   removeWorktree,
@@ -782,7 +783,7 @@ export class WorkerPool {
         type: ev.type,
         data: sanitizeValue(ev.data, secrets, MAX_EVENT_STRING_BYTES),
       }));
-      const diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
+      const diff = capNestedRepos(this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES));
       selected = {
         id: worker.id,
         events: recentEvents,

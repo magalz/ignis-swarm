@@ -96,13 +96,13 @@ export function removeDaemonInfoIfOwner(dataDir, pid) {
   }
 }
 
-export async function probeHealth(info) {
+export async function probeHealth(info, timeoutMs = HEALTH_PROBE_MS) {
   if (!info?.port || !info?.token) return null;
   try {
     const resp = await fetch(`http://127.0.0.1:${info.port}/health`, {
       method: "GET",
       headers: { Authorization: `Bearer ${info.token}` },
-      signal: AbortSignal.timeout(HEALTH_PROBE_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok) return null;
     return await resp.json();
@@ -140,6 +140,7 @@ export function isPidAlive(pid) {
 }
 
 const HEALTH_PROBE_MS = 400;
+const BUSY_HEALTH_PROBE_MS = 5000;
 const SHUTDOWN_REQUEST_MS = 1500;
 const SHUTDOWN_WAIT_MS = 3000;
 const TERM_GRACE_MS = 1500;
@@ -150,6 +151,7 @@ const STATE_QUERY_MS = 1000;
 const IDENTITY_QUERY_MS = process.platform === "win32" ? 15_000 : 5000;
 const LOCK_MAX_HOLD_MS =
   HEALTH_PROBE_MS +
+  BUSY_HEALTH_PROBE_MS +
   2 * IDENTITY_QUERY_MS +
   SHUTDOWN_REQUEST_MS +
   SHUTDOWN_WAIT_MS +
@@ -485,13 +487,15 @@ export async function ensureDaemon(home, dataDir, entryScript) {
   try {
     const recheck = readDaemonInfo(dataDir);
     if (recheck && !namesOtherFolder(recheck, dataDir)) {
-      const h = await probeHealth(recheck);
+      let h = await probeHealth(recheck);
+      const silentBroker = !h && (await confirmedIdentity(recheck, dataDir)) === "broker";
+      if (silentBroker) h = await probeHealth(recheck, BUSY_HEALTH_PROBE_MS);
       if (isReusable(recheck, h)) return recheck;
       if (h) {
         if ((await shutdownAndKill(recheck, dataDir)) === "alive") {
           throw new Error(`could not stop the outdated ignis-broker daemon pid ${recheck.pid}`);
         }
-      } else if ((await confirmedIdentity(recheck, dataDir)) === "broker" && (await killAndWait(recheck.pid)) === "alive") {
+      } else if (silentBroker && (await killAndWait(recheck.pid)) === "alive") {
         throw notExited(recheck.pid);
       }
     }
