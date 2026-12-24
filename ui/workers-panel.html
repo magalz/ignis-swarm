@@ -1002,6 +1002,7 @@
 
   let nextRpcId = 1;
   const pendingRpc = new Map();
+  let hostReady = false;
   let hostCapabilities = {};
   let snapshot = null;
   let selectedId = null;
@@ -2217,11 +2218,21 @@
       clearInterval(pollTimerId);
       pollTimerId = null;
     }
-    if (elTogglePoll && elTogglePoll.checked) {
+    if (isPollingWanted()) {
       pollTimerId = setInterval(() => {
         requestSnapshot();
       }, POLL_INTERVAL_MS);
     }
+  }
+
+  function isPollingWanted() {
+    return Boolean(elTogglePoll && elTogglePoll.checked && !document.hidden);
+  }
+
+  function handleVisibilityChange() {
+    if (!hostReady) return;
+    syncPolling();
+    if (isPollingWanted()) requestSnapshot({ userInitiated: true });
   }
 
   function handleIncomingMessage(event) {
@@ -2313,6 +2324,7 @@
   if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
+  document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("message", handleIncomingMessage);
 
   rpcRequest("ui/initialize", {
@@ -2329,6 +2341,7 @@
           applyHostContext(result.hostContext);
         }
       }
+      hostReady = true;
       rpcNotify("ui/notifications/initialized", {});
       updateActionButtons();
       syncPolling();
