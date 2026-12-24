@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 
 export const BROKER_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "ignis-broker.mjs");
@@ -440,6 +440,38 @@ export function runNode(scriptPath, args = [], { input, env, cwd, timeoutMs = 15
   if (res.error && !timedOut) throw res.error;
   return { status: res.status, signal: res.signal, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut };
 }
+
+/**
+ * Add a preload to NODE_OPTIONS of `box`: in the hook, `answer` is the body of the function that answers a git call.
+ * It can use command, args, options, fs, native (the real spawnSync) and timedOut (the result of a git that did not
+ * answer in time), and what `setup` declares. A preload that is added later gets the call first.
+ */
+export function withGitPreload(box, name, answer, setup = "") {
+  const file = path.join(box.root, `${name}.mjs`);
+  fs.writeFileSync(
+    file,
+    `import childProcess from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const native = childProcess.spawnSync;
+const timedOut = () => {
+  const error = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
+  return { error, status: null, signal: "SIGTERM", stdout: "", stderr: "" };
+};
+${setup}
+childProcess.spawnSync = (command, args, options) => {
+  if (command !== "git") return native(command, args, options);
+  ${answer}
+};
+syncBuiltinESMExports();
+`
+  );
+  const imports = [box.env.NODE_OPTIONS, `--import ${pathToFileURL(file).href}`];
+  return { ...box, env: { ...box.env, NODE_OPTIONS: imports.filter(Boolean).join(" ") } };
+}
+
+/** An `answer` for withGitPreload: the call as the hook made it, with 30 s in place of the limit that the hook set. */
+export const PATIENT_GIT = "return native(command, args, { ...options, timeout: 30_000 });";
 
 /** The outcome of a child process as text, for the message of a failed assertion. */
 export function describeRun({ status, signal, stdout, stderr }) {
