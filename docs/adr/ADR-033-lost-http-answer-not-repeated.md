@@ -27,7 +27,7 @@ After an HTTP server sends the headers of a `tools/call`, it may already have ru
 
 ## Consequences
 - The caller decides whether to repeat a call after these errors.
-- Not decided here, and still repeated as in ADR-002: HTTP 5xx, a connection closed before the headers, and a stdio server that exits (AGYSWM-210).
+- Not decided here: HTTP 5xx, a connection closed before the headers, and a stdio server that exits. ADR-055 decides them (AGYSWM-210).
 - An event stream that stays open after the answer runs into the time limit.
 
 ## Verification & Links

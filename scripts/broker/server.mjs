@@ -157,7 +157,7 @@ export function metaToolsCatalog() {
     {
       name: "broker_call",
       description:
-        "Invoke a backend tool through the resilient supervisor (auto-reconnect, retry, local->global failover, and spill-to-file truncation).",
+        "Invoke a backend tool through the resilient supervisor (auto-reconnect, local->global failover, and spill-to-file truncation). A call that the server may already have run is not repeated, and the error says so.",
       inputSchema: {
         type: "object",
         properties: {
