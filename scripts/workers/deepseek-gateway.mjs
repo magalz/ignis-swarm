@@ -261,6 +261,14 @@ export class DeepSeekGateway {
     this.#usedApiKeys.add(this.#apiKey);
   }
 
+  addRoute() {
+    return { token: this.token };
+  }
+
+  removeRoute() {}
+
+  setProviderKey() {}
+
   async start() {
     if (this.#running && this.#server) {
       return { url: this.url, port: this.port, token: this.token };

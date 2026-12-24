@@ -7,6 +7,7 @@ import {
   normalizeUpstreamBaseUrl,
   translateChatRequest,
 } from "../scripts/workers/deepseek-gateway.mjs";
+import { providerOf } from "../scripts/workers/providers/index.mjs";
 
 async function startMockUpstream(handler) {
   const server = http.createServer(handler);
@@ -1243,6 +1244,357 @@ describe("DeepSeekGateway reasoning of every assistant message", () => {
       assert.match(message, /^failed with /);
       assert.equal(message.includes("sk-reasoning-secret"), false);
       assert.equal(message.includes(token), false);
+    });
+  });
+});
+
+const OTHER_SPEC = Object.freeze({
+  id: "maker/other-model:fast",
+  name: "Other",
+  contextWindow: 200_000,
+  maxOutputTokens: 32_000,
+  efforts: ["low", "high"],
+  defaultEffort: "low",
+  prices: null,
+});
+const FLASH = providerOf("deepseek").builtinModels[0];
+
+function makeStandIn(baseUrl, extra = {}) {
+  return {
+    id: "openrouter",
+    label: "Stand-in",
+    baseUrl,
+    chatPath: "/api/v1/chat/completions",
+    headers: () => ({}),
+    adaptRequest: (body, { effort }) => (effort === null ? body : { ...body, reasoning_effort: effort }),
+    retryRequest: () => null,
+    keepsReasoning: true,
+    explainError: () => null,
+    ...extra,
+  };
+}
+
+async function withRoutes({ respond = (res) => answerJson(res, { content: "ok" }), standIn = {}, options = {} }, run) {
+  const seen = { deepseek: [], openrouter: [] };
+  const listen = (id) =>
+    startMockUpstream(async (req, res) => {
+      const body = await readJsonBody(req);
+      seen[id].push({ url: req.url, headers: req.headers, body });
+      respond(res, body, id);
+    });
+  const upstreams = { deepseek: await listen("deepseek"), openrouter: await listen("openrouter") };
+  const other = makeStandIn(upstreams.openrouter.url, standIn);
+  let gw;
+  try {
+    gw = new DeepSeekGateway({
+      apiKey: "sk-main-secret-0000",
+      upstreamBaseUrl: upstreams.deepseek.url,
+      providerOf: (id) => (id === other.id ? other : providerOf(id)),
+      ...options,
+    });
+    const { url } = await gw.start();
+    const request = (token, path, init = {}) =>
+      fetch(`${url}${path}`, {
+        ...init,
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+      });
+    const send = (token, body = {}) =>
+      request(token, "/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "from-the-body", messages: FIRST_TURN, ...body }),
+      });
+    await run({
+      gw,
+      seen,
+      send,
+      models: (token) => request(token, "/v1/models"),
+      addDeepSeek: (extra) =>
+        gw.addRoute({ provider: "deepseek", spec: FLASH, effort: null, apiKey: "sk-deepseek-1111", ...extra }).token,
+      addOther: (extra) =>
+        gw.addRoute({ provider: "openrouter", spec: OTHER_SPEC, effort: null, apiKey: "sk-other-2222", ...extra }).token,
+    });
+  } finally {
+    await gw?.close();
+    await Promise.all(Object.values(upstreams).map((upstream) => upstream.close()));
+  }
+}
+
+describe("DeepSeekGateway routes", () => {
+  it("sends each request to the address of its provider with that key and the session headers", async () => {
+    const standIn = { headers: ({ sessionId }) => ({ "X-Session": sessionId }) };
+    await withRoutes({ standIn }, async ({ seen, send, addDeepSeek, addOther }) => {
+      const [first, second] = [addDeepSeek(), addOther({ sessionId: "session-1" })];
+      assert.notEqual(first, second);
+      assert.equal((await send(first)).status, 200);
+      assert.equal((await send(second)).status, 200);
+      const sent = (id) => seen[id].map(({ url, headers }) => [url, headers.authorization, headers["x-session"]]);
+      assert.deepEqual(sent("deepseek"), [["/v1/chat/completions", "Bearer sk-deepseek-1111", undefined]]);
+      assert.deepEqual(sent("openrouter"), [["/api/v1/chat/completions", "Bearer sk-other-2222", "session-1"]]);
+    });
+  });
+
+  it("lists only the model of the route, with the limits that are known", async () => {
+    await withRoutes({}, async ({ models, addDeepSeek, addOther }) => {
+      const list = async (token) => (await (await models(token)).json()).data;
+      assert.deepEqual(await list(addOther()), [
+        { id: OTHER_SPEC.id, object: "model", owned_by: "openrouter", context_window: 200_000, max_output_tokens: 32_000 },
+      ]);
+      assert.deepEqual((await list(addDeepSeek())).map((model) => model.id), ["deepseek-flash"]);
+      const unknown = addOther({ spec: { ...OTHER_SPEC, contextWindow: null, maxOutputTokens: null } });
+      assert.deepEqual(await list(unknown), [{ id: OTHER_SPEC.id, object: "model", owned_by: "openrouter" }]);
+    });
+  });
+
+  it("sends the model of the route, whatever the body names", async () => {
+    await withRoutes({}, async ({ seen, send, addDeepSeek, addOther }) => {
+      await send(addDeepSeek(), { model: "deepseek-v4-pro" });
+      await send(addOther(), { model: "deepseek-flash" });
+      assert.equal(seen.deepseek[0]?.body.model, "deepseek-flash");
+      assert.equal(seen.openrouter[0]?.body.model, OTHER_SPEC.id);
+    });
+  });
+
+  for (const [kind, body, effort] of [
+    ["a request with tools", { tools: TOOLS, max_completion_tokens: 1025 }, "high"],
+    ["a request with tools and no limit", { tools: TOOLS }, "high"],
+    ["a request with tools and an effort of its own", { tools: TOOLS, reasoning_effort: "low" }, "high"],
+    ["a side call without tools", { reasoning_effort: "low" }, undefined],
+    ["a side call with an empty list of tools", { tools: [], reasoning_effort: "low" }, undefined],
+    ["a side call with a small limit", { tools: TOOLS, max_completion_tokens: 1024, reasoning_effort: "low" }, undefined],
+  ]) {
+    it(`sends ${effort ? "the effort of the route" : "no effort"} with ${kind}`, async () => {
+      await withRoutes({}, async ({ seen, send, addDeepSeek, addOther }) => {
+        await send(addDeepSeek({ effort: "high" }), body);
+        await send(addOther({ effort: "high" }), body);
+        const sent = [...seen.deepseek, ...seen.openrouter].map((request) => request.body.reasoning_effort);
+        assert.deepEqual(sent, [effort, effort]);
+      });
+    });
+  }
+
+  it("sends no effort for a route without one, even if the body carries one", async () => {
+    await withRoutes({}, async ({ seen, send, addDeepSeek, addOther }) => {
+      for (const token of [addDeepSeek(), addOther()]) await send(token, { tools: TOOLS, reasoning_effort: "high" });
+      const sent = [...seen.deepseek, ...seen.openrouter].map((request) => request.body.reasoning_effort);
+      assert.deepEqual(sent, [undefined, undefined]);
+    });
+  });
+
+  it("refuses a route with an unknown provider, without a key, or with an effort its model does not have", async () => {
+    await withRoutes({}, async ({ addOther }) => {
+      assert.throws(() => addOther({ provider: "nobody" }), /Unknown provider: nobody/);
+      assert.throws(() => addOther({ apiKey: " " }), /non-empty apiKey/);
+      assert.throws(() => addOther({ effort: "max" }), /maker\/other-model:fast has no effort "max"/);
+      assert.throws(() => addOther({ effort: "low", spec: { ...OTHER_SPEC, efforts: null } }), /has no effort "low"/);
+    });
+  });
+
+  it("answers 401 for a removed route and leaves the others alone", async () => {
+    await withRoutes({}, async ({ gw, seen, send, models, addDeepSeek }) => {
+      const [removed, kept] = [addDeepSeek(), addDeepSeek()];
+      gw.removeRoute(removed);
+      assert.equal((await send(removed)).status, 401);
+      assert.equal((await models(removed)).status, 401);
+      assert.equal(seen.deepseek.length, 0);
+      assert.equal((await send(kept)).status, 200);
+    });
+  });
+
+  it("masks the token of a removed route and every key once used in errors", async () => {
+    const used = ["sk-other-2222", "sk-other-3333", "sk-other-4444", "sk-main-secret-0000"];
+    const respond = (res) => {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end(`refused ${used.join(" ")}`);
+    };
+    await withRoutes({ respond }, async ({ gw, send, addOther }) => {
+      const removed = addOther();
+      used.push(removed);
+      gw.removeRoute(removed);
+      const token = addOther({ apiKey: "sk-other-3333" });
+      gw.setProviderKey("openrouter", "sk-other-4444");
+      assert.equal(await (await send(token)).text(), "refused *** *** *** *** ***");
+    });
+  });
+
+  it("changes the key of the running routes of one provider only", async () => {
+    await withRoutes({}, async ({ gw, seen, send, addDeepSeek, addOther }) => {
+      const [deepseek, first, second] = [addDeepSeek(), addOther(), addOther()];
+      gw.setProviderKey("openrouter", " sk-other-3333 ");
+      for (const token of [deepseek, first, second]) await send(token);
+      const keys = (id) => seen[id].map(({ headers }) => headers.authorization);
+      assert.deepEqual(keys("deepseek"), ["Bearer sk-deepseek-1111"]);
+      assert.deepEqual(keys("openrouter"), ["Bearer sk-other-3333", "Bearer sk-other-3333"]);
+      assert.throws(() => gw.setProviderKey("openrouter", ""), /non-empty apiKey/);
+    });
+  });
+
+  it("never brings the reasoning of one route into another for the same short answer", async () => {
+    let thought = 0;
+    const respond = (res) => answerJson(res, { content: "ok", reasoning_content: `thought ${(thought += 1)}` });
+    await withRoutes({ respond }, async ({ gw, seen, send, addDeepSeek }) => {
+      const [first, second, silent] = [addDeepSeek(), addDeepSeek(), addDeepSeek()];
+      await send(first);
+      await send(second);
+      const messages = [...FIRST_TURN, { role: "assistant", content: "ok" }, { role: "user", content: "more" }];
+      for (const token of [first, second, silent]) await send(token, { messages });
+      assert.deepEqual(
+        seen.deepseek.slice(2).map(({ body }) => body.messages[1].reasoning_content),
+        ["thought 1", "thought 2", undefined],
+      );
+      gw.removeRoute(first);
+      const { reasoningCacheHits, reasoningCacheMisses } = gw.stats();
+      assert.deepEqual([reasoningCacheHits, reasoningCacheMisses], [2, 1]);
+    });
+  });
+
+  it("gives no reasoning cache to a provider that does not keep reasoning", async () => {
+    const caches = [];
+    const standIn = {
+      keepsReasoning: false,
+      adaptRequest: (body, { reasoning }) => {
+        caches.push(reasoning);
+        return body;
+      },
+    };
+    const respond = (res) => answerJson(res, { content: "ok", reasoning_content: "thought" });
+    await withRoutes({ respond, standIn }, async ({ gw, send, addOther }) => {
+      assert.equal((await send(addOther())).status, 200);
+      assert.deepEqual(caches, [null]);
+      assert.equal(gw.stats().reasoningCacheSize, 0);
+    });
+  });
+
+  it("gives an upstream error for a redirect and sends nothing to the second address", async () => {
+    let reached = 0;
+    const second = await startMockUpstream((_req, res) => {
+      reached += 1;
+      res.end("{}");
+    });
+    try {
+      const respond = (res) => {
+        res.writeHead(302, { Location: `${second.url}/elsewhere` });
+        res.end();
+      };
+      await withRoutes({ respond }, async ({ gw, send, addDeepSeek, addOther }) => {
+        for (const token of [gw.token, addDeepSeek(), addOther()]) {
+          const res = await send(token);
+          assert.equal(res.status, 502);
+          assert.equal((await res.json()).error.type, "upstream_error");
+        }
+        assert.equal(reached, 0);
+      });
+    } finally {
+      await second.close();
+    }
+  });
+
+  it("leaves max_completion_tokens to the provider: DeepSeek gets max_tokens, the other gets it as it is", async () => {
+    await withRoutes({}, async ({ seen, send, addDeepSeek, addOther }) => {
+      for (const token of [addDeepSeek(), addOther()]) await send(token, { max_completion_tokens: 500_000 });
+      const limits = ([request]) => [request?.body.max_tokens, request?.body.max_completion_tokens];
+      assert.deepEqual(limits(seen.deepseek), [384_000, undefined]);
+      assert.deepEqual(limits(seen.openrouter), [undefined, 500_000]);
+    });
+  });
+
+  it("asks the provider for the second try after a refusal", async () => {
+    const respond = (res, body) => {
+      if (body.again) return answerJson(res, { content: "second answer" });
+      res.writeHead(409, { "Content-Type": "application/json" });
+      res.end("{}");
+    };
+    const standIn = { retryRequest: (body, { status }) => (status === 409 ? { ...body, again: true } : null) };
+    await withRoutes({ respond, standIn }, async ({ seen, send, addOther }) => {
+      const res = await send(addOther());
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /second answer/);
+      assert.equal(seen.openrouter.length, 2);
+    });
+  });
+
+  it("gives agy the sentence of explainError with the status of the provider, and other errors as they are", async () => {
+    const respond = (res, body, id) => {
+      res.writeHead(id === "deepseek" ? 402 : 418, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "raw text for account acc-77" } }));
+    };
+    await withRoutes({ respond }, async ({ send, addDeepSeek, addOther }) => {
+      const known = await send(addDeepSeek());
+      assert.equal(known.status, 402);
+      assert.deepEqual(await known.json(), {
+        error: { message: "The DeepSeek account has no balance; add credit to it.", type: "upstream_error" },
+      });
+      const unknown = await send(addOther());
+      assert.equal(unknown.status, 418);
+      assert.equal((await unknown.json()).error.message, "raw text for account acc-77");
+    });
+  });
+
+  it("starts without a key of its own and then serves the routes only", async () => {
+    const seenKeys = [];
+    const fetchImpl = async (_url, init) => {
+      seenKeys.push(init.headers.Authorization);
+      return new Response("{}", { headers: { "Content-Type": "application/json" } });
+    };
+    await withRoutes({ options: { apiKey: undefined, fetchImpl } }, async ({ gw, send, addDeepSeek }) => {
+      assert.equal((await send(gw.token)).status, 401);
+      assert.equal((await send(addDeepSeek())).status, 200);
+      gw.setApiKey("sk-main-late-5555");
+      assert.equal((await send(gw.token)).status, 200);
+      assert.deepEqual(seenKeys, ["Bearer sk-deepseek-1111", "Bearer sk-main-late-5555"]);
+    });
+  });
+});
+
+describe("DeepSeekGateway errors inside an answer of 200", () => {
+  const RATE_SENTENCE = "Too many requests; wait and try again.";
+  const failure = (code) => ({
+    id: "c",
+    error: { code, message: "raw sk-other-2222 for acc-77", metadata: { raw: "acc-77" } },
+    choices: [{ index: 0, delta: { content: "" }, finish_reason: "error" }],
+  });
+  const standIn = {
+    explainError: ({ status, json }) => (status === 429 && json?.error ? RATE_SENTENCE : null),
+  };
+  const dataLines = (text) =>
+    text.split("\n").filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
+
+  for (const [ending, tail] of [["a complete last line", "\n\ndata: [DONE]\n\n"], ["a last line without its end", ""]]) {
+    for (const [code, shown] of [[500, "raw *** for acc-77"], [429, RATE_SENTENCE]]) {
+      it(`shows "${shown}" for the code ${code} in a stream with ${ending}`, async () => {
+        const respond = (res) => {
+          writeSseDeltas(res, [{ content: "Ação ✓" }]);
+          const line = Buffer.from(`data: ${JSON.stringify(failure(code))}${tail}`);
+          const cut = line.indexOf("2222");
+          res.write(line.subarray(0, cut));
+          setTimeout(() => res.end(line.subarray(cut)), 30);
+        };
+        await withRoutes({ respond, standIn }, async ({ send, addOther }) => {
+          const res = await send(addOther(), { stream: true });
+          assert.equal(res.status, 200);
+          const text = await res.text();
+          const [answer, error] = dataLines(text);
+          assert.equal(answer.choices[0].delta.content, "Ação ✓");
+          assert.deepEqual([error.error.code, error.error.message], [code, shown]);
+          assert.equal(error.choices[0].finish_reason, "error");
+          assert.equal(text.includes("sk-other-2222"), false);
+          assert.equal(text.includes("acc-77"), code !== 429);
+          assert.equal(text.endsWith(tail), true);
+        });
+      });
+    }
+  }
+
+  it("does the same for an answer that is no stream", async () => {
+    const respond = (res, body) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(failure(body.code)));
+    };
+    await withRoutes({ respond, standIn }, async ({ send, addOther }) => {
+      const token = addOther();
+      for (const [code, shown] of [[500, "raw *** for acc-77"], [429, RATE_SENTENCE]]) {
+        assert.equal((await (await send(token, { code })).json()).error.message, shown);
+      }
     });
   });
 });
