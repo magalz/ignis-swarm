@@ -491,6 +491,8 @@ describe("splitRedactedText", () => {
     ["masks the longer of two secrets that start alike", `a ${long} b`, [short, long], "a *** b", ""],
     ["holds a start that has a shorter secret in it", "x abcdefgh", ["abcdefghijkl", "efgh"], "x ", "abcdefgh"],
     ["holds all of a complete secret whose end starts a secret", "a abcabc", ["abcabc"], "a ", "abcabc"],
+    ["holds a bounded end of a long run of one secret", "-".repeat(9000), ["----"], "***", "------"],
+    ["masks all of a chain of secrets that its cut goes through", "a 11AA22BB33", ["11AA22", "22BB33", "33CC44"], "a ***", "22BB33"],
     ["ignores secrets shorter than 4 characters", "a xy", ["xyz"], "a xy", ""],
     ["returns the text without secrets", "plain", null, "plain", ""],
   ]) {
