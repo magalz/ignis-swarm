@@ -1209,6 +1209,56 @@
     return iso.slice(0, 19);
   }
 
+  function matchParentheses(text) {
+    const closeOf = new Map();
+    let open = [];
+    for (let i = 0; i < text.length; i += 1) {
+      if (text[i] === "\n") open = [];
+      else if (text[i] === "(") open.push(i);
+      else if (text[i] === ")" && open.length > 0) closeOf.set(open.pop(), i);
+    }
+    return closeOf;
+  }
+
+  function linkAddress(target) {
+    if (target.startsWith("<") && target.endsWith(">")) return target.slice(1, -1);
+    const space = target.search(/\s/);
+    if (space < 0) return target;
+    const title = target.slice(space).trim();
+    const isTitle = title.length > 1 && (title[0] === '"' || title[0] === "'") && title.endsWith(title[0]);
+    return isTitle ? target.slice(0, space) : "";
+  }
+
+  function setAnswerText(node, value) {
+    const text = String(value);
+    const closeOf = text.includes("](") ? matchParentheses(text) : new Map();
+    let open = [];
+    let shown = 0;
+    for (let i = 0; closeOf.size > 0 && i < text.length; i += 1) {
+      const char = text[i];
+      if (char === "\n") open = [];
+      else if (char === "\\") i += 1;
+      else if (char === "[") open.push(i);
+      else if (char === "]" && open.length > 0) {
+        const start = open.pop();
+        const end = closeOf.get(i + 1);
+        const label = text.slice(start + 1, i);
+        const address = end === undefined ? "" : linkAddress(text.slice(i + 2, end));
+        if (!address || !label.trim()) continue;
+        if (start > shown) node.appendChild(document.createTextNode(text.slice(shown, start)));
+        const link = document.createElement("span");
+        link.textContent = label;
+        link.setAttribute("title", address);
+        node.appendChild(link);
+        shown = end + 1;
+        i = end;
+        open = [];
+      }
+    }
+    if (shown === 0) node.textContent = text;
+    else if (shown < text.length) node.appendChild(document.createTextNode(text.slice(shown)));
+  }
+
   function sanitizeMetaField(value) {
     return String(value == null ? "" : value)
       .replace(/[\r\n\t]+/g, " ")
@@ -1613,7 +1663,7 @@
       } else if (worker.lastResponsePreview) {
         const prevEl = document.createElement("div");
         prevEl.className = "worker-preview";
-        prevEl.textContent = String(worker.lastResponsePreview);
+        setAnswerText(prevEl, worker.lastResponsePreview);
         card.appendChild(prevEl);
       }
 
@@ -1723,7 +1773,7 @@
     if (review.outputPreview) {
       const pre = document.createElement("pre");
       pre.className = "review-preview";
-      pre.textContent = String(review.outputPreview);
+      setAnswerText(pre, review.outputPreview);
       box.appendChild(pre);
     }
 
@@ -1778,7 +1828,8 @@
       if (bodyValue !== undefined && bodyValue !== null && bodyValue !== "") {
         const body = document.createElement("pre");
         body.className = "event-body";
-        body.textContent = typeof bodyValue === "string" ? bodyValue : JSON.stringify(bodyValue);
+        if (typeof bodyValue === "string") setAnswerText(body, bodyValue);
+        else body.textContent = JSON.stringify(bodyValue);
         row.appendChild(body);
       }
 
@@ -1915,7 +1966,7 @@
       if (msg.text) {
         const body = document.createElement("pre");
         body.className = "event-body";
-        body.textContent = String(msg.text);
+        setAnswerText(body, msg.text);
         row.appendChild(body);
       }
 
