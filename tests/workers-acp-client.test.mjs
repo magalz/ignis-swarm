@@ -1972,36 +1972,54 @@ describe("AcpWorkerClient close()", () => {
     await waitUntil("agy and its child to end", () => ![pid, left].some(isPidAlive), 5000);
   });
 
+  // On Windows: answer every process start with a program that ends at once, and call `onStart` with what was asked.
+  function replaceSpawn(t, onStart = () => {}) {
+    const spawnNow = childProcess.spawn;
+    const { mock } = t.mock.method(childProcess, "spawn", (...call) => {
+      onStart(() => spawnNow(...call));
+      const early = new EventEmitter();
+      setImmediate(() => early.emit("exit", 0));
+      return early;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.restore();
+      syncBuiltinESMExports();
+    });
+  }
+
   it("answers only when agy has ended, also when agy outlives the call that ends it", async (t) => {
     const { client, cwd } = await startClient({ ignoresSigterm: true });
     const { proc } = client;
     t.after(() => killIfOwn(proc.pid, mockScriptPath));
-    if (process.platform === "win32") {
-      const spawnNow = childProcess.spawn;
-      const { mock } = t.mock.method(childProcess, "spawn", (command, args, options) => {
-        setTimeout(() => spawnNow(command, args, options), 300);
-        const early = new EventEmitter();
-        setImmediate(() => early.emit("exit", 0));
-        return early;
-      });
-      syncBuiltinESMExports();
-      t.after(() => {
-        mock.restore();
-        syncBuiltinESMExports();
-      });
-    }
+    if (process.platform === "win32") replaceSpawn(t, (startNow) => setTimeout(startNow, 300));
     await client.close();
     assert.notDeepEqual([proc.exitCode, proc.signalCode], [null, null]);
     fs.rmSync(cwd, { recursive: true });
   });
 
-  it("answers after a short limit when agy does not end", async () => {
-    const client = new AcpWorkerClient({ workerId: "w-stuck", cwd: tmpRoot, model: "deepseek-flash" });
-    client.proc = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, killed: false });
+  async function closeFakeProcess(pid) {
+    const client = new AcpWorkerClient({ workerId: "w-fake", cwd: tmpRoot, model: "deepseek-flash" });
+    const proc = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null, killed: false });
+    client.proc = proc;
     const started = performance.now();
     await client.close();
-    const tookMs = performance.now() - started;
+    return { proc, tookMs: performance.now() - started };
+  }
+
+  it("answers after a short limit when agy does not end, and then no longer waits for its end", async (t) => {
+    const onWindows = process.platform === "win32";
+    if (onWindows) replaceSpawn(t);
+    else t.mock.method(process, "kill", () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
+    const { proc, tookMs } = await closeFakeProcess(4242);
     assert.ok(tookMs > 500 && tookMs < 5000, `close() took ${tookMs} ms`);
+    // On Windows endChildTree leaves one listener of its own.
+    assert.equal(proc.listenerCount("exit"), onWindows ? 1 : 0);
+  });
+
+  it("answers at once for an agy that never started", async () => {
+    const { tookMs } = await closeFakeProcess(undefined);
+    assert.ok(tookMs < 500, `close() took ${tookMs} ms`);
   });
 
   it("ends what an agy that a signal has ended left in its group, and nothing on Windows", async (t) => {

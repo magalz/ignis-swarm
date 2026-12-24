@@ -172,9 +172,9 @@ async function endChild(child) {
   await exited;
 }
 
-function startFakeDaemon(root, dataDir, version) {
+function startFakeDaemon(root, dataDir, version, source = FAKE_DAEMON) {
   const script = path.join(root, "fake-daemon.mjs");
-  fs.writeFileSync(script, FAKE_DAEMON);
+  fs.writeFileSync(script, source);
   return spawn(process.execPath, [script, dataDir, version, ...brokerArgs(dataDir)], { stdio: "ignore", windowsHide: true });
 }
 
@@ -399,6 +399,32 @@ test("ensureDaemon kills a hung daemon that no longer answers health before it s
   assert.equal(isPidAlive(fresh.pid), true);
   assert.equal(await stopDaemon(dataDir), true);
 });
+
+// Blocks its only thread for 1.5 s at the first request, as a long git call or a removal does.
+const BUSY_DAEMON = FAKE_DAEMON.replace(
+  "(req, res) => {",
+  "(req, res) => {\n  globalThis.blocked ??= Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);"
+);
+
+for (const [name, version, check] of [
+  ["reuses a daemon", BROKER_VERSION, async (call, pid) => assert.equal((await call).pid, pid)],
+  ["leaves a newer daemon", "99.0.0", (call) => assert.rejects(call, (err) => assertNewerMessage(err.message) ?? true)],
+]) {
+  test(`ensureDaemon ${name} that is blocked for 1.5 s and does not end it`, async (t) => {
+    const iso = isolatedEnv();
+    const dataDir = iso.dirs.brokerData;
+    const busy = startFakeDaemon(iso.dirs.root, dataDir, version, BUSY_DAEMON);
+    t.after(async () => {
+      await endChild(busy);
+      killIfOwn(readDaemonInfo(dataDir)?.pid, dataDir);
+      iso.cleanup();
+    });
+    const { pid } = await waitFor(() => readDaemonInfo(dataDir), 10_000, "busy daemon.json");
+    await check(ensureDaemon(iso.dirs.brokerHome, dataDir, BIN), pid);
+    assert.equal(isRunning(busy), true, "the busy daemon was ended");
+    assert.equal(readDaemonInfo(dataDir)?.pid, pid);
+  });
+}
 
 test("ensureDaemon throws instead of spawning a second daemon when the hung pid survives", UNPINNABLE, async (t) => {
   const iso = isolatedEnv();
