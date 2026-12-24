@@ -1,9 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import "../lib/program-lookup.mjs";
 import {
   VALID_DIFF_MODES,
   MAX_DIFF_PREVIEW_BYTES,
@@ -12,6 +10,7 @@ import {
   validateWorkerId,
 } from "./constants.mjs";
 import { DIFF_FLAGS, gitEnv, gitToplevelAndHead, headSha, nestedReposField, removeDir } from "../lib/git-changes.mjs";
+import { spawnSyncWithInput } from "../lib/spawn-input.mjs";
 
 const FULL_PATCH_MAX_BUFFER = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -21,7 +20,7 @@ const SUBMODULE_MODE = "160000";
 const MAX_SNAPSHOT_NESTED_REPOS = 20;
 
 function runGit(cwd, args, { env, input, timeoutMs = DEFAULT_TIMEOUT_MS, maxBuffer = FULL_PATCH_MAX_BUFFER, extraEnv } = {}) {
-  return spawnSync("git", ["-c", "core.quotePath=false", ...args], {
+  return spawnSyncWithInput("git", ["-c", "core.quotePath=false", ...args], {
     cwd,
     env: { ...gitEnv(env), LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0", ...extraEnv },
     input,

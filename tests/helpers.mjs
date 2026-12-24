@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
+import { spawnSyncWithInput } from "../scripts/lib/spawn-input.mjs";
 
 export const BROKER_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "ignis-broker.mjs");
 
@@ -430,7 +431,7 @@ rl.on("line", (line) => {
  * status is null, signal names the signal and timedOut is true. Any other spawn failure throws.
  */
 export function runNode(scriptPath, args = [], { input, env, cwd, timeoutMs = 15_000 } = {}) {
-  const res = spawnSync(process.execPath, [scriptPath, ...args], {
+  const res = spawnSyncWithInput(process.execPath, [scriptPath, ...args], {
     input,
     env,
     cwd,
