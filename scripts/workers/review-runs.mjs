@@ -14,8 +14,10 @@ import {
   VALID_REVIEW_RUN_STATES,
   WorkerError,
   cutsSecret,
+  heldSuffixLength,
+  hideMarked,
+  markSecrets,
   redactSecretValues,
-  splitRedactedText,
   truncateUtf8,
   validateReviewRunId,
 } from "./constants.mjs";
@@ -28,7 +30,6 @@ const RETRY_BACKOFF_MS = Object.freeze([10, 20, 40, 60, 80]);
 const CANCEL_REASON_DEFAULT = "cancelled from Ignis Workers UI";
 const STALE_PID_REASON = "review process exited unexpectedly (stale PID)";
 const MIN_HELD_SECRET_CHARS = 8;
-const MIN_SECRET_CHARS = 4;
 const SHAPE_MASK = "[REDACTED]";
 const EVENT_TRUNCATION_MARKER = "...[truncated]";
 const EVENT_TRUNCATION_MARKER_BYTES = Buffer.byteLength(EVENT_TRUNCATION_MARKER, "utf8");
@@ -123,14 +124,9 @@ function truncateChars(text, maxChars) {
   return text.length <= maxChars ? text : text.slice(0, maxChars);
 }
 
-function markSecrets(text, secrets, heldLength) {
+function markScanned(text, secrets) {
   const longest = secrets.reduce((max, secret) => Math.max(max, secret.length), 0);
-  const marks = new Uint8Array(Math.min(text.length, MAX_SCANNED_CHARS + longest));
-  const window = text.slice(0, marks.length);
-  for (const secret of secrets.filter(({ length }) => length >= MIN_SECRET_CHARS)) {
-    for (let at = window.indexOf(secret); at !== -1; at = window.indexOf(secret, at + 1)) marks.fill(1, at, at + secret.length);
-  }
-  return marks.fill(1, text.length - heldLength);
+  return markSecrets(text.slice(0, MAX_SCANNED_CHARS + longest), secrets);
 }
 
 function possibleStarts(text, parts) {
@@ -153,8 +149,7 @@ function possibleStarts(text, parts) {
   return starts;
 }
 
-export function redactCliOutput(text, secrets, heldLength = 0) {
-  const marks = markSecrets(text, secrets, heldLength);
+export function redactCliOutput(text, secrets, marks = markScanned(text, secrets)) {
   const scanned = text.slice(0, MAX_SCANNED_CHARS);
   const parts = redactSecrets(text).split(SHAPE_MASK);
   const starts = possibleStarts(scanned, parts);
@@ -167,18 +162,13 @@ export function redactCliOutput(text, secrets, heldLength = 0) {
       for (let at = earliest; at !== -1 && at <= latest; at = scanned.indexOf(part, at + 1)) {
         for (let i = 0; i < part.length; i += 1) hidden[i] |= marks[at + i];
       }
-      let out = "";
-      for (let i = 0; i < part.length; i += 1) {
-        if (!hidden[i]) out += part[i];
-        else if (!hidden[i - 1]) out += "***";
-      }
-      return out;
+      return hideMarked(part, hidden);
     })
     .join(SHAPE_MASK);
 }
 
 function lineStartBefore(text, at) {
-  return text.slice(0, at).lastIndexOf("\n") + 1;
+  return at > 0 ? text.lastIndexOf("\n", at - 1) + 1 : 0;
 }
 
 function boundEventText(text) {
@@ -573,14 +563,16 @@ export function createReviewRunRecorder({
     if (isCancelRequested() || record.state !== "running") return;
     const streamName = stream === "stderr" ? "stderr" : "stdout";
     const pending = heldText[streamName] + text;
-    const { held } = splitRedactedText(pending, secretList);
-    const end = pending.length - held.length;
-    let lineStart = lineStartBefore(pending, end);
-    while (lineStart > 0 && cutsSecret(pending, lineStart, secretList)) lineStart = lineStartBefore(pending, lineStart - 1);
-    const cut = held && pending.length - lineStart <= MAX_SCANNED_CHARS ? lineStart : end;
+    const heldLength = heldSuffixLength(pending, secretList);
+    let cut = pending.length - heldLength;
+    if (heldLength > 0) {
+      let lineStart = lineStartBefore(pending, cut);
+      while (lineStart > 0 && cutsSecret(pending, lineStart, secretList)) lineStart = lineStartBefore(pending, lineStart - 1);
+      if (pending.length - lineStart <= MAX_SCANNED_CHARS) cut = lineStart;
+    }
     heldText[streamName] = pending.slice(cut);
     if (cut === 0) return;
-    pushEvent(streamName, boundEventText(redactCliOutput(pending.slice(0, cut), secretList)));
+    pushEvent(streamName, boundEventText(redactCliOutput(pending.slice(0, cut), secretList, markScanned(pending, secretList))));
     scheduleThrottledFlush();
   }
 
@@ -588,9 +580,10 @@ export function createReviewRunRecorder({
     for (const [streamName, pending] of Object.entries(heldText)) {
       heldText[streamName] = "";
       if (!pending) continue;
-      const { held } = splitRedactedText(pending, secretList);
-      const heldLength = held.length >= MIN_HELD_SECRET_CHARS ? held.length : 0;
-      pushEvent(streamName, boundEventText(redactCliOutput(pending, secretList, heldLength)));
+      const marks = markScanned(pending, secretList);
+      const heldLength = heldSuffixLength(pending, secretList);
+      if (heldLength >= MIN_HELD_SECRET_CHARS) marks.fill(1, pending.length - heldLength);
+      pushEvent(streamName, boundEventText(redactCliOutput(pending, secretList, marks)));
     }
   }
 
