@@ -1930,6 +1930,16 @@ describe("WorkerPool snapshot diff cache", () => {
     assert.equal(await h.shown(), null);
   }));
 
+  it("shows a new diff after the process of a worker ended", withDir(makeEnabledDir, async (tmp) => {
+    const h = await startCached(tmp);
+    h.client.resolvePrompt({ text: "done" });
+    await nextTick();
+    const before = await h.shown();
+    h.client.triggerExit({ code: 0, signal: null });
+    assert.notEqual(await h.shown(), before);
+    await h.pool.shutdown();
+  }));
+
   it("does not keep a diff that could not be read, nor one that was cut for a small snapshot", withDir(makeEnabledDir, async (tmp) => {
     const h = await startCached(tmp);
     const read = h.worktrees.nextDiff;

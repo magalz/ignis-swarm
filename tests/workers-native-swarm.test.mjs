@@ -977,6 +977,7 @@ describe("readNativeSwarmSnapshot title from the annotations of the host", () =>
         'title:"bad escape \\q"',
         'subtitle:"other field"',
         'other:{title:"nested"}',
+        '} other:{title:"nested"}',
         'note:"title:\\"quoted\\""',
         Buffer.from([0, 255, 254, 34, 1, 2]),
         'title:"Large"' + " ".repeat(16 * 1024),

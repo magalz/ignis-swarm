@@ -2187,6 +2187,15 @@ test("does not change a diff that contains a link", async () => {
   assert.equal(document.querySelector(".diff-line").textContent, line);
 });
 
+test("shows a link with a label or an address of more than 2,048 characters as it is written", async () => {
+  const longest = "x.".repeat(1_024);
+  for (const [label, address] of [["a", longest + "y"], [longest + "y", "x.y"]]) {
+    const { preview } = await showAnswer(`[${label}](${address})`);
+    assert.equal(preview.text, `[${label}](${address})`);
+  }
+  assert.equal((await showAnswer(`[${longest}](${longest})`)).preview.text, longest);
+});
+
 test("reads a very long answer without delay", async () => {
   const size = 100_000;
   for (const answer of [
@@ -2196,6 +2205,9 @@ test("reads a very long answer without delay", async () => {
     "[".repeat(size) + "](".repeat(size),
     "[a](x. ".repeat(size) + ")".repeat(size),
     "(".repeat(size) + "[a](" + ")".repeat(size),
+    "[a](x".repeat(size) + ")".repeat(size),
+    "[a](x ".repeat(size) + " ".repeat(size) + ")".repeat(size),
+    "[".repeat(size) + " ".repeat(size) + "](x.y)".repeat(size),
     "`".repeat(size) + "[".repeat(size) + "](",
     "`[".repeat(size) + "](",
     "`` ` ".repeat(size) + "[a](x.y)",
