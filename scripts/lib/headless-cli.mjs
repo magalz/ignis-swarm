@@ -39,23 +39,22 @@ const BARE_FENCE_LINE = /^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})\s*$/;
 const FAILURE_DETAIL_CHARS = 400;
 const NO_VERDICT_DETAIL_CHARS = 200;
 const NO_VERDICT_SCAN_CHARS = 4096;
+const NO_VERDICT_READ_CHARS = 65_536;
 const WORKING_DIR_VARIABLES = new Set(["PWD", "OLDPWD"]);
 const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
 
-export function assertTimeoutMs(value) {
-  if (typeof value !== "number" || !(value > 0 && value <= MAX_TIMEOUT_MS)) {
-    throw new Error(`invalid --timeout-ms: ${value}`);
+export function assertTimeoutMs(value, shown = value) {
+  if (!Number.isInteger(value) || value <= 0 || value > MAX_TIMEOUT_MS) {
+    throw new Error(`invalid --timeout-ms: ${shown}`);
   }
 }
 
 export function parseTimeoutMs(raw) {
   const parsed = Number(raw);
-  if (raw.trim() === "" || !(parsed > 0 && parsed <= MAX_TIMEOUT_MS)) {
-    throw new Error(`invalid --timeout-ms: ${raw}`);
-  }
+  assertTimeoutMs(parsed, raw);
   return parsed;
 }
 
@@ -833,8 +832,10 @@ function joinSpaces(text) {
 }
 
 export function noVerdictReason(output) {
-  const text = joinSpaces(output);
-  const end = text.length > NO_VERDICT_SCAN_CHARS ? text.slice(-NO_VERDICT_SCAN_CHARS).replace(/^\S+/, "") : text;
+  const written = output.trimEnd();
+  const text = joinSpaces(written.slice(-NO_VERDICT_READ_CHARS));
+  const isCut = written.length > NO_VERDICT_READ_CHARS || text.length > NO_VERDICT_SCAN_CHARS;
+  const end = isCut ? text.slice(-NO_VERDICT_SCAN_CHARS).replace(/^\S+/, "") : text;
   const snippet = redactCliOutput(end, collectReviewSecrets().map(joinSpaces)).trim().slice(-NO_VERDICT_DETAIL_CHARS);
   const detail = snippet
     ? `no clean final Status line): ${snippet}`

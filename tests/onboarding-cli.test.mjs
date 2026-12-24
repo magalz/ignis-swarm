@@ -2674,14 +2674,21 @@ for (const [label, section, damaged, field, expected] of [
     "reviewRouting",
     { strategy: "headless_always", headlessBackend: "claude", headlessModel: "gpt 5" },
     "headlessModel",
-    'invalid reviewRouting.headlessModel "gpt 5" ignored; the external CLI uses its default model',
+    'invalid reviewRouting.headlessModel "gpt 5" ignored; opus is used',
+  ],
+  [
+    "a headlessModel that is no slug, with codex",
+    "reviewRouting",
+    { strategy: "antigravity_first", headlessBackend: "codex", headlessModel: "gpt 5" },
+    "headlessModel",
+    'invalid reviewRouting.headlessModel "gpt 5" ignored; codex uses its own default model',
   ],
   [
     "a refused headlessModel, with headless_always",
     "planReview",
     { strategy: "headless_always", headlessBackend: "claude", headlessModel: "gemini-helium-high" },
     "headlessModel",
-    'invalid planReview.headlessModel "gemini-helium-high" ignored; the external CLI uses its default model',
+    'invalid planReview.headlessModel "gemini-helium-high" ignored; opus is used',
   ],
   [
     "a misspelled headlessBackend, with antigravity_first",
@@ -2703,21 +2710,21 @@ for (const [label, section, damaged, field, expected] of [
       section,
       { effort: "hgih" },
       "effort",
-      `invalid ${section}.effort "hgih" ignored; medium is used`,
+      `invalid ${section}.effort "hgih" ignored; it loads as medium`,
     ],
     [
       "a misspelled effort, with a valid chain",
       section,
       { strategy: "chain", fallbackChain: [NEON_STEP], effort: "hgih" },
       "effort",
-      `invalid ${section}.effort "hgih" ignored; medium is used`,
+      `invalid ${section}.effort "hgih" ignored; it loads as medium`,
     ],
     [
       "an effort that is not text",
       section,
       { effort: { toString: 1, valueOf: 1 } },
       "effort",
-      `invalid ${section}.effort (not a string) ignored; medium is used`,
+      `invalid ${section}.effort (not a string) ignored; it loads as medium`,
     ],
     [
       "a misspelled key, with a strategy",
@@ -2759,7 +2766,7 @@ for (const [label, section, damaged, field, expected] of [
 test("each damaged review field gets its own warning, after the warning of a damaged chain, at --get too", () => {
   withIso((iso) => {
     const { warnings } = loadRaw(iso, {
-      reviewRouting: { strategy: "antigravity_first", headlessBackend: "cluade", headlessModel: "gpt 5", effort: "hgih", efort: "low" },
+      reviewRouting: { strategy: "antigravity_first", headlessBackend: "claude", headlessModel: "gpt 5", effort: "hgih", efort: "low" },
       planReview: { strategy: "chain", fallbackChain: [{ provider: "cluade" }], effort: "hgih" },
     });
     assert.deepEqual(
@@ -2767,7 +2774,6 @@ test("each damaged review field gets its own warning, after the warning of a dam
       [
         ["invalid_review_chain", "planReview"],
         ["unknown_review_key", "reviewRouting"],
-        ["invalid_review_field", "reviewRouting"],
         ["invalid_review_field", "reviewRouting"],
         ["invalid_review_field", "reviewRouting"],
         ["invalid_review_field", "planReview"],
@@ -2781,7 +2787,8 @@ test("the damaged review field warnings bound and escape stored text", () => {
   const long = `bad\n${"x".repeat(500)}`;
   withIso((iso) => {
     const { warnings } = loadRaw(iso, {
-      reviewRouting: { strategy: "antigravity_first", headlessBackend: long, headlessModel: long, effort: long, [long]: 1 },
+      reviewRouting: { strategy: "antigravity_first", headlessBackend: long, effort: long, [long]: 1 },
+      planReview: { strategy: "headless_always", headlessBackend: "claude", headlessModel: long },
     });
     assert.equal(warnings.length, 4);
     for (const { message } of warnings) {
@@ -2798,6 +2805,7 @@ test("damaged headless fields that the strategy does not read, and unknown keys 
     { reviewRouting: { strategy: "chain", fallbackChain: [NEON_STEP], ...headless } },
     { reviewRouting: { strategy: "antigravity_gemini_only", ...headless } },
     { reviewRouting: { strategy: "antigravity_first", fallbackChain: [NEON_STEP], ...headless } },
+    { reviewRouting: { strategy: "headless_always", headlessModel: "gpt 5" } },
     { planReview: { strategy: "disabled", ...headless } },
     { planReview: { strategy: "native_subagent", ...headless } },
     { planReview: { strategy: "headless_always", fallbackChain: [NEON_STEP], ...headless } },

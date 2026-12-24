@@ -349,16 +349,20 @@ export function redactSecretValues(text, secrets) {
   return result;
 }
 
+export function cutsSecret(text, at, secrets) {
+  return redactionCandidates(secrets).some((s) => text.slice(Math.max(0, at - s.length + 1), at + s.length - 1).includes(s));
+}
+
 export function splitRedactedText(text, secrets) {
-  const redacted = redactSecretValues(text, secrets);
   let heldLength = 0;
   for (const secret of redactionCandidates(secrets)) {
-    for (let length = Math.min(secret.length - 1, redacted.length); length > heldLength; length -= 1) {
-      if (redacted.endsWith(secret.slice(0, length))) heldLength = length;
+    for (let length = Math.min(secret.length - 1, text.length); length > heldLength; length -= 1) {
+      if (text.endsWith(secret.slice(0, length))) heldLength = length;
     }
   }
-  const cut = redacted.length - heldLength;
-  return { shown: redacted.slice(0, cut), held: redacted.slice(cut) };
+  let cut = text.length - heldLength;
+  while (cutsSecret(text, cut, secrets)) cut -= 1;
+  return { shown: redactSecretValues(text.slice(0, cut), secrets), held: text.slice(cut) };
 }
 
 function jsonByteLength(obj) {

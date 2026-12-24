@@ -210,7 +210,7 @@ test("git_show says when lines are left out, and the way it names shows the line
     const { parts } = await call("git_show", { rev: hash });
     for (const name of names) assert.match(parts[0], new RegExp(`^Binary files .*b/${name} differ$`, "m"));
     assert.equal(parts.length, 2, parts[0]);
-    assert.match(parts[1], /is binary or .*marks it as binary.*git_show with path/);
+    assert.match(parts[1], /is binary or .*marks it as binary.*git_show with path.*first commit has none/);
     assert.ok(parts[1].includes(`rev ${hash} `) && parts[1].includes(`rev ${hash}^ `), parts[1]);
   }
   assert.equal((await call("git_show", { rev: here, path: "old.txt" })).text, "three\n");

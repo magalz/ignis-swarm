@@ -264,7 +264,7 @@ async function gitLog({ rev = "HEAD", path: given, maxCount = 30 }) {
 }
 
 function leftOutNote(commit) {
-  return `Where the patch says "Binary files ... differ", the changed lines are left out: the file is binary or a Git attribute marks it as binary. To read a marked text file, call git_show with path (the name without a/ or b/), once with rev ${commit} and once with rev ${commit}^ for the file before the change.`;
+  return `Where the patch says "Binary files ... differ", the changed lines are left out: the file is binary or a Git attribute marks it as binary. To read a marked text file, call git_show with path (the name without a/ or b/), once with rev ${commit} and once with rev ${commit}^ for the file before the change (the first commit has none).`;
 }
 
 async function gitShow({ rev, path: given, offset }) {
