@@ -602,12 +602,13 @@ export class DeepSeekGateway {
 
     const answer = { reasoning_content: "", content: "", tool_calls: [] };
     let pending = Buffer.alloc(0);
+    let failed = false;
     let lastUsage = null;
     let responseModel = requestedModel;
 
     const handleSsePayload = (data) => {
       if (data === "[DONE]") {
-        this.#rememberReasoning(route, answer);
+        if (!failed) this.#rememberReasoning(route, answer);
         return null;
       }
       const parsed = parseJsonSafe(data);
@@ -632,7 +633,9 @@ export class DeepSeekGateway {
           answer.tool_calls.push(...delta.tool_calls.filter((tc) => tc?.id));
         }
       }
-      return parsed.error ? this.#safeFailure(route, upstreamRes.status, parsed) : null;
+      if (!parsed.error) return null;
+      failed = true;
+      return this.#safeFailure(route, upstreamRes.status, parsed);
     };
 
     const forwardLines = (bytes) => {
@@ -677,7 +680,7 @@ export class DeepSeekGateway {
     const parsed = parseJsonSafe(rawText);
     if (parsed && typeof parsed === "object") {
       const responseModel = typeof parsed.model === "string" ? parsed.model : requestedModel;
-      const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+      const choices = Array.isArray(parsed.choices) && !parsed.error ? parsed.choices : [];
       for (const choice of choices) {
         const msg = choice?.message;
         if (!msg || typeof msg !== "object") continue;

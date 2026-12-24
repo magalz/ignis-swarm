@@ -1,8 +1,6 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
 import { PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
 
-export { PEAK_PRICE_FACTOR, isPeakHour } from "./providers/deepseek.mjs";
-
 export const DEEPSEEK_MODELS = Object.freeze(
   Object.fromEntries(providerOf("deepseek").builtinModels.map((spec) => [spec.id, spec])),
 );
@@ -99,16 +97,6 @@ export function validateWorkerId(id) {
     throw new WorkerError("validation", `Invalid worker ID: ${String(id)}`);
   }
   return id;
-}
-
-export function validateWorkerModel(model) {
-  if (typeof model !== "string" || !VALID_WORKER_MODELS.has(model)) {
-    throw new WorkerError(
-      "validation",
-      `Invalid worker model: ${String(model)} (accepted models: ${[...VALID_WORKER_MODELS].join(", ")})`,
-    );
-  }
-  return model;
 }
 
 export function validateModelId(model) {
