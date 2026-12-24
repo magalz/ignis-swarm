@@ -1229,7 +1229,7 @@ for (const [label, noticed] of [
     try {
       await call();
       const [{ adapter }] = [...sup.pool.values()];
-      process.kill(adapter.proc.pid, "SIGKILL");
+      assert.ok(killIfOwn(adapter.proc.pid, path.dirname(local.log)));
       if (noticed) {
         await waitUntil("the end of the server", () => !adapter.alive);
         adapter.isAlive = async () => true;
@@ -1349,7 +1349,7 @@ test("a repeated call during which the new server crashes is not repeated again"
     await call();
     const [{ adapter }] = [...sup.pool.values()];
     const { pid } = adapter.proc;
-    process.kill(pid, "SIGKILL");
+    assert.ok(killIfOwn(pid, path.dirname(local.log)));
     await waitUntil("the end of the server", () => !adapter.alive);
     adapter.isAlive = async () => true;
     fs.rmSync(local.log);
