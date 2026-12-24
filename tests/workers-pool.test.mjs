@@ -1706,6 +1706,18 @@ describe("WorkerPool streamed text", () => {
 });
 
 describe("WorkerPool with a changed API key", () => {
+  it("masks a complete short key at the end of a turn, in the events and in the response", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp, { env: { DEEPSEEK_API_KEY: "abcabc" } });
+    await h.spawn("w1");
+    h.acp.clients.get("w1").emit("message", { text: "is abcabc" });
+    h.acp.clients.get("w1").resolvePrompt({ stopReason: "end_turn", usage: null, text: "is abcabc" });
+    await nextTick();
+    const { events, lastResponsePreview } = await h.pool.status({ id: "w1" });
+    assert.equal(events.filter((ev) => ev.type === "message").map((ev) => ev.data.text).join(""), "is ***");
+    assert.equal(lastResponsePreview, "is ***");
+    await h.pool.shutdown();
+  }));
+
   const firstKey = ["sk", "first", "a1b2c3d4"].join("-");
   const secondKey = `${firstKey}-second`;
   const saveKey = (dir, key) => fs.writeFileSync(path.join(dir, ".env"), key ? `DEEPSEEK_API_KEY=${key}\n` : "");
@@ -1760,13 +1772,13 @@ describe("WorkerPool with a changed API key", () => {
 
         const client = h.acp.clients.get("w1");
         client.emit("tool_call", { title: `${firstKey} ${secondKey}` });
-        client.emit("message", { text: `${firstKey} ${secondKey}` });
+        client.emit("message", { text: `${firstKey} ${secondKey}.` });
         client.rejectPrompt(new Error(`bad ${firstKey} ${secondKey}`));
         await nextTick();
         const { events, lastError } = await h.pool.status({ id: "w1" });
         assert.deepEqual(events.map((ev) => ev.data), [
           { title: "*** ***" },
-          { text: "*** ***" },
+          { text: "*** ***." },
           { message: "bad *** ***" },
         ]);
         assert.equal(lastError, "bad *** ***");

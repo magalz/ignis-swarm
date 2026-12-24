@@ -353,16 +353,49 @@ export function cutsSecret(text, at, secrets) {
   return redactionCandidates(secrets).some((s) => text.slice(Math.max(0, at - s.length + 1), at + s.length - 1).includes(s));
 }
 
-export function splitRedactedText(text, secrets) {
-  let heldLength = 0;
+export function markSecrets(text, secrets) {
+  const marks = new Uint8Array(text.length);
   for (const secret of redactionCandidates(secrets)) {
+    let end = 0;
+    for (let at = text.indexOf(secret); at !== -1; at = text.indexOf(secret, at + 1)) {
+      marks.fill(1, Math.max(at, end), at + secret.length);
+      end = at + secret.length;
+    }
+  }
+  return marks;
+}
+
+export function hideMarked(text, marks) {
+  let out = "";
+  for (let at = 0; at < text.length; ) {
+    const from = marks.indexOf(1, at);
+    if (from === -1 || from >= text.length) return out + text.slice(at);
+    out += `${text.slice(at, from)}***`;
+    const to = marks.indexOf(0, from);
+    at = to === -1 ? text.length : to;
+  }
+  return out;
+}
+
+export function heldSuffixLength(text, secrets) {
+  const candidates = redactionCandidates(secrets);
+  let heldLength = 0;
+  for (const secret of candidates) {
     for (let length = Math.min(secret.length - 1, text.length); length > heldLength; length -= 1) {
       if (text.endsWith(secret.slice(0, length))) heldLength = length;
     }
   }
-  let cut = text.length - heldLength;
-  while (cutsSecret(text, cut, secrets)) cut -= 1;
-  return { shown: redactSecretValues(text.slice(0, cut), secrets), held: text.slice(cut) };
+  if (heldLength === 0) return 0;
+  const cut = text.length - heldLength;
+  const cutSecretStarts = candidates
+    .map((secret) => text.indexOf(secret, cut - secret.length + 1))
+    .filter((start) => start !== -1);
+  return text.length - Math.min(cut, ...cutSecretStarts);
+}
+
+export function splitRedactedText(text, secrets) {
+  const cut = text.length - heldSuffixLength(text, secrets);
+  return { shown: hideMarked(text.slice(0, cut), markSecrets(text, secrets)), held: text.slice(cut) };
 }
 
 function jsonByteLength(obj) {
