@@ -1188,6 +1188,82 @@ for (const [command, decision] of [
   });
 }
 
+const WRAPPERS = [
+  "eval", "eval --", "command eval", "coproc", "coproc NAME while",
+  "env --unset X", "env --unset=X", "env --chdir DIR", "env --chdir=DIR", "env -iu X", "env -i0u X", "env -iC DIR", "env -a name", "env --argv0 name",
+  "env -S", "env -iS", "env -i -S", "env --split-string", "env -S '-u X'", "env --split-string='-i A=1'", "env -S'-iu X'",
+  "exec -a name", "exec -ca name", "exec -cla name", "exec -c",
+  "sudo --user X", "sudo --user=X", "sudo --group X", "sudo --chdir X", "sudo --host X", "sudo --prompt X", "sudo --chroot X", "sudo --role X", "sudo --type X",
+  "sudo --other-user X", "sudo --close-from 3", "sudo --command-timeout 5", "sudo -n --user X --group Y", "sudo -r X", "sudo -t X", "sudo -nu X", "sudo -nEu X -g Y", "sudo -nuX",
+  "doas --user X", "doas -nu X", "doas -a X",
+  "timeout -vk 2 5", "timeout -vs KILL 5", "xargs -rn 1", "xargs -0I {}", "xargs -rn1", "watch -tn 5", "ionice -tc 3", "strace -fo out.txt", "flock -nw 5 /tmp/lock", "ssh -tp 22 host",
+  "A+=x", "A[1]=x", "A[1]+=x", "A[$i]=x B+=y", "env A+=x", "exec -a name sudo -nu X env --unset Y",
+];
+
+for (const wrapper of WRAPPERS) {
+  test(`evaluateCommand reads the command behind ${JSON.stringify(wrapper)}`, () => {
+    for (const command of [
+      "rm -rf /", "git reset --hard", "git push -f origin main", "git clean -fd", "bash -c 'git reset --hard'", "rm -rf ./a", "git status", "git push origin main", "echo git reset --hard", "ls /",
+    ]) {
+      same(`${wrapper} ${command}`, command);
+      same(`true && ${wrapper} ${command} | cat`, command);
+      same(`${wrapper} ${command} 2>&1`, command);
+      same(`2>x ${wrapper} ${command}`, command);
+    }
+    assert.equal(evaluateCommand(`${wrapper} rm -rf /`)?.decision, "deny");
+  });
+}
+
+for (const [command, plain] of [
+  ["eval 'rm -rf /'", "rm -rf /"],
+  ['eval "git reset --hard"', "git reset --hard"],
+  ["eval 'echo ok; git reset' --hard", "git reset --hard"],
+  ["eval git 'push -f' origin main", "git push -f origin main"],
+  ["eval \"eval 'rm -rf /'\"", "rm -rf /"],
+  ["bash -c \"eval 'rm -rf /'\"", "rm -rf /"],
+  ["eval 'ls /'", "ls /"],
+  ["eval \"echo 'rm -rf /'\"", "echo 'rm -rf /'"],
+  ['eval "$(ssh-agent -s)"', "ls"],
+  ["eval", "ls"],
+  ["env -S 'rm -rf /'", "rm -rf /"],
+  ["env -S 'rm -rf' /", "rm -rf /"],
+  ["env -S'git reset' --hard", "git reset --hard"],
+  ["env -iS 'git reset --hard'", "git reset --hard"],
+  ["env --split-string='git reset --hard'", "git reset --hard"],
+  ["env --split-string 'git push' -f origin main", "git push -f origin main"],
+  ["env --split-string= rm -rf /", "rm -rf /"],
+  ["env -S 'bash -c' 'git reset --hard'", "git reset --hard"],
+  ["env -S 'env -S \"git reset\"' --hard", "git reset --hard"],
+  ["env -S 'git status'", "git status"],
+  ["env -S 'echo' 'git reset --hard'", "echo 'git reset --hard'"],
+  ["env -S", "ls"],
+  ["env -uS ls", "ls"],
+  ["coproc { rm -rf /; }", "rm -rf /"],
+  ["coproc NAME { rm -rf /; }", "rm -rf /"],
+  ["coproc NAME (rm -rf /)", "rm -rf /"],
+  ["coproc NAME if git reset --hard; then ls; fi", "git reset --hard"],
+  ["coproc NAME until git reset --hard; do ls; done", "git reset --hard"],
+  ["coproc NAME { git status; }", "git status"],
+  ["echo 'git reset --hard' | exec -a name bash", "git reset --hard"],
+  ["echo 'git reset --hard' | env --unset X sh", "git reset --hard"],
+  ["env --unset X git commit -m (Get-Content x) -n", "git commit -n"],
+  ["exec -a", "ls"],
+  ["sudo --user", "ls"],
+  ["sudo -nu", "ls"],
+]) {
+  test(`evaluateCommand judges ${JSON.stringify(command)} like ${JSON.stringify(plain)}`, () => {
+    same(command, plain);
+  });
+}
+
+for (const command of [
+  "sudo --user rm -rf /", "sudo -nu rm -rf /", "exec -a rm -rf /", "env -iu rm -rf /", "env --unset git reset --hard", "A[1]=/rm -rf /", "exec -a git push -f origin main",
+]) {
+  test(`evaluateCommand still denies ${JSON.stringify(command)}`, () => {
+    assert.equal(evaluateCommand(command)?.decision, "deny");
+  });
+}
+
 test("evaluateCommand reads a Windows home that is written as a Git Bash path", { skip: !WINDOWS }, () => {
   for (const target of ["/c/Users/fakeuser", "/c/Users/fakeuser/*", "C:\\Users\\fakeuser"]) {
     assert.equal(withFakeHome("/c/Users/fakeuser", () => evaluateCommand(`rm -rf ${target}`))?.decision, "deny", target);
