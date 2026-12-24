@@ -104,7 +104,7 @@ const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const EXEC_END = new Set([";", "+", "\\"]);
 const SH_COMMAND_FLAG = /^-[A-Za-z0-9]*c[A-Za-z0-9]*$/;
 const SH_LETTERS_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
-const SH_STDIN_FLAG = /^-[A-Za-z]*s[A-Za-z]*$/;
+const SH_STDIN_FLAG = /^-[A-Za-z0-9]*s[A-Za-z0-9]*$/;
 const SH_SHORT_OPTIONS = /^[-+][A-Za-z0-9]*$/;
 const SH_LONG_OPTION = /^[-+]-(?:[A-Za-z_][\w-]*(?:=[\w-]+)?)?$/;
 const SH_OPTION_NAME = /^\w[\w-]*$/;
