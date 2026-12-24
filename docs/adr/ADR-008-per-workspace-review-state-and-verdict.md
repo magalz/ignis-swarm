@@ -29,9 +29,9 @@ scope: [scripts/broker/review-state.mjs, hooks/subagent-gate.mjs, scripts/run-bl
 `scripts/broker/review-state.mjs` keeps one JSON file per workspace root and Phase 4 reviewer: `<dataDir>/blind-review/<sha256(key)>.json` for the blind reviewer and `<dataDir>/acceptance-review/<sha256(key)>.json` for the acceptance auditor, where `key` is the real path of the git top-level (lowercased on Windows). It holds `{version, role, key, status, reason, headSha, timestampMs, allowedSwarmModels}`, and for a `swarm_handoff` also the place in the chain and a hash of the chain. Nothing is shared and nothing is locked.
 
 ### 2. States
-- `reviewed`: a reviewer returned a verdict. Native review is not needed.
-- `empty`: the diff was empty. Native review is not needed.
-- `swarm_handoff`: the next steps of the chain are swarm workers. The record names their models, and only these may start (ADR-021, ADR-029).
+- `reviewed`: a reviewer returned a verdict. No swarm reviewer starts for it.
+- `empty`: the diff was empty. No swarm reviewer starts for it.
+- `swarm_handoff`: the next steps of the chain are swarm workers. The record names their models, and only these may start, besides those that need no record (section 4; ADR-021, ADR-029).
 - `blocked`: no step gave a verdict (missing CLI, spawn error, non-zero exit, empty or verdict-less output, bad diff, unconfigured chain). The phase stops.
 
 The runners derive the state from the result: a zero-byte diff gives `empty` (for the acceptance auditor only without a plan, because with a plan it still runs); otherwise `reviewStatus` gives `swarm_handoff` for a handoff, `blocked` for a blocked result and `reviewed` for anything else. Each runner is the only writer of the records of its reviewer.

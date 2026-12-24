@@ -27,7 +27,7 @@ About half of the new processes were console hosts. Windows makes one for each p
 ## Decision
 - **Local runs** use `--test-concurrency=8`. A computer with fewer than 10 processors leaves the option out, because its default is not higher.
 - **CI** keeps the default of Node. Its machines have 3 or 4 processors and run 2 or 3 files at a time; 8 would raise their load.
-- **`runGit` and `runNode` of `tests/helpers.mjs`** start their program without `windowsHide`. It then uses the console that the test file already has, and opens no window. Other test code and the plugin itself keep the option: their parent may have no console, and then a window would open.
+- **`runGit` and `runNode` of `tests/helpers.mjs`** start their program without `windowsHide`. It then uses the console that the test file already has, and opens no window. A test run without any console (started by a program with no window) would open windows; the terminal and the CI have one. Other test code and the plugin itself keep the option: their parent may have no console, and then a window would open.
 - No test starts the `agy` of the machine.
 
 ## Rejected
