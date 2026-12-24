@@ -324,6 +324,7 @@ export function invokeCli(cmd, args, { cwd, input, timeoutMs, env } = {}) {
     input,
     encoding: "utf8",
     timeout: timeoutMs,
+    maxBuffer: Infinity,
     windowsHide: true,
     ...resolved.options,
     ...(env !== undefined ? { env } : {}),

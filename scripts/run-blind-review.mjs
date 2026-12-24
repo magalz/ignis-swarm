@@ -101,6 +101,10 @@ function validateCommonOptions(opts) {
   if (!Number.isInteger(opts.startIndex) || opts.startIndex < 0) {
     throw new Error(`invalid --start-index: ${opts.startIndex}`);
   }
+  const timeoutMs = opts.timeoutMs ?? null;
+  if (timeoutMs !== null && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    throw new Error(`invalid --timeout-ms: ${timeoutMs}`);
+  }
 }
 
 export function parseArgs(argv) {
@@ -132,7 +136,12 @@ export function parseArgs(argv) {
       opts.startIndex = Number(raw);
     } else if (arg === "--timeout-ms") {
       if (i + 1 >= argv.length) throw new Error("missing value for --timeout-ms");
-      opts.timeoutMs = Number(argv[++i]);
+      const raw = argv[++i];
+      const parsed = Number(raw);
+      if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) {
+        throw new Error(`invalid --timeout-ms: ${raw}`);
+      }
+      opts.timeoutMs = parsed;
     } else if (arg === "--fallback") {
       opts.fallback = true;
     } else if (arg === "--json") {
@@ -146,9 +155,7 @@ export function parseArgs(argv) {
 
   validateCommonOptions(opts);
 
-  if (opts.timeoutMs === null || Number.isNaN(opts.timeoutMs) || opts.timeoutMs <= 0) {
-    opts.timeoutMs = opts.smokeTest ? DEFAULT_SMOKE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
-  }
+  opts.timeoutMs ??= opts.smokeTest ? DEFAULT_SMOKE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 
   return opts;
 }
@@ -578,6 +585,7 @@ function resolveBlindExecution(rawOpts) {
   };
 
   validateCommonOptions(opts);
+  opts.timeoutMs ??= DEFAULT_TIMEOUT_MS;
 
   if (opts.smokeTest) {
     if (opts.backend !== "claude" && opts.backend !== "codex" && opts.backend !== "agy") {
