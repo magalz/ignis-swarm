@@ -3,6 +3,7 @@ import { reasoningKeys } from "./providers/deepseek.mjs";
 const DEFAULT_MAX_TOKENS = 32_000;
 const SIDE_CALL_EFFORT = "low";
 const REFUSAL = "The model refused this request.";
+const EMPTY_FIELDS = { text: { text: "" }, thinking: { thinking: "", signature: "" } };
 const FINISH_REASONS = new Map([
   ["tool_use", "tool_calls"],
   ["max_tokens", "length"],
@@ -173,13 +174,21 @@ function toChatUsage({ inputTokens, cachedReadTokens, cacheWriteTokens, outputTo
   };
 }
 
+function joinText(blocks, field) {
+  return blocks.filter(({ type }) => type === field).map((block) => block[field]).join("");
+}
+
+function refusalText(blocks, stopReason) {
+  if (stopReason !== "refusal") return "";
+  return joinText(blocks, "text") ? `\n\n${REFUSAL}` : REFUSAL;
+}
+
 function toChatMessage(blocks, stopReason) {
-  const textOf = (wanted, field) => blocks.filter(({ type }) => type === wanted).map((block) => block[field]).join("");
-  const thinking = textOf("thinking", "thinking");
+  const thinking = joinText(blocks, "thinking");
   const calls = blocks.filter(({ type }) => type === "tool_use");
   return {
     role: "assistant",
-    content: textOf("text", "text") + (stopReason === "refusal" ? REFUSAL : ""),
+    content: joinText(blocks, "text") + refusalText(blocks, stopReason),
     ...(thinking && { reasoning_content: thinking }),
     ...(calls.length > 0 && {
       tool_calls: calls.map(({ id, name, input }) => ({
@@ -230,12 +239,10 @@ export class MessagesStream {
   #reasoning;
   #head;
   #pending = "";
-  #startUsage = {};
+  #reportedUsage = {};
   #stopReason = null;
   #blocks = [];
-  #callCount = 0;
-  #call = null;
-  #hasCutCall = false;
+  #calls = new Map();
   #isDone = false;
 
   constructor({ model, reasoning }) {
@@ -257,24 +264,27 @@ export class MessagesStream {
 
   #readLine(line) {
     if (this.#isDone || !line.startsWith("data:")) return [];
-    const event = parseObject(line.slice(5));
-    return event ? this.#readEvent(event) : this.#fail();
+    try {
+      return this.#readEvent(parseObject(line.slice(5)));
+    } catch {
+      return this.#fail();
+    }
   }
 
   #readEvent(event) {
     switch (event.type) {
       case "message_start":
         this.#head.id = event.message.id;
-        this.#startUsage = event.message.usage ?? {};
+        this.#reportedUsage = event.message.usage ?? {};
         return [this.#chunk({ role: "assistant" })];
       case "content_block_start":
         return this.#startBlock(event);
       case "content_block_delta":
-        return this.#readDelta(this.#blocks[event.index], event.delta);
+        return this.#readDelta(event);
       case "content_block_stop":
-        return this.#stopBlock(this.#blocks[event.index]);
+        return this.#stopBlock(event);
       case "message_delta":
-        this.#stopReason = event.delta?.stop_reason ?? this.#stopReason;
+        this.#stopReason = event.delta.stop_reason ?? this.#stopReason;
         this.#readUsage(event.usage);
         return [];
       case "message_stop":
@@ -287,16 +297,19 @@ export class MessagesStream {
   }
 
   #startBlock({ index, content_block: block }) {
-    this.#blocks[index] = { ...block };
+    this.#blocks[index] = { type: block.type, ...EMPTY_FIELDS[block.type], ...block };
     if (block.type === "text") return this.#textChunks("content", block.text);
     if (block.type !== "tool_use") return [];
-    this.#call = { index: this.#callCount, json: "" };
-    this.#callCount += 1;
+    const call = { index: this.#calls.size, json: "", isWhole: false };
+    this.#calls.set(index, call);
     const { id, name } = block;
-    return [this.#chunk({ tool_calls: [{ index: this.#call.index, id, type: "function", function: { name, arguments: "" } }] })];
+    return [this.#chunk({ tool_calls: [{ index: call.index, id, type: "function", function: { name, arguments: "" } }] })];
   }
 
-  #readDelta(block, delta) {
+  #readDelta({ index, delta }) {
+    const block = this.#blocks[index];
+    if (!block) return this.#fail();
+    const call = this.#calls.get(index);
     switch (delta.type) {
       case "text_delta":
         block.text += delta.text;
@@ -308,36 +321,41 @@ export class MessagesStream {
         block.signature += delta.signature;
         return [];
       case "input_json_delta":
-        this.#call.json += delta.partial_json;
-        return this.#argumentChunks(delta.partial_json);
+        if (!call) return [];
+        call.json += delta.partial_json;
+        return this.#argumentChunks(call, delta.partial_json);
       default:
         return [];
     }
   }
 
-  #stopBlock(block) {
-    if (block.type !== "tool_use") return [];
-    if (!this.#call.json) return this.#argumentChunks(JSON.stringify(block.input));
-    const input = parseObject(this.#call.json);
-    if (input) block.input = input;
-    else this.#hasCutCall = true;
-    return [];
+  #stopBlock({ index }) {
+    const block = this.#blocks[index];
+    if (!block) return this.#fail();
+    const call = this.#calls.get(index);
+    if (!call) return [];
+    const input = call.json ? parseObject(call.json) : block.input;
+    call.isWhole = input !== null;
+    if (call.isWhole) block.input = input;
+    return call.json ? [] : this.#argumentChunks(call, JSON.stringify(input));
   }
 
   #readUsage(usage) {
     const given = Object.entries(usage ?? {}).filter(([, value]) => value !== null);
-    if (given.length > 0) this.usage = readMessagesUsage({ ...this.#startUsage, ...Object.fromEntries(given) });
+    if (given.length === 0) return;
+    this.#reportedUsage = { ...this.#reportedUsage, ...Object.fromEntries(given) };
+    this.usage = readMessagesUsage(this.#reportedUsage);
   }
 
   #finish() {
     this.#isDone = true;
     const stopReason = this.#stopReason;
-    if (!this.#hasCutCall) {
-      const blocks = this.#blocks;
+    const blocks = this.#blocks;
+    if ([...this.#calls.values()].every(({ isWhole }) => isWhole)) {
       rememberAnswer({ blocks, message: toChatMessage(blocks, stopReason), stopReason, reasoning: this.#reasoning });
     }
     return [
-      ...this.#textChunks("content", stopReason === "refusal" ? REFUSAL : ""),
+      ...this.#textChunks("content", refusalText(blocks, stopReason)),
       this.#chunk({}, finishReason(stopReason)),
       ...(this.usage ? [{ ...this.#head, choices: [], usage: toChatUsage(this.usage) }] : []),
     ];
@@ -353,8 +371,8 @@ export class MessagesStream {
     return text ? [this.#chunk({ [field]: text })] : [];
   }
 
-  #argumentChunks(text) {
-    return text ? [this.#chunk({ tool_calls: [{ index: this.#call.index, function: { arguments: text } }] })] : [];
+  #argumentChunks(call, text) {
+    return text ? [this.#chunk({ tool_calls: [{ index: call.index, function: { arguments: text } }] })] : [];
   }
 
   #chunk(delta, finish_reason = null) {

@@ -373,7 +373,7 @@ describe("anthropic-format: the stream", () => {
 
   it("fails when the answer is cut or a line is not readable", () => {
     const text = openingEvents([{ type: "text", text: "Half" }]).map(line).join("");
-    for (const pieces of [[], [text], [text, 'data: {"type":"mess'], [text, "data: {broken}\n"]]) {
+    for (const pieces of [[], [text], [text, 'data: {"type":"mess'], [text, "data: {broken}\n"], [text, "data: 5\n", line({ type: "message_stop" })]]) {
       const reasoning = store();
       const { stream, chunks } = readStream(pieces, reasoning);
       assert.equal(chunks.at(-1).error.code, "incomplete_answer");
