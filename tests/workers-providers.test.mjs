@@ -70,11 +70,11 @@ describe("provider registry", () => {
     for (const entry of PROVIDERS.values()) assert.equal(Object.isFrozen(entry), true);
   });
 
-  it("has DeepSeek, OpenRouter and OpenCode ready, and only DeepSeek with an address from the environment", () => {
-    assert.deepEqual([...READY_PROVIDER_IDS], ["deepseek", "openrouter", "opencode"]);
+  it("has every provider ready, and only DeepSeek with an address from the environment", () => {
+    assert.deepEqual([...READY_PROVIDER_IDS], ["deepseek", "openrouter", "opencode", "commandcode"]);
     assert.deepEqual(
       [...PROVIDERS.values()].map((p) => [p.ready, p.baseUrlEnv]),
-      [[true, "DEEPSEEK_BASE_URL"], [true, null], [true, null], [false, null]],
+      [[true, "DEEPSEEK_BASE_URL"], [true, null], [true, null], [true, null]],
     );
   });
 
@@ -82,18 +82,6 @@ describe("provider registry", () => {
     assert.equal(providerOf("deepseek").label, "DeepSeek");
     for (const bad of ["other", "", "constructor", undefined, null]) {
       assert.throws(() => providerOf(bad), /Unknown provider/);
-    }
-  });
-
-  it("throws in every function of a provider that is not ready", () => {
-    const names = ["readModels", "headers", "adaptRequest", "retryRequest", "keyCheck", "readKeyCheck", "explainError", "priceFactor"];
-    for (const id of ["commandcode"]) {
-      const entry = providerOf(id);
-      assert.deepEqual(entry.builtinModels, []);
-      for (const name of names) {
-        assert.equal(typeof entry[name], "function", `${id}.${name}`);
-        assert.throws(() => entry[name]({}, {}), /not ready/, `${id}.${name}`);
-      }
     }
   });
 
