@@ -387,6 +387,44 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
   });
 });
 
+describe("review runners: a --timeout-ms that is not a finite positive number", () => {
+  for (const [role, runner, input, runs] of [
+    ["plan", PLAN_RUNNER, "plan", [runPlanReview, runPlanReviewAsync]],
+    ["blind", BLIND_RUNNER, "base", [runBlindReview, runBlindReviewAsync]],
+    ["acceptance", ACCEPTANCE_RUNNER, "base", [runAcceptanceReview, runAcceptanceReviewAsync]],
+  ]) {
+    it(`is refused by the ${role} runner on the command line`, async () => {
+      await withEnv(async ({ iso, repo }) => {
+        for (const value of ["0", "-5", "abc", "Infinity", "", " "]) {
+          const res = runNode(runner, [`--${input}`, "HEAD", "--cwd", repo, "--timeout-ms", value], { env: iso.env });
+          assert.deepEqual(
+            { status: res.status, stdout: res.stdout, stderr: res.stderr },
+            { status: 1, stdout: "", stderr: `invalid --timeout-ms: ${value}\n` }
+          );
+        }
+      });
+    });
+
+    it(`is refused by the ${role} runner in the options`, async () => {
+      await withEnv(async ({ iso, repo }) => {
+        await withProcessEnv(
+          { IGNIS_BROKER_HOME: iso.dirs.brokerHome, IGNIS_BROKER_DATA: iso.dirs.brokerData },
+          async () => {
+            for (const run of runs) {
+              for (const timeoutMs of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "1000"]) {
+                await assert.rejects(
+                  async () => run({ [input]: "HEAD", cwd: repo, timeoutMs }),
+                  { message: `invalid --timeout-ms: ${timeoutMs}` }
+                );
+              }
+            }
+          }
+        );
+      });
+    });
+  }
+});
+
 describe("review runners: records of earlier reviews", () => {
   for (const [role, runner] of [
     ["plan", PLAN_RUNNER],

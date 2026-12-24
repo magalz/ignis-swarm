@@ -218,6 +218,15 @@ describe("headless-cli: invokeCli and invokeBackend", () => {
     });
   });
 
+  it("invokeCli returns an answer of more than 1 MiB", () => {
+    withTempDir((dir) => {
+      const stub = writeStub(dir, "long-answer.mjs", 'process.stdout.write("a".repeat(3 * 1024 * 1024));\n');
+      const res = invokeCli(stub, [], { cwd: dir, timeoutMs: 15_000 });
+      assert.equal(res.error?.code, undefined);
+      assert.equal(res.stdout.length, 3 * 1024 * 1024);
+    });
+  });
+
   it("invokeCli returns ENOENT error object when a bare CLI binary is missing", () => {
     const res = invokeCli("ignis-missing-cli-binary-9999", [], {
       cwd: process.cwd(),
