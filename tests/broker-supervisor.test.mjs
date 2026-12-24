@@ -696,12 +696,12 @@ async function startHttpMcp(t, label, answer = () => false) {
     req.on("end", () => {
       const msg = JSON.parse(body);
       counts[msg.method] = (counts[msg.method] || 0) + 1;
+      if (answer(res, msg)) return;
       if (msg.id === undefined) {
         res.writeHead(202);
         res.end();
         return;
       }
-      if (answer(res, msg)) return;
       const results = {
         initialize: { protocolVersion: "2025-06-18", capabilities: { tools: {} } },
         "tools/list": { tools: [{ name: `${label}-tool`, description: label, inputSchema: { type: "object" } }] },
@@ -1036,11 +1036,11 @@ for (const action of ["shutdown", "restart"]) {
   });
 }
 
-for (const action of ["shutdown", "restart"]) {
-  test(`a ${action} during an http connect ends its request at once`, async (t) => {
+for (const [action, method] of ["shutdown", "restart"].flatMap((name) => [[name, "initialize"], [name, "notifications/initialized"]])) {
+  test(`a ${action} during the ${method} of an http connect ends its request at once`, async (t) => {
     let closed = null;
     const server = await startHttpMcp(t, "global", (res, msg) => {
-      if (msg.method !== "initialize" || closed !== null) return false;
+      if (msg.method !== method || closed !== null) return false;
       closed = false;
       res.on("close", () => (closed = true));
       return true;
@@ -1084,7 +1084,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 `
   );
   const runs = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(Number) : []);
-  return { config: { transport: "stdio", command: process.execPath, args: [script] }, runs };
+  return { config: { transport: "stdio", command: process.execPath, args: [script] }, runs, log };
 }
 
 const LOST_HTTP_CALLS = {
@@ -1199,7 +1199,7 @@ for (const retryOnTransportError of [true, false]) {
   });
 }
 
-for (const [code, repeated] of [["ENOTFOUND", true], ["EAI_AGAIN", true], ["ECONNRESET", false]]) {
+for (const [code, repeated] of [["ENOTFOUND", true], ["EAI_AGAIN", true], ["UND_ERR_CONNECT_TIMEOUT", true], ["ECONNRESET", false]]) {
   test(`a call whose request fails with ${code} is ${repeated ? "repeated" : "not repeated"}`, async (t) => {
     const local = await startHttpMcp(t, "local");
     const { sup, repo } = httpSupervisor(t, { global: { url: local.url } });
@@ -1278,3 +1278,150 @@ for (const retryOnTransportError of [true, false]) {
     });
   }
 }
+
+async function closedUrl(t) {
+  const { server, port } = await listen(t, () => {});
+  await within(new Promise((resolve) => server.close(resolve)), "the port to close");
+  return `http://127.0.0.1:${port}/`;
+}
+
+/** The url of a server that sends every request on to `url`, as a server does for /mcp and /mcp/. */
+async function redirectTo(t, url) {
+  const { port } = await listen(t, (req, res) => {
+    req.resume();
+    req.on("end", () => res.writeHead(307, { Location: url }).end());
+  });
+  return `http://127.0.0.1:${port}/mcp`;
+}
+
+for (const behindRedirect of [false, true]) {
+  for (const [status, target] of [[302, "a closed port"], [303, "a closed port"], [303, "a 404"]]) {
+    test(`a call answered with ${status} to ${target} ${behindRedirect ? "by a server behind a redirect " : ""}runs once`, async (t) => {
+      const missing = await listen(t, (req, res) => res.writeHead(404).end("gone"));
+      const location = target === "a 404" ? `http://127.0.0.1:${missing.port}/` : await closedUrl(t);
+      const local = await startHttpMcp(t, "local", (res, msg) => {
+        if (msg.method === "initialize") res.setHeader("Mcp-Session-Id", "s");
+        if (msg.method !== "tools/call") return false;
+        res.writeHead(status, { Location: location }).end();
+        return true;
+      });
+      const global = await startHttpMcp(t, "global");
+      const { sup, home, repo } = httpSupervisor(t, {
+        local: { url: behindRedirect ? await redirectTo(t, local.url) : local.url },
+        global: { url: global.url, cliFallback: "memtrace" },
+      });
+      setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(home));
+      try {
+        await assert.rejects(within(sup.call({ ...FIND, cwd: repo }), "the call"), MAY_HAVE_RUN);
+        assert.equal(local.counts["tools/call"], 1);
+        assert.deepEqual(global.counts, {});
+        assert.deepEqual(sup.recentFallbacks, []);
+      } finally {
+        await stop(sup);
+      }
+    });
+  }
+}
+
+test("a server behind a redirect answers calls and tool lists", async (t) => {
+  const server = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, { global: { url: await redirectTo(t, server.url) } });
+  try {
+    const res = await within(sup.call({ ...FIND, cwd: repo }), "the call");
+    assert.equal(res.content[0].text, "global");
+    const listed = await within(sup.list({ server: "demo", cwd: repo }), "the tool list");
+    assert.deepEqual(listed.tools.map((tool) => tool.name), ["global-tool"]);
+    assert.equal(server.counts.initialize, 1);
+    assert.equal(server.counts["tools/call"], 1);
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("a repeated call during which the new server crashes is not repeated again", async (t) => {
+  const local = writeLossyStdioServer(mk(t, "ignis-twice-"), "process.exit(1);");
+  fs.writeFileSync(local.log, "0\n");
+  const global = await startHttpMcp(t, "global");
+  const { sup, home, repo } = httpSupervisor(t, { local: local.config, global: { url: global.url, cliFallback: "memtrace" } });
+  setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(home));
+  const call = () => within(sup.call({ ...FIND, cwd: repo }), "the call");
+  try {
+    await call();
+    const [{ adapter }] = [...sup.pool.values()];
+    const { pid } = adapter.proc;
+    process.kill(pid, "SIGKILL");
+    await waitUntil("the end of the server", () => !adapter.alive);
+    adapter.isAlive = async () => true;
+    fs.rmSync(local.log);
+
+    await assert.rejects(call, MAY_HAVE_RUN);
+    assert.equal(local.runs().length, 1);
+    assert.notEqual(local.runs()[0], pid);
+    assert.deepEqual(global.counts, {});
+    assert.deepEqual(sup.recentFallbacks, []);
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("a 404 to a call sent without a session is not an expired session, also when another call got one meanwhile", async (t) => {
+  const held = [];
+  const server = await startHttpMcp(t, "global", (res, msg) => {
+    if (msg.method !== "tools/call") return false;
+    held.push({ res, id: msg.id });
+    return true;
+  });
+  const { sup, repo } = httpSupervisor(t, { global: { url: server.url } });
+  const call = () => within(sup.call({ ...FIND, cwd: repo }), "the call");
+  try {
+    const outcomes = [call(), call()].map((promise) => promise.then(() => "answered", (err) => err.message));
+    await waitUntil("both calls", () => held.length === 2);
+    const [first, second] = held;
+    first.res.writeHead(200, { "Content-Type": "application/json", "Mcp-Session-Id": "s" });
+    first.res.end(JSON.stringify({ jsonrpc: "2.0", id: first.id, result: { content: [] } }));
+    assert.equal(await Promise.race(outcomes), "answered");
+    second.res.writeHead(404).end("nothing here");
+    const settled = await within(Promise.all(outcomes), "both callers", 5000);
+    assert.match(settled.find((text) => text !== "answered") ?? "", MAY_HAVE_RUN);
+    assert.equal(server.counts["tools/call"], 2);
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("a call whose write fails with another error than a closed pipe is not repeated", async (t) => {
+  const local = writeLossyStdioServer(mk(t, "ignis-write-"), "");
+  const global = await startHttpMcp(t, "global");
+  const { sup, repo } = httpSupervisor(t, { local: local.config, global: { url: global.url } });
+  const call = () => within(sup.call({ ...FIND, cwd: repo }), "the call");
+  try {
+    await call();
+    const [{ adapter }] = [...sup.pool.values()];
+    t.mock.method(adapter.proc.stdin, "write", (line, callback) => callback(Object.assign(new Error("write EOF"), { code: "EOF" })));
+    await assert.rejects(call, MAY_HAVE_RUN);
+    assert.equal(local.runs().length, 1);
+    assert.deepEqual(global.counts, {});
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("a stop does not wait for the connect of a program that has exited while its child holds the output", async (t) => {
+  const script = path.join(mk(t, "ignis-exited-"), "exits.mjs");
+  fs.writeFileSync(
+    script,
+    `import { spawn } from "node:child_process";
+spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true, windowsHide: true }).unref();
+process.exit(0);
+`
+  );
+  const { sup, repo } = httpSupervisor(t, { global: { transport: "stdio", command: process.execPath, args: [script] } });
+  const outcome = Promise.allSettled([sup.call({ ...FIND, cwd: repo })]);
+  await waitUntil("the connect", () => sup.pendingConnects.size === 1);
+  const [{ adapter }] = [...sup.pendingConnects.values()];
+  await new Promise((resolve) => adapter.proc.once("exit", resolve));
+  const startedAt = performance.now();
+  await stop(sup);
+  assert.ok(performance.now() - startedAt < 2500, "the stop waited for the connect");
+  await within(outcome, "the caller");
+});
