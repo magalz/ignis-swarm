@@ -2106,3 +2106,89 @@ for (const [zone, updated, worker, board] of [
     assert.deepEqual(times("pane-board"), [board, "2026-12-10 15:31:15", ""]);
   });
 }
+
+async function showAnswer(text, mutate = () => {}) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  snapshot.workers = [{ ...snapshot.workers[0], lastResponsePreview: text }];
+  mutate(snapshot);
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: snapshot },
+  });
+  const inside = (node) => ({
+    text: node.textContent,
+    links: node.querySelectorAll("[title]").map((link) => [link.textContent, link.getAttribute("title")]),
+    clickable: node.querySelectorAll("a").length + node.querySelectorAll("[href]").length,
+  });
+  return { ...panel, inside, preview: inside(panel.document.querySelector(".worker-preview")) };
+}
+
+test("shows a Markdown link of the last answer as its label, with the address as the tooltip only", async () => {
+  const file = "file:///C:/Repos/demo/count.mjs";
+  for (const [answer, text, links] of [
+    ["Wrote [count.mjs](" + file + ").", "Wrote count.mjs.", [["count.mjs", file]]],
+    ["[a](x) and [b](y)", "a and b", [["a", "x"], ["b", "y"]]],
+    ["[a](x(1).mjs)", "a", [["a", "x(1).mjs"]]],
+    ["[a](<C:/My Files/x.mjs>)", "a", [["a", "C:/My Files/x.mjs"]]],
+    ['[a](x "a title")', "a", [["a", "x"]]],
+    ["[list[0]](x)", "list[0]", [["list[0]", "x"]]],
+    ["[open [a](x)", "[open a", [["a", "x"]]],
+    ["[<b>bold</b>](javascript:alert(1))", "<b>bold</b>", [["<b>bold</b>", "javascript:alert(1)"]]],
+  ]) {
+    const { preview, document } = await showAnswer(answer);
+    assert.deepEqual(preview, { text, links, clickable: 0 }, answer);
+    assert.equal(document.querySelectorAll("b").length, 0);
+  }
+});
+
+test("leaves a text that is not a complete link as it is", async () => {
+  for (const answer of [
+    "plain", "[a]", "[a] (x)", "[a](x", "[a](x(1)", "[a]()", "[](x)", "a](x)", "[a](see the notes)",
+    "[a\nb](x)", "[a](x\ny)", "\\[a](x)", "[a][b]", "](", "[[[", ")](",
+  ]) {
+    assert.deepEqual((await showAnswer(answer)).preview, { text: answer, links: [], clickable: 0 }, answer);
+  }
+});
+
+test("shows links as labels on the board, in the feed of a native worker and in the answer of a reviewer", async () => {
+  const answer = "See [count.mjs](file:///C:/count.mjs).";
+  const { document, inside } = await showAnswer("x", (snapshot) => {
+    snapshot.selected.events = [{ seq: 1, agent: "w1", text: answer }];
+    snapshot.swarm = { id: "s1", boardMessages: [{ seq: 1, agent: "w1", text: answer }] };
+  });
+  const expected = { text: "See count.mjs.", links: [["count.mjs", "file:///C:/count.mjs"]], clickable: 0 };
+  assert.deepEqual(document.querySelectorAll(".event-body").map(inside), [expected, expected]);
+
+  const reviewer = await showAnswer("x", (snapshot) => {
+    snapshot.workers[0].source = "reviewer";
+    snapshot.selected.review = { role: "blind", outputPreview: answer };
+  });
+  assert.deepEqual(reviewer.inside(reviewer.document.querySelector(".review-preview")), expected);
+});
+
+test("does not change a diff that contains a link", async () => {
+  const line = "+See [count.mjs](file:///C:/count.mjs).";
+  const { document } = await showAnswer("x", (snapshot) => {
+    snapshot.selected.diff.patch = line;
+  });
+  assert.equal(document.querySelector(".diff-line").textContent, line);
+});
+
+test("reads a very long answer without delay", async () => {
+  const size = 100_000;
+  for (const answer of [
+    "[".repeat(size),
+    "](".repeat(size),
+    "[a](".repeat(size),
+    "[".repeat(size) + "](".repeat(size),
+    "[a](x ".repeat(size) + ")".repeat(size),
+    "(".repeat(size) + "[a](" + ")".repeat(size),
+  ]) {
+    const started = performance.now();
+    const { preview } = await showAnswer(answer);
+    assert.ok(performance.now() - started < 2_000, answer.slice(0, 8));
+    assert.ok(preview.text.length > 0);
+  }
+});
