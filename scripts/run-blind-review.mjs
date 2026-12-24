@@ -29,8 +29,10 @@ import {
   VALID_EXECUTION_CONTEXTS,
   buildClaudeArgs,
   buildCodexArgs,
+  collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
+  failedCallReason,
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
@@ -45,7 +47,6 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
-import { collectBrokerSecrets } from "./workers/constants.mjs";
 import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
@@ -460,22 +461,10 @@ function parseBlindStepResult(step, resolvedModel, resolvedEffort, res) {
       reason: res.error?.message || "cancelled from Ignis Workers UI",
     };
   }
-  if (res.error) {
-    return { ok: false, reason: res.error.message };
-  }
+  const failure = failedCallReason(step.provider, res);
+  if (failure !== null) return { ok: false, reason: failure };
 
   if (step.provider === "agy") {
-    if (res.status !== 0) {
-      const detail = (
-        (res.stderr || "").trim() ||
-        (res.parsedAgyResult && !res.parsedAgyResult.ok ? res.parsedAgyResult.error : "") ||
-        (res.stdout || "").trim()
-      ).slice(0, 400);
-      return { ok: false, reason: `agy exited with status ${res.status}: ${detail}` };
-    }
-    if (!res.parsedAgyResult?.ok) {
-      return { ok: false, reason: res.parsedAgyResult?.error || "agy stream-json output was invalid" };
-    }
     const output = res.parsedAgyResult.response;
     const verdict = parseVerdict(output);
     if (verdict === null) {
@@ -491,10 +480,6 @@ function parseBlindStepResult(step, resolvedModel, resolvedEffort, res) {
     };
   }
 
-  if (res.status !== 0) {
-    const detail = ((res.stderr || "").trim() || (res.stdout || "").trim()).slice(0, 400);
-    return { ok: false, reason: `${step.provider} exited with status ${res.status}: ${detail}` };
-  }
   const output = res.stdout || "";
   const verdict = parseVerdict(output);
   if (verdict === null) {
@@ -742,7 +727,7 @@ export async function runBlindReviewAsync(rawOpts) {
     repoRoot: extracted.snapshot.root ?? null,
     headSha: extracted.snapshot.headSha ?? null,
     chain: steps,
-    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
+    secrets: collectReviewSecrets(rawOpts?.secrets),
   });
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;

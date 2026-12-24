@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { isPlainObject, pause } from "../lib/common.mjs";
 import {
   MAX_REVIEW_EVENTS,
@@ -13,6 +14,7 @@ import {
   VALID_REVIEW_RUN_STATES,
   WorkerError,
   redactSecretValues,
+  splitRedactedText,
   truncateUtf8,
   validateReviewRunId,
 } from "./constants.mjs";
@@ -24,6 +26,7 @@ const RETRYABLE_IO_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 const RETRY_BACKOFF_MS = Object.freeze([10, 20, 40, 60, 80]);
 const CANCEL_REASON_DEFAULT = "cancelled from Ignis Workers UI";
 const STALE_PID_REASON = "review process exited unexpectedly (stale PID)";
+const MIN_HELD_SECRET_CHARS = 8;
 const EVENT_TRUNCATION_MARKER = "...[truncated]";
 const EVENT_TRUNCATION_MARKER_BYTES = Buffer.byteLength(EVENT_TRUNCATION_MARKER, "utf8");
 const REDACTABLE_EVENT_DATA_KEYS = ["text", "reason", "verdict", "message", "detail", "output", "error"];
@@ -398,6 +401,7 @@ export function createReviewRunRecorder({
   };
 
   let flushTimer = null;
+  const heldText = { stdout: "", stderr: "" };
 
   function clearFlushTimer() {
     if (flushTimer !== null) {
@@ -507,9 +511,18 @@ export function createReviewRunRecorder({
     if (typeof text !== "string" || text.length === 0) return;
     if (isCancelRequested() || record.state !== "running") return;
     const streamName = stream === "stderr" ? "stderr" : "stdout";
-    const redacted = boundEventText(redactSecretValues(text, secretList));
-    pushEvent(streamName, redacted);
+    const { shown, held } = splitRedactedText(heldText[streamName] + text, secretList);
+    heldText[streamName] = held;
+    if (!shown) return;
+    pushEvent(streamName, boundEventText(redactSecrets(shown)));
     scheduleThrottledFlush();
+  }
+
+  function releaseHeldText() {
+    for (const [streamName, held] of Object.entries(heldText)) {
+      heldText[streamName] = "";
+      if (held) pushEvent(streamName, held.length >= MIN_HELD_SECRET_CHARS ? "***" : held);
+    }
   }
 
   function stepFailed(stepIndex, step, reason, durationMs) {
@@ -545,6 +558,7 @@ export function createReviewRunRecorder({
     }
 
     record.childPid = null;
+    releaseHeldText();
     pushEvent("step_failed", {
       stepIndex: idx,
       provider,
@@ -627,6 +641,7 @@ export function createReviewRunRecorder({
     record.finishedAt = ts;
     record.updatedAt = ts;
 
+    releaseHeldText();
     pushEvent("finish", {
       state: finalState,
       verdict: redactedVerdict,

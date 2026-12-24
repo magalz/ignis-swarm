@@ -11,8 +11,10 @@ import { isMainModule, pause } from "./lib/common.mjs";
 import {
   DEFAULT_TIMEOUT_MS,
   VALID_BACKENDS,
+  collectReviewSecrets,
   executeFallbackChain,
   executeFallbackChainAsync,
+  failedCallReason,
   invokeBackend,
   invokeBackendAsync,
   noVerdictReason,
@@ -25,7 +27,6 @@ import {
   isDisallowedReviewModel,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
-import { collectBrokerSecrets } from "./workers/constants.mjs";
 import { createReviewRunRecorder } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
@@ -391,27 +392,12 @@ function parsePlanStepResult(step, res) {
     };
   }
 
-  if (res.error) {
-    return { ok: false, reason: res.error.message };
-  }
-
-  if (res.status !== 0) {
-    const detail = (
-      (res.stderr || "").trim() ||
-      (provider === "agy" && res.parsedAgyResult && !res.parsedAgyResult.ok
-        ? res.parsedAgyResult.error
-        : "") ||
-      (res.stdout || "").trim()
-    ).slice(0, 400);
-    return { ok: false, reason: `${provider} exited with status ${res.status}: ${detail}` };
-  }
+  const failure = failedCallReason(provider, res);
+  if (failure !== null) return { ok: false, reason: failure };
 
   let output;
   let usage = null;
   if (provider === "agy") {
-    if (!res.parsedAgyResult?.ok) {
-      return { ok: false, reason: res.parsedAgyResult?.error || "agy returned no result" };
-    }
     output = res.parsedAgyResult.response;
     usage = res.parsedAgyResult.usage ?? null;
   } else {
@@ -606,7 +592,7 @@ export async function runPlanReviewAsync(rawOpts) {
     repoRoot: opts.cwd ? resolveRepoRoot(opts.cwd) : null,
     headSha: null,
     chain: steps,
-    secrets: collectBrokerSecrets(home, process.env, rawOpts?.secrets),
+    secrets: collectReviewSecrets(rawOpts?.secrets),
   });
   const stopWatch = recorder.watchCancel(abortController);
   let lastUsage = null;
