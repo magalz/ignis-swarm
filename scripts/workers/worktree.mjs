@@ -68,7 +68,7 @@ function parseRawZ(buffer) {
     const filePath = parts[i++];
     files.push({ path: filePath, status });
     if (oldMode === SUBMODULE_MODE || newMode === SUBMODULE_MODE) {
-      submodules.push(...(oldPath === null ? [] : [oldPath]), filePath);
+      submodules.push(...(status.startsWith("R") ? [oldPath] : []), filePath);
     }
   }
   return { files, submodules };
@@ -99,6 +99,12 @@ function isStrictlyInside(rootDir, targetPath) {
 function repoHashFor(canonicalRepoRoot) {
   const key = process.platform === "win32" ? canonicalRepoRoot.toLowerCase() : canonicalRepoRoot;
   return createHash("sha256").update(key).digest("hex").slice(0, 16);
+}
+
+function pathspecsWithout(names, worktreePath, env) {
+  if (names.length === 0) return [];
+  const ignoresCase = firstLine(runGit(worktreePath, ["config", "--type=bool", "core.ignoreCase"], { env })) === "true";
+  return names.map((name) => `:(top,exclude,literal${ignoresCase ? ",icase" : ""})${name}`);
 }
 
 function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, leaveOutSubmodules = false, env }) {
@@ -156,7 +162,7 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     if (statErr) throw new Error(statErr);
     const stat = statRes.stdout.toString("utf8").trimEnd();
 
-    const patchPaths = leaveOutSubmodules ? submodules.map((name) => `:(top,exclude,literal)${name}`) : [];
+    const patchPaths = leaveOutSubmodules ? pathspecsWithout(submodules, worktreePath, env) : [];
     const diffRes = runGit(worktreePath, ["diff", ...DIFF_FLAGS, "--binary", baseRef, "--", ...patchPaths], {
       env,
       extraEnv: { ...indexEnv, GIT_LITERAL_PATHSPECS: "0" },

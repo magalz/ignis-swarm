@@ -30,7 +30,7 @@ scope: [scripts/lib/git-changes.mjs, scripts/workers/worktree.mjs, scripts/run-a
 - A changed submodule shows as `-dirty`, without its lines (AGYSWM-237).
 - A submodule inside a submodule can still hide a change (AGYSWM-237).
 - The snapshot does not notice a second change in a submodule that was already dirty (AGYSWM-237).
-- A worker's apply does not touch a submodule: its change stays out of the patch, and the answers of `check` and `apply` name it in `submodulesNotApplied`. This holds too when files take the place of a submodule or a submodule takes the place of files: nothing at that path is applied. A file that the worker moved to such a path is removed from its old place by the apply; its content stays in the worktree of the worker (AGYSWM-238).
+- A worker's apply does not touch a submodule: its change stays out of the patch, and the answers of `check` and `apply` name it in `submodulesNotApplied`. This holds too when files take the place of a submodule or a submodule takes the place of files: nothing at that path is applied. A file that the worker moved to such a path is removed from its old place by the apply; its content stays in the worktree of the worker. Where git ignores letter case (`core.ignoreCase`), so does this rule. A submodule that the user added after the worker started is not known to the worker's base: files that the worker made at that path are written into it, and at most `baseDrifted` hints at it (AGYSWM-238).
 - Other ways to keep lines out of a diff are the subject of ADR-050.
 
 ## Verification & Links
