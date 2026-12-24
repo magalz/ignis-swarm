@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
-import { MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
+import { DEEPSEEK_MODELS, MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
@@ -741,7 +741,7 @@ const PEAK_COST = 1.506;
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 
-function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory } = {}) {
+function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory, resolveModel } = {}) {
   const gateway = {};
   const worktrees = {};
   const acp = {};
@@ -754,6 +754,7 @@ function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gate
     env,
     now,
     gatewayFactory: gatewayFactory ?? fakeGatewayFactory,
+    resolveModel,
     worktreeOps: makeFakeWorktreeOps(worktrees),
     acpFactory: (opts) => {
       const client = acpFactory(opts);
@@ -1503,6 +1504,59 @@ describe("WorkerPool worktree removal", () => {
 });
 
 describe("WorkerPool cost", () => {
+  const withoutPricesOfPro = (model) => ({
+    provider: "deepseek",
+    spec: model === "deepseek-v4-pro" ? { ...DEEPSEEK_MODELS[model], prices: null } : DEEPSEEK_MODELS[model],
+    effort: null,
+  });
+
+  it("names the provider and no effort in the summary, and has complete totals of 0 without workers", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const { totals } = await h.pool.status();
+      assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [0, false]);
+      const spawned = await h.spawn("w1");
+      assert.deepEqual([spawned.provider, spawned.effort], ["deepseek", null]);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("keeps the cost of a worker without known prices null before, during and after a turn", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp, { now: () => OFF_PEAK, resolveModel: withoutPricesOfPro });
+      await h.spawn("w1", { model: "deepseek-v4-pro" });
+      const client = h.acp.clients.get("w1");
+      assert.equal(await h.cost("w1"), null);
+      client.emit("usage", MILLION_TOKENS_USAGE);
+      assert.equal(await h.cost("w1"), null);
+      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+      await nextTick();
+      const { usage } = await h.pool.status({ id: "w1" });
+      assert.deepEqual([usage.estimatedCostUsd, usage.totalTokens], [null, MILLION_TOKENS_USAGE.totalTokens]);
+      const { totals } = await h.pool.status();
+      assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [null, true]);
+      await h.pool.shutdown();
+    },
+  ));
+
+  it("sums the known costs and marks the totals incomplete when one worker has no known prices", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp, { now: () => OFF_PEAK, resolveModel: withoutPricesOfPro });
+      for (const [id, model] of [["known", "deepseek-flash"], ["unknown", "deepseek-v4-pro"]]) {
+        await h.spawn(id, { model });
+        h.acp.clients.get(id).resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+        await nextTick();
+      }
+      for (const { totals } of [await h.pool.status(), await h.pool.snapshot()]) {
+        assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [OFF_PEAK_COST, true]);
+      }
+      await h.pool.shutdown();
+    },
+  ));
+
   it("prices each turn at the rate of the moment it ends and keeps the sum when the clock moves on", withDir(
     makeEnabledDir,
     async (tmp) => {
