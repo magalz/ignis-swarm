@@ -913,3 +913,116 @@ describe("readNativeSwarmSnapshot nested repositories", () => {
     }
   });
 });
+
+describe("readNativeSwarmSnapshot title from the annotations of the host", () => {
+  const SWARM = "7b5b3814-214b-4250-9c30-fb66f4691ac9";
+  const VIEWED = 'last_user_view_time:{seconds:1766000000 nanos:5}';
+
+  function withHost(run) {
+    const root = makeTempDir();
+    const host = path.join(root, "antigravity");
+    const brainDir = path.join(host, "brain");
+    const annotations = path.join(host, "annotations");
+    fs.mkdirSync(annotations, { recursive: true });
+    createSwarmFixture(brainDir, SWARM, { membersJson: { title: "", members: {} } });
+    const annotate = (content) => fs.writeFileSync(path.join(annotations, SWARM + ".pbtxt"), content);
+    const titleOf = (options) => {
+      const { swarm } = readNativeSwarmSnapshot({ brainDir, ...options });
+      assert.equal(swarm.availableSwarms[0].title, swarm.title);
+      return swarm.title;
+    };
+    try {
+      run({ root, host, brainDir, annotations, annotate, titleOf });
+    } finally {
+      removeDirQuiet(root);
+    }
+  }
+
+  it("shows the title of the conversation when the swarm has none of its own", () => {
+    withHost(({ brainDir, annotate, titleOf }) => {
+      assert.equal(titleOf(), SWARM);
+      annotate('title:"Ignis Swarm Live Test 3"  ' + VIEWED);
+      assert.equal(titleOf(), "Ignis Swarm Live Test 3");
+
+      annotate(VIEWED + '\narchived: true # title:"comment"\ntitle : "After other fields"\n');
+      assert.equal(titleOf(), "After other fields");
+
+      createSwarmFixture(brainDir, SWARM, { membersJson: { title: "Its own", members: {} } });
+      assert.equal(titleOf(), "Its own");
+    });
+  });
+
+  it("decodes the escapes, keeps one line and redacts secrets", () => {
+    withHost(({ annotate, titleOf }) => {
+      annotate('title:"Cura\\303\\247\\303\\243o \\"C:\\\\new\\"\\nline\\ttwo"');
+      assert.equal(titleOf(), 'Curação "C:\\new" line two');
+      annotate('title:"Raw ção 🚀"');
+      assert.equal(titleOf(), "Raw ção 🚀");
+      annotate('title:"token sk-topsecret-987654 end"');
+      assert.equal(titleOf({ secrets: ["sk-topsecret-987654"] }), "token *** end");
+    });
+  });
+
+  it("keeps the id for a damaged, a foreign or a very large file", () => {
+    withHost(({ annotate, titleOf }) => {
+      for (const content of [
+        "",
+        'title:"no end',
+        'title:"no end\\"',
+        'title:"two\nlines"',
+        "title:42",
+        'title:""',
+        'title:" \\n "',
+        'title:"bad bytes \\377"',
+        'title:"bad escape \\q"',
+        'subtitle:"other field"',
+        'other:{title:"nested"}',
+        'note:"title:\\"quoted\\""',
+        Buffer.from([0, 255, 254, 34, 1, 2]),
+        'title:"Large"' + " ".repeat(16 * 1024),
+      ]) {
+        annotate(content);
+        assert.equal(titleOf(), SWARM, JSON.stringify(String(content).slice(0, 40)));
+      }
+    });
+  });
+
+  it("does not follow a link out of the annotations folder", (t) => {
+    withHost(({ root, annotations, titleOf }) => {
+      const outside = path.join(root, "outside");
+      fs.mkdirSync(outside);
+      const target = path.join(outside, SWARM + ".pbtxt");
+      fs.writeFileSync(target, 'title:"Outside"');
+
+      fs.rmdirSync(annotations);
+      fs.symlinkSync(outside, annotations, process.platform === "win32" ? "junction" : "dir");
+      assert.equal(titleOf(), SWARM);
+
+      fs.unlinkSync(annotations);
+      fs.mkdirSync(annotations);
+      fs.mkdirSync(path.join(annotations, SWARM + ".pbtxt"));
+      assert.equal(titleOf(), SWARM, "a folder with the name of the file");
+      fs.rmdirSync(path.join(annotations, SWARM + ".pbtxt"));
+      try {
+        fs.symlinkSync(target, path.join(annotations, SWARM + ".pbtxt"), "file");
+      } catch (err) {
+        if (err.code !== "EPERM") throw err;
+        t.diagnostic("no right to create a file link here");
+        return;
+      }
+      assert.equal(titleOf(), SWARM);
+    });
+  });
+
+  it("looks beside the brain folder as it is named, also when that is a link", () => {
+    withHost(({ root, brainDir, annotate, titleOf }) => {
+      annotate('title:"Beside the target"');
+      const linkedHost = path.join(root, "linked");
+      const linkedBrain = path.join(linkedHost, "brain");
+      fs.mkdirSync(path.join(linkedHost, "annotations"), { recursive: true });
+      fs.symlinkSync(brainDir, linkedBrain, process.platform === "win32" ? "junction" : "dir");
+      fs.writeFileSync(path.join(linkedHost, "annotations", SWARM + ".pbtxt"), 'title:"Beside the link"');
+      assert.equal(titleOf({ brainDir: linkedBrain }), "Beside the link");
+    });
+  });
+});
