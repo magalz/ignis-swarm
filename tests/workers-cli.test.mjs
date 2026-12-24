@@ -771,3 +771,50 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     assert.match(unknownCmd.stderr, /unknown command/i);
   });
 });
+
+describe("ignis-workers CLI — key subcommand", () => {
+  it("refuses key set without a terminal, and never repeats a key given as an argument", async () => {
+    const home = makeTempDir("ignis-workers-key-");
+    const secretKey = "sk-key-argument-never-repeated";
+    const env = { IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home };
+    try {
+      const noTerminal = await runCliSubprocess(["key", "set", "deepseek"], { env });
+      assert.equal(noTerminal.code, 1);
+      assert.match(noTerminal.stderr, /terminal of your own/);
+      for (const args of [
+        ["set", "deepseek", secretKey],
+        ["set", "deepseek", "--key", secretKey],
+        ["set", "deepseek", `--${secretKey}`],
+        ["set", secretKey],
+        [secretKey],
+      ]) {
+        const res = await runCliSubprocess(["key", ...args], { env });
+        assert.equal(res.code, 1);
+        assert.match(res.stderr, /^error: .*key/);
+        assert.ok(!`${res.stdout}${res.stderr}`.includes(secretKey), "the argument was repeated");
+      }
+      assert.deepEqual(fs.readdirSync(home), []);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("shows the state of a key and removes it", async () => {
+    const home = makeTempDir("ignis-workers-key-");
+    const env = { IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home, DEEPSEEK_BASE_URL: "http://127.0.0.1:1" };
+    const envPath = path.join(home, ".env");
+    try {
+      fs.writeFileSync(envPath, "OTHER=1\nDEEPSEEK_API_KEY=sk-state-only\n");
+      const status = await runCliSubprocess(["key", "status", "--check", "deepseek", "--json"], { env });
+      assert.equal(status.code, 0, status.stderr);
+      const [entry] = JSON.parse(status.stdout).providers;
+      assert.deepEqual([entry.id, entry.status, entry.check], ["deepseek", "set (file)", "unavailable"]);
+      const removed = await runCliSubprocess(["key", "remove", "deepseek"], { env });
+      assert.equal(removed.code, 0, removed.stderr);
+      assert.equal(fs.readFileSync(envPath, "utf8"), "OTHER=1\n");
+      assert.match((await runCliSubprocess(["--help"])).stdout, /key +set <provider>/);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

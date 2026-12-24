@@ -581,6 +581,10 @@ export function writeDotenvSecrets(home, secrets) {
   return [...secrets.keys()];
 }
 
+export function removeDotenvSecret() {
+  return false;
+}
+
 export function storeImportedServers(home, servers, mergeOptions) {
   const ext = prepareSecrets(home, servers);
   const wrote = writeDotenvSecrets(home, ext.secrets);
