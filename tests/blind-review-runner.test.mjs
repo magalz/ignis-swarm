@@ -1423,6 +1423,7 @@ fs.readFileSync(0, "utf8");
 const res = spawnSync("git", ["commit", "--allow-empty", "-q", "-m", "moved during review"], {
   cwd: ${JSON.stringify(repo)},
   encoding: "utf8",
+  windowsHide: true,
 });
 if (res.status !== 0) {
   process.stderr.write(String(res.stderr));

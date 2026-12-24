@@ -82,7 +82,7 @@ async function startWithChild(t, then) {
 }
 
 test("endChildTree does nothing for a child that never started", async (t) => {
-  const child = childProcess.spawn(path.join(mk(t), "no-such-program"), { stdio: "ignore" });
+  const child = childProcess.spawn(path.join(mk(t), "no-such-program"), { stdio: "ignore", windowsHide: true });
   await once(child, "error");
   const { taskkills } = watchSpawn(t);
   assert.equal(await endChildTree(child), undefined);

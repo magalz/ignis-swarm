@@ -76,7 +76,7 @@ function commandLineOf(pid) {
   const query =
     process.platform === "win32"
       ? spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: "utf8", timeout: 20_000, windowsHide: true })
-      : spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
+      : spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000, windowsHide: true });
   const text = comparablePath(query.stdout ?? "").trim();
   if (!text) process.emitWarning(`could not read the command line of pid ${pid}, so it is left running`);
   return text;
@@ -110,7 +110,7 @@ function isBrokerDaemon(pid, root) {
 // process group. Collect the whole tree first: once the daemon dies its children
 // are re-parented and the link to them is lost.
 function descendantsOf(pid) {
-  const res = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 10_000 });
+  const res = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 10_000, windowsHide: true });
   const children = new Map();
   for (const line of (res.stdout ?? "").split("\n")) {
     const [child, parent] = line.trim().split(/\s+/).map(Number);
