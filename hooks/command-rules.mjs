@@ -103,7 +103,10 @@ const EXPRESSION_COMMANDS = new Set(["iex", "invoke-expression"]);
 const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const EXEC_END = new Set([";", "+", "\\"]);
 const SH_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
-const SH_OPTION = /^(?:--|[-+][A-Za-z]*)$/;
+const SH_SHORT_OPTIONS = /^[-+][A-Za-z0-9]*$/;
+const SH_LONG_OPTION = /^--(?:[A-Za-z][\w-]*(?:=[\w-]+)?)?$/;
+const SH_OPTION_NAME = /^\w[\w-]*$/;
+const SH_OPTIONS_END = new Set(["-", "--"]);
 const CMD_FLAG = /^\/[ck]$/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WIDE_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=/s;
@@ -432,15 +435,23 @@ function isPowerShellFlag({ cmp }, full) {
   return cmp.length >= 2 && full.startsWith(cmp.toLowerCase());
 }
 
+function isShellOption({ cmp, quoted }) {
+  return SH_SHORT_OPTIONS.test(cmp) || SH_LONG_OPTION.test(cmp) || (!quoted && cmp.startsWith("-"));
+}
+
+function optionNamesAfter({ cmp }) {
+  if (cmp === "--option") return 1;
+  return SH_SHORT_OPTIONS.test(cmp) ? cmp.replace(/[^o]/gi, "").length : 0;
+}
+
 function shellScript(rest, flag) {
   let at = flag;
   let option;
   do {
     option = rest[at];
     at += 1;
-    const names = SH_OPTION.test(option.cmp) ? option.cmp.replace(/[^o]/gi, "").length : 0;
-    for (let left = names; left > 0 && /^\w+$/.test(rest[at]?.cmp ?? ""); left -= 1) at += 1;
-  } while (option.cmp !== "--" && at < rest.length && (SH_OPTION.test(rest[at].cmp) || (!rest[at].quoted && rest[at].cmp.startsWith("-"))));
+    for (let left = optionNamesAfter(option); left > 0 && SH_OPTION_NAME.test(rest[at]?.cmp ?? ""); left -= 1) at += 1;
+  } while (!SH_OPTIONS_END.has(option.cmp) && at < rest.length && isShellOption(rest[at]));
   return rest[at]?.text ?? null;
 }
 
