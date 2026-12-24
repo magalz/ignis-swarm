@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { postToDaemon } from "./broker/bridge.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { ensureDaemon } from "./broker/lifecycle.mjs";
-import { isMainModule } from "./lib/common.mjs";
+import { boundedEcho, isMainModule } from "./lib/common.mjs";
+import { nestedReposNote } from "./lib/git-changes.mjs";
 import {
   DEEPSEEK_MODELS,
   VALID_DIFF_MODES,
@@ -16,6 +17,8 @@ import {
 import { DeepSeekGateway, normalizeUpstreamBaseUrl } from "./workers/deepseek-gateway.mjs";
 
 const BROKER_ENTRY_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "ignis-broker.mjs");
+
+const MAX_NAMED_SUBMODULES = 20;
 
 const BOOLEAN_FLAGS = new Set([
   "json",
@@ -275,6 +278,17 @@ async function cmdCancel({ home, dataDir, flags, asJson }) {
   printOutput(res, asJson, [`cancelled ${id}: state=${res.state ?? "unknown"}`]);
 }
 
+function leftOutLines({ submodulesNotApplied = [], nestedRepos = [] }) {
+  const lines = [];
+  if (submodulesNotApplied.length > 0) {
+    const named = submodulesNotApplied.slice(0, MAX_NAMED_SUBMODULES).map((name) => boundedEcho(name, Infinity));
+    const more = submodulesNotApplied.length - named.length;
+    lines.push(`Not applied, because an apply never changes a submodule: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`);
+  }
+  if (nestedRepos.length > 0) lines.push(nestedReposNote(nestedRepos));
+  return lines;
+}
+
 async function cmdDiff({ home, dataDir, flags, asJson }) {
   const id = validateWorkerId(requireStringFlag(flags, "id"));
   const mode = flags.mode !== undefined ? requireStringFlag(flags, "mode") : "diff";
@@ -294,11 +308,13 @@ async function cmdDiff({ home, dataDir, flags, asJson }) {
   }
   const lines = [];
   if (res.stat) lines.push(res.stat);
-  if (res.patch && mode === "diff") lines.push(res.patch);
-  if (lines.length === 0) {
+  const patch = mode === "diff" ? res.patch : "";
+  if (lines.length === 0 && !patch) {
     const status = mode === "apply" ? "applied" : mode === "check" ? "clean" : "ok";
     lines.push(`diff ${id} (${mode}): ${status}`);
   }
+  lines.push(...leftOutLines(res));
+  if (patch) lines.push(patch);
   printOutput(res, asJson, lines);
 }
 

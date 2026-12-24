@@ -18,6 +18,7 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const NUL = Buffer.from([0]);
 const SLASH = 0x2f;
 const SUBMODULE_MODE = "160000";
+const MAX_SNAPSHOT_NESTED_REPOS = 20;
 
 function runGit(cwd, args, { env, input, timeoutMs = DEFAULT_TIMEOUT_MS, maxBuffer = FULL_PATCH_MAX_BUFFER, extraEnv } = {}) {
   return spawnSync("git", ["-c", "core.quotePath=false", ...args], {
@@ -224,6 +225,12 @@ export function diffWorktree({ worktreePath, baseSha, maxBytes = MAX_DIFF_PREVIE
     env,
   });
   return { files, stat, patch, truncated, bytes, ...nestedReposField({ nestedRepos }) };
+}
+
+export function capNestedRepos(diff) {
+  const more = (diff?.nestedRepos?.length ?? 0) - MAX_SNAPSHOT_NESTED_REPOS;
+  if (more <= 0) return diff;
+  return { ...diff, nestedRepos: diff.nestedRepos.slice(0, MAX_SNAPSHOT_NESTED_REPOS), nestedReposMore: more };
 }
 
 export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", env } = {}) {
