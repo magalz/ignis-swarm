@@ -1149,22 +1149,29 @@ describe("WorkerPool gateway routes", () => {
     await h.pool.shutdown();
   }));
 
-  it("leaves no route when the client of the worker cannot be made", withDir(makeEnabledDir, async (tmp) => {
-    const gateway = {};
-    const pool = new WorkerPool({
-      home: tmp,
-      dataDir: tmp,
-      env: { DEEPSEEK_API_KEY: "sk-test" },
-      gatewayFactory: makeFakeGatewayFactory(gateway),
-      worktreeOps: makeFakeWorktreeOps(),
-      acpFactory: () => {
-        throw new Error("no client");
-      },
-    });
-    await assert.rejects(pool.spawn({ id: "w1", task: "Work", cwd: tmp, isolation: "shared" }), /no client/);
-    assert.deepEqual([gateway.added.length, gateway.routes.size], [1, 0]);
-    await pool.shutdown();
-  }));
+  const fail = () => {
+    throw new Error("cannot be made");
+  };
+  for (const [part, options] of [
+    ["client", { acpFactory: fail }],
+    ["worktree", { worktreeOps: { createWorktree: fail } }],
+  ]) {
+    it(`leaves no route when the ${part} of the worker cannot be made`, withDir(makeEnabledDir, async (tmp) => {
+      const gateway = {};
+      const pool = new WorkerPool({
+        home: tmp,
+        dataDir: tmp,
+        env: { DEEPSEEK_API_KEY: "sk-test" },
+        gatewayFactory: makeFakeGatewayFactory(gateway),
+        worktreeOps: makeFakeWorktreeOps(),
+        acpFactory: makeFakeAcpFactory(),
+        ...options,
+      });
+      await assert.rejects(pool.spawn({ id: "w1", task: "Work", cwd: tmp }), /cannot be made/);
+      assert.deepEqual([gateway.added.length, gateway.routes.size], [1, 0]);
+      await pool.shutdown();
+    }));
+  }
 });
 
 const isWithoutTurn = (state) => (err) =>
