@@ -63,11 +63,11 @@ function adaptRequest({ reasoning_effort: _effort, ...body }, { effort }) {
 }
 
 function turnPrice({ prices }) {
-  return prices.inputUsdPer1M + prices.outputUsdPer1M;
+  return prices ? prices.inputUsdPer1M + prices.outputUsdPer1M : 0;
 }
 
 function keyCheck({ models }) {
-  const [cheapest] = (models ?? []).filter((spec) => spec.prices).sort((a, b) => turnPrice(a) - turnPrice(b));
+  const [cheapest] = (models ?? []).filter((spec) => turnPrice(spec) > 0).sort((a, b) => turnPrice(a) - turnPrice(b));
   return {
     method: "POST",
     path: CHAT_PATH,
