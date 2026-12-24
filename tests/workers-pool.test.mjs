@@ -1760,13 +1760,13 @@ describe("WorkerPool with a changed API key", () => {
 
         const client = h.acp.clients.get("w1");
         client.emit("tool_call", { title: `${firstKey} ${secondKey}` });
-        client.emit("message", { text: `${firstKey} ${secondKey}` });
+        client.emit("message", { text: `${firstKey} ${secondKey}.` });
         client.rejectPrompt(new Error(`bad ${firstKey} ${secondKey}`));
         await nextTick();
         const { events, lastError } = await h.pool.status({ id: "w1" });
         assert.deepEqual(events.map((ev) => ev.data), [
           { title: "*** ***" },
-          { text: "*** ***" },
+          { text: "*** ***." },
           { message: "bad *** ***" },
         ]);
         assert.equal(lastError, "bad *** ***");
