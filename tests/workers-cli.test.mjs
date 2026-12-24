@@ -351,7 +351,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
 
   it("names in the text of an apply and a check what was left out, and changes nothing when nothing was", async () => {
     const leftOut = {
-      submodulesNotApplied: ["libs/one", ...Array.from({ length: 21 }, (_, i) => `sub-${i}`)],
+      submodulesNotApplied: ["libs/\u202eone", ...Array.from({ length: 21 }, (_, i) => `sub-${i}`)],
       nestedRepos: ["deep/own repo", "two\nlines"],
     };
     const daemon = await startMockBrokerDaemon(({ body }) => ({
@@ -368,7 +368,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
 
         const [first, submodules, repos, ...rest] = await run("w-left");
         assert.equal(first, `diff w-left (${mode}): ${status}`);
-        assert.match(submodules, /^Not applied, .*submodule.*: "libs\/one", "sub-0", .*"sub-18" and 2 more\.$/);
+        assert.match(submodules, /^Not applied, .*submodule.*: "libs\/\\u202eone", "sub-0", .*"sub-18" and 2 more\.$/);
         assert.match(repos, /not in the diff.*: "deep\/own repo", "two\\nlines"\.$/);
         assert.deepEqual(rest, []);
       }
