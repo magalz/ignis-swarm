@@ -18,7 +18,8 @@ import {
 } from "./review-chain.mjs";
 import { jsonLine } from "./json-lines.mjs";
 import { readReviewToolsReport, reviewToolPermissions, writeReviewToolsFiles } from "./review-tools.mjs";
-import { collectBrokerSecrets, redactSecretValues } from "../workers/constants.mjs";
+import { collectBrokerSecrets } from "../workers/constants.mjs";
+import { redactCliOutput } from "../workers/review-runs.mjs";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
 export const DEFAULT_SMOKE_TIMEOUT_MS = 45_000;
@@ -38,6 +39,7 @@ const FAILURE_DETAIL_CHARS = 400;
 const NO_VERDICT_DETAIL_CHARS = 200;
 const NO_VERDICT_SCAN_CHARS = 4096;
 const WORKING_DIR_VARIABLES = new Set(["PWD", "OLDPWD"]);
+const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
@@ -789,15 +791,16 @@ function hasSecretName(name) {
   return !WORKING_DIR_VARIABLES.has(name.toUpperCase()) && redactSecrets(assignment) !== assignment;
 }
 
-export function collectReviewSecrets(extraSecrets = []) {
+export function collectReviewSecrets(extraSecrets = null) {
   const fromEnv = Object.entries(process.env)
     .filter(([name]) => hasSecretName(name))
-    .map(([, value]) => value.trim());
-  return collectBrokerSecrets(brokerHome(), process.env, [...fromEnv, ...extraSecrets]);
+    .map(([, value]) => value.trim())
+    .filter((value) => value && !PLAIN_VALUE.test(value));
+  return [...new Set([...collectBrokerSecrets(brokerHome(), process.env, extraSecrets), ...fromEnv])];
 }
 
 function redactCliText(text) {
-  return redactSecrets(redactSecretValues(text, collectReviewSecrets()));
+  return redactCliOutput(text, collectReviewSecrets());
 }
 
 export function failedCallReason(provider, res) {
@@ -810,11 +813,19 @@ export function failedCallReason(provider, res) {
   return agyError ? redactCliText(agyError).slice(0, FAILURE_DETAIL_CHARS) : null;
 }
 
+function joinSpaces(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export function noVerdictReason(output) {
-  const text = redactSecretValues(output, collectReviewSecrets()).replace(/\s+/g, " ").trim();
+  const text = joinSpaces(output);
   const end = text.length > NO_VERDICT_SCAN_CHARS ? text.slice(-NO_VERDICT_SCAN_CHARS).replace(/^\S+/, "") : text;
-  const snippet = redactSecrets(end).trim().slice(-NO_VERDICT_DETAIL_CHARS);
-  const detail = text ? `no clean final Status line): ${snippet}` : "empty output)";
+  const snippet = redactCliOutput(end, collectReviewSecrets().map(joinSpaces)).trim().slice(-NO_VERDICT_DETAIL_CHARS);
+  const detail = snippet
+    ? `no clean final Status line): ${snippet}`
+    : text
+      ? "no clean final Status line; its end has no spaces and is not shown)"
+      : "empty output)";
   return `headless reviewer returned no verdict (${detail}`;
 }
 

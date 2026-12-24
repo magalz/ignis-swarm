@@ -815,7 +815,7 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
       `expected event bytes <= ${workerConstants.MAX_REVIEW_EVENT_BYTES}, got ${Buffer.byteLength(stdoutEv.data, "utf8")}`,
     );
     assert.match(stdoutEv.data, /truncated/i);
-    assert.ok(stdoutEv.data.includes("***"));
+    assert.ok(stdoutEv.data.startsWith("prefix [REDACTED] A"));
   });
 
   it("reconciles running attempts to failed on stale-PID and cancelled on .cancel marker in readReviewRunsSnapshot", () => {
