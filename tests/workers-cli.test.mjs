@@ -825,8 +825,8 @@ describe("ignis-workers CLI — models subcommand", () => {
     const home = mk(t, "ignis-workers-models-");
     const env = { ...withoutKeys, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home };
     for (const [args, pattern] of [
-      [[], /ignis-workers key set <provider>/],
-      [["--provider", "openrouter"], /ignis-workers key set openrouter/],
+      [[], /node ".*ignis-workers\.mjs" key set <provider>/],
+      [["--provider", "openrouter"], /node ".*ignis-workers\.mjs" key set openrouter/],
       [["--provider", "nobody"], /nknown provider/],
     ]) {
       const res = await runCliSubprocess(["models", ...args], { env });

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { pluginScript } from "../scripts/lib/common.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
@@ -594,6 +595,9 @@ describe("BoardAggregator worker setup", () => {
     it(`is ${label}`, async (t) => {
       const snap = await setupOf(t, given);
       assert.deepEqual([snap.workersSetup, snap.workersProvider], expected);
+      const [setup, provider] = expected;
+      const command = `node "${pluginScript("ignis-workers.mjs")}" key set ${provider ?? "<provider>"}`;
+      assert.equal(snap.workersKeyCommand, setup === "missing_key" ? command : null);
     });
   }
 
