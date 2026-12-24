@@ -157,9 +157,10 @@ export function resolvePlatformCommand(command, args = [], env = process.env) {
 }
 
 export class BrokerError extends Error {
-  constructor(kind, message) {
+  constructor(kind, message, neverRan = false) {
     super(message);
     this.kind = kind;
+    this.neverRan = neverRan;
   }
 
   isRetryable() {
@@ -176,6 +177,8 @@ export class BrokerError extends Error {
   }
 }
 
+export const NOT_REPEATED = "; the server may have run the tool, so the call was not repeated";
+const NOT_CONNECTED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
 const KILL_GRACE_MS = 1500;
 const KILL_TIMEOUT_MS = 4000;
 const STDIN_CLOSE_GRACE_MS = 1500;
@@ -283,8 +286,8 @@ export function redactSecrets(text, config) {
 }
 
 class McpAdapterBase {
-  _err(kind, message) {
-    return new BrokerError(kind, redactSecrets(message, this.redactConfig));
+  _err(kind, message, neverRan) {
+    return new BrokerError(kind, redactSecrets(message, this.redactConfig), neverRan);
   }
 
   async listTools() {
@@ -334,11 +337,12 @@ export class McpStdioAdapter extends McpAdapterBase {
 
   static async start(opts) {
     const adapter = new McpStdioAdapter(opts);
-    await adapter._connect();
+    await adapter.connect();
     return adapter;
   }
 
-  async _connect() {
+  async connect(signal) {
+    signal?.addEventListener("abort", () => this._failAll(signal.reason));
     const mergedEnv = mergeEnv(process.env, this.env);
     const resolved = resolvePlatformCommand(this.command, this.args, mergedEnv);
     try {
@@ -492,7 +496,7 @@ export class McpStdioAdapter extends McpAdapterBase {
   _write(message, callback) {
     const stdin = this.proc?.stdin;
     if (!stdin || !this.alive || stdin.destroyed || !stdin.writable) {
-      callback?.(new Error("stdin is not writable"));
+      callback?.(Object.assign(new Error("stdin is not writable"), { code: "EPIPE" }));
       return;
     }
     try {
@@ -509,7 +513,7 @@ export class McpStdioAdapter extends McpAdapterBase {
   _request(method, params, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (!this.alive || !this.proc?.stdin) {
-        reject(this._err("transport", "stdio child is not alive"));
+        reject(this._err("transport", "stdio child is not alive", true));
         return;
       }
       const id = this.nextId++;
@@ -527,7 +531,7 @@ export class McpStdioAdapter extends McpAdapterBase {
         if (err && this.pending.delete(id)) {
           clearTimeout(timer);
           this.alive = false;
-          reject(this._err("transport", `stdin write error: ${err.message}`));
+          reject(this._err("transport", `stdin write error: ${err.message}`, err.code === "EPIPE"));
         }
       });
     });
@@ -598,11 +602,12 @@ export class McpHttpAdapter extends McpAdapterBase {
     this.startupTimeoutMs = startupTimeoutMs;
     this.requestTimeoutMs = requestTimeoutMs;
     this.sessionId = null;
+    this.redirected = false;
     this.nextId = 1;
     this.alive = true;
   }
 
-  static async connect(opts) {
+  static async connect({ signal, ...opts }) {
     const adapter = new McpHttpAdapter(opts);
     try {
       await adapter._request(
@@ -612,9 +617,10 @@ export class McpHttpAdapter extends McpAdapterBase {
           capabilities: {},
           clientInfo: { name: "ignis-broker", version: BROKER_VERSION },
         },
-        adapter.startupTimeoutMs
+        adapter.startupTimeoutMs,
+        signal
       );
-      await adapter._notify("notifications/initialized", {}, adapter.startupTimeoutMs);
+      await adapter._notify("notifications/initialized", {}, adapter.startupTimeoutMs, signal);
     } catch (err) {
       adapter.alive = false;
       throw adapter._err("startup", `HTTP MCP initialize failed: ${err.message}`);
@@ -622,7 +628,8 @@ export class McpHttpAdapter extends McpAdapterBase {
     return adapter;
   }
 
-  async _notify(method, params, timeoutMs) {
+  async _notify(method, params, timeoutMs, cancel) {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const headers = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
@@ -634,13 +641,14 @@ export class McpHttpAdapter extends McpAdapterBase {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       });
     } catch {}
   }
 
-  async _request(method, params, timeoutMs) {
+  async _request(method, params, timeoutMs, cancel) {
     const id = this.nextId++;
+    const timeout = AbortSignal.timeout(timeoutMs);
     const headers = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
@@ -648,8 +656,10 @@ export class McpHttpAdapter extends McpAdapterBase {
       ...(this.sessionId ? { "Mcp-Session-Id": this.sessionId } : {}),
     };
 
-    const throwIfTimeout = (err) => {
-      if (err?.name !== "TimeoutError" && err?.name !== "AbortError") return;
+    const redirect = method === "tools/call" && !this.redirected ? "manual" : "follow";
+
+    const throwIfTimeout = () => {
+      if (!timeout.aborted) return;
       if (method !== "initialize") {
         void this._notify("notifications/cancelled", { requestId: id, reason: "timeout" }, 5000);
       }
@@ -658,7 +668,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     const badResponse = (problem) => {
       const message = `HTTP response from ${safeUrl(this.url)} was ${problem}`;
       return method === "tools/call"
-        ? this._err("protocol", `${message}; the server may have run the tool, so the call was not repeated`)
+        ? this._err("protocol", `${message}${NOT_REPEATED}`)
         : this._err("transport", message);
     };
 
@@ -668,25 +678,30 @@ export class McpHttpAdapter extends McpAdapterBase {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        redirect,
+        signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       });
     } catch (err) {
-      throwIfTimeout(err);
+      throwIfTimeout();
       this.alive = false;
-      throw this._err("transport", `HTTP request failed: ${err.message}`);
+      const neverRan = redirect === "manual" && NOT_CONNECTED_CODES.has(err.cause?.code);
+      throw this._err("transport", `HTTP request failed: ${err.message}`, neverRan);
     }
 
+    if (method === "initialize") this.redirected = resp.redirected;
+    const sessionExpired = resp.status === 404 && !resp.redirected && Boolean(headers["Mcp-Session-Id"]);
     const sid = resp.headers.get("mcp-session-id");
     if (sid) this.sessionId = sid;
 
     if (resp.status === 404 || resp.status >= 500) {
       this.alive = false;
       const body = await resp.text().catch(() => "");
-      throw this._err("transport", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`);
+      throw this._err("transport", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`, sessionExpired);
     }
     if (!resp.ok) {
       const body = await resp.text().catch(() => "");
-      throw this._err("protocol", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}`);
+      const suffix = method === "tools/call" && resp.status < 400 ? NOT_REPEATED : "";
+      throw this._err("protocol", `HTTP ${resp.status} from ${safeUrl(this.url)}: ${body.slice(0, 240)}${suffix}`);
     }
 
     const ct = (resp.headers.get("content-type") || "").toLowerCase();
@@ -694,7 +709,7 @@ export class McpHttpAdapter extends McpAdapterBase {
     try {
       text = await resp.text();
     } catch (err) {
-      throwIfTimeout(err);
+      throwIfTimeout();
       this.alive = false;
       throw badResponse("incomplete");
     }

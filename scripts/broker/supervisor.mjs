@@ -1,5 +1,5 @@
 import path from "node:path";
-import { BrokerError, McpHttpAdapter, McpStdioAdapter, redactSecrets, tryCliFallback } from "./adapters.mjs";
+import { BrokerError, McpHttpAdapter, McpStdioAdapter, NOT_REPEATED, redactSecrets, tryCliFallback } from "./adapters.mjs";
 import { BROKER_VERSION, resolveConfig, resolveRepoRoot } from "./config.mjs";
 import { cleanupExpiredSpills, truncateContentBlocks } from "./spill.mjs";
 
@@ -120,7 +120,7 @@ export class Supervisor {
         requestTimeoutMs,
         redact: cfg,
       });
-      await pending.adapter._connect();
+      await pending.adapter.connect(pending.cancel.signal);
       return pending.adapter;
     }
 
@@ -134,6 +134,7 @@ export class Supervisor {
         startupTimeoutMs,
         requestTimeoutMs,
         redact: cfg,
+        signal: pending.cancel.signal,
       });
     }
 
@@ -238,22 +239,20 @@ export class Supervisor {
   }
 
   _startConnect(keyInfo, candidate, defaults, cwd, configDigest) {
-    const pending = { ...keyInfo, redact: candidate.config, adapter: null, leases: 1, cancelled: false };
+    const cancel = new AbortController();
+    const pending = { ...keyInfo, redact: candidate.config, adapter: null, leases: 1, cancel };
     const cancellation = new Promise((resolve) => {
-      pending.cancel = () => {
-        pending.cancelled = true;
-        resolve(null);
-      };
+      cancel.signal.addEventListener("abort", () => resolve(null));
     });
     pending.connecting = (async () => {
       try {
         if (candidate.config.perWorkspace) {
           await this._evictLruWorkspaceIfNeeded(defaults.maxWorkspaceInstances, keyInfo);
-          if (pending.cancelled) return null;
+          if (cancel.signal.aborted) return null;
         }
 
         const adapter = await this._connectCandidate(candidate, defaults, cwd, pending);
-        if (pending.cancelled) return null;
+        if (cancel.signal.aborted) return null;
         const entry = {
           ...keyInfo,
           adapter,
@@ -277,13 +276,11 @@ export class Supervisor {
 
   _cancelConnect(pending) {
     this.pendingConnects.delete(pending.key);
-    pending.cancel();
+    pending.cancel.abort(new BrokerError("transport", "the connect was cancelled"));
     const { key, server, source, scope, redact, adapter, connecting } = pending;
     const shutdown = async (options) => {
       if (!adapter) return;
-      const ended = adapter.shutdown(options);
-      adapter._failAll(new BrokerError("transport", "the connect was cancelled"));
-      await Promise.all([ended, connecting.catch(() => {})]);
+      await Promise.all([adapter.shutdown(options), connecting.catch(() => {})]);
     };
     return { key, server, source, scope, redact, inFlight: 0, adapter: { shutdown } };
   }
@@ -468,25 +465,29 @@ export class Supervisor {
       const candidate = chain[idx];
       const keyInfo = poolKeyString(candidate, req.cwd);
       let retried = false;
+      let mayHaveRun = false;
 
       try {
         let entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
-        let res;
-        try {
-          res = await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
-        } catch (err) {
-          if (
-            err instanceof BrokerError &&
-            err.kind === "transport" &&
-            resolved.defaults.retryOnTransportError
-          ) {
-            await this._evictEntry(entry);
-            retried = true;
-            entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
-            res = await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
-          } else {
+        const callTool = async () => {
+          mayHaveRun = true;
+          try {
+            return await this._tracked(entry, (adapter) => adapter.callTool(req.tool, req.arguments || {}));
+          } catch (err) {
+            mayHaveRun = !err.neverRan;
             throw err;
           }
+        };
+        let res;
+        try {
+          res = await callTool();
+        } catch (err) {
+          const reconnect = err.kind === "transport" && resolved.defaults.retryOnTransportError;
+          if (reconnect) await this._evictEntry(entry);
+          if (!reconnect || mayHaveRun) throw err;
+          retried = true;
+          entry = await this._getOrConnect(keyInfo, candidate, resolved.defaults, req.cwd);
+          res = await callTool();
         }
 
         const trunc = truncateContentBlocks(
@@ -514,7 +515,10 @@ export class Supervisor {
         };
       } catch (err) {
         const bErr = sanitizeError(err, [candidate.config]);
-        if (bErr.kind === "timeout") throw bErr;
+        if (mayHaveRun && bErr.isFailoverEligible()) {
+          throw new BrokerError(bErr.kind, `${bErr.message}${NOT_REPEATED}`);
+        }
+        if (this.stopping) throw bErr;
         if (candidate.source === "local") localError = bErr.message;
         if (idx + 1 < chain.length && bErr.isFailoverEligible()) {
           this._recordFallback(
