@@ -31,10 +31,10 @@ A spawn waits until `agy acp` has answered the first requests. A stop in that ti
 
 ## Consequences
 - When a start fails by itself and a stop comes before the failure is recorded, the worker is `stopped` and the reason of the failure is lost.
-- The ID and the place in the worker limit are free from the moment a stop is called. With isolation `shared`, a spawn sent before the stop has answered can share the folder with the old `agy` until that one has ended (AGYSWM-268).
-- The first spawn of a daemon starts the gateway before the worker is listed. A stop in that short time answers `not_found` (AGYSWM-268).
+- The ID and the place in the worker limit are free from the moment a stop is called. With isolation `shared`, a spawn sent before the stop has answered can share the folder with the old `agy` until that one has ended. Accepted limit.
+- The first spawn of a daemon starts the gateway before the worker is listed. A stop in that short time answers `not_found`. Accepted limit.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/workers/pool.mjs` (`spawn`, `cancel`, `shutdown`, `#runTurn`), `scripts/workers/acp-client.mjs` (`start`, `close`), `scripts/workers/board-aggregator.mjs` (`deepSeekCapabilities`)
 - **Tests:** `tests/workers-pool.test.mjs`, `tests/workers-acp-client.test.mjs`, `tests/workers-board-aggregator.test.mjs`, `tests/workers-cli.test.mjs`, `tests/workers-ui.test.mjs`
-- **Tracker:** AGYSWM-211, AGYSWM-257, AGYSWM-272; follow-up AGYSWM-268
+- **Tracker:** AGYSWM-211, AGYSWM-257, AGYSWM-272

@@ -4,7 +4,7 @@ title: "Unified Swarm and Reviewer Mission Control Board"
 status: accepted
 date: 2026-12-10
 superseded_by: null
-issues: [AGYSWM-166, AGYSWM-167, AGYSWM-168, AGYSWM-169, AGYSWM-170, AGYSWM-171, AGYSWM-172, AGYSWM-173, AGYSWM-174, AGYSWM-175, AGYSWM-193]
+issues: [AGYSWM-166, AGYSWM-167, AGYSWM-168, AGYSWM-169, AGYSWM-170, AGYSWM-171, AGYSWM-172, AGYSWM-173, AGYSWM-174, AGYSWM-175, AGYSWM-192, AGYSWM-193, AGYSWM-296]
 scope: [scripts/workers/constants.mjs, scripts/workers/pool.mjs, scripts/workers/native-swarm.mjs, scripts/workers/review-runs.mjs, scripts/workers/board-aggregator.mjs, scripts/workers/mcp-tools.mjs, scripts/broker/server.mjs, scripts/lib/headless-cli.mjs, scripts/run-plan-review.mjs, scripts/run-blind-review.mjs, scripts/run-acceptance-review.mjs, hooks/session-start.mjs, ui/workers-panel.html, skills/ignis-swarm/SKILL.md, skills/ignis-swarm/references/model-routing.md, README.md, SECURITY.md]
 ---
 
@@ -29,6 +29,7 @@ ADR-020 introduced `ui://ignis-swarm/workers.html` and 9 worker tools inside `ig
 - Merge `WorkerPool` (`source: "deepseek"`), `readNativeSwarmSnapshot` (`source: "native"`), and `readReviewRunsSnapshot` (`source: "reviewer"`) in `BoardAggregator.snapshot()`, always returning the full `workers[]` roster and echoing validated `sourceFilter` (`"all" | "deepseek" | "native" | "reviewer"`) so `ui/workers-panel.html` filters client-side with accurate filter-pill counts.
 - Preserve empty-pool pass-through: when DeepSeek workers are disabled or `DEEPSEEK_API_KEY` is unset (including `WorkerError("config")`), `BoardAggregator` returns an idle gateway and zero DeepSeek totals while still merging Native `/swarm` workers and Reviewers cleanly.
 - Prefix non-DeepSeek board item IDs via strict regex validation (`parseBoardItemId`, `validateBoardItemId`, `SWARM_ID_RE`, `NATIVE_MEMBER_ID_RE`, `REVIEW_RUN_ID_RE`) to prevent path traversal and ID collisions across sources.
+- `WorkerPool.snapshot` keeps the diff of the selected worker for 10 s, so most polls run no git. The end of a turn, an apply, a stop, a removal and the end of the process drop it. `worker_status` and `worker_apply_diff` always read anew (AGYSWM-192).
 
 ### 2. Strict DeepSeek-Only API Cost Boundary
 - `usage.estimatedCostUsd` and `totals.estimatedCostUsd` apply **exclusively** to `source === "deepseek"` workers.
@@ -37,7 +38,8 @@ ADR-020 introduced `ui://ignis-swarm/workers.html` and 9 worker tools inside `ig
 ### 3. Read-Only Native `/swarm` Observer & Split Filesystem Security Boundary (`scripts/workers/native-swarm.mjs`)
 - Read `.system_generated/swarm/{swarm.json,members.json,plan.json,board.jsonl}` and `.system_generated/logs/transcript.jsonl` strictly read-only, degrading gracefully on missing or malformed host files.
 - Enforce `fs.realpathSync` containment strictly inside `brainDir` (`resolveSafeBrainPath`) for all host swarm metadata and transcripts, refusing symlinks or junctions that escape `brainDir`.
-- Validate `member.workspace` separately and **only** for `workspace_mode` `"share"` or `"branch"` (skipping `"inherit"`): normalize Windows leading-slash host paths via `normalizeHostPath` (e.g., `"/C:/..."` -> `"C:/..."`), verify an existing directory and valid `gitToplevel`, and run `diffWorktree` read-only only for the selected native worker with a `2000ms` TTL cache (`diffCache`).
+- Validate `member.workspace` separately and **only** for `workspace_mode` `"share"` or `"branch"` (skipping `"inherit"`): normalize Windows leading-slash host paths via `normalizeHostPath` (e.g., `"/C:/..."` -> `"C:/..."`), verify an existing directory and valid `gitToplevel`, and run `diffWorktree` read-only only for the selected native worker with a 10 s cache (`diffCache`), longer than the 3 s between two polls, so a diff can be 10 s old; a folder that is no git repository is remembered for the same time (AGYSWM-192).
+- A swarm without a title of its own shows the title of its conversation, from `annotations/<id>.pbtxt` beside the brain folder. The file is read only inside the annotations folder and up to 16 KiB; a missing or damaged file gives the id (AGYSWM-296).
 - Cap `transcript.jsonl` `PLANNER_RESPONSE` token scans to the tail `512 KiB` (`MAX_TRANSCRIPT_TAIL_BYTES`) cached in a 64-entry LRU keyed by `(realPath, mtimeMs, size)`.
 - Redact broker `.env` secrets across native goals, tasks, threads, board messages, previews, and diffs via `redactSecretValues`.
 
@@ -52,6 +54,8 @@ ADR-020 introduced `ui://ignis-swarm/workers.html` and 9 worker tools inside `ig
 ### 5. Capability-Gated Unified MCP App UI & Unconditional Phase 1 Auto-Open (`ui/workers-panel.html`, `skills/ignis-swarm/SKILL.md`, `hooks/session-start.mjs`)
 - Route `worker_ui_action` strictly by source and `worker.capabilities`: DeepSeek supports `send`/`cancel`/`stop` (`cancel` only while a turn runs, ADR-049); running Reviewers support `cancel` only; Native workers reject all mutating actions as read-only.
 - Maintain all UI security invariants in `ui/workers-panel.html`: zero `innerHTML`/`outerHTML`/`insertAdjacentHTML`, zero external `http(s)://` URLs, single in-flight `worker_ui_snapshot` lock, fixed metadata-only `ui/message` payloads, and `com.google.antigravity/toggle-aux-pane` (`fileView`) diff clicks for both DeepSeek and Native workers.
+- The panel does not poll while its page is hidden, and asks for one snapshot when it is shown again. It reads only messages whose source is `window.parent` (AGYSWM-192).
+- Times are local. A Markdown link in an answer is shown as its label, with the address only as the tooltip, never as something to click. Brackets inside code or directly after a word character, `]` or `)`, addresses without `:`, `/`, `#` or `.`, and labels or addresses of more than 2,048 characters are not links (AGYSWM-296).
 - Emit a single-read `[ignis-swarm][Workers]` notice from `hooks/session-start.mjs` (`buildWorkersNotice`) on interactive sessions when `onboarding.workers.enabled === true`.
 - Instruct the `/swarm` Coordinator (`skills/ignis-swarm/SKILL.md` Phase 1) to invoke `worker_board` unconditionally at swarm startup alongside native `open_board` so the unified `aux_pane` opens automatically regardless of DeepSeek configuration.
 

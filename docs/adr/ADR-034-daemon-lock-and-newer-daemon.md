@@ -59,10 +59,10 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 - The same happens to a daemon that hangs, did not write the path, and was started through a path that no longer exists (a deleted link, a renamed folder).
 - A client of an older version does not compare the folder: in a copy, it still ends the daemon of the original.
 - In a copy of the folder of a daemon that did not write the path, the start still reuses that daemon when its version is accepted. A higher version number of the plugin ends this.
-- The session-start hook does not compare the folder: in a copy it still asks the daemon of the original (AGYSWM-284).
+- The session-start hook does not compare the folder: in a copy it still asks the daemon of the original. Accepted limit.
 - `stop` fails when the data folder is not writable. It waits about 121 s at most for the lock on Windows, and less on other systems.
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/lifecycle.mjs` (`acquireLock`, `claimLockRemoval`, `removeLock`, `isReusable`, `ensureDaemon`, `stopDaemon`, `pidIdentity`, `isSameFolder`, `folderIdentity`)
 - **Tests:** `tests/broker-lifecycle.test.mjs`, `tests/update-cli.test.mjs`
-- **Tracker:** AGYSWM-206, AGYSWM-219, AGYSWM-251, AGYSWM-261, AGYSWM-265, AGYSWM-270, AGYSWM-271; follow-up AGYSWM-284
+- **Tracker:** AGYSWM-206, AGYSWM-219, AGYSWM-251, AGYSWM-261, AGYSWM-265, AGYSWM-270, AGYSWM-271
