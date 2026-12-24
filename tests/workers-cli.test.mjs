@@ -349,6 +349,34 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     }
   });
 
+  it("names in the text of an apply and a check what was left out, and changes nothing when nothing was", async () => {
+    const leftOut = {
+      submodulesNotApplied: ["libs/one", ...Array.from({ length: 21 }, (_, i) => `sub-${i}`)],
+      nestedRepos: ["deep/own repo", "two\nlines"],
+    };
+    const daemon = await startMockBrokerDaemon(({ body }) => ({
+      payload: { ok: true, mode: body.mode, baseDrifted: false, files: [], ...(body.id === "w-left" ? leftOut : {}) },
+    }));
+    try {
+      for (const [mode, status] of [["apply", "applied"], ["check", "clean"]]) {
+        const run = async (id) => {
+          const res = await runCliSubprocess(["diff", "--id", id, "--mode", mode], { env: daemon.env });
+          assert.equal(res.code, 0, res.stderr);
+          return res.stdout.trimEnd().split("\n");
+        };
+        assert.deepEqual(await run("w-all"), [`diff w-all (${mode}): ${status}`]);
+
+        const [first, submodules, repos, ...rest] = await run("w-left");
+        assert.equal(first, `diff w-left (${mode}): ${status}`);
+        assert.match(submodules, /^Not applied, .*submodule.*: "libs\/one", "sub-0", .*"sub-18" and 2 more\.$/);
+        assert.match(repos, /not in the diff.*: "deep\/own repo", "two\\nlines"\.$/);
+        assert.deepEqual(rest, []);
+      }
+    } finally {
+      await daemon.close();
+    }
+  });
+
   it("routes status, spawn, send, cancel, diff, and stop to /v1/workers/* with Bearer auth and exact JSON bodies", async () => {
     const daemon = await startMockBrokerDaemon(({ url, body }) => {
       if (url === "/v1/workers/status") {

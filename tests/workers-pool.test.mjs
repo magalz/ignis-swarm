@@ -1824,3 +1824,21 @@ describe("WorkerPool with a changed API key", () => {
     ));
   }
 });
+
+describe("WorkerPool snapshot with nested repositories", () => {
+  it("stays within its size limit with thousands of them, and the diff of the worker still names all", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    const nestedRepos = Array.from({ length: 5000 }, (_, i) => `${"deep/".repeat(30)}repo-${i}`);
+    h.worktrees.nextDiff = { files: [], stat: "", patch: "", truncated: false, bytes: 0, nestedRepos };
+    await h.spawn("w1", { isolation: "worktree" });
+    const board = new BoardAggregator({ workerPool: h.pool, home: tmp, dataDir: tmp, brainDir: path.join(tmp, "brain"), env: {} });
+    for (const source of [h.pool, board]) {
+      const snapshot = await source.snapshot({ selectedId: "w1" });
+      assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_SNAPSHOT_BYTES);
+      const { diff } = snapshot.selected;
+      assert.deepEqual([diff.nestedRepos, diff.nestedReposMore], [nestedRepos.slice(0, 20), 4980]);
+    }
+    assert.equal((await h.pool.diff({ id: "w1" })).nestedRepos.length, 5000);
+    await h.pool.shutdown();
+  }));
+});
