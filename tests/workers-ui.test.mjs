@@ -281,6 +281,9 @@ function createMockDom(html) {
       if (!docListeners.has(type)) docListeners.set(type, []);
       docListeners.get(type).push(fn);
     },
+    dispatchEvent: (event) => {
+      for (const fn of docListeners.get(event.type) || []) fn(event);
+    },
     write: () => {
       throw new Error("XSS policy violation: document.write is forbidden");
     },
@@ -1872,4 +1875,74 @@ test("names at most 20 nested repositories and counts the others, also those tha
   assert.match(await show({ nestedRepos }), /"repo-19" and 2 more\.$/);
   assert.match(await show({ nestedRepos: nestedRepos.slice(0, 20), nestedReposMore: 7 }), /"repo-19" and 7 more\.$/);
   assert.equal(await show({}), undefined);
+});
+
+function setPageHidden(panel, hidden) {
+  panel.document.hidden = hidden;
+  panel.document.dispatchEvent({ type: "visibilitychange" });
+}
+
+test("a hidden page does not poll, and a page shown again asks at once and polls on", async () => {
+  const panel = await bootReadyPanel();
+  setPageHidden(panel, true);
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 1);
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.snapshotCalls().length, 1);
+
+  assert.equal(panel.intervals.size, 1);
+  panel.tickIntervals();
+  assert.equal(panel.snapshotCalls().length, 2);
+});
+
+test("a page shown again gets a new snapshot also when an older one is still on its way", async () => {
+  const panel = await bootReadyPanel();
+  panel.tickIntervals();
+  setPageHidden(panel, true);
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 1, "only one snapshot at a time");
+
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: makeSampleSnapshot() });
+  assert.equal(panel.snapshotCalls().length, 2);
+});
+
+test("a page shown again stays quiet while the switch is off, and the switch does not start a hidden page", async () => {
+  const panel = await bootReadyPanel();
+  const togglePoll = panel.document.getElementById("toggle-poll");
+  const setSwitch = (checked) => {
+    togglePoll.checked = checked;
+    togglePoll.dispatchEvent({ type: "change" });
+  };
+  setSwitch(false);
+  setPageHidden(panel, true);
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 0);
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, true);
+  setSwitch(true);
+  assert.equal(panel.intervals.size, 0);
+  setPageHidden(panel, false);
+  assert.equal(panel.snapshotCalls().length, 1);
+  assert.equal(panel.intervals.size, 1);
+});
+
+test("a page that is hidden at the start polls only after it is shown, and not before the host has answered", async () => {
+  const panel = bootPanelSandbox();
+  const snapshotCalls = () => panel.postedMessages.filter((m) => m.msg.params?.name === "worker_ui_snapshot");
+  setPageHidden(panel, true);
+  setPageHidden(panel, false);
+  assert.equal(snapshotCalls().length, 0);
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, true);
+  panel.completeHandshake();
+  await flushPromises();
+  assert.equal(panel.intervals.size, 0);
+
+  setPageHidden(panel, false);
+  assert.equal(snapshotCalls().length, 1);
+  assert.equal(panel.intervals.size, 1);
 });
