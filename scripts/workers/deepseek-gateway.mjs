@@ -405,12 +405,14 @@ export class DeepSeekGateway {
     const { code } = error;
     const sentence = this.#explain(route, Number.isInteger(code) ? code : status, answer);
     if (sentence === null) return this.#redact(JSON.stringify(answer));
-    const shownChoices = (Array.isArray(choices) ? choices : []).map((choice) => ({
-      index: choice?.index,
-      delta: choice?.delta,
-      message: choice?.message,
-      finish_reason: choice?.finish_reason,
-    }));
+    const shownChoices = Array.isArray(choices)
+      ? choices.map((choice) => ({
+          index: choice?.index,
+          delta: choice?.delta,
+          message: choice?.message,
+          finish_reason: choice?.finish_reason,
+        }))
+      : undefined;
     return this.#redact(
       JSON.stringify({ id, object, created, model, choices: shownChoices, error: { code, message: sentence } }),
     );
