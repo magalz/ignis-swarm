@@ -252,7 +252,7 @@ export async function endChildTree(child, { graceMs = 0 } = {}) {
 
 const MIN_SECRET_LENGTH = 4;
 
-function secretCandidates(config) {
+export function secretCandidates(config) {
   const found = [];
   const add = (v) => {
     if (typeof v === "string" && v.length >= MIN_SECRET_LENGTH) found.push(v);
@@ -267,12 +267,13 @@ function secretCandidates(config) {
   if (typeof config?.url === "string") {
     try {
       const u = new URL(config.url);
-      add(u.username);
-      add(u.password);
       for (const [, v] of u.searchParams) add(v);
-      for (const pair of u.search.replace(/^\?/, "").split("&")) {
-        const eq = pair.indexOf("=");
-        if (eq >= 0) add(pair.slice(eq + 1));
+      const pairs = u.search.slice(1).split("&").filter((pair) => pair.includes("="));
+      for (const v of [u.username, u.password, ...pairs.map((pair) => pair.slice(pair.indexOf("=") + 1))]) {
+        add(v);
+        try {
+          add(decodeURIComponent(v));
+        } catch {}
       }
     } catch {}
   }
