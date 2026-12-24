@@ -28,6 +28,8 @@ scope: [scripts/lib/spawn-input.mjs, scripts/lib/git-changes.mjs, scripts/lib/he
 - An input that cannot be written (a full disk, no temporary folder) is the error of the call, and the program does not start.
 - `runNode` in `tests/helpers.mjs` uses the same function.
 
+- Measured on the same CI machine, one call after the other in turns: 22 of 2,200 calls with the socket hung, 0 of 2,200 with the file.
+
 ## Consequences
 - **Positive:** applying a worker's changes and reading the changes for a review no longer depend on the lost notice on macOS.
 - **Negative / Risks:**
