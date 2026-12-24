@@ -1981,3 +1981,84 @@ test("ignores every message that does not come from the parent window", async ()
   const next = panel.snapshotCalls()[1];
   assert.deepEqual(next.params.arguments, { sourceFilter: "all", selectedId: "w-alpha" });
 });
+
+function makeRemovalSnapshot(worker) {
+  const snapshot = makeSampleSnapshot();
+  Object.assign(snapshot.workers[0], { state: "stopped", worktreeError: REMOVAL_ERROR }, worker);
+  snapshot.selected.diff = null;
+  return snapshot;
+}
+
+async function bootRemovalPanel(worker) {
+  const panel = await bootReadyPanel();
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: makeRemovalSnapshot(worker) },
+  });
+  return {
+    ...panel,
+    diffText: () => panel.document.getElementById("pane-diff").textContent,
+    retryBtn: () => panel.document.querySelector(".diff-retry-removal"),
+  };
+}
+
+const NO_STOP = { send: false, cancel: false, stop: false, applyDiff: false, openFiles: true };
+
+test("offers Retry removal with its advice and its warning for a stopped worker whose folder is still there", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  assert.equal(panel.retryBtn().textContent, "Retry removal");
+  assert.ok(panel.diffText().startsWith(REMOVAL_ERROR), panel.diffText());
+  assert.match(panel.diffText(), /A program may still be using the folder: end it and try again\./);
+  assert.match(panel.diffText(), /deletes the folder with all changes in it that were not applied/);
+});
+
+test("offers no Retry removal without a failed removal, for a running worker or for another source", async () => {
+  for (const worker of [{ worktreeError: null }, { state: "working" }, { source: "native" }, { source: "reviewer" }]) {
+    const panel = await bootRemovalPanel(worker);
+    assert.equal(panel.retryBtn(), null, JSON.stringify(worker));
+    assert.doesNotMatch(panel.diffText(), /try again/);
+  }
+});
+
+test("Retry removal repeats the stop with removeWorktree once, and the reason disappears when it works", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  const button = panel.retryBtn();
+  button.click();
+  button.click();
+  assert.equal(panel.retryBtn().disabled, true);
+  panel.retryBtn().click();
+  assert.deepEqual(
+    panel.actionCalls().map((call) => call.params.arguments),
+    [{ action: "stop", id: "w-alpha", sourceFilter: "all", removeWorktree: true }],
+  );
+
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeRemovalSnapshot({ worktreeError: null }) });
+  assert.equal(panel.retryBtn(), null);
+  assert.equal(panel.diffText(), "No file changes yet.");
+  assert.equal(panel.banner.classList.contains("error"), false);
+});
+
+test("Retry removal shows the new reason when the folder is still in use, and can be repeated", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  panel.retryBtn().click();
+  const reason = "The worktree at /repo/.worktrees/w-alpha could not be removed: another reason";
+  await panel.answer(panel.actionCalls()[0], { structuredContent: makeRemovalSnapshot({ worktreeError: reason }) });
+
+  assert.ok(panel.diffText().startsWith(reason), panel.diffText());
+  assert.equal(panel.banner.classList.contains("error"), true);
+  assert.equal(panel.banner.textContent, "Action 'stop' failed for w-alpha: " + reason);
+  assert.equal(panel.retryBtn().disabled, false);
+
+  panel.retryBtn().click();
+  assert.equal(panel.actionCalls().length, 2);
+});
+
+test("Retry removal shows the message of a refused call and keeps the reason and the button", async () => {
+  const panel = await bootRemovalPanel({ capabilities: NO_STOP });
+  panel.retryBtn().click();
+  await panel.answer(panel.actionCalls()[0], toolError("Worker not found: w-alpha"));
+  assert.equal(panel.banner.textContent, "Action 'stop' failed for w-alpha: Worker not found: w-alpha");
+  assert.ok(panel.diffText().startsWith(REMOVAL_ERROR));
+  assert.equal(panel.retryBtn().disabled, false);
+});
