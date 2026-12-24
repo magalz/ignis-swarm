@@ -1,16 +1,19 @@
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
+import { loadOnboardingState } from "../broker/onboarding.mjs";
 import {
   MAX_SNAPSHOT_BYTES,
   WorkerError,
   boundSnapshotPayload,
   collectBrokerSecrets,
   parseBoardItemId,
+  resolveProviderKey,
   sumWorkerCosts,
   validateBoardItemId,
   validateSourceFilter,
   validateSwarmId,
 } from "./constants.mjs";
 import { readNativeSwarmSnapshot } from "./native-swarm.mjs";
+import { PROVIDERS, READY_PROVIDER_IDS } from "./providers/index.mjs";
 import { readReviewRunsSnapshot } from "./review-runs.mjs";
 
 const DEEPSEEK_ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
@@ -80,6 +83,8 @@ function normalizeDeepSeekWorker(worker) {
         }
       : baseCaps;
 
+  const provider = typeof worker?.provider === "string" && worker.provider ? worker.provider : "deepseek";
+
   return {
     ...worker,
     displayName:
@@ -88,7 +93,8 @@ function normalizeDeepSeekWorker(worker) {
         : worker?.id ?? "",
     source: "deepseek",
     role: typeof worker?.role === "string" && worker.role ? worker.role : "worker",
-    provider: typeof worker?.provider === "string" && worker.provider ? worker.provider : "deepseek",
+    provider,
+    providerLabel: PROVIDERS.get(provider)?.label ?? provider,
     threadTitle: worker?.threadTitle ?? null,
     taskSummary: worker?.taskSummary ?? null,
     usage,
@@ -243,6 +249,20 @@ export class BoardAggregator {
     return collectBrokerSecrets(this.#home, env).filter((value) => value.length >= 4);
   }
 
+  #readWorkersSetup(env) {
+    let settings;
+    try {
+      settings = loadOnboardingState(this.#dataDir).workers;
+    } catch {
+      return { workersSetup: null, workersProvider: null };
+    }
+    const workersProvider = settings.provider;
+    if (settings.enabled !== true) return { workersSetup: "off", workersProvider };
+    const usable = workersProvider === null ? READY_PROVIDER_IDS : [workersProvider];
+    const hasKey = usable.some((id) => resolveProviderKey(id, this.#home, env) !== null);
+    return { workersSetup: hasKey ? "ready" : "missing_key", workersProvider };
+  }
+
   async #readDeepSeekSlice(selectedId) {
     if (!this.#workerPool || typeof this.#workerPool.snapshot !== "function") {
       return { gateway: idleGateway(), workers: [], selected: null };
@@ -379,6 +399,7 @@ export class BoardAggregator {
       version: 1,
       generatedAt: new Date(nowMs).toISOString(),
       gateway: normalizeGateway(dsSnap?.gateway),
+      ...this.#readWorkersSetup(env),
       totals: computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers),
       swarm: nativeSnap?.swarm ?? null,
       selectedId: resolvedSelectedId,

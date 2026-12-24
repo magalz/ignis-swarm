@@ -930,14 +930,14 @@
         <div class="metric-sub" id="metric-active-sub">0 working · 0 waiting</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">DeepSeek Tokens</div>
+        <div class="metric-label">Plugin Tokens</div>
         <div class="metric-value" id="metric-tokens">0</div>
         <div class="metric-sub" id="metric-tokens-sub">0 cached</div>
       </div>
-      <div class="metric-card" title="Estimated USD cost based on DeepSeek public token rates (DeepSeek API only)">
-        <div class="metric-label" id="metric-cost-label">DeepSeek Est. USD</div>
+      <div class="metric-card" title="Estimated USD cost of the plugin workers, based on the token prices of their providers">
+        <div class="metric-label" id="metric-cost-label">Plugin Est. USD</div>
         <div class="metric-value cost-est" id="metric-cost">Est. $0.0000</div>
-        <div class="metric-sub" id="metric-cost-sub">DeepSeek API only</div>
+        <div class="metric-sub" id="metric-cost-sub">Plugin workers only</div>
       </div>
     </div>
 
@@ -945,7 +945,7 @@
       <div class="filter-pills" id="source-filter-bar" role="group" aria-label="Filter by source">
         <button type="button" class="filter-pill active" id="filter-all" data-source-filter="all">All (0)</button>
         <button type="button" class="filter-pill" id="filter-native" data-source-filter="native">Native (0)</button>
-        <button type="button" class="filter-pill" id="filter-deepseek" data-source-filter="deepseek">DeepSeek (0)</button>
+        <button type="button" class="filter-pill" id="filter-deepseek" data-source-filter="deepseek">Plugin workers (0)</button>
         <button type="button" class="filter-pill" id="filter-reviewer" data-source-filter="reviewer">Reviewers (0)</button>
       </div>
       <select class="swarm-select" id="swarm-select" aria-label="Switch active swarm" hidden></select>
@@ -1038,7 +1038,6 @@
   const elMetricActiveSub = document.getElementById("metric-active-sub");
   const elMetricTokens = document.getElementById("metric-tokens");
   const elMetricTokensSub = document.getElementById("metric-tokens-sub");
-  const elMetricCostLabel = document.getElementById("metric-cost-label");
   const elMetricCost = document.getElementById("metric-cost");
   const elMetricCostSub = document.getElementById("metric-cost-sub");
   const elFilterAll = document.getElementById("filter-all");
@@ -1184,9 +1183,7 @@
   }
 
   function formatEstUsd(usd) {
-    const num = Number(usd);
-    const safe = Number.isFinite(num) && num > 0 ? num : 0;
-    return "Est. $" + safe.toFixed(4);
+    return Number.isFinite(usd) ? "Est. $" + usd.toFixed(4) : "no estimate";
   }
 
   function formatDuration(ms) {
@@ -1347,7 +1344,23 @@
   function getSourceLabel(source) {
     if (source === "native") return "Native";
     if (source === "reviewer") return "Reviewer";
-    return "DeepSeek";
+    return "Plugin";
+  }
+
+  function getProviderLabel(worker) {
+    return String(worker.providerLabel || worker.provider || getSourceLabel("deepseek"));
+  }
+
+  function emptyRosterText(hasOtherWorkers) {
+    const setup = activeSourceFilter === "all" || activeSourceFilter === "deepseek" ? snapshot && snapshot.workersSetup : null;
+    if (setup === "off") return "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
+    if (setup === "missing_key") {
+      const provider = snapshot.workersProvider;
+      return provider
+        ? "No key is saved for " + provider + ". Save it in a terminal with: ignis-workers key set " + provider
+        : "No provider has a key. Save one in a terminal with: ignis-workers key set <provider>";
+    }
+    return hasOtherWorkers ? "No workers match the selected filter." : "No active workers.";
   }
 
   function getWorkerCapabilities(worker) {
@@ -1520,14 +1533,13 @@
     if (elMetricTokensSub) {
       elMetricTokensSub.textContent = formatNumber(totals ? totals.cachedReadTokens : 0) + " cached";
     }
-    if (elMetricCostLabel) {
-      elMetricCostLabel.textContent = "DeepSeek Est. USD";
-    }
+    const totalCost = totals ? totals.estimatedCostUsd : 0;
+    const isPartial = Boolean(totals && totals.costIncomplete) && Number.isFinite(totalCost);
     if (elMetricCost) {
-      elMetricCost.textContent = formatEstUsd(totals ? totals.estimatedCostUsd : 0);
+      elMetricCost.textContent = isPartial ? "at least $" + totalCost.toFixed(4) : formatEstUsd(totalCost);
     }
     if (elMetricCostSub) {
-      elMetricCostSub.textContent = "DeepSeek API only";
+      elMetricCostSub.textContent = isPartial ? "Partial: a price is unknown" : "Plugin workers only";
     }
     if (elSnapshotUpdated) {
       elSnapshotUpdated.textContent = snapshot && snapshot.generatedAt ? shortTime(snapshot.generatedAt) : "";
@@ -1547,7 +1559,7 @@
     const pills = [
       [elFilterAll, "all", "All (" + String(counts.all) + ")"],
       [elFilterNative, "native", "Native (" + String(counts.native) + ")"],
-      [elFilterDeepSeek, "deepseek", "DeepSeek (" + String(counts.deepseek) + ")"],
+      [elFilterDeepSeek, "deepseek", "Plugin workers (" + String(counts.deepseek) + ")"],
       [elFilterReviewer, "reviewer", "Reviewers (" + String(counts.reviewer) + ")"],
     ];
 
@@ -1595,7 +1607,7 @@
     if (workers.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = allWorkers.length === 0 ? "No active workers." : "No workers match the selected filter.";
+      empty.textContent = emptyRosterText(allWorkers.length > 0);
       elRosterList.appendChild(empty);
       return;
     }
@@ -1621,18 +1633,19 @@
 
       const sourcePill = document.createElement("span");
       sourcePill.className = "pill pill-source-" + source;
-      sourcePill.textContent = getSourceLabel(source);
+      sourcePill.textContent = source === "deepseek" ? getProviderLabel(worker) : getSourceLabel(source);
       badges.appendChild(sourcePill);
 
       const modelText =
         source === "reviewer" && worker.provider && worker.model
           ? String(worker.provider) + "/" + String(worker.model)
           : String(worker.model || worker.provider || "");
-      if (modelText) {
-        const modelPill = document.createElement("span");
-        modelPill.className = "pill";
-        modelPill.textContent = modelText;
-        badges.appendChild(modelPill);
+      const effortText = source === "deepseek" && worker.effort ? "effort " + String(worker.effort) : "";
+      for (const text of [modelText, effortText].filter(Boolean)) {
+        const pill = document.createElement("span");
+        pill.className = "pill";
+        pill.textContent = text;
+        badges.appendChild(pill);
       }
 
       const statePill = document.createElement("span");
