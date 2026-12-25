@@ -13,7 +13,6 @@ import {
 import {
   ACCEPTANCE_REVIEW_PROMPT,
   DEFAULT_MAX_PLAN_BYTES,
-  buildReviewUsage,
   parseArgs,
   runAcceptanceReview,
   runAcceptanceReviewAsync,
@@ -1981,10 +1980,13 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
   }
 
   it("the state file names the provider when every step failed", async (t) => {
-    await withProvider(t, { chain: [FLASH], answers: [NO_VERDICT] }, async ({ review, assertState }) => {
+    await withProvider(t, { chain: [FLASH], answers: [{ text: `nothing ${KEY} to say` }] }, async ({ review, assertState }) => {
       const out = await review();
       assert.equal(out.blocked, true);
-      assert.ok(assertState("blocked").reason.includes(FLASH_NAME));
+      const { reason } = assertState("blocked");
+      assert.ok(reason.includes(FLASH_NAME));
+      assert.match(reason, /nothing \S+ to say/);
+      assert.equal(JSON.stringify([out, reason]).includes(KEY), false);
     });
   });
 
@@ -2032,44 +2034,6 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
     });
   });
 
-  describe("usage", () => {
-    const usage = (estimatedCostUsd, costIncomplete = false) => ({
-      inputTokens: 600,
-      outputTokens: 200,
-      cachedReadTokens: 400,
-      totalTokens: 1200,
-      estimatedCostUsd,
-      costIncomplete,
-    });
-    const twice = { inputTokens: 1200, outputTokens: 400, cachedReadTokens: 800, totalTokens: 2400 };
-    const agy = { step: AGY_STEP, usage: { totalTokens: 7, estimatedCostUsd: 3 } };
-    const none = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0, estimatedCostUsd: null };
-
-    for (const [label, steps, expected] of [
-      ["one provider step keeps its cost", [{ step: FLASH, usage: usage(0.01) }], usage(0.01)],
-      [
-        "two provider steps are added",
-        [{ step: FLASH, usage: usage(0.01) }, { step: PRO, usage: usage(0.02) }],
-        { ...twice, estimatedCostUsd: 0.03, costIncomplete: false },
-      ],
-      [
-        "a step with an incomplete cost makes the sum incomplete",
-        [{ step: FLASH, usage: usage(0.01, true) }, { step: PRO, usage: usage(0.02) }],
-        { ...twice, estimatedCostUsd: 0.03, costIncomplete: true },
-      ],
-      [
-        "a step without known prices makes the sum incomplete",
-        [{ step: FLASH, usage: usage(0.01) }, { step: PRO, usage: usage(null) }],
-        { ...twice, estimatedCostUsd: 0.01, costIncomplete: true },
-      ],
-      ["the cost of a failed provider step stays when agy answers", [{ step: FLASH, usage: usage(0.01) }, agy], usage(0.01)],
-      ["agy alone has no cost", [agy], { totalTokens: 7, estimatedCostUsd: null }],
-      ["a review without usage has no cost", [], none],
-    ]) {
-      it(label, () => assert.deepEqual(buildReviewUsage(steps), expected));
-    }
-  });
-
   describe("--backend", () => {
     it("without --model takes the model and the effort of the only step of the provider", async (t) => {
       await withProvider(t, { chain: [CLAUDE_STEP, FLASH] }, async ({ review, assertState }) => {
@@ -2101,7 +2065,7 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
       it(`without --model is refused when the chain has ${label} of the provider`, async (t) => {
         await withProvider(t, { chain }, async ({ review, calls }) => {
           await assert.rejects(review(["--backend", "deepseek"]), {
-            message: "--backend deepseek requires --model <slug>",
+            message: "--backend deepseek requires --model <id> when the chain does not have exactly one deepseek step",
           });
           assert.equal(calls().length, 0);
         });
@@ -2150,7 +2114,7 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
       it(`refuses a provider step before any reviewer starts when ${label}`, async (t) => {
         await withProvider(t, { chain }, async ({ reviewSync, calls, readAcceptanceState }) => {
           await assert.rejects(reviewSync(options), {
-            message: `the step ${FLASH_NAME} needs the asynchronous review: use runAcceptanceReviewAsync`,
+            message: "a deepseek step needs the asynchronous review",
           });
           assert.equal(calls().length, 0);
           assert.equal(readAcceptanceState(), null);

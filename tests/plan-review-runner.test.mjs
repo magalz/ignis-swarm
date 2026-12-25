@@ -1315,7 +1315,7 @@ describe("plan-review runner: a step on a provider", () => {
     await withProvider(t, [DEEPSEEK_STEP, AGY_STEP], async ({ key, requests, runs, review, record, planText, dataDir }) => {
       const out = parseOut(await review());
       assert.deepEqual([out.completed, out.backend, out.model, out.effort, out.verdict], [true, "deepseek", "deepseek-flash", "max", "PASS"]);
-      assert.deepEqual(out.attempts, [{ provider: "deepseek", model: "deepseek-flash", ok: true, reason: null }]);
+      assert.deepEqual(out.attempts, [{ ...DEEPSEEK_STEP, ok: true, reason: null }]);
       assert.equal(requests.length, 1);
       assert.deepEqual([requests[0].body.model, requests[0].body.reasoning_effort], ["deepseek-flash", "max"]);
       const [seen] = runs();

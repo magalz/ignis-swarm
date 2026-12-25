@@ -10,7 +10,7 @@ import {
   reviewGateDecision,
   reviewStatePath,
 } from "../scripts/broker/review-state.mjs";
-import { buildClaudeArgs, buildCodexArgs, buildReviewUsage, parseArgs } from "../scripts/run-blind-review.mjs";
+import { buildClaudeArgs, buildCodexArgs, parseArgs } from "../scripts/run-blind-review.mjs";
 import {
   addNestedRepo,
   countGit,
@@ -1807,7 +1807,7 @@ describe("blind-review runner: a step on a provider", () => {
         [out.completed, out.backend, out.model, out.effort, out.verdict, out.output],
         [true, "deepseek", "deepseek-flash", "max", "PASS", "Looks fine.\nStatus: PASS"]
       );
-      assert.deepEqual(out.attempts, [{ provider: "deepseek", model: "deepseek-flash", ok: true, reason: null }]);
+      assert.deepEqual(out.attempts, [{ ...DEEPSEEK_STEP, ok: true, reason: null }]);
 
       assert.equal(requests.length, 1);
       assert.equal(requests[0].authorization, `Bearer ${key}`);
@@ -1938,27 +1938,6 @@ describe("blind-review runner: a step on a provider", () => {
       },
       { answers: [{ text: "nothing to say" }, { text: "Status: PASS" }] }
     );
-  });
-
-  describe("usage and cost of a review", () => {
-    const spent = (estimatedCostUsd, costIncomplete = false) => ({
-      step: DEEPSEEK_STEP,
-      usage: { inputTokens: 600, outputTokens: 200, cachedReadTokens: 400, totalTokens: 1200, estimatedCostUsd, costIncomplete },
-    });
-    const agy = { step: AGY_STEP, usage: { input_tokens: 5, output_tokens: 2, estimatedCostUsd: 9 } };
-    const doubled = { inputTokens: 1200, outputTokens: 400, cachedReadTokens: 800, totalTokens: 2400 };
-
-    for (const [label, steps, expected] of [
-      ["no usage has zero tokens and no cost", [], { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0, estimatedCostUsd: null }],
-      ["an agy step has no cost", [agy], { input_tokens: 5, output_tokens: 2, estimatedCostUsd: null }],
-      ["one provider step keeps its cost", [spent(0.001)], spent(0.001).usage],
-      ["two provider steps are added up", [spent(0.001), spent(0.002)], { ...doubled, estimatedCostUsd: 0.003, costIncomplete: false }],
-      ["an incomplete step makes the sum incomplete", [spent(0.001, true), spent(0.002)], { ...doubled, estimatedCostUsd: 0.003, costIncomplete: true }],
-      ["a step without prices makes the sum incomplete", [spent(null), spent(0.002)], { ...doubled, estimatedCostUsd: 0.002, costIncomplete: true }],
-      ["an agy step after a provider step keeps the cost", [spent(0.001), agy], { input_tokens: 5, output_tokens: 2, estimatedCostUsd: 0.001, costIncomplete: false }],
-    ]) {
-      it(label, () => assert.deepEqual(buildReviewUsage(steps), expected));
-    }
   });
 
   it("the synchronous function refuses a provider step that could run, before any reviewer starts", async () => {

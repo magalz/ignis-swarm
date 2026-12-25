@@ -409,6 +409,14 @@ describe("headless-cli: secrets in the reason of a failed review", () => {
     );
   });
 
+  it("failedCallReason leaves out the technical line that agy writes after its error", () => {
+    const stderr = 'error: The key was refused.\nAGY_ERROR: {"short_error":"request failed (code 401): The key was refused."}\n';
+    const parsedAgyResult = { ok: false, error: "agy failed" };
+    assert.equal(failedCallReason("agy", { status: 3, stderr, parsedAgyResult }), "agy exited with status 3: error: The key was refused.");
+    const onlyTechnical = { status: 3, stderr: 'AGY_ERROR: {"error_id":"1"}', parsedAgyResult };
+    assert.equal(failedCallReason("commandcode", onlyTechnical), "commandcode exited with status 3: agy failed");
+  });
+
   it("failedCallReason masks a call error, an agy error with exit code 0 and a token at the cut", () => {
     withEnv({ IGNIS_REVIEW_TEST_API_KEY: SECRET }, () => {
       assert.equal(failedCallReason("claude", { error: new Error(`no ${SECRET}`), status: null }), "no ***");
