@@ -403,7 +403,7 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
       const { runId, usage } = readOnlyRunRecord(dataDir);
       assert.equal(usage.totalTokens, 1200);
       assert.equal(usage.costIncomplete, false);
-      assert.ok([0.00104, 0.00208].includes(usage.estimatedCostUsd), String(usage.estimatedCostUsd));
+      assert.ok([0.000211, 0.000422].includes(usage.estimatedCostUsd), String(usage.estimatedCostUsd));
 
       const brainDir = path.join(iso.dirs.root, "no-brain");
       const snap = await new BoardAggregator({ home: iso.dirs.brokerHome, dataDir, brainDir, env }).snapshot({});
