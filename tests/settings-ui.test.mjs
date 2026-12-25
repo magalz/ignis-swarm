@@ -523,10 +523,44 @@ test("a provider without a key says so and takes the key there", async () => {
   assert.match(workers().textContent, /OpenRouter has no key/);
   type(labelled(workers(), "Key for OpenRouter"), SECRET);
   button(workers(), "Save key").click();
-  await until("the key is saved", () => /The key is saved\./.test(workers().textContent));
+  await until("the key is saved", () => /Key saved/.test(workers().textContent));
   assert.doesNotMatch(workers().textContent, /OpenRouter has no key/);
+  assert.equal(buttons(workers()).some((node) => node.textContent === "Save key"), false, "the form of the key is gone");
   assert.match(row(panel, "openrouter").textContent, /Key saved/);
   assert.equal(labelled(workers(), "Provider").value, "openrouter");
+});
+
+test("a key that is typed as a model or an effort is not sent", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  for (const value of ["sk-abcdefghijklmnopqrst", "user_a1B2c3D4e5F6g7H8i9J0", "oc-aB3dE6gH9jK2mN5pQ8-xY1zA4"]) {
+    type(labelled(steps(review).at(-1), "Model"), value);
+    button(bar(panel), "Save").click();
+    await until("the refusal is shown", () => /looks like a key/.test(bar(panel).textContent));
+    assert.equal(rootOf(panel).textContent.includes(value), false);
+  }
+  assert.match(review.textContent, /reviewRouting\.fallbackChain\[\d\]\.model looks like a key/);
+  assert.equal(panel.calls("save").length, 0);
+});
+
+test("an edited chain drops the old single program and model", async () => {
+  const old = { headlessBackend: "claude", headlessModel: "claude-old" };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, ...old } },
+      }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  button(review, "Add a step").click();
+  type(labelled(steps(review).at(-1), "Model"), "gemini-4-neon-high");
+  await save(panel);
+  const { headlessBackend, headlessModel } = lastPatch(panel).reviewRouting;
+  assert.deepEqual({ headlessBackend, headlessModel }, { headlessBackend: null, headlessModel: null });
 });
 
 test("a refusal is in the bar and in the section that it names, and the draft stays", async () => {

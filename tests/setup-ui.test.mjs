@@ -675,6 +675,24 @@ test("an own step on a provider is ready only with the effort level that its mod
   assert.equal(isNextOff(panel), false);
 });
 
+test("a key that is typed as the model leads back to that step and is not sent", async () => {
+  const panel = await startFound();
+  await toReview(panel, { workers: "Yes" });
+  answer(panel, "Provider", "OpenRouter");
+  press(panel, "Later");
+  type(panel, "Model id", "sk-or-v1-0123456789abcdef0123456789abcdef");
+  press(panel, "Next");
+  answer(panel, "Code review", "Gemini Neon in Antigravity only");
+  answer(panel, "Plan review", "Off");
+  answer(panel, "/boost and /teamwork", "No");
+  answer(panel, "Update alerts", "No");
+  press(panel, "Save");
+  await until("the refusal is shown", () => /workers\.defaultModel looks like a key/.test(textOf(panel)));
+  assert.equal(panel.calls("save").length, 0);
+  press(panel, "Go to the step");
+  onStep(panel, "Model and effort");
+});
+
 test("Change goes to one step, and Next there asks only what is missing before the summary", async () => {
   const panel = await startFound();
   await toSummary(panel);
