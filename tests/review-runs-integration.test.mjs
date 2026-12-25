@@ -11,7 +11,7 @@ import { runPlanReview, runPlanReviewAsync } from "../scripts/run-plan-review.mj
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_REVIEW_RUNS, REVIEW_RUN_TTL_MS } from "../scripts/workers/constants.mjs";
 import { cancelReviewRun, readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
-import { initGitRepo, isolatedEnv, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, providerStandIn, runGit, runNode, runNodeAsync, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
@@ -348,7 +348,7 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
     });
   }
 
-  it("records agy token usage while keeping usage.estimatedCostUsd strictly null", async () => {
+  it("records the token usage of an agy step without a cost", async () => {
     await withEnv(async ({ iso, dataDir, shimDir, repo, planPath }) => {
       writeOnboardingState(dataDir, {
         planReview: {
@@ -382,7 +382,35 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
         cachedReadTokens: 200,
         totalTokens: 1540,
         estimatedCostUsd: null,
+        costIncomplete: false,
       });
+    });
+  });
+
+  it("records the cost of a provider step and shows it on the board, outside the totals", async (t) => {
+    const standIn = await providerStandIn(t);
+    await withEnv(async ({ iso, dataDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        planReview: {
+          strategy: "chain",
+          fallbackChain: [{ provider: "deepseek", model: "deepseek-flash", effort: "max" }],
+        },
+      });
+      const env = { ...iso.env, ...standIn.env };
+      const res = await runNodeAsync(PLAN_RUNNER, ["--plan", planPath, "--cwd", repo, "--json"], { env });
+      assert.equal(res.status, 0, res.stderr);
+
+      const { runId, usage } = readOnlyRunRecord(dataDir);
+      assert.equal(usage.totalTokens, 1200);
+      assert.equal(usage.costIncomplete, false);
+      assert.ok([0.00104, 0.00208].includes(usage.estimatedCostUsd), String(usage.estimatedCostUsd));
+
+      const brainDir = path.join(iso.dirs.root, "no-brain");
+      const snap = await new BoardAggregator({ home: iso.dirs.brokerHome, dataDir, brainDir, env }).snapshot({});
+      const [worker] = snap.workers;
+      assert.deepEqual([worker.id, worker.providerLabel, worker.effort], [`reviewer:${runId}`, "DeepSeek", "max"]);
+      assert.deepEqual(worker.usage, usage);
+      assert.deepEqual([snap.totals.totalTokens, snap.totals.estimatedCostUsd, snap.totals.costIncomplete], [0, 0, false]);
     });
   });
 });
