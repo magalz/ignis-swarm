@@ -3,6 +3,9 @@ import { provider as deepseek } from "./deepseek.mjs";
 import { provider as opencode } from "./opencode.mjs";
 import { provider as openrouter } from "./openrouter.mjs";
 
+export const MODEL_ID_RE = /^[~A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,127}$/;
+export const EFFORT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+
 function refuseChange() {
   throw new TypeError("The provider registry cannot be changed");
 }

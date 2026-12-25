@@ -1684,3 +1684,154 @@ describe("DeepSeekGateway errors inside an answer of 200", () => {
     });
   });
 });
+
+describe("DeepSeekGateway usage of a route", () => {
+  const REPORTED = { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 30 } };
+  const READ = { inputTokens: 70, cachedReadTokens: 30, cacheWriteTokens: 0, outputTokens: 20 };
+  const answerUsage = (usage) => (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "ok" } }], usage }));
+  };
+  const usageLine = (usage) => `data: ${JSON.stringify({ choices: [], usage })}\n\n`;
+  const answerStream = (...usages) => (res) => {
+    writeSseDeltas(res, [{ content: "ok" }]);
+    res.end(`${usages.map(usageLine).join("")}data: [DONE]\n\n`);
+  };
+  const withReports = (setup, run) =>
+    withRoutes(setup, (tools) => {
+      const reports = [];
+      return run({ ...tools, reports, onUsage: (report) => reports.push(report) });
+    });
+
+  for (const [label, usage, expected] of [
+    ["the cached tokens of prompt_tokens_details", REPORTED, READ],
+    ["the cached tokens of prompt_cache_hit_tokens", { prompt_tokens: 100, completion_tokens: 20, prompt_cache_hit_tokens: 30 }, READ],
+    ["no cached tokens", { prompt_tokens: 100, completion_tokens: 20 }, { ...READ, inputTokens: 100, cachedReadTokens: 0 }],
+    [
+      "more cached tokens than prompt tokens",
+      { prompt_tokens: 10, completion_tokens: 20, prompt_cache_hit_tokens: 30 },
+      { ...READ, inputTokens: 0 },
+    ],
+    ["a usage object without numbers", { prompt_tokens: null, completion_tokens: "20" }, null],
+    ["an empty usage object", {}, null],
+    ["no usage", undefined, null],
+  ]) {
+    for (const [kind, respond] of [["a JSON answer", answerUsage(usage)], ["a stream", answerStream(usage)]]) {
+      it(`reports ${label} of ${kind} once`, async () => {
+        await withReports({ respond }, async ({ send, addOther, reports, onUsage }) => {
+          await (await send(addOther({ onUsage }))).text();
+          assert.deepEqual(reports, [{ usage: expected }]);
+        });
+      });
+    }
+  }
+
+  it("reports the last usage of a stream that gives it several times", async () => {
+    const respond = answerStream({ prompt_tokens: 100, completion_tokens: 1 }, REPORTED, {});
+    await withReports({ respond }, async ({ send, addOther, reports, onUsage }) => {
+      await (await send(addOther({ onUsage }))).text();
+      assert.deepEqual(reports, [{ usage: READ }]);
+    });
+  });
+
+  it("reports the usage of a stream before the client can see [DONE]", async () => {
+    let end;
+    const respond = (res) => {
+      writeSseDeltas(res, [{ content: "ok" }]);
+      res.write(`${usageLine(REPORTED)}data: [DONE]\n\n`);
+      end = () => res.end();
+    };
+    await withReports({ respond }, async ({ send, addOther, reports, onUsage }) => {
+      const res = await send(addOther({ onUsage }));
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let text = "";
+      while (!text.includes("[DONE]")) text += (await reader.read()).value;
+      assert.deepEqual(reports, [{ usage: READ }]);
+      end();
+      while (!(await reader.read()).done);
+      assert.equal(reports.length, 1);
+    });
+  });
+
+  for (const [label, line, expected] of [
+    ["before its usage", ": waiting\n\n", null],
+    ["after its usage", usageLine(REPORTED), READ],
+  ]) {
+    it(`reports a stream that is cut ${label} once`, async () => {
+      const respond = (res) => {
+        writeSseDeltas(res, [{ content: "Half" }]);
+        res.write(line);
+        setTimeout(() => res.destroy(), 50);
+      };
+      await withReports({ respond }, async ({ send, addOther, reports, onUsage }) => {
+        const res = await send(addOther({ onUsage }));
+        await assert.rejects(res.text(), { name: "TypeError" });
+        assert.deepEqual(reports, [{ usage: expected }]);
+      });
+    });
+  }
+
+  it("reports a JSON answer that is cut as an answer without usage", async () => {
+    const respond = (res) => {
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": 500 });
+      res.write('{"usage":');
+      setTimeout(() => res.destroy(), 50);
+    };
+    await withReports({ respond }, async ({ send, addOther, reports, onUsage }) => {
+      assert.equal((await send(addOther({ onUsage }))).status, 502);
+      assert.deepEqual(reports, [{ usage: null }]);
+    });
+  });
+
+  it("reports nothing for an error status", async () => {
+    const respond = (res) => {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "broken" }, usage: REPORTED }));
+    };
+    await withReports({ respond }, async ({ send, addOther, reports, onUsage }) => {
+      assert.equal((await send(addOther({ onUsage }))).status, 500);
+      assert.deepEqual(reports, []);
+    });
+  });
+
+  it("reports once when DeepSeek is asked a second time", async () => {
+    const respond = (res, body) => {
+      if (body.thinking?.type === "disabled") return answerUsage(REPORTED)(res);
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end("{}");
+    };
+    await withReports({ respond }, async ({ seen, send, addDeepSeek, reports, onUsage }) => {
+      const messages = [...FIRST_TURN, { role: "assistant", content: "unknown" }, { role: "user", content: "more" }];
+      const res = await send(addDeepSeek({ onUsage }), { tools: TOOLS, messages });
+      assert.equal(res.status, 200);
+      assert.equal(seen.deepseek.length, 2);
+      assert.deepEqual(reports, [{ usage: READ }]);
+    });
+  });
+
+  for (const [kind, respond] of [["a JSON answer", answerUsage(REPORTED)], ["a stream", answerStream(REPORTED)]]) {
+    it(`gives ${kind} whole when the callback of the route fails`, async () => {
+      let calls = 0;
+      const onUsage = () => {
+        calls += 1;
+        throw new Error("callback failed");
+      };
+      await withRoutes({ respond }, async ({ send, addOther }) => {
+        const res = await send(addOther({ onUsage }));
+        assert.equal(res.status, 200);
+        assert.match(await res.text(), /ok/);
+        assert.equal(calls, 1);
+      });
+    });
+  }
+
+  it("tells each route only about its own answers, and the gateway about all of them as before", async () => {
+    const all = [];
+    const options = { onUsage: (report) => all.push(report) };
+    await withReports({ respond: answerUsage(REPORTED), options }, async ({ send, addDeepSeek, addOther, reports, onUsage }) => {
+      for (const token of [addDeepSeek({ onUsage }), addOther()]) await send(token);
+      assert.deepEqual(reports, [{ usage: READ }]);
+      assert.deepEqual(all, ["deepseek-flash", OTHER_SPEC.id].map((model) => ({ model, usage: REPORTED })));
+    });
+  });
+});

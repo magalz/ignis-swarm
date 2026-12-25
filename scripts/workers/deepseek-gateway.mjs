@@ -203,6 +203,42 @@ function parseJsonSafe(raw) {
   }
 }
 
+function isTokenCount(value) {
+  return Number.isFinite(value) && value >= 0;
+}
+
+function readChatUsage(usage) {
+  const promptTokens = usage?.prompt_tokens;
+  const outputTokens = usage?.completion_tokens;
+  const cachedReadTokens = usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? 0;
+  if (![promptTokens, outputTokens, cachedReadTokens].every(isTokenCount)) return null;
+  return {
+    inputTokens: Math.max(0, promptTokens - cachedReadTokens),
+    cachedReadTokens,
+    cacheWriteTokens: 0,
+    outputTokens,
+  };
+}
+
+function trackUsage({ onUsage }, signal) {
+  let usage = null;
+  let reported = false;
+  const report = () => {
+    if (reported) return;
+    reported = true;
+    try {
+      onUsage?.({ usage });
+    } catch {}
+  };
+  signal.addEventListener("abort", report, { once: true });
+  return {
+    read(raw) {
+      usage = readChatUsage(raw) ?? usage;
+    },
+    report,
+  };
+}
+
 function buildModelsPayload(route) {
   const specs = route.spec ? [route.spec] : Object.values(DEEPSEEK_MODELS);
   return {
@@ -263,7 +299,7 @@ export class DeepSeekGateway {
     this.setProviderKey(deepseek.id, apiKey);
   }
 
-  addRoute({ provider, spec, effort, apiKey, sessionId }) {
+  addRoute({ provider, spec, effort, apiKey, sessionId, onUsage }) {
     const { ready, label } = this.#providerOf(provider);
     if (!ready) {
       throw new Error(`The provider ${label} is not ready`);
@@ -274,7 +310,7 @@ export class DeepSeekGateway {
     if (effort !== null && !spec.efforts?.includes(effort)) {
       throw new Error(`The model ${spec.id} has no effort "${String(effort)}"`);
     }
-    const route = this.#makeRoute({ provider, spec, effort, apiKey, sessionId });
+    const route = this.#makeRoute({ provider, spec, effort, apiKey, sessionId, onUsage });
     const token = this.#newToken();
     this.#routes.set(token, route);
     return { token };
@@ -291,7 +327,7 @@ export class DeepSeekGateway {
     }
   }
 
-  #makeRoute({ provider, spec = null, effort = null, apiKey, sessionId }) {
+  #makeRoute({ provider, spec = null, effort = null, apiKey, sessionId, onUsage }) {
     const entry = this.#providerOf(provider);
     const baseUrl = provider === deepseek.id ? this.#upstreamBaseUrl : normalizeUpstreamBaseUrl(entry.baseUrl);
     return {
@@ -300,6 +336,7 @@ export class DeepSeekGateway {
       spec,
       effort,
       sessionId,
+      onUsage,
       url: chatUrl(baseUrl, entry.chatPath),
       apiKey: this.#useKey(apiKey),
       reasoning: entry.keepsReasoning
@@ -578,12 +615,17 @@ export class DeepSeekGateway {
       }
 
       const contentType = upstreamRes.headers.get("content-type") || "";
-      if (contentType.includes("text/event-stream") && upstreamRes.body) {
-        await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel);
-        return;
-      }
+      const routeUsage = trackUsage(route, controller.signal);
+      try {
+        if (contentType.includes("text/event-stream") && upstreamRes.body) {
+          await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
+          return;
+        }
 
-      await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel);
+        await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
+      } finally {
+        routeUsage.report();
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         return;
@@ -602,7 +644,7 @@ export class DeepSeekGateway {
     }
   }
 
-  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel) {
+  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
     res.writeHead(upstreamRes.status, {
       "Content-Type": contentType,
       "Cache-Control": "no-cache",
@@ -619,6 +661,7 @@ export class DeepSeekGateway {
     const handleSsePayload = (data) => {
       if (data === "[DONE]") {
         if (!failed) this.#rememberReasoning(route, answer);
+        routeUsage.report();
         return null;
       }
       const parsed = parseJsonSafe(data);
@@ -628,6 +671,7 @@ export class DeepSeekGateway {
       }
       if (parsed.usage && typeof parsed.usage === "object") {
         lastUsage = parsed.usage;
+        routeUsage.read(parsed.usage);
       }
       const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
       for (const choice of choices) {
@@ -676,6 +720,7 @@ export class DeepSeekGateway {
       forwardLines(pending);
     } finally {
       reader.releaseLock();
+      routeUsage.report();
     }
 
     this.#emitUsage(responseModel, lastUsage);
@@ -685,9 +730,11 @@ export class DeepSeekGateway {
     }
   }
 
-  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel) {
+  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
     const rawText = await upstreamRes.text();
     const parsed = parseJsonSafe(rawText);
+    routeUsage.read(parsed?.usage);
+    routeUsage.report();
     if (parsed && typeof parsed === "object") {
       const responseModel = typeof parsed.model === "string" ? parsed.model : requestedModel;
       const choices = Array.isArray(parsed.choices) && !parsed.error ? parsed.choices : [];
