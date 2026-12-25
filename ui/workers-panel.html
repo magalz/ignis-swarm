@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ignis-panel-token" content="__IGNIS_PANEL_TOKEN__">
 <title>Ignis Workers</title>
 <style>
   :root {
@@ -890,7 +891,13 @@
     flex-wrap: wrap;
     gap: 6px;
   }
+
+  [data-view][hidden],
+  .settings-view [hidden] {
+    display: none;
+  }
 </style>
+<!-- ignis:styles -->
 </head>
 <body>
 <div class="app-shell">
@@ -914,7 +921,11 @@
           <span id="gateway-label">Gateway</span>
         </span>
       </div>
-      <div class="header-controls">
+      <div class="tabs" role="tablist" aria-label="Views">
+        <button type="button" class="tab-btn active" id="nav-workers" role="tab" aria-selected="true">Workers</button>
+        <button type="button" class="tab-btn" id="nav-settings" role="tab" aria-selected="false" aria-controls="view-settings">Settings</button>
+      </div>
+      <div class="header-controls" id="header-controls" data-view="workers">
         <label class="poll-toggle">
           <input type="checkbox" id="toggle-poll" checked>
           <span>Auto-poll</span>
@@ -923,7 +934,7 @@
       </div>
     </div>
 
-    <div class="telemetry-bar">
+    <div class="telemetry-bar" id="telemetry-bar" data-view="workers">
       <div class="metric-card">
         <div class="metric-label">Active</div>
         <div class="metric-value" id="metric-active">0</div>
@@ -941,7 +952,7 @@
       </div>
     </div>
 
-    <div class="filter-toolbar">
+    <div class="filter-toolbar" id="filter-toolbar" data-view="workers">
       <div class="filter-pills" id="source-filter-bar" role="group" aria-label="Filter by source">
         <button type="button" class="filter-pill active" id="filter-all" data-source-filter="all">All (0)</button>
         <button type="button" class="filter-pill" id="filter-native" data-source-filter="native">Native (0)</button>
@@ -952,12 +963,14 @@
     </div>
   </header>
 
-  <div class="status-banner" id="status-banner" hidden></div>
+  <div id="status-area" data-view="workers">
+    <div class="status-banner" id="status-banner" hidden></div>
+  </div>
 
-  <main class="main">
+  <main class="main" id="view-workers" data-view="workers">
     <section aria-label="Worker Roster">
       <div class="section-header">
-        <h2 class="section-title">Workers</h2>
+        <h2 class="section-title" id="workers-title" tabindex="-1">Workers</h2>
         <span class="selected-label" id="snapshot-updated"></span>
       </div>
       <div class="roster-list" id="roster-list">
@@ -986,7 +999,13 @@
     </section>
   </main>
 
-  <footer class="action-bar">
+  <section class="main settings-view" id="view-settings" role="tabpanel" aria-labelledby="nav-settings" data-view="settings" hidden>
+    <h2 class="section-title" id="settings-title" tabindex="-1">Settings</h2>
+    <div id="settings-root"></div>
+    <div id="setup-root" hidden></div>
+  </section>
+
+  <footer class="action-bar" id="action-bar" data-view="workers">
     <div class="steering-row">
       <input type="text" class="steering-input" id="steering-input" placeholder="Send steering note to selected worker…">
       <button type="button" class="btn btn-primary" id="btn-send" disabled>Send</button>
@@ -1012,6 +1031,8 @@
   const MAX_LINK_CHARS = 2048;
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
+  let activeView = "workers";
+  let isSettingsOpened = false;
   let nextRpcId = 1;
   const pendingRpc = new Map();
   let hostReady = false;
@@ -1096,8 +1117,53 @@
     throw new Error(text || "the request was refused without a message");
   }
 
-  function callTool(name, args) {
-    return rpcRequest("tools/call", { name, arguments: args }).then(rejectErrorResult);
+  function callTool(name, args, timeoutMs) {
+    return rpcRequest("tools/call", { name, arguments: args }, timeoutMs).then(rejectErrorResult);
+  }
+
+  async function callSettings(action, args, timeoutMs) {
+    const token = document.querySelector('meta[name="ignis-panel-token"]').getAttribute("content");
+    const result = await callTool("worker_ui_settings", { ...args, action, token }, timeoutMs);
+    if (!result || !result.structuredContent) throw new Error("the answer has no content");
+    return result.structuredContent;
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    try {
+      area.select();
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(area);
+    }
+  }
+
+  function showView(view) {
+    activeView = view === "settings" ? "settings" : "workers";
+    for (const part of document.querySelectorAll("[data-view]")) part.hidden = part.dataset.view !== activeView;
+    for (const name of ["workers", "settings"]) {
+      const tab = document.getElementById("nav-" + name);
+      tab.classList.toggle("active", name === activeView);
+      tab.setAttribute("aria-selected", String(name === activeView));
+    }
+    handleVisibilityChange();
+    if (activeView === "settings" && !isSettingsOpened) {
+      if (window.IgnisSettings) {
+        isSettingsOpened = true;
+        window.IgnisSettings.open();
+      } else {
+        document.getElementById("settings-root").textContent = "The settings could not be loaded.";
+      }
+    }
+    document.getElementById(activeView + "-title").focus();
   }
 
   function errorText(err) {
@@ -2380,7 +2446,7 @@
   }
 
   function isPollingWanted() {
-    return Boolean(elTogglePoll && elTogglePoll.checked && !document.hidden);
+    return Boolean(elTogglePoll && elTogglePoll.checked && !document.hidden && activeView === "workers");
   }
 
   function handleVisibilityChange() {
@@ -2479,10 +2545,14 @@
   if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
+  for (const name of ["workers", "settings"]) {
+    document.getElementById("nav-" + name).addEventListener("click", () => showView(name));
+  }
+
   document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("message", handleIncomingMessage);
 
-  rpcRequest("ui/initialize", {
+  const hostAnswered = rpcRequest("ui/initialize", {
     protocolVersion: PROTOCOL_VERSION,
     appInfo: APP_INFO,
     appCapabilities: { availableDisplayModes: ["inline"] },
@@ -2504,7 +2574,10 @@
     .catch((err) => {
       showStatus("Initialize failed: " + errorText(err), true);
     });
+
+  window.IgnisPanel = { callSettings, onReady: (fn) => hostAnswered.then(fn), showView, copy: copyText };
 })();
 </script>
+<!-- ignis:scripts -->
 </body>
 </html>
