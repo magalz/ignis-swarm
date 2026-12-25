@@ -408,3 +408,11 @@
 .setup-answer .btn {
   flex-shrink: 0;
 }
+
+.setup-question:empty {
+  display: none;
+}
+
+.setup-step > .settings-live {
+  padding-bottom: 0;
+}

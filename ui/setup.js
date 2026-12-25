@@ -149,7 +149,7 @@
         screen.heading.focus();
       });
       return [
-        el("p", { className: "settings-error", text: "This computer could not be looked at: " + lookProblem }),
+        el("p", { className: "settings-error", text: lookProblem }),
         el("div", { className: "settings-actions" }, [again]),
       ];
     }
@@ -490,7 +490,7 @@
       const options = [
         { value: "disabled", label: "Off", hint: "Plans are not reviewed." },
         { value: "native_subagent", label: "Native subagent", hint: "A new Antigravity agent reviews the plan." },
-        { value: "same", label: "The same steps as the code review", hint: "Claude Code runs them with medium effort." },
+        { value: "same", label: "The same steps as the code review", hint: "A step of Claude Code uses medium effort here." },
         { value: "own", label: "My own steps", hint: "1 to " + store.data.limits.chainSteps + " steps, only for plans." },
       ];
       const onChange = (kind) => {
@@ -615,7 +615,7 @@
         id: "model",
         name: "Model",
         title: "Model and effort",
-        lines: () => ["A worker uses this model when its task names no other.", "A higher effort thinks longer and costs more."],
+        lines: () => ["A worker uses this model when its task names no other.", hasKey(answers.provider) ? "A higher effort thinks longer and costs more." : "With a key you can also choose an effort level, in Settings."],
         applies: usesWorkers,
         body: modelBody,
         isDone: () => Boolean(answers.model),
@@ -749,7 +749,7 @@
         attrs: { id: "setup-heading", tabindex: "-1", "aria-describedby": "setup-count" },
       });
       const count = el("p", { className: "settings-hint", attrs: { id: "setup-count" } });
-      const question = el("div");
+      const question = el("div", { className: "setup-question" });
       const corner = button(saved.completed ? "Close" : "Skip setup", ask);
       const back = button("Back", goBack);
       const next = button("", goNext, { className: "btn btn-primary" });
@@ -787,8 +787,8 @@
       });
       const stop = button(isAgain ? "Close without saving" : "Skip", isAgain ? leave : skip);
       const lines = isAgain
-        ? "Close the setup? Your new answers are not saved. Keys and MCP servers stay."
-        : "Skip the setup? You can start it later in Settings. Keys and MCP servers stay.";
+        ? "Close the setup? Your new answers are not saved. Keys and MCP servers that you added stay."
+        : "Skip the setup? You can start it later in Settings. Keys and MCP servers that you added stay.";
       corner.hidden = true;
       question.replaceChildren(el("div", { className: "settings-notice" }, [paragraph(lines), el("div", { className: "settings-actions" }, [stop, keep])]));
       keep.focus();
