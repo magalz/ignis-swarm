@@ -697,6 +697,37 @@ test("a step without a level that its model needs blocks Next also after Back an
   }
 });
 
+test("a list that answers an editor that is gone does not block the steps of the new one", async () => {
+  const step = { provider: "deepseek", model: "vendor/model-a", effort: null };
+  const settings = { ...DONE, reviewRouting: { ...DONE.reviewRouting, fallbackChain: [step] } };
+  const panel = await startFound({ settings, answers: { models: () => undefined } });
+  while (titleOf(panel) !== "Code review") press(panel, "Next");
+  await until("the list is asked", () => panel.calls("models").length === 1);
+  press(panel, "Back");
+  press(panel, "Next");
+  const select = option(panel, "Provider");
+  select.value = "claude";
+  select.dispatchEvent({ type: "change" });
+  assert.equal(isNextOff(panel), false);
+  panel.answerLate("models", { id: "deepseek", label: "DeepSeek", source: "live", error: null, incomplete: null, models: MODELS });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(isNextOff(panel), false);
+});
+
+test("a list that comes after the user closed it still asks for the level", async () => {
+  const step = { provider: "deepseek", model: "vendor/model-a", effort: null };
+  const settings = { ...DONE, reviewRouting: { ...DONE.reviewRouting, fallbackChain: [step] } };
+  const panel = await startFound({ settings, answers: { models: () => undefined } });
+  while (titleOf(panel) !== "Code review") press(panel, "Next");
+  await until("the list is asked", () => panel.calls("models").length === 1);
+  press(panel, "Change the model");
+  press(panel, "Close the list of models");
+  panel.answerLate("models", { id: "deepseek", label: "DeepSeek", source: "live", error: null, incomplete: null, models: MODELS });
+  await until("the level is asked for", () => /Choose an effort level\./.test(textOf(panel)));
+  assert.equal(isNextOff(panel), true);
+  assert.equal(rootOf(panel).querySelectorAll(".model-row").length, 0);
+});
+
 test("a key that is typed as the model leads back to that step and is not sent", async () => {
   const panel = await startFound();
   await toReview(panel, { workers: "Yes" });

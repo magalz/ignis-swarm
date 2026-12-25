@@ -127,6 +127,7 @@
     let isBusy = false;
     let screen = null;
     let ownEditor = null;
+    let ownEditorCount = 0;
 
     function look() {
       lookProblem = null;
@@ -263,6 +264,7 @@
     }
 
     function ownSteps(answer) {
+      const number = ++ownEditorCount;
       ownEditor = chainEditor({
         steps: answer.own,
         providers: store.data.providers,
@@ -273,6 +275,7 @@
           refresh();
         },
         onEffortMissing: (isMissing) => {
+          if (number !== ownEditorCount) return;
           answer.isEffortMissing = isMissing;
           refresh();
         },

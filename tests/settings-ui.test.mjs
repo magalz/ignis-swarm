@@ -535,6 +535,22 @@ test("a provider without a key says so and takes the key there", async () => {
   assert.equal(labelled(workers(), "Provider").value, "openrouter");
 });
 
+test("the answer about a key does not appear under another provider that was chosen meanwhile", async () => {
+  const panel = await openSettings({ answers: { key_save: () => undefined } });
+  const workers = () => section(panel, "workers");
+  pick(labelled(workers(), "Provider"), "openrouter");
+  type(labelled(workers(), "Key for OpenRouter"), SECRET);
+  button(workers(), "Save key").click();
+  await until("the key is sent", () => panel.calls("key_save").length === 1);
+  pick(labelled(workers(), "Provider"), "deepseek");
+  const { id } = panel.postedMessages.find(({ msg }) => msg.params?.arguments?.action === "key_save").msg;
+  const providers = panel.broker.state.providers.map((entry) => (entry.id === "openrouter" ? { ...entry, key: "file" } : entry));
+  const structuredContent = { saved: true, check: "ok", message: "The key is saved.", warnings: [], providers };
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent } });
+  await until("the key row knows it", () => /Key saved/.test(row(panel, "openrouter").textContent));
+  assert.doesNotMatch(workers().textContent, /The key is saved\./);
+});
+
 test("a key that is typed as a model or an effort is not sent", async () => {
   const panel = await openSettings();
   const review = section(panel, "review");

@@ -363,6 +363,7 @@
       listArea.replaceChildren();
       say(status, []);
       renderSummary().focus();
+      if (needsEffort && models === null) loadEfforts();
     }
 
     function choose(spec) {
@@ -484,8 +485,9 @@
     }
 
     async function loadEfforts() {
+      const mine = ++request;
       const answer = await store.models(providerId).catch(() => null);
-      if (!answer || answer.models.length === 0 || isOpen || request > 0) return;
+      if (!answer || answer.models.length === 0 || mine !== request) return;
       models = offered(answer.models);
       renderSummary();
       renderEfforts();
@@ -979,6 +981,7 @@
       shownKey = provider && provider.key;
       const onSaved = (_, lines) => {
         onProvidersChange();
+        if (workers.provider !== provider.id) return;
         say(keyNote, lines);
         keyNote.focus();
       };
