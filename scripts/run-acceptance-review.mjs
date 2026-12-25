@@ -27,6 +27,7 @@ import {
 import {
   DEFAULT_SMOKE_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
+  SMOKE_BACKENDS,
   VALID_BACKENDS,
   VALID_EXECUTION_CONTEXTS,
   assertTimeoutMs,
@@ -42,21 +43,19 @@ import {
   runSmokeTest,
   runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
-import { buildReviewUsage, refuseProviderSteps, resolveProviderStep } from "./lib/provider-steps.mjs";
+import { buildReviewUsage, nameStepReason, refuseProviderSteps, resolveProviderStep } from "./lib/provider-steps.mjs";
 import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE4_EFFORT,
   MODEL_SLUG_RE,
-  VALID_CHAIN_PROVIDERS,
   VALID_REVIEW_EFFORTS,
   executionBackendOf,
-  formatChainSummary,
   isDisallowedReviewModel,
   isProviderStep,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
 import { parseChecks } from "./lib/review-tools.mjs";
-import { EFFORT_RE, MODEL_ID_RE, READY_PROVIDER_IDS } from "./workers/providers/index.mjs";
+import { EFFORT_RE, MODEL_ID_RE } from "./workers/providers/index.mjs";
 import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
@@ -92,7 +91,6 @@ const MAX_CHECKS_FILE_BYTES = 64 * 1024;
 const MAX_TRACKED_LIST_BYTES = 256 * 1024 * 1024;
 const MERGE_BASE_TIMEOUT_MS = 10_000;
 const DIFF_TIMEOUT_MS = 30_000;
-const SMOKE_BACKENDS = [...VALID_CHAIN_PROVIDERS, ...READY_PROVIDER_IDS];
 
 const VALUE_FLAG_MAP = {
   "--base": "base",
@@ -784,15 +782,14 @@ function parseAcceptanceStepResult(step, resolvedModel, resolvedEffort, res) {
     };
   }
 
-  const named = (reason) => (isProviderStep(step) ? `${formatChainSummary([step])}: ${reason}` : reason);
   const failure = failedCallReason(step.provider, res);
-  if (failure !== null) return { ok: false, reason: named(failure) };
+  if (failure !== null) return { ok: false, reason: nameStepReason(step, failure) };
 
   if (executionBackendOf(step) === "agy") {
     const output = res.parsedAgyResult.response;
     const verdict = parseVerdict(output);
     if (verdict === null) {
-      return { ok: false, reason: named(noVerdictReason(output)) };
+      return { ok: false, reason: nameStepReason(step, noVerdictReason(output)) };
     }
     return {
       ok: true,

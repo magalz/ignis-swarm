@@ -51,7 +51,7 @@ const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
 const AGY_TECHNICAL_LINE = /^AGY_ERROR: .*$/gm;
-const SMOKE_BACKENDS = ["claude", "codex", "agy", ...READY_PROVIDER_IDS];
+export const SMOKE_BACKENDS = ["claude", "codex", "agy", ...READY_PROVIDER_IDS];
 const MASKED_HELD_CHARS = 8;
 const gatewaySecrets = new Set();
 

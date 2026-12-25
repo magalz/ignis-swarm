@@ -1,6 +1,6 @@
 import { sumWorkerCosts } from "../workers/constants.mjs";
 import { normalizeReviewUsage } from "../workers/review-runs.mjs";
-import { isProviderStep } from "./review-chain.mjs";
+import { formatChainSummary, isProviderStep } from "./review-chain.mjs";
 
 const TOKEN_FIELDS = ["inputTokens", "outputTokens", "cachedReadTokens", "totalTokens"];
 
@@ -18,6 +18,13 @@ export function refuseProviderSteps(steps, { startIndex = 0, executionContext = 
   const handoffAt = executionContext === "swarm" ? left.findIndex((step) => step.provider === "agy") : -1;
   const step = (handoffAt === -1 ? left : left.slice(0, handoffAt)).find(isProviderStep);
   if (step) throw new Error(`a ${step.provider} step needs the asynchronous review`);
+}
+
+export function nameStepReason(step, reason) {
+  if (!isProviderStep(step)) return reason;
+  const start = `${step.provider} exited`;
+  const rest = reason.startsWith(start) ? reason.slice(step.provider.length + 1) : reason;
+  return `${formatChainSummary([step])}: ${rest}`;
 }
 
 export function buildReviewUsage(stepUsages) {
