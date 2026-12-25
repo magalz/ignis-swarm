@@ -8,6 +8,7 @@
   const setupNotice = document.getElementById("setup-notice");
 
   const MAX_MODEL_ROWS = 50;
+  const SAVED_BAR_MS = 5000;
   const SAVE_TIMEOUT_MS = 90_000;
   const DETECT_TIMEOUT_MS = 90_000;
   const CLI_LABELS = { agy: "Antigravity", claude: "Claude Code", codex: "Codex" };
@@ -796,6 +797,15 @@
     settingsTitle.focus();
   }
 
+  function closeLater(shown) {
+    setTimeout(() => {
+      if (bar.firstChild !== shown) return;
+      const hadFocus = bar.contains(document.activeElement);
+      renderBar();
+      if (hadFocus) settingsTitle.focus({ preventScroll: true });
+    }, SAVED_BAR_MS);
+  }
+
   function renderBar({ lines = [], isError = false } = {}) {
     const count = changedSections().length;
     const result = live();
@@ -856,7 +866,9 @@
     }
     isSaving = false;
     settingsRoot.firstChild.inert = false;
-    renderBar(report).focus();
+    const shown = renderBar(report);
+    shown.focus();
+    if (report.lines.length === 1 && !report.isError) closeLater(shown);
   }
 
   function onProvidersChange() {

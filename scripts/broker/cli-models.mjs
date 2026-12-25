@@ -12,7 +12,19 @@ const RELEASED_CLAUDE_MODELS = [
   "claude-fable-5-2",
   "claude-fable-5-1",
 ];
+const RELEASED_CODEX_MODELS = [
+  "gpt-6.3-astra",
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
+  "gpt-6.1-sol",
+  "gpt-6.1-terra",
+  "gpt-5.6-terra",
+  "gpt-6-luna",
+  "gpt-5.6-luna",
+];
+const CODEX_MODELS_READ_ON = "2026-12-25";
 const CLAUDE_FAMILIES = ["opus", "sonnet", "fable"];
+const CODEX_FAMILIES = ["astra", "sol", "terra", "luna"];
 const CLAUDE_MODEL_RE = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
 const CODEX_VERSION_RE = /(\d+)(?:\.(\d+))?/;
 const VERSIONS_PER_FAMILY = 2;
@@ -39,6 +51,11 @@ function compareNewestFirst(a, b) {
   return b.version - a.version || a.id.length - b.id.length || b.id.localeCompare(a.id);
 }
 
+function rankIn(names, name) {
+  const place = names.indexOf(name);
+  return place === -1 ? names.length : place;
+}
+
 function newestOfEachFamily(found, rankOf) {
   const models = found.filter(isOffered);
   const families = [...new Set(models.map(({ family }) => family))];
@@ -48,11 +65,6 @@ function newestOfEachFamily(found, rankOf) {
     const versions = [...new Set(newestFirst.map(({ version }) => version))].slice(0, VERSIONS_PER_FAMILY);
     return versions.map((version) => newestFirst.find((model) => model.version === version).id);
   });
-}
-
-function claudeRank(family) {
-  const place = CLAUDE_FAMILIES.indexOf(family);
-  return place === -1 ? CLAUDE_FAMILIES.length : place;
 }
 
 function claudeCodeModelNames() {
@@ -67,9 +79,11 @@ function claudeCodeModelNames() {
 
 export function probeClaudeModels() {
   const names = [...new Set([...RELEASED_CLAUDE_MODELS, ...claudeCodeModelNames()])];
-  return { models: newestOfEachFamily(names.map(claudeModelOf).filter(Boolean), claudeRank) };
+  return { models: newestOfEachFamily(names.map(claudeModelOf).filter(Boolean), (family) => rankIn(CLAUDE_FAMILIES, family)) };
 }
 
-export function newestCodexModels(slugs) {
-  return newestOfEachFamily(slugs.map(codexModelOf), (family) => (/sol/i.test(family) ? 0 : 1));
+export function newestCodexModels(slugs, fetchedAt) {
+  const isCurrent = slugs.length > 0 && Date.parse(fetchedAt) >= Date.parse(CODEX_MODELS_READ_ON);
+  const names = isCurrent ? slugs : [...new Set([...RELEASED_CODEX_MODELS, ...slugs])];
+  return newestOfEachFamily(names.map(codexModelOf), (family) => rankIn(CODEX_FAMILIES, family.replace("gpt--", "")));
 }
