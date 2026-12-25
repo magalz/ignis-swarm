@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isPlainObject, stripBom } from "../lib/common.mjs";
+import { MODEL_SLUG_RE, isDisallowedReviewModel } from "../lib/review-chain.mjs";
 
 const RELEASED_CLAUDE_MODELS = [
   "claude-opus-5-6",
@@ -30,11 +31,20 @@ function codexModelOf(id) {
   return { id, family: id.replace(CODEX_VERSION_RE, ""), version: match ? versionOf(match[1], match[2]) : 0 };
 }
 
-function newestOfEachFamily(models, rankOf) {
+function isOffered({ id }) {
+  return MODEL_SLUG_RE.test(id) && !isDisallowedReviewModel(id);
+}
+
+function compareNewestFirst(a, b) {
+  return b.version - a.version || a.id.length - b.id.length || b.id.localeCompare(a.id);
+}
+
+function newestOfEachFamily(found, rankOf) {
+  const models = found.filter(isOffered);
   const families = [...new Set(models.map(({ family }) => family))];
   families.sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
   return families.flatMap((family) => {
-    const newestFirst = models.filter((model) => model.family === family).sort((a, b) => b.version - a.version);
+    const newestFirst = models.filter((model) => model.family === family).sort(compareNewestFirst);
     const versions = [...new Set(newestFirst.map(({ version }) => version))].slice(0, VERSIONS_PER_FAMILY);
     return versions.map((version) => newestFirst.find((model) => model.version === version).id);
   });
