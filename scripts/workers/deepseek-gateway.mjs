@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import http from "node:http";
 import { MessagesStream, readMessagesUsage, toChatAnswer, toMessagesRequest } from "./anthropic-format.mjs";
 import { DEEPSEEK_MODELS, redactSecretValues } from "./constants.mjs";
+import { ANTHROPIC_VERSION } from "./providers/anthropic.mjs";
 import { provider as deepseek, reasoningKeys } from "./providers/deepseek.mjs";
 import { providerOf as registeredProviderOf } from "./providers/index.mjs";
 
@@ -10,7 +11,6 @@ const DEFAULT_MAX_REASONING_ENTRIES = 8192;
 const DEFAULT_REASONING_TTL_MS = 7_200_000;
 const SIDE_CALL_MAX_TOKENS = 1024;
 const LINE_END = 0x0a;
-const ANTHROPIC_VERSION = "2026-10-21";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"]);
 

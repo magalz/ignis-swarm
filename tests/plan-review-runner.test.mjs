@@ -1330,9 +1330,9 @@ describe("plan-review runner: a step on a provider", () => {
   });
 
   for (const [label, { answers, env, reason, requested }] of [
-    ["a missing key", { env: { DEEPSEEK_API_KEY: "" }, reason: /^DEEPSEEK_API_KEY not configured/, requested: 0 }],
-    ["a refused key", { answers: [{ status: 401 }], reason: /^deepseek exited with status 1: .*DeepSeek refused the key/, requested: 1 }],
-    ["no verdict", { answers: [{ text: "nothing to say" }], reason: /no verdict.*nothing to say/, requested: 1 }],
+    ["a missing key", { env: { DEEPSEEK_API_KEY: "" }, reason: /^deepseek\/deepseek-flash\(max\): DEEPSEEK_API_KEY not configured/, requested: 0 }],
+    ["a refused key", { answers: [{ status: 401 }], reason: /^deepseek\/deepseek-flash\(max\): exited with status 1: .*DeepSeek refused the key/, requested: 1 }],
+    ["no verdict", { answers: [{ text: "nothing to say" }], reason: /^deepseek\/deepseek-flash\(max\): .*no verdict.*nothing to say/, requested: 1 }],
   ]) {
     it(`moves on to the agy step after ${label}`, async (t) => {
       await withProvider(

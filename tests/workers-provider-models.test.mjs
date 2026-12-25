@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { listServer, mk } from "./helpers.mjs";
-import { checkProviderSteps, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
+import { checkProviderSteps, findWorkerModel, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
 
 const KEY = "sk-list-key-0123456789";
@@ -81,7 +81,7 @@ for (const [label, answer, reason] of [
   ["an error", { status: 503, json: { error: "SECRET TEXT" } }, /HTTP 503/],
   ["a refused key", { status: 401, json: { error: "SECRET TEXT" } }, /refused the key/],
   ["no JSON", { raw: "SECRET TEXT" }, /not valid JSON/],
-  ["another shape", { json: { data: null } }, /no usable model/],
+  ["another shape", { json: { data: null } }, /no model list/],
   ["only ids that no spawn accepts", { json: { data: [{ ...SPEC, id: "SECRET TEXT" }] } }, /no usable model/],
   ["too much", { raw: `"${"x".repeat(8 * 1024 * 1024)}"` }, /8 MB/],
 ]) {
@@ -99,6 +99,16 @@ for (const [label, answer, reason] of [
     assert.equal((await list()).source, "live");
   });
 }
+
+test("a second list without models counts as missing, and the rest is not kept", async (t) => {
+  const { server, list } = await setup(t, {
+    answerOf: (url) => ({ json: url === "/list" ? { data: [SPEC] } : { error: { message: "later" } } }),
+    listRequests: [{ name: "models", path: "/list" }, { name: "plan", path: "/plan" }],
+  });
+  assert.equal((await list()).incomplete, "the answer has no model list");
+  await list();
+  assert.equal(server.requests.length, 4);
+});
 
 test("the key never follows a redirect", async (t) => {
   const other = await listServer(t, () => ({ json: { data: [SPEC] } }));
@@ -198,6 +208,37 @@ test("steps that their provider can run give no notice, and each provider is ask
   ]);
   assert.deepEqual(notices, []);
   assert.deepEqual(asked, [["openrouter", KEY], ["opencode", "sk-other"]]);
+});
+
+const HALF_LIST = { ...listOf(BARE_SPEC), incomplete: "HTTP 500" };
+
+for (const [name, model, effort] of [
+  ["an effort that a half list cannot confirm", BARE_SPEC.id, "low"],
+  ["a model that a half list does not have", "maker/none", undefined],
+]) {
+  test(`${name} is refused because of the list, not of the model`, async () => {
+    await assert.rejects(findWorkerModel({ provider: "openrouter", model, effort }, async () => HALF_LIST, {}), (err) => {
+      assert.equal(err.kind, "config");
+      assert.match(err.message, /A part of the model list of OpenRouter could not be read: HTTP 500/);
+      assert.ok(err.message.includes(model));
+      return true;
+    });
+  });
+}
+
+test("a model of a half list runs when no effort is asked for", async () => {
+  const found = await findWorkerModel({ provider: "openrouter", model: BARE_SPEC.id }, async () => HALF_LIST, {});
+  assert.deepEqual(found, { spec: BARE_SPEC, effort: null });
+});
+
+test("the report says that a part of a list is missing", async (t) => {
+  const report = await readProviderModels({
+    home: mk(t, "ignis-models-"),
+    env: { OPENROUTER_API_KEY: KEY },
+    listModels: async () => HALF_LIST,
+  });
+  assert.equal(report[0].incomplete, "HTTP 500");
+  assert.match(modelLines(report)[0], /1 models\. A part of the model list of OpenRouter could not be read: HTTP 500$/);
 });
 
 test("a step is not checked against a list with a part missing", async (t) => {

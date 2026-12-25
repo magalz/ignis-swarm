@@ -1,5 +1,5 @@
 const LIST_PATH = "/v1/models?limit=1000";
-const API_VERSION = "2026-10-21";
+export const ANTHROPIC_VERSION = "2026-10-21";
 const EFFORT_LEVELS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
 
 const NO_CREDIT = "The Anthropic account has no credit or a billing problem; add credit to it in the Claude Console.";
@@ -73,7 +73,7 @@ export const provider = Object.freeze({
   listRequests: Object.freeze([Object.freeze({ name: "models", path: LIST_PATH })]),
   readModels,
   messagesPath: "/v1/messages",
-  headers: () => ({ "anthropic-version": API_VERSION }),
+  headers: () => ({ "anthropic-version": ANTHROPIC_VERSION }),
   authHeaders: (key) => ({ "x-api-key": key }),
   keyCheck: () => ({ method: "GET", path: LIST_PATH, body: null }),
   readKeyCheck,

@@ -42,7 +42,7 @@ import {
   runSmokeTest,
   runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
-import { buildReviewUsage, refuseProviderSteps, resolveProviderStep } from "./lib/provider-steps.mjs";
+import { buildReviewUsage, nameStepReason, refuseProviderSteps, resolveProviderStep } from "./lib/provider-steps.mjs";
 import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE4_EFFORT,
@@ -457,13 +457,13 @@ function parseBlindStepResult(step, resolvedModel, resolvedEffort, res) {
     };
   }
   const failure = failedCallReason(step.provider, res);
-  if (failure !== null) return { ok: false, ...spent, reason: failure };
+  if (failure !== null) return { ok: false, ...spent, reason: nameStepReason(step, failure) };
 
   if (executionBackendOf(step) === "agy") {
     const output = res.parsedAgyResult.response;
     const verdict = parseVerdict(output);
     if (verdict === null) {
-      return { ok: false, ...spent, reason: noVerdictReason(output) };
+      return { ok: false, ...spent, reason: nameStepReason(step, noVerdictReason(output)) };
     }
     return {
       ok: true,

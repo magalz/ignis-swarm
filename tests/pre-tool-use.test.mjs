@@ -1662,9 +1662,7 @@ for (const [label, command] of [
   ["closed variable braces", `git commit -m ${"${x}".repeat(130_000)}`],
 ]) {
   test(`evaluateCommand is quick on ${label}`, () => {
-    const started = performance.now();
-    assert.equal(evaluateCommand(command), null);
-    assert.ok(performance.now() - started < 10_000);
+    assertQuick(() => assert.equal(evaluateCommand(command), null), 10_000);
   });
 }
 

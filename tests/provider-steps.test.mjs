@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildReviewUsage, refuseProviderSteps, resolveProviderStep } from "../scripts/lib/provider-steps.mjs";
+import { buildReviewUsage, nameStepReason, refuseProviderSteps, resolveProviderStep } from "../scripts/lib/provider-steps.mjs";
 
 const FLASH = { provider: "deepseek", model: "deepseek-flash", effort: "max" };
 const PRO = { provider: "deepseek", model: "deepseek-v4-pro", effort: "low" };
@@ -76,4 +76,14 @@ describe("the synchronous review", () => {
     assert.doesNotThrow(refuse([FLASH, CODEX], { startIndex: 1 }));
     assert.doesNotThrow(refuse([AGY, FLASH], { executionContext: "swarm" }));
   });
+});
+
+describe("provider steps: the name in a reason", () => {
+  for (const [label, step, reason, expected] of [
+    ["is put before a reason without it", FLASH, "no balance", "deepseek/deepseek-flash(max): no balance"],
+    ["is not repeated after an exit", FLASH, "deepseek exited with status 1: boom", "deepseek/deepseek-flash(max): exited with status 1: boom"],
+    ["stays out of the reason of another step", AGY, "agy exited with status 1: boom", "agy exited with status 1: boom"],
+  ]) {
+    it(label, () => assert.equal(nameStepReason(step, reason), expected));
+  }
 });
