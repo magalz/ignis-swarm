@@ -649,6 +649,37 @@ describe("acceptance-review runner: fallback chain, modes & swarm handoff", () =
     );
   });
 
+  for (const [args, effort, expected] of [
+    [[], "high", "high"],
+    [["--effort", "max"], "high", "max"],
+    [["--backend", "codex"], "high", "high"],
+    [["--backend", "codex", "--effort", "low"], null, "low"],
+    [["--backend", "codex"], null, undefined],
+  ]) {
+    it(`gives codex the effort ${expected ?? "of its own settings"} for ${args.join(" ") || "a step"} on a step with ${effort}`, async () => {
+      await withFixture(
+        async ({ repo, shimDir, run }) => {
+          const out = parseOut(
+            run(["--base", "base-ref", "--cwd", repo, "--json", ...args], { IGNIS_CODEX_CMD: createCodexEchoShim(shimDir, "codex-effort", "PASS") })
+          );
+          assert.equal(out.effort, expected);
+          const { argv } = JSON.parse(out.output.split("\n")[0]);
+          assert.deepEqual(argv.filter((arg) => arg.startsWith("model_reasoning_effort")), expected ? [`model_reasoning_effort=${expected}`] : []);
+        },
+        { routing: chainRouting([{ provider: "codex", model: "gpt-5.4", effort }]) }
+      );
+    });
+  }
+
+  it("tests codex without an effort unless one is given", async () => {
+    await withFixture(async ({ shimDir, run }) => {
+      const env = { IGNIS_CODEX_CMD: createCodexEchoShim(shimDir, "codex-smoke", "OK") };
+      const smoke = (...args) => run(["--smoke-test", "--backend", "codex", ...args], env).stdout;
+      assert.doesNotMatch(smoke(), /model_reasoning_effort/);
+      assert.match(smoke("--effort", "high"), /model_reasoning_effort=high/);
+    });
+  });
+
   it("runs claude in mode: acceptance restricted to the repository, without a shell, and with Edit/Write disallowed", async () => {
     await withFixture(
       async ({ repo, shimDir, run }) => {

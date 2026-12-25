@@ -167,6 +167,22 @@ describe("headless-cli: buildClaudeArgs and buildCodexArgs", () => {
     ]);
   });
 
+  it("buildCodexArgs adds the effort as a setting of this call only when it is given", () => {
+    assert.deepEqual(buildCodexArgs("gpt-5.4", { effort: "high" }), [
+      "exec",
+      "-m",
+      "gpt-5.4",
+      "--sandbox",
+      "read-only",
+      "-c",
+      "approval_policy=never",
+      "-c",
+      "model_reasoning_effort=high",
+      "-",
+    ]);
+    assert.deepEqual(buildCodexArgs("gpt-5.4", { effort: null }), buildCodexArgs("gpt-5.4"));
+  });
+
   it("buildCodexArgs omits -m when model is null or empty", () => {
     assert.deepEqual(buildCodexArgs(null), [
       "exec",
@@ -520,6 +536,20 @@ process.stdout.write(stdin === ${JSON.stringify(SMOKE_PROMPT)} ? "OK\\n" : "WRON
         output: "OK",
         stderr: "",
       });
+    });
+  });
+
+  it("tests codex with the effort that is given, and with none otherwise", () => {
+    withTempDir((dir) => {
+      const stub = writeStub(
+        dir,
+        "codex-effort.mjs",
+        `process.stdout.write("OK " + (process.argv.find((arg) => arg.startsWith("model_reasoning_effort")) ?? "none"));\n`
+      );
+      const smoke = (effort) =>
+        withEnv({ IGNIS_CODEX_CMD: stub }, () => runSmokeTest({ backend: "codex", effort, cwd: dir, timeoutMs: 15_000 }));
+      assert.deepEqual(smoke("max"), { ok: true, backend: "codex", model: null, effort: "max", output: "OK model_reasoning_effort=max", stderr: "" });
+      assert.deepEqual(smoke(null), { ok: true, backend: "codex", model: null, output: "OK none", stderr: "" });
     });
   });
 
@@ -2221,6 +2251,7 @@ ${then}
       const res = await run({ provider: "commandcode", model: MODEL, effort: "max" });
       assert.deepEqual([res.backend, res.model, res.effort], ["commandcode", MODEL, "max"]);
       assert.equal(Object.hasOwn(await run({ provider: "codex", model: null, effort: null }), "effort"), false);
+      assert.equal((await run({ provider: "codex", model: null, effort: "high" })).effort, "high");
     });
   }
 

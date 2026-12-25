@@ -993,6 +993,27 @@ describe("blind-review runner: codex backend isolation", () => {
     );
   });
 
+  for (const [label, args, effort, expected] of [
+    ["the effort of the step", [], "high", "high"],
+    ["the effort of --effort before the one of the step", ["--effort", "max"], "high", "max"],
+    ["the effort of the step with --backend codex", ["--backend", "codex"], "high", "high"],
+    ["the effort of --effort with --backend codex", ["--backend", "codex", "--effort", "low"], null, "low"],
+    ["no effort with --backend codex when none is given", ["--backend", "codex"], null, undefined],
+  ]) {
+    it(`gives codex ${label}`, async () => {
+      await withFixture(
+        async ({ repo, shimDir, run }) => {
+          const out = parseOut(run([...jsonArgs(repo), ...args], { IGNIS_CODEX_CMD: createEchoShim(shimDir, "codex-shim") }));
+          assert.equal(out.backend, "codex");
+          assert.equal(out.effort, expected);
+          const settings = captured(out.output).argv.filter((arg) => arg.startsWith("model_reasoning_effort"));
+          assert.deepEqual(settings, expected ? [`model_reasoning_effort=${expected}`] : []);
+        },
+        { routing: chainRouting([{ provider: "codex", model: "gpt-6.2-sol", effort }]) }
+      );
+    });
+  }
+
   it("omits -m when codex model is null", async () => {
     await withFixture(
       async ({ repo, shimDir, run }) => {

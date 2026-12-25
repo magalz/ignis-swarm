@@ -208,6 +208,18 @@ test("validateFallbackChain accepts valid 1-, 2-, and 3-step chains and normaliz
   });
 });
 
+test("a codex step takes the efforts of a claude step, and none unless it is given", () => {
+  for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+    const step = { provider: "codex", model: "gpt-5.4", effort };
+    assert.equal(validateFallbackChain([step]), null, effort);
+    assert.deepEqual(normalizeChainStep(step, { defaultEffort: "medium" }), step);
+  }
+  assert.equal(normalizeChainStep({ provider: "codex", effort: null }, { defaultEffort: "high" }).effort, null);
+  assert.match(validateChainStep({ provider: "codex", effort: "turbo" }), /effort must be one of low, medium, high, xhigh, max/);
+  const legacy = resolveEffectiveChain({ strategy: "headless_always", headlessBackend: "codex", effort: "high" }, { phase: "phase4" });
+  assert.equal(legacy.steps[0].effort, null, "an old configuration keeps the effort of Codex");
+});
+
 test("validateFallbackChain rejects disallowed models, flag injection, missing agy model, and invalid shapes", () => {
   const badSteps = [
     null,
@@ -231,7 +243,9 @@ test("validateFallbackChain rejects disallowed models, flag injection, missing a
     { provider: "claude", effort: "turbo" },
     { provider: "codex", model: "--flag" },
     { provider: "codex", model: "gemini-4-hydrogen-high" },
-    { provider: "codex", effort: "medium" },
+    { provider: "codex", effort: "turbo" },
+    { provider: "codex", effort: "ultra" },
+    { provider: "codex", effort: 3 },
   ];
 
   for (const step of badSteps) {
@@ -402,9 +416,9 @@ test("formatChainSummary renders human-readable chain descriptions", () => {
     formatChainSummary([
       { provider: "claude", model: null, effort: "medium" },
       { provider: "codex", model: null, effort: null },
-      { provider: "codex", model: "gpt-5.4", effort: null },
+      { provider: "codex", model: "gpt-5.4", effort: "high" },
     ]),
-    "claude(medium) -> codex -> codex/gpt-5.4"
+    "claude(medium) -> codex -> codex/gpt-5.4(high)"
   );
   assert.equal(formatChainSummary([]), "");
 });

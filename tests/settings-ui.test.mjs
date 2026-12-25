@@ -980,6 +980,22 @@ test("a chain is edited step by step, and looks for models only when it is opene
   });
 });
 
+test("a Codex step has an effort to choose, or leaves it to Codex", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  button(review, "Remove step 2").click();
+  pick(labelled(steps(review)[0], "Provider"), "codex");
+  const isLeftToCodex = () => labelled(steps(review)[0], "Of its own settings").checked;
+  assert.equal(isLeftToCodex(), true);
+  check(labelled(steps(review)[0], "xhigh"));
+  await save(panel);
+  assert.deepEqual(lastPatch(panel).reviewRouting.fallbackChain, [{ provider: "codex", model: null, effort: "xhigh" }]);
+  pick(labelled(steps(review)[0], "Provider"), "agy");
+  pick(labelled(steps(review)[0], "Provider"), "codex");
+  assert.equal(isLeftToCodex(), true, "another provider does not keep the effort");
+});
+
 const SAVED_BAR_MS = 5000;
 
 async function changeWorkers(panel, count) {

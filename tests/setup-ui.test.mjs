@@ -304,14 +304,19 @@ test("a first run with everything sends every answer", async () => {
   assert.equal(isNextOff(panel), false, "the latest Opus is chosen beforehand");
   pick(panel, "claude-opus-5-5");
   assert.match(textOf(panel), /Claude Code claude-opus-5-5 medium/);
+  assert.doesNotMatch(textOf(panel), /Effort of Codex/);
   pick(panel, "Codex");
   pick(panel, "gpt-6-sol");
+  assert.match(textOf(panel), /Effort of Codex/);
+  assert.equal(option(panel, "The effort of its own settings").checked, true);
+  assert.match(textOf(panel), /Codex gpt-6-solAntigravity/);
+  pick(panel, "xhigh");
   const chain = [
-    { provider: "codex", model: "gpt-6-sol", effort: null },
+    { provider: "codex", model: "gpt-6-sol", effort: "xhigh" },
     { provider: "agy", model: "claude-opus-5-5-medium", effort: null },
     { provider: "agy", model: "gemini-4-neon-high", effort: null },
   ];
-  assert.match(textOf(panel), /Codex gpt-6-sol.*Antigravity claude-opus-5-5-medium.*Antigravity gemini-4-neon-high/);
+  assert.match(textOf(panel), /Codex gpt-6-sol xhigh.*Antigravity claude-opus-5-5-medium.*Antigravity gemini-4-neon-high/);
   press(panel, "Next");
   answer(panel, "Plan review", "The same steps as the code review");
   answer(panel, "/boost and /teamwork", "Not sure");
