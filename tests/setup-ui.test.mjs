@@ -638,6 +638,43 @@ test("own steps are ready when each one has what it needs", async () => {
   });
 });
 
+test("own steps can be made while this computer is looked at, and get the models later", async () => {
+  const panel = await startSetup({ answers: { detect: () => undefined } });
+  await toReview(panel);
+  pick(panel, "My own steps");
+  press(panel, "Add a step");
+  assert.equal(panel.calls("detect").length, 1);
+  assert.equal(buttonNames(panel).includes("gemini-4-neon-high"), false);
+  panel.answerLate("detect", DETECTED);
+  await until("the models are offered", () => buttonNames(panel).includes("gemini-4-neon-high"));
+  press(panel, "gemini-4-neon-high");
+  assert.equal(isNextOff(panel), false);
+});
+
+test("an own step on a provider is ready only with the effort level that its model needs", async () => {
+  const panel = await startFound();
+  await toReview(panel);
+  pick(panel, "My own steps");
+  press(panel, "Add a step");
+  const chooseProvider = (id) => {
+    const select = option(panel, "Provider");
+    select.value = id;
+    select.dispatchEvent({ type: "change" });
+  };
+  chooseProvider("deepseek");
+  await until("the live list is shown", () => rootOf(panel).querySelectorAll(".model-row").length === 1);
+  rootOf(panel).querySelector(".model-row").click();
+  assert.match(textOf(panel), /Choose an effort level\./);
+  assert.equal(isNextOff(panel), true);
+  chooseProvider("claude");
+  assert.equal(isNextOff(panel), false, "the question of the old provider is gone");
+  chooseProvider("deepseek");
+  await until("the live list is shown again", () => rootOf(panel).querySelectorAll(".model-row").length === 1);
+  rootOf(panel).querySelector(".model-row").click();
+  pick(panel, "high");
+  assert.equal(isNextOff(panel), false);
+});
+
 test("Change goes to one step, and Next there asks only what is missing before the summary", async () => {
   const panel = await startFound();
   await toSummary(panel);

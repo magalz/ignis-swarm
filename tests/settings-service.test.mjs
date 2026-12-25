@@ -457,7 +457,7 @@ test("detect runs one child for two calls, and another call is answered while it
   assert.deepEqual(codex, { solModels: [], configDefaultModel: null });
   assert.deepEqual(mcps, [
     { name: "linear", transport: "http", alreadyManaged: false, disabled: false, suggestedPerWorkspace: false },
-    { name: "memtrace", transport: "stdio", alreadyManaged: false, disabled: false, suggestedPerWorkspace: false },
+    { name: "memtrace", transport: "stdio", alreadyManaged: false, disabled: false, suggestedPerWorkspace: true },
     { name: "serena", transport: "stdio", alreadyManaged: false, disabled: false, suggestedPerWorkspace: true },
   ]);
   assert.ok(!JSON.stringify(first).includes("hidden-"), "a command, address or folder of a server is in the answer");
