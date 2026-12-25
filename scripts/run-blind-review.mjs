@@ -40,15 +40,20 @@ import {
   parseTimeoutMs,
   parseVerdict,
   runSmokeTest,
+  runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
 import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE4_EFFORT,
   MODEL_SLUG_RE,
   VALID_REVIEW_EFFORTS,
+  executionBackendOf,
   isDisallowedReviewModel,
+  isProviderStep,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { sumWorkerCosts } from "./workers/constants.mjs";
+import { EFFORT_RE, MODEL_ID_RE } from "./workers/providers/index.mjs";
 import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export { buildClaudeArgs, buildCodexArgs, noVerdictReason, parseVerdict };
@@ -84,8 +89,9 @@ function validateCommonOptions(opts) {
   if (!VALID_BACKENDS.has(opts.backend)) {
     throw new Error(`unsupported backend: ${opts.backend}`);
   }
+  const isProvider = isProviderStep({ provider: opts.backend });
   if (opts.model !== null && opts.model !== undefined) {
-    if (typeof opts.model !== "string" || !MODEL_SLUG_RE.test(opts.model)) {
+    if (typeof opts.model !== "string" || !(isProvider ? MODEL_ID_RE : MODEL_SLUG_RE).test(opts.model)) {
       throw new Error(`invalid --model: ${opts.model}`);
     }
     if (isDisallowedReviewModel(opts.model)) {
@@ -93,7 +99,8 @@ function validateCommonOptions(opts) {
     }
   }
   if (opts.effort !== null && opts.effort !== undefined) {
-    if (typeof opts.effort !== "string" || !VALID_REVIEW_EFFORTS.has(opts.effort)) {
+    const isKnown = isProvider ? EFFORT_RE.test(opts.effort) : VALID_REVIEW_EFFORTS.has(opts.effort);
+    if (typeof opts.effort !== "string" || !isKnown) {
       throw new Error(`invalid --effort: ${opts.effort}`);
     }
   }
@@ -296,7 +303,24 @@ function blockedBeforeDiff(cwd, reason) {
   });
 }
 
+export function resolveProviderStep({ backend, model, effort }, configuredSteps) {
+  if (model) return { provider: backend, model, effort: effort ?? null };
+  const matching = configuredSteps.filter((step) => step.provider === backend);
+  if (matching.length !== 1) {
+    throw new Error(`--backend ${backend} requires --model <id> when the chain does not have exactly one ${backend} step`);
+  }
+  return { provider: backend, model: matching[0].model, effort: effort ?? matching[0].effort ?? null };
+}
+
+export function refuseProviderSteps(steps, { startIndex = 0, executionContext = "standalone" } = {}) {
+  const left = steps.slice(startIndex);
+  const handoffAt = executionContext === "swarm" ? left.findIndex((step) => step.provider === "agy") : -1;
+  const step = (handoffAt === -1 ? left : left.slice(0, handoffAt)).find(isProviderStep);
+  if (step) throw new Error(`a ${step.provider} step needs the asynchronous review`);
+}
+
 function resolveOverrideSteps(opts, configuredSteps) {
+  if (isProviderStep({ provider: opts.backend })) return [resolveProviderStep(opts, configuredSteps)];
   if (opts.backend === "claude") {
     const matching = configuredSteps.find((step) => step.provider === "claude");
     return [
@@ -377,8 +401,22 @@ function createSafeReviewRecorder(options) {
   };
 }
 
-function buildReviewUsage(raw) {
-  if (!raw || typeof raw !== "object") {
+function sumProviderUsage(usages) {
+  const sum = (field) => usages.reduce((total, usage) => total + usage[field], 0);
+  const { estimatedCostUsd, costIncomplete } = sumWorkerCosts(usages.map((usage) => usage.estimatedCostUsd));
+  return {
+    inputTokens: sum("inputTokens"),
+    outputTokens: sum("outputTokens"),
+    cachedReadTokens: sum("cachedReadTokens"),
+    totalTokens: sum("totalTokens"),
+    estimatedCostUsd,
+    costIncomplete: costIncomplete || usages.some((usage) => usage.costIncomplete),
+  };
+}
+
+export function buildReviewUsage(stepUsages) {
+  const last = stepUsages.at(-1);
+  if (!last) {
     return {
       inputTokens: 0,
       outputTokens: 0,
@@ -387,10 +425,12 @@ function buildReviewUsage(raw) {
       estimatedCostUsd: null,
     };
   }
-  return {
-    ...raw,
-    estimatedCostUsd: null,
-  };
+  const providerUsages = stepUsages.filter(({ step }) => isProviderStep(step)).map(({ usage }) => usage);
+  if (providerUsages.length === 0) return { ...last.usage, estimatedCostUsd: null };
+  const spent = sumProviderUsage(providerUsages);
+  if (isProviderStep(last.step)) return spent;
+  const { estimatedCostUsd, costIncomplete } = spent;
+  return { ...last.usage, estimatedCostUsd, costIncomplete };
 }
 
 function linkExternalSignal(externalSignal, abortController) {
@@ -405,12 +445,12 @@ function linkExternalSignal(externalSignal, abortController) {
 }
 
 function buildBlindStepInvocation(step, diff, opts) {
-  if (step.provider === "agy") {
+  if (executionBackendOf(step) === "agy") {
     return {
-      provider: "agy",
+      provider: step.provider,
       prompt: BLIND_REVIEW_PROMPT,
       model: step.model,
-      effort: null,
+      effort: step.effort ?? null,
       invokeOptions: {
         mode: "blind",
         isolateCwd: true,
@@ -455,21 +495,23 @@ function buildBlindStepInvocation(step, diff, opts) {
 }
 
 function parseBlindStepResult(step, resolvedModel, resolvedEffort, res) {
+  const spent = isProviderStep(step) ? { usage: res.parsedAgyResult.usage ?? null } : {};
   if (res.cancelled) {
     return {
       ok: false,
+      ...spent,
       cancelled: true,
       reason: res.error?.message || "cancelled from Ignis Workers UI",
     };
   }
   const failure = failedCallReason(step.provider, res);
-  if (failure !== null) return { ok: false, reason: failure };
+  if (failure !== null) return { ok: false, ...spent, reason: failure };
 
-  if (step.provider === "agy") {
+  if (executionBackendOf(step) === "agy") {
     const output = res.parsedAgyResult.response;
     const verdict = parseVerdict(output);
     if (verdict === null) {
-      return { ok: false, reason: noVerdictReason(output) };
+      return { ok: false, ...spent, reason: noVerdictReason(output) };
     }
     return {
       ok: true,
@@ -582,13 +624,10 @@ function resolveBlindExecution(rawOpts) {
   opts.timeoutMs ??= DEFAULT_TIMEOUT_MS;
 
   if (opts.smokeTest) {
-    if (opts.backend !== "claude" && opts.backend !== "codex" && opts.backend !== "agy") {
-      throw new Error("--smoke-test requires --backend claude|codex|agy");
+    if (executionBackendOf({ provider: opts.backend }) === "agy" && !opts.model) {
+      throw new Error(`--smoke-test with --backend ${opts.backend} requires --model <slug>`);
     }
-    if (opts.backend === "agy" && !opts.model) {
-      throw new Error("--smoke-test with --backend agy requires --model <slug>");
-    }
-    return { earlyResult: runSmokeTest(opts) };
+    return { smokeOptions: opts };
   }
 
   validateBaseRef(opts.base);
@@ -694,8 +733,10 @@ function resolveBlindExecution(rawOpts) {
 
 export function runBlindReview(rawOpts) {
   const resolved = resolveBlindExecution(rawOpts);
+  if (resolved.smokeOptions) return runSmokeTest(resolved.smokeOptions);
   if (resolved.earlyResult) return resolved.earlyResult;
   const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted, reviewInput } = resolved;
+  refuseProviderSteps(steps, opts);
 
   const chainResult = executeFallbackChain({
     steps,
@@ -716,6 +757,7 @@ export function runBlindReview(rawOpts) {
 
 export async function runBlindReviewAsync(rawOpts) {
   const resolved = resolveBlindExecution(rawOpts);
+  if (resolved.smokeOptions) return runSmokeTestAsync(resolved.smokeOptions);
   if (resolved.earlyResult) return resolved.earlyResult;
   const { opts, configuredSteps, shouldPersist, resumeAllowed, steps, extracted, reviewInput } = resolved;
 
@@ -733,7 +775,7 @@ export async function runBlindReviewAsync(rawOpts) {
   });
   removeOldReviewRuns(brokerDataDir(home));
   const stopWatch = recorder.watchCancel(abortController);
-  let lastUsage = null;
+  const stepUsages = [];
   let chainResult;
 
   try {
@@ -746,7 +788,7 @@ export async function runBlindReviewAsync(rawOpts) {
         recorder.stepStart(idx, step);
       },
       onStepEnd(step, idx, stepResult, durationMs) {
-        if (stepResult?.usage) lastUsage = stepResult.usage;
+        if (stepResult?.usage) stepUsages.push({ step, usage: stepResult.usage });
         if (recorder.isCancelRequested()) abortController.abort();
         if (!stepResult?.ok && !stepResult?.cancelled && !abortController.signal.aborted) {
           recorder.stepFailed(idx, step, stepResult?.reason || "step failed", durationMs);
@@ -770,7 +812,7 @@ export async function runBlindReviewAsync(rawOpts) {
         verdict: null,
         reason: detail,
         outputPreview: "",
-        usage: buildReviewUsage(lastUsage),
+        usage: buildReviewUsage(stepUsages),
         durationMs,
       });
     }
@@ -794,7 +836,7 @@ export async function runBlindReviewAsync(rawOpts) {
       verdict: null,
       reason: chainResult.reason,
       outputPreview: "",
-      usage: buildReviewUsage(lastUsage),
+      usage: buildReviewUsage(stepUsages),
       durationMs,
     });
   } else if (chainResult.completed) {
@@ -805,7 +847,7 @@ export async function runBlindReviewAsync(rawOpts) {
       verdict: chainResult.verdict,
       reason: null,
       outputPreview: chainResult.output || "",
-      usage: buildReviewUsage(lastUsage),
+      usage: buildReviewUsage(stepUsages),
       durationMs,
     });
   } else {
@@ -814,7 +856,7 @@ export async function runBlindReviewAsync(rawOpts) {
       verdict: null,
       reason: chainResult.reason || "blind review blocked",
       outputPreview: "",
-      usage: buildReviewUsage(lastUsage),
+      usage: buildReviewUsage(stepUsages),
       durationMs,
     });
   }

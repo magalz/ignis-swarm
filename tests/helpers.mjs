@@ -1,6 +1,6 @@
 // Shared test helpers. Importing this module has no side effects.
 // Not a test file: `node --test tests/*.test.mjs` does not run it.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -442,6 +442,97 @@ export function runNode(scriptPath, args = [], { input, env, cwd, timeoutMs = 15
   const timedOut = res.error?.code === "ETIMEDOUT";
   if (res.error && !timedOut) throw res.error;
   return { status: res.status, signal: res.signal, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut };
+}
+
+/** Like runNode, but this process can answer requests of the script while it runs. */
+export function runNodeAsync(scriptPath, args = [], { env, cwd, timeoutMs = 60_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath, ...args], { env, cwd, timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const out = { stdout: "", stderr: "" };
+    for (const name of Object.keys(out)) {
+      child[name].setEncoding("utf8");
+      child[name].on("data", (text) => {
+        out[name] += text;
+      });
+    }
+    child.on("error", reject);
+    child.on("close", (status, signal) => resolve({ status, signal, ...out }));
+  });
+}
+
+/**
+ * A stand-in of DeepSeek on loopback and one of agy, for a review that runs a provider step. The provider gives
+ * `answers` in turn, { text } or { status } of an error, and repeats the last one; each text answer reports 600 new and
+ * 400 cached input tokens and 200 output tokens. The agy sends its message to the gateway of the step and prints the
+ * answer, or the error with exit code 1; without a gateway it is a plain agy step that answers `agyText`.
+ * `runs()` lists what each agy saw. `env` has no claude and no codex. Give it to the review, which must run in another process (runNodeAsync).
+ */
+export async function providerStandIn(t, { answers = [{ text: "Looks fine.\nStatus: PASS" }], agyText = "agy ran.\nStatus: PASS" } = {}) {
+  const key = "sk-stand-in-secret-1234";
+  const dir = mk(t, "ignis-provider-stand-in-");
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { text, status = 200 } = answers[Math.min(requests.length, answers.length - 1)];
+    requests.push({ authorization: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+    const usage = { prompt_tokens: 1000, completion_tokens: 200, prompt_cache_hit_tokens: 400, prompt_cache_miss_tokens: 600 };
+    const answer =
+      status === 200
+        ? { choices: [{ index: 0, message: { role: "assistant", content: text } }], usage }
+        : { error: { message: `refused ${key}` } };
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(answer));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+
+  const runsFile = path.join(dir, "runs.jsonl");
+  const agy = path.join(dir, "agy.mjs");
+  fs.writeFileSync(
+    agy,
+    `import fs from "node:fs";
+const argv = process.argv.slice(2);
+const { AGY_LLM_GATEWAY_URL: url, AGY_LLM_GATEWAY_API_KEY: token } = process.env;
+const settings = JSON.parse(fs.readFileSync(argv[argv.indexOf("--settings") + 1], "utf8"));
+const { message } = JSON.parse(fs.readFileSync(0, "utf8"));
+const seen = { argv, env: process.env, settings, cwd: process.cwd(), files: fs.readdirSync("."), content: message.content };
+fs.appendFileSync(${JSON.stringify(runsFile)}, JSON.stringify(seen) + "\\n");
+let response = ${JSON.stringify(agyText)};
+if (url) {
+  const res = await fetch(url + "/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: JSON.stringify({
+      model: "from-agy",
+      messages: [{ role: "user", content: message.content }],
+      tools: [{ type: "function", function: { name: "read", parameters: { type: "object" } } }],
+    }),
+  });
+  const answer = await res.json();
+  response = answer.choices?.[0].message.content;
+  if (!res.ok) process.stderr.write("error: " + answer.error.message);
+}
+if (response === undefined) process.exitCode = 1;
+else process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response } }) + "\\n");
+`
+  );
+  const readRuns = () => fs.readFileSync(runsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  return {
+    key,
+    requests,
+    runs: () => (fs.existsSync(runsFile) ? readRuns() : []),
+    env: {
+      IGNIS_AGY_CMD: agy,
+      IGNIS_CLAUDE_CMD: "ignis-stand-in-no-claude",
+      IGNIS_CODEX_CMD: "ignis-stand-in-no-codex",
+      DEEPSEEK_API_KEY: key,
+      DEEPSEEK_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    },
+  };
 }
 
 /**

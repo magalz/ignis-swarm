@@ -26,9 +26,14 @@ import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE0_EFFORT,
   MODEL_SLUG_RE,
+  VALID_CHAIN_PROVIDERS,
+  executionBackendOf,
   isDisallowedReviewModel,
+  isProviderStep,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
+import { buildReviewUsage, refuseProviderSteps, resolveProviderStep } from "./run-blind-review.mjs";
+import { EFFORT_RE, MODEL_ID_RE, READY_PROVIDER_IDS } from "./workers/providers/index.mjs";
 import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
@@ -63,13 +68,15 @@ function validateOptions(opts) {
   if (!VALID_BACKENDS.has(backend)) {
     throw new Error(`unsupported backend: ${backend}`);
   }
+  const isProvider = isProviderStep({ provider: backend });
   if (opts.effort !== null && opts.effort !== undefined) {
-    if (typeof opts.effort !== "string" || !VALID_PLAN_REVIEW_EFFORTS.has(opts.effort)) {
+    const isKnown = isProvider ? EFFORT_RE.test(opts.effort) : VALID_PLAN_REVIEW_EFFORTS.has(opts.effort);
+    if (typeof opts.effort !== "string" || !isKnown) {
       throw new Error(`invalid --effort: ${opts.effort}`);
     }
   }
   if (opts.model !== null && opts.model !== undefined) {
-    if (typeof opts.model !== "string" || !MODEL_SLUG_RE.test(opts.model)) {
+    if (typeof opts.model !== "string" || !(isProvider ? MODEL_ID_RE : MODEL_SLUG_RE).test(opts.model)) {
       throw new Error(`invalid --model: ${opts.model}`);
     }
     if (isDisallowedReviewModel(opts.model)) {
@@ -237,6 +244,7 @@ function singleConfiguredEffort(planReview) {
 
 function buildExplicitStep(opts, planReview) {
   const provider = opts.backend;
+  if (isProviderStep({ provider })) return resolveProviderStep(opts, planReview?.fallbackChain ?? []);
   if (provider === "agy") {
     const model = opts.model || singleConfiguredModel(planReview, "agy");
     if (!model) {
@@ -256,7 +264,7 @@ function buildExplicitStep(opts, planReview) {
 function prepareChainSteps(steps, opts, planReview) {
   if (opts.model && steps.length > 1) {
     throw new Error(
-      "--model cannot be combined with --backend auto on a multi-step fallback chain; specify --backend <claude|codex|agy>"
+      `--model cannot be combined with --backend auto on a multi-step fallback chain; specify --backend <${[...VALID_CHAIN_PROVIDERS, ...READY_PROVIDER_IDS].join("|")}>`
     );
   }
   return steps.map((step) => {
@@ -275,9 +283,9 @@ function prepareChainSteps(steps, opts, planReview) {
       };
     }
     return {
-      provider: "agy",
+      provider: step.provider,
       model: opts.model || step.model,
-      effort: null,
+      effort: step.effort ?? null,
     };
   });
 }
@@ -331,22 +339,6 @@ function createSafeReviewRecorder(options) {
   };
 }
 
-function buildReviewUsage(raw) {
-  if (!raw || typeof raw !== "object") {
-    return {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedReadTokens: 0,
-      totalTokens: 0,
-      estimatedCostUsd: null,
-    };
-  }
-  return {
-    ...raw,
-    estimatedCostUsd: null,
-  };
-}
-
 function linkExternalSignal(externalSignal, abortController) {
   if (!externalSignal) return () => {};
   if (externalSignal.aborted) {
@@ -372,27 +364,29 @@ function buildPlanStepInvocation(step, opts, planText) {
       cwd: opts.cwd,
       input: stdinPayload,
       timeoutMs: opts.timeoutMs,
-      isolateCwd: provider === "codex" || provider === "agy",
+      isolateCwd: provider === "codex" || executionBackendOf(step) === "agy",
     },
   };
 }
 
 function parsePlanStepResult(step, res) {
   const provider = step.provider;
+  const spent = isProviderStep(step) ? { usage: res.parsedAgyResult.usage ?? null } : {};
   if (res.cancelled) {
     return {
       ok: false,
+      ...spent,
       cancelled: true,
       reason: res.error?.message || "cancelled from Ignis Workers UI",
     };
   }
 
   const failure = failedCallReason(provider, res);
-  if (failure !== null) return { ok: false, reason: failure };
+  if (failure !== null) return { ok: false, ...spent, reason: failure };
 
   let output;
   let usage = null;
-  if (provider === "agy") {
+  if (executionBackendOf(step) === "agy") {
     output = res.parsedAgyResult.response;
     usage = res.parsedAgyResult.usage ?? null;
   } else {
@@ -401,7 +395,7 @@ function parsePlanStepResult(step, res) {
 
   const verdict = parseVerdict(output);
   if (verdict === null) {
-    return { ok: false, reason: noVerdictReason(output) };
+    return { ok: false, ...spent, reason: noVerdictReason(output) };
   }
 
   return {
@@ -455,7 +449,7 @@ function formatPlanChainResult(chainResult, planBytes) {
     fallbackToNative: false,
     backend: chainResult.backend,
     model: chainResult.model,
-    ...(chainResult.backend === "claude" ? { effort: chainResult.effort } : {}),
+    ...(Object.hasOwn(chainResult, "effort") ? { effort: chainResult.effort } : {}),
     planBytes,
     verdict: chainResult.verdict,
     output: chainResult.output,
@@ -562,6 +556,7 @@ export function runPlanReview(rawOpts) {
   const resolved = resolvePlanExecution(rawOpts);
   if (resolved.earlyResult) return resolved.earlyResult;
   const { opts, planText, planBytes, steps } = resolved;
+  refuseProviderSteps(steps);
 
   const chainResult = executeFallbackChain({
     steps,
@@ -591,7 +586,7 @@ export async function runPlanReviewAsync(rawOpts) {
   });
   removeOldReviewRuns(brokerDataDir(home));
   const stopWatch = recorder.watchCancel(abortController);
-  let lastUsage = null;
+  const stepUsages = [];
   let chainResult;
 
   try {
@@ -603,7 +598,7 @@ export async function runPlanReviewAsync(rawOpts) {
         recorder.stepStart(idx, step);
       },
       onStepEnd(step, idx, stepResult, durationMs) {
-        if (stepResult?.usage) lastUsage = stepResult.usage;
+        if (stepResult?.usage) stepUsages.push({ step, usage: stepResult.usage });
         if (recorder.isCancelRequested()) abortController.abort();
         if (!stepResult?.ok && !stepResult?.cancelled && !abortController.signal.aborted) {
           recorder.stepFailed(idx, step, stepResult?.reason || "step failed", durationMs);
@@ -627,7 +622,7 @@ export async function runPlanReviewAsync(rawOpts) {
         verdict: null,
         reason: detail,
         outputPreview: "",
-        usage: buildReviewUsage(lastUsage),
+        usage: buildReviewUsage(stepUsages),
         durationMs,
       });
     }
@@ -650,7 +645,7 @@ export async function runPlanReviewAsync(rawOpts) {
       verdict: chainResult.verdict,
       reason: null,
       outputPreview: chainResult.output || "",
-      usage: buildReviewUsage(lastUsage),
+      usage: buildReviewUsage(stepUsages),
       durationMs,
     });
   } else {
@@ -659,7 +654,7 @@ export async function runPlanReviewAsync(rawOpts) {
       verdict: null,
       reason: chainResult.reason || "plan review blocked",
       outputPreview: "",
-      usage: buildReviewUsage(lastUsage),
+      usage: buildReviewUsage(stepUsages),
       durationMs,
     });
   }
