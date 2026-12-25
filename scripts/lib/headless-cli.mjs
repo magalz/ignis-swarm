@@ -132,7 +132,7 @@ export function buildCodexArgs(model, { skipGitRepoCheck = false } = {}) {
 export function buildAgySettings({ mode = "blind" } = {}) {
   if (mode === "acceptance") {
     return {
-      agentMode: "auto",
+      agentMode: "",
       toolPermission: "proceed-in-sandbox",
       allowNonWorkspaceAccess: false,
       enableTerminalSandbox: true,

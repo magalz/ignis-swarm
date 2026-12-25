@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { isPlainObject } from "../lib/common.mjs";
 import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import "../lib/program-lookup.mjs";
 import {
@@ -203,6 +204,16 @@ function collectPermissionPaths(params) {
   return paths;
 }
 
+function asksToLeaveSandbox(params) {
+  return [params?.toolCall?.rawInput, params?.toolCall?.args].some(
+    (input) =>
+      isPlainObject(input) &&
+      Object.entries(input).some(
+        ([key, value]) => key.toLowerCase().replace(/[_-]/g, "") === "bypasssandbox" && value !== false,
+      ),
+  );
+}
+
 function evaluatePermissionDecision({ permissionMode, sandbox, cwd, params }) {
   const requestedKind = params?.toolCall?.kind ?? params?.kind;
   const rawKind = typeof requestedKind === "string" ? requestedKind.trim().toLowerCase() : "";
@@ -242,6 +253,9 @@ function evaluatePermissionDecision({ permissionMode, sandbox, cwd, params }) {
   }
 
   if (EXECUTE_KINDS.has(rawKind)) {
+    if (sandbox && asksToLeaveSandbox(params)) {
+      return { allow: false, kind: rawKind, reason: "execute outside the sandbox denied" };
+    }
     return {
       allow: Boolean(sandbox),
       kind: rawKind,

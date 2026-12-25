@@ -578,6 +578,58 @@ describe("AcpWorkerClient", () => {
     }
   });
 
+  it("refuses a command that asks to run outside the sandbox, except in permission mode full", async () => {
+    const execute = (fields) => ({
+      sessionId: "sess-1",
+      toolCall: { toolCallId: "p1", kind: "execute", title: "npm test", ...fields },
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    });
+    const cwd = makeWorkspace({
+      permissionChecks: [
+        execute({ rawInput: { CommandLine: "npm test" } }),
+        execute({ rawInput: { CommandLine: "npm test", BypassSandbox: false } }),
+        execute({ rawInput: { CommandLine: "npm test", BypassSandbox: true } }),
+        execute({ args: { CommandLine: "npm test", BypassSandbox: true } }),
+        execute({ rawInput: { CommandLine: "npm test", bypass_sandbox: "true" } }),
+      ],
+    });
+    for (const [permissionMode, sandbox, expected] of [
+      ["accept-edits", true, ["allow", "allow", "deny", "deny", "deny"]],
+      ["sandbox", false, ["allow", "allow", "deny", "deny", "deny"]],
+      ["full", false, ["allow", "allow", "allow", "allow", "allow"]],
+    ]) {
+      const reasons = [];
+      const client = new AcpWorkerClient({
+        workerId: "w-bypass",
+        cwd,
+        model: "deepseek-flash",
+        gatewayUrl: "http://127.0.0.1:41234/v1",
+        gatewayToken: "gw-tok-bypass",
+        permissionMode,
+        sandbox,
+        agyCmd: mockScriptPath,
+        onEvent: (event) => {
+          if (event.data?.event === "permission") reasons.push(event.data.reason);
+        },
+      });
+      try {
+        await client.start();
+        const outcomes = JSON.parse((await client.prompt("__PERMISSIONS__")).text);
+        assert.deepEqual(outcomes.map(({ outcome }) => outcome.optionId), expected, permissionMode);
+        assert.deepEqual(
+          reasons.map((reason) => reason === "execute outside the sandbox denied"),
+          expected.map((option) => option === "deny"),
+          permissionMode,
+        );
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
   it("enforces deterministic session/request_permission gate by kind and workspace boundary", async () => {
     const stdOptions = [
       { optionId: "allow-once", name: "Allow once", kind: "allow_once" },

@@ -74,7 +74,7 @@ function acceptancePrompt(toolRules) {
 }
 
 export const ACCEPTANCE_REVIEW_PROMPT = acceptancePrompt(
-  "use shell commands only for read-only inspection and running tests or builds."
+  "use shell commands only for read-only inspection and running tests or builds. Commands run in a sandbox; when one fails there, report that and do not ask to run it outside the sandbox: such a request is refused and can end the review."
 );
 
 function claudeAcceptancePrompt(checks) {
