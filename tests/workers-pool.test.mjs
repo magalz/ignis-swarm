@@ -1058,7 +1058,7 @@ describe("WorkerPool provider, model and effort of a spawn", () => {
 
   it("asks for the provider of another model when none is saved, and lists nothing", withProvider({}, async (h) => {
     fs.writeFileSync(path.join(h.tmp, "onboarding.json"), JSON.stringify({ version: 1, workers: { enabled: true } }));
-    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode, commandcode/);
+    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode, commandcode, anthropic/);
     assert.deepEqual(h.listed, []);
     assert.deepEqual(chosen(await h.spawn("w1")), ["deepseek", "deepseek-flash", null]);
   }));

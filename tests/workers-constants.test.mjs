@@ -394,12 +394,12 @@ describe("estimateCostUsd", () => {
 });
 
 describe("keys of the providers", () => {
-  const KEY_NAMES = ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY"];
+  const KEY_NAMES = ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY", "ANTHROPIC_API_KEY"];
 
   it("resolves each key from the environment first, then from .env, trimmed, or null", (t) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-const-"));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-    const ids = ["deepseek", "openrouter", "opencode", "commandcode"];
+    const ids = ["deepseek", "openrouter", "opencode", "commandcode", "anthropic"];
     for (const id of ids) assert.equal(resolveProviderKey(id, home, {}), null);
     fs.writeFileSync(path.join(home, ".env"), KEY_NAMES.map((name) => `${name}=" saved-${name} "\n`).join(""));
     for (const [n, id] of ids.entries()) {
