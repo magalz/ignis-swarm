@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { listServer, mk } from "./helpers.mjs";
-import { listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
+import { checkProviderSteps, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
 
 const KEY = "sk-list-key-0123456789";
@@ -46,7 +46,7 @@ test("every list of the provider is asked for with the key, and one that failed 
       return lists.models.data;
     },
   });
-  assert.deepEqual(await list(), { models: [SPEC], source: "live", error: null });
+  assert.deepEqual(await list(), { models: [SPEC], source: "live", error: null, incomplete: "HTTP 500" });
   assert.deepEqual(seen, { models: { data: [SPEC] }, plan: null });
   assert.deepEqual(server.requests.map((r) => [r.method, r.url, r.authorization]).sort(), [
     ["GET", "/list", `Bearer ${KEY}`],
@@ -166,6 +166,87 @@ test("the report has every ready provider with a key, and one that fails does no
   assert.equal(lines.length, 3);
   assert.match(lines[1], /maker\/one.*1000.*200.*low, high.*default high.*1.*0\.1.*2/);
   assert.match(lines[2], /OpenRouter.*HTTP 503/);
+});
+
+const BARE_SPEC = { ...SPEC, id: "maker/bare", efforts: null, defaultEffort: null };
+const STEP = { provider: "openrouter", model: SPEC.id, effort: "low" };
+const TWO_KEYS = { OPENROUTER_API_KEY: KEY, OPENCODE_API_KEY: "sk-other" };
+const listOf = (...models) => ({ models, source: "live", error: null });
+
+async function checkSteps(t, steps, listModels = () => listOf(SPEC, BARE_SPEC)) {
+  const asked = [];
+  const notices = await checkProviderSteps(
+    steps.map((step, i) => ({ where: `chain[${i}]`, step })),
+    {
+      home: mk(t, "ignis-steps-"),
+      env: TWO_KEYS,
+      listModels: async (id, { apiKey }) => {
+        asked.push([id, apiKey]);
+        return listModels(id);
+      },
+    },
+  );
+  return { notices, asked };
+}
+
+test("steps that their provider can run give no notice, and each provider is asked once", async (t) => {
+  const { notices, asked } = await checkSteps(t, [
+    STEP,
+    { ...STEP, effort: "high" },
+    { provider: "opencode", model: BARE_SPEC.id, effort: null },
+    { provider: "openrouter", model: BARE_SPEC.id },
+  ]);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(asked, [["openrouter", KEY], ["opencode", "sk-other"]]);
+});
+
+test("a step is not checked against a list with a part missing", async (t) => {
+  const { notices } = await checkSteps(
+    t,
+    [{ ...STEP, effort: "high" }, STEP, { ...STEP, model: "maker/none" }],
+    () => ({ ...listOf({ ...SPEC, efforts: null, defaultEffort: null }), incomplete: "HTTP 500" }),
+  );
+  assert.deepEqual(
+    notices,
+    [0, 1, 2].map((i) => `chain[${i}] was not checked: A part of the model list of OpenRouter could not be read: HTTP 500`),
+  );
+});
+
+test("a step without an effort is refused with the levels of its model, and with the default when there is one", async (t) => {
+  const steps = [STEP, { ...STEP, effort: null }];
+  await assert.rejects(checkSteps(t, steps), /chain\[1\]: .*"maker\/one".*accepted levels: low, high; default: high/);
+  await assert.rejects(checkSteps(t, steps, () => listOf({ ...SPEC, defaultEffort: null })), (err) => {
+    assert.match(err.message, /^chain\[1\]: .*accepted levels: low, high/);
+    assert.doesNotMatch(err.message, /default|null/);
+    return true;
+  });
+});
+
+test("the first step that is refused is named, also when a later one is refused sooner", async (t) => {
+  const steps = [{ ...STEP, model: "maker/gone" }, { ...STEP, provider: "opencode", model: "maker/lost" }];
+  const listModels = async (id) => {
+    if (id === "openrouter") await new Promise((resolve) => setTimeout(resolve, 30));
+    return listOf(SPEC);
+  };
+  await assert.rejects(
+    checkSteps(t, steps, listModels),
+    /chain\[0\]: OpenRouter has no model "maker\/gone".*models --provider openrouter/,
+  );
+});
+
+test("a list that cannot be read gives a notice per step after one request, and does not hide a refused step", async (t) => {
+  const problem = "The model list of OpenRouter could not be read: HTTP 503";
+  const listModels = (id) => {
+    if (id === "openrouter") throw new Error(problem);
+    return listOf(SPEC);
+  };
+  const { notices, asked } = await checkSteps(t, [STEP, { ...STEP, model: "maker/other" }], listModels);
+  assert.deepEqual(notices, [`chain[0] was not checked: ${problem}`, `chain[1] was not checked: ${problem}`]);
+  assert.equal(asked.length, 1);
+  await assert.rejects(
+    checkSteps(t, [STEP, { ...STEP, provider: "opencode", effort: "max" }], listModels),
+    /chain\[1\]: .*accepted levels: low, high/,
+  );
 });
 
 test("the text says what is not known, and has at most 200 lines per provider", () => {
