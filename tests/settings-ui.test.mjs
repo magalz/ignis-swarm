@@ -164,7 +164,7 @@ function bootSettings({ answers, globals = BROWSER } = {}) {
 }
 
 async function until(what, predicate) {
-  for (let i = 0; i < 400; i += 1) {
+  for (let i = 0; i < 150; i += 1) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
@@ -539,6 +539,7 @@ test("a model without levels gets no effort, and one with levels asks for it", a
   picker.querySelectorAll(".model-row")[1].click();
   assert.match(picker.textContent, /This model has no effort levels/);
   button(picker, "Change the model").click();
+  await until("the list is open again", () => picker.querySelectorAll(".model-row").length === 2);
   picker.querySelectorAll(".model-row")[0].click();
   assert.match(picker.textContent, /Choose an effort level\./);
   assert.doesNotMatch(picker.textContent, /Let the model decide/);

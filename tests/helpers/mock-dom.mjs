@@ -235,7 +235,7 @@ export function createMockDom(html) {
       const val = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
       return el.getAttribute(attr) === val;
     }
-    const withAttribute = /^([a-z]+)([.+])$/i.exec(selector);
+    const withAttribute = /^([a-z]+)(\[.+\])$/i.exec(selector);
     if (withAttribute) return matchesSimpleSelector(el, withAttribute[1]) && matchesSimpleSelector(el, withAttribute[2]);
     return el.tagName.toLowerCase() === selector.toLowerCase();
   }
@@ -254,7 +254,7 @@ export function createMockDom(html) {
     const el = new MockElement(tag);
     if (idMatch) el.setAttribute("id", idMatch[1]);
     if (tag === "meta") {
-      for (const [, name, value] of attrs.matchAll(/(name|content)=["']([^"']*)["']/gi)) el.setAttribute(name, value);
+      for (const [, name, value] of attrs.matchAll(/\b(name|content)=["']([^"']*)["']/gi)) el.setAttribute(name, value);
     }
     const typeMatch = /\btype=["']([^"']+)["']/i.exec(attrs);
     if (typeMatch) el.setAttribute("type", typeMatch[1]);
