@@ -1942,18 +1942,18 @@ for (const [state, expected] of [
   });
 }
 
-const OFF_TEXT = "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
+const OFF_TEXT = "Plugin workers are turned off. Turn them on in Settings, or with /ignis-onboarding.";
 for (const [label, setup, expected] of [
   ["the workers are off", { workersSetup: "off", workersProvider: "openrouter" }, OFF_TEXT],
   [
     "the key of the saved provider is missing",
     { workersSetup: "missing_key", workersProvider: "openrouter", workersKeyCommand: "node cli key set openrouter" },
-    "No key is saved for openrouter. Save it in a terminal of your own with: node cli key set openrouter",
+    "No key is saved for openrouter. Save it in Settings, or in a terminal of your own with: node cli key set openrouter",
   ],
   [
     "no provider has a key",
     { workersSetup: "missing_key", workersProvider: null, workersKeyCommand: "node cli key set <provider>" },
-    "No provider has a key. Save one in a terminal of your own with: node cli key set <provider>",
+    "No provider has a key. Save one in Settings, or in a terminal of your own with: node cli key set <provider>",
   ],
   ["workers can start", { workersSetup: "ready", workersProvider: "openrouter" }, "No active workers."],
   ["an older broker says nothing about it", {}, "No active workers."],
