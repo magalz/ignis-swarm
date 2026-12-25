@@ -1,0 +1,1114 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { buildPanelHtml } from "../scripts/workers/panel-html.mjs";
+import { PANEL_PATH, bootPanelSandbox } from "./helpers/mock-dom.mjs";
+
+const TOKEN = "panel-token-1";
+const SECRET = "sk-plain-text-secret-42";
+const BROWSER = { crypto: globalThis.crypto, btoa, atob, TextEncoder };
+
+const PROVIDERS = [
+  { id: "deepseek", label: "DeepSeek", keyName: "DEEPSEEK_API_KEY", key: "file", keyCommand: "workers key set deepseek" },
+  { id: "openrouter", label: "OpenRouter", keyName: "OPENROUTER_API_KEY", key: "none", keyCommand: "workers key set openrouter" },
+  { id: "anthropic", label: "Anthropic", keyName: "ANTHROPIC_API_KEY", key: "environment", keyCommand: "workers key set anthropic" },
+];
+
+function sampleSettings(changes = {}) {
+  return {
+    completed: true,
+    skipped: false,
+    brokerManagedServers: ["context7"],
+    memtrace: { enabled: false },
+    reviewRouting: {
+      strategy: "chain",
+      fallbackChain: [
+        { provider: "claude", model: null, effort: "medium" },
+        { provider: "agy", model: "gemini-4-neon-high", effort: null },
+      ],
+      headlessBackend: null,
+      headlessModel: null,
+      effort: "medium",
+    },
+    compaction: { transcriptThresholdKb: 550 },
+    planReview: { strategy: "disabled", fallbackChain: null, headlessBackend: null, headlessModel: null, effort: "medium" },
+    executionModes: { paidPlan: null },
+    updateAlerts: { enabled: false },
+    workers: { enabled: true, provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: "high", maxWorkers: 4, sandbox: true },
+    ...changes,
+  };
+}
+
+const model = (id, changes = {}) => ({
+  id,
+  contextWindow: 1_000_000,
+  maxOutputTokens: 8192,
+  efforts: ["high", "max"],
+  defaultEffort: "high",
+  prices: { inputUsdPer1M: 0.14, cachedReadUsdPer1M: 0.01, outputUsdPer1M: 0.28 },
+  ...changes,
+});
+
+const DETECTED = {
+  clis: { claude: true, codex: false, memtrace: false, agy: true },
+  agy: {
+    available: true,
+    error: null,
+    reviewNotice: null,
+    workerNotice: null,
+    claudeModels: ["claude-opus-5-5-medium"],
+    geminiNeonModels: ["gemini-4-neon-high"],
+    geminiCarbonModels: [],
+  },
+  claude: { models: ["claude-opus-5-6", "claude-opus-5-5"] },
+  codex: { models: ["gpt-6-sol"], configDefaultModel: "gpt-6-sol" },
+  mcps: [
+    { name: "context7", transport: "stdio", alreadyManaged: true, disabled: false, suggestedPerWorkspace: false },
+    { name: "serena", transport: "stdio", alreadyManaged: false, disabled: false, suggestedPerWorkspace: true },
+    { name: "notion", transport: "http", alreadyManaged: false, disabled: false, suggestedPerWorkspace: false },
+  ],
+};
+
+/** The broker side of the contract: `answers[action]` gives the structuredContent, throws the sentence of a refusal, or gives undefined for no answer. */
+function fakeBroker(answers = {}) {
+  const state = {
+    settings: sampleSettings(),
+    providers: structuredClone(PROVIDERS),
+    boxes: new Map(),
+    opened: [],
+  };
+  const withKey = (id, key) => (state.providers = state.providers.map((entry) => (entry.id === id ? { ...entry, key } : entry)));
+  const all = {
+    read: () => ({
+      version: 1,
+      settings: state.settings,
+      warnings: [],
+      damaged: null,
+      providers: state.providers,
+      limits: { maxWorkers: 8, chainSteps: 5, reviewEfforts: ["low", "medium", "high", "xhigh", "max"] },
+    }),
+    detect: () => DETECTED,
+    models: ({ provider }) => ({
+      id: provider,
+      label: provider,
+      source: "live",
+      error: null,
+      incomplete: null,
+      models: [model("deepseek-flash"), model("deepseek-plain", { efforts: null, defaultEffort: null, prices: null, contextWindow: 131_072 })],
+    }),
+    save: ({ patch }) => {
+      state.settings = { ...state.settings, ...patch, workers: { ...state.settings.workers, ...patch.workers } };
+      return { settings: state.settings, notices: [] };
+    },
+    key_open: ({ provider }) => {
+      const ecdh = crypto.createECDH("prime256v1");
+      const boxId = crypto.randomBytes(16).toString("hex");
+      state.boxes.set(boxId, { ecdh, point: ecdh.generateKeys(), provider });
+      return { boxId, publicKey: ecdh.getPublicKey("base64") };
+    },
+    key_save: (args) => {
+      state.opened.push(unseal(state.boxes, args));
+      withKey(args.provider, "file");
+      return { saved: true, check: args.unchecked ? "skipped" : "ok", message: "The key is saved.", warnings: [], providers: state.providers };
+    },
+    key_remove: ({ provider }) => {
+      withKey(provider, "none");
+      return { removed: true, message: "The key is removed.", warnings: [], providers: state.providers };
+    },
+    register_mcps: ({ servers }) => {
+      state.settings = { ...state.settings, brokerManagedServers: [...state.settings.brokerManagedServers, ...servers] };
+      return { registered: servers, settings: state.settings };
+    },
+    ...answers,
+  };
+  return { state, answer: (args) => all[args.action](args, state) };
+}
+
+function unseal(boxes, { provider, boxId, panelKey, iv, data }) {
+  const { ecdh, point } = boxes.get(boxId);
+  boxes.delete(boxId);
+  const panelPoint = Buffer.from(panelKey, "base64");
+  const sealed = Buffer.from(data, "base64");
+  const key = crypto.hkdfSync("sha256", ecdh.computeSecret(panelPoint), Buffer.concat([point, panelPoint]), "ignis-panel-key/1", 32);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", Buffer.from(key), Buffer.from(iv, "base64"));
+  decipher.setAAD(Buffer.from(`${boxId}|${provider}`));
+  decipher.setAuthTag(sealed.subarray(-16));
+  return Buffer.concat([decipher.update(sealed.subarray(0, -16)), decipher.final()]).toString("utf8");
+}
+
+function bootSettings({ answers, globals = BROWSER } = {}) {
+  const broker = fakeBroker(answers);
+  const panel = bootPanelSandbox({
+    html: buildPanelHtml({ htmlPath: PANEL_PATH, token: TOKEN }),
+    globals,
+    onPost: (msg) => {
+      if (msg.method !== "tools/call" || msg.params.name !== "worker_ui_settings") return;
+      setImmediate(() => {
+        let result;
+        try {
+          const structuredContent = broker.answer(msg.params.arguments);
+          if (structuredContent === undefined) return;
+          result = { content: [{ type: "text", text: "Done." }], structuredContent };
+        } catch (err) {
+          result = { isError: true, content: [{ type: "text", text: err.message }] };
+        }
+        panel.deliverFromHost({ jsonrpc: "2.0", id: msg.id, result });
+      });
+    },
+  });
+  const calls = (action) =>
+    panel.postedMessages
+      .filter(({ msg }) => msg.method === "tools/call" && msg.params.name === "worker_ui_settings")
+      .map(({ msg }) => msg.params.arguments)
+      .filter((args) => !action || args.action === action);
+  return { ...panel, broker, calls };
+}
+
+async function until(what, predicate) {
+  for (let i = 0; i < 150; i += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(`did not happen: ${what}`);
+}
+
+async function openSettings(options) {
+  const panel = bootSettings(options);
+  panel.completeHandshake();
+  assert.ok(panel.byId.get("nav-settings"), "the header has a Settings tab");
+  panel.byId.get("nav-settings").click();
+  await until("the settings are read", () => panel.calls("read").length === 1 && !/Reading the settings/.test(textOf(panel)));
+  return panel;
+}
+
+const rootOf = (panel) => panel.byId.get("settings-root");
+const textOf = (panel) => rootOf(panel)?.textContent ?? "";
+const section = (panel, id) => {
+  const card = rootOf(panel)?.querySelector(`[data-section="${id}"]`);
+  assert.ok(card, `the section ${id} is on the page`);
+  return card;
+};
+const row = (panel, id) => section(panel, "keys").querySelector(`[data-provider="${id}"]`);
+const bar = (panel) => rootOf(panel).querySelector(".settings-bar");
+const isShown = (node) => {
+  for (let at = node; at; at = at.parentNode) if (at.hidden) return false;
+  return true;
+};
+const buttons = (scope) => scope.querySelectorAll("button").filter(isShown);
+const button = (scope, name) => {
+  const found = buttons(scope).find((node) => (node.getAttribute("aria-label") ?? node.textContent) === name);
+  assert.ok(found, `the button "${name}" is shown; there are: ${buttons(scope).map((node) => node.getAttribute("aria-label") ?? node.textContent).join(" | ")}`);
+  return found;
+};
+const labelled = (scope, name) => {
+  const label = scope.querySelectorAll("label").filter(isShown).find((node) => node.textContent.startsWith(name));
+  assert.ok(label, `the field "${name}" is shown; there are: ${scope.querySelectorAll("label").map((node) => node.textContent).join(" | ")}`);
+  return label.querySelector("input") ?? label.querySelector("select");
+};
+const type = (input, value) => {
+  input.value = value;
+  input.dispatchEvent({ type: "input" });
+};
+const pick = (select, value) => {
+  select.value = value;
+  select.dispatchEvent({ type: "change" });
+};
+const check = (input, checked = true) => {
+  input.checked = checked;
+  input.dispatchEvent({ type: "change" });
+};
+const steps = (scope) => scope.querySelectorAll(".chain-edit-step");
+const lastPatch = (panel) => panel.calls("save").at(-1)?.patch;
+
+async function save(panel) {
+  const before = panel.calls("save").length;
+  button(bar(panel), "Save").click();
+  await until("the save is answered", () => panel.calls("save").length > before && !/Saving/.test(bar(panel).textContent));
+}
+
+test("the page reads the settings once at the start, without the token, and again when the view is opened again", async () => {
+  const panel = bootSettings();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(panel.calls().length, 0, "nothing before the host has answered");
+  panel.completeHandshake();
+  panel.byId.get("nav-settings").click();
+  await until("the settings are read", () => /Provider keys/.test(textOf(panel)));
+  assert.deepEqual(panel.calls(), [{ action: "read" }]);
+
+  check(labelled(section(panel, "more"), "Memtrace"));
+  panel.broker.state.settings = sampleSettings({ compaction: { transcriptThresholdKb: 900 } });
+  const visit = async () => {
+    panel.byId.get("nav-workers").click();
+    panel.byId.get("nav-settings").click();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  };
+  await visit();
+  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true, "a draft stays");
+  button(bar(panel), "Discard").click();
+  const before = section(panel, "more");
+  await visit();
+  assert.equal(labelled(section(panel, "more"), "Transcript size").value, "900", "a change from outside is shown");
+  assert.notEqual(section(panel, "more"), before);
+  const shown = section(panel, "more");
+  await visit();
+  assert.equal(section(panel, "more"), shown, "without a change the page stays as it is");
+});
+
+test("the first screen offers the setup until it is done or skipped", async () => {
+  for (const [changes, isOffered] of [[{ completed: false }, true], [{ completed: false, skipped: true }, false], [{}, false]]) {
+    const started = [];
+    const panel = bootSettings({
+      answers: { read: (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: { ...state.settings, ...changes } }) },
+      globals: { ...BROWSER, IgnisSetup: { start: () => started.push(true) } },
+    });
+    panel.window.IgnisSetup = { start: () => started.push(true) };
+    panel.completeHandshake();
+    await until("the settings are read", () => panel.calls("read").length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const notice = panel.byId.get("setup-notice");
+    assert.equal(notice.hidden, !isOffered);
+    if (!isOffered) continue;
+    button(notice, "Start setup").click();
+    assert.equal(started.length, 1);
+    assert.equal(panel.byId.get("view-settings").hidden, false);
+    assert.equal(panel.byId.get("setup-root").hidden, false);
+    assert.equal(rootOf(panel).hidden, true);
+  }
+});
+
+test("the offer on the first screen goes back to a setup that is open, and does not throw a draft away", async () => {
+  const started = [];
+  const panel = await openSettings({
+    answers: { read: (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: { ...state.settings, completed: false } }) },
+  });
+  panel.window.IgnisSetup = { start: () => started.push(true) };
+  const offer = () => {
+    panel.byId.get("nav-workers").click();
+    button(panel.byId.get("setup-notice"), "Start setup").click();
+    assert.equal(panel.byId.get("view-settings").hidden, false);
+  };
+  check(labelled(section(panel, "more"), "Memtrace"));
+  offer();
+  assert.equal(started.length, 0);
+  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true);
+  assert.match(bar(panel).textContent, /Save or discard your changes first\./);
+  button(bar(panel), "Discard").click();
+  offer();
+  assert.equal(started.length, 1);
+  offer();
+  assert.equal(started.length, 1, "the open setup is shown again, not started again");
+  assert.equal(panel.byId.get("setup-root").hidden, false);
+});
+
+test("a view opened before the host has answered is read after the handshake", async () => {
+  const panel = bootSettings();
+  assert.ok(panel.byId.get("nav-settings"), "the header has a Settings tab");
+  panel.byId.get("nav-settings").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(panel.calls().length, 0);
+  panel.completeHandshake();
+  await until("the settings are read", () => /Provider keys/.test(textOf(panel)));
+});
+
+test("Settings hides the parts of Workers and stops their polling, and Workers brings both back", async () => {
+  const panel = bootSettings();
+  panel.completeHandshake();
+  await new Promise((resolve) => setImmediate(resolve));
+  const parts = ["telemetry-bar", "filter-toolbar", "view-workers", "action-bar", "header-controls"].map((id) => {
+    assert.ok(panel.byId.get(id), `#${id} is in the page`);
+    return panel.byId.get(id);
+  });
+  assert.equal(panel.byId.get("view-settings").hidden, true);
+  assert.equal(panel.intervals.size, 1);
+
+  panel.byId.get("nav-settings").click();
+  assert.deepEqual(parts.map((part) => part.hidden), parts.map(() => true));
+  assert.equal(panel.byId.get("view-settings").hidden, false);
+  assert.equal(panel.byId.get("nav-settings").getAttribute("aria-selected"), "true");
+  assert.equal(panel.byId.get("nav-workers").getAttribute("aria-selected"), "false");
+  assert.equal(panel.document.activeElement, panel.byId.get("settings-title"));
+  assert.equal(panel.intervals.size, 0);
+
+  panel.byId.get("nav-workers").click();
+  assert.deepEqual(parts.map((part) => part.hidden), parts.map(() => false));
+  assert.equal(panel.byId.get("view-settings").hidden, true);
+  assert.equal(panel.byId.get("nav-workers").getAttribute("aria-selected"), "true");
+  assert.equal(panel.intervals.size, 1);
+});
+
+test("the raw page without the script of the settings says that they could not be loaded", () => {
+  const panel = bootPanelSandbox();
+  panel.completeHandshake();
+  assert.ok(panel.byId.get("nav-settings"), "the header has a Settings tab");
+  panel.byId.get("nav-settings").click();
+  assert.equal(textOf(panel), "The settings could not be loaded.");
+});
+
+test("the answer of read is shown in its sections, and nothing is changed yet", async () => {
+  const panel = await openSettings();
+  assert.match(row(panel, "deepseek").textContent, /DeepSeek.*Key saved/);
+  assert.match(row(panel, "openrouter").textContent, /OpenRouter.*No key/);
+  assert.match(row(panel, "anthropic").textContent, /Anthropic.*Key set in the environment/);
+  const workers = section(panel, "workers");
+  assert.equal(labelled(workers, "Use plugin workers").checked, true);
+  assert.equal(labelled(workers, "Provider").value, "deepseek");
+  assert.match(workers.textContent, /deepseek-flash/);
+  assert.match(workers.textContent, /Effort: high/);
+  assert.equal(labelled(workers, "Workers at once").value, "4");
+  assert.match(section(panel, "review").textContent, /Claude Code.*medium.*Antigravity.*gemini-4-neon-high/);
+  assert.equal(labelled(section(panel, "plan"), "Off").checked, true);
+  assert.match(section(panel, "mcp").textContent, /context7/);
+  assert.equal(labelled(section(panel, "more"), "Not sure").checked, true);
+  assert.equal(labelled(section(panel, "more"), "Transcript size").value, "550");
+  assert.equal(bar(panel).hidden, true);
+  assert.deepEqual(panel.calls().map(({ action }) => action), ["read"]);
+  assert.doesNotMatch(textOf(panel), /not set up yet/);
+});
+
+test("the warnings of read are shown as text", async () => {
+  const base = fakeBroker().answer({ action: "read" });
+  const panel = await openSettings({ answers: { read: () => ({ ...base, warnings: ["<b>one</b> stored chain is ignored"] }) } });
+  assert.match(textOf(panel), /<b>one<\/b> stored chain is ignored/);
+});
+
+test("a read that fails is shown and can be repeated", async () => {
+  const base = fakeBroker().answer({ action: "read" });
+  let isFirst = true;
+  const panel = await openSettings({
+    answers: {
+      read: () => {
+        if (!isFirst) return base;
+        isFirst = false;
+        throw new Error("The broker is busy.");
+      },
+    },
+  });
+  assert.match(textOf(panel), /The broker is busy\./);
+  button(rootOf(panel), "Try again").click();
+  await until("the settings are read", () => /Provider keys/.test(textOf(panel)));
+});
+
+test("damaged settings show only the message, the path and the command, with Copy", async () => {
+  const copied = [];
+  const damaged = { path: "C:/data/onboarding.json", message: "onboarding.json is not valid JSON", resetCommand: "broker onboarding --reset" };
+  const base = fakeBroker().answer({ action: "read" });
+  const panel = await openSettings({
+    answers: { read: () => ({ ...base, settings: null, damaged }) },
+    globals: { ...BROWSER, navigator: { clipboard: { writeText: async (text) => copied.push(text) } } },
+  });
+  for (const text of Object.values(damaged)) assert.ok(textOf(panel).includes(text), text);
+  assert.equal(rootOf(panel).querySelectorAll("[data-section]").length, 0);
+  assert.deepEqual(buttons(rootOf(panel)).map((node) => node.textContent), ["Copy"]);
+  button(rootOf(panel), "Copy").click();
+  await until("the copy is reported", () => /Copied\./.test(textOf(panel)));
+  assert.deepEqual(copied, [damaged.resetCommand]);
+});
+
+test("the setup is offered at the top before it is done and at the end after it, only when its script is there", async (t) => {
+  const { default: fs } = await import("node:fs");
+  const { existsSync } = fs;
+  t.mock.method(fs, "existsSync", (file) => !String(file).endsWith("setup.js") && existsSync(file));
+  const unfinished = { read: (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: { ...state.settings, completed: false } }) };
+  const without = await openSettings({ answers: unfinished });
+  assert.match(textOf(without), /Ignis Swarm is not set up yet\./);
+  assert.equal(buttons(rootOf(without)).some((node) => node.textContent === "Start setup"), false);
+
+  const started = [];
+  const IgnisSetup = { start: () => started.push(true) };
+  const first = await openSettings({ answers: unfinished, globals: { ...BROWSER, IgnisSetup } });
+  button(rootOf(first), "Start setup").click();
+  assert.equal(started.length, 1);
+  assert.equal(rootOf(first).hidden, true);
+  assert.equal(first.byId.get("setup-root").hidden, false);
+  first.window.IgnisSettings.open();
+  assert.equal(rootOf(first).hidden, false);
+  assert.equal(first.byId.get("setup-root").hidden, true);
+
+  const done = await openSettings({ globals: { ...BROWSER, IgnisSetup } });
+  check(labelled(section(done, "more"), "Memtrace"));
+  button(rootOf(done), "Run the setup again").click();
+  assert.equal(started.length, 1, "an unsaved change is not thrown away");
+  assert.match(bar(done).textContent, /Save or discard your changes first\./);
+  button(bar(done), "Discard").click();
+  button(rootOf(done), "Run the setup again").click();
+  assert.equal(started.length, 2);
+});
+
+test("only the changed sections are sent, and the answer is the new base", async () => {
+  const notices = ["The step was not checked."];
+  const panel = await openSettings({
+    answers: { save: ({ patch }, state) => ({ settings: { ...state.settings, ...patch }, notices }) },
+  });
+  const more = section(panel, "more");
+  check(labelled(more, "Memtrace"));
+  assert.match(bar(panel).textContent, /1 section changed/);
+  check(labelled(more, "Yes"));
+  type(labelled(more, "Transcript size"), "700");
+  assert.match(bar(panel).textContent, /1 section changed/);
+  check(labelled(section(panel, "plan"), "Native subagent"));
+  assert.match(bar(panel).textContent, /2 sections changed/);
+  await save(panel);
+  assert.deepEqual(panel.calls("save"), [
+    {
+      action: "save",
+      token: TOKEN,
+      patch: {
+        planReview: { ...sampleSettings().planReview, strategy: "native_subagent" },
+        memtrace: { enabled: true },
+        executionModes: { paidPlan: true },
+        compaction: { transcriptThresholdKb: 700 },
+      },
+    },
+  ]);
+  assert.match(bar(panel).textContent, /Saved\..*The step was not checked\./);
+  assert.equal(buttons(bar(panel)).some((node) => node.textContent === "Save"), false);
+
+  check(labelled(section(panel, "more"), "Update alerts"));
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { updateAlerts: { enabled: true } });
+});
+
+test("Discard brings back what was read, and a change taken back is no change", async () => {
+  const panel = await openSettings();
+  const maximum = () => labelled(section(panel, "workers"), "Workers at once");
+  pick(maximum(), "6");
+  assert.equal(bar(panel).hidden, false);
+  pick(maximum(), "4");
+  assert.equal(bar(panel).hidden, true);
+  pick(maximum(), "6");
+  button(bar(panel), "Discard").click();
+  assert.equal(maximum().value, "4");
+  assert.equal(bar(panel).hidden, true);
+  assert.equal(panel.calls("save").length, 0);
+});
+
+test("the workers send only their changed fields, and provider, model and effort always together", async () => {
+  const panel = await openSettings();
+  const workers = () => section(panel, "workers");
+  assert.deepEqual(
+    labelled(workers(), "Workers at once").options.map((option) => option.textContent),
+    ["1", "2", "3", "4", "5", "6", "7", "8"],
+  );
+  check(labelled(workers(), "Sandbox"), false);
+  pick(labelled(workers(), "Workers at once"), "2");
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { maxWorkers: 2, sandbox: false } });
+
+  button(workers(), "Change the model").click();
+  await until("the effort levels are there", () => /Let the model decide/.test(workers().textContent));
+  check(labelled(workers(), "Let the model decide"));
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: null } });
+});
+
+test("a new provider empties the model, and the saved one brings the saved model back", async () => {
+  const panel = await openSettings();
+  const workers = () => section(panel, "workers");
+  pick(labelled(workers(), "Provider"), "anthropic");
+  assert.match(workers().textContent, /No model chosen/);
+  assert.doesNotMatch(workers().textContent, /Effort: high/);
+  await until("the list is open", () => buttons(workers()).some((node) => /deepseek-plain/.test(node.textContent)));
+  buttons(workers()).find((node) => /deepseek-plain/.test(node.textContent)).click();
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { provider: "anthropic", defaultModel: "deepseek-plain", defaultEffort: null } });
+
+  pick(labelled(workers(), "Provider"), "deepseek");
+  pick(labelled(workers(), "Provider"), "anthropic");
+  assert.equal(buttons(bar(panel)).some((node) => node.textContent === "Save"), false);
+});
+
+test("a provider without a key says so and takes the key there", async () => {
+  const saved = ({ provider }, state) => {
+    state.providers = state.providers.map((entry) => (entry.id === provider ? { ...entry, key: "file" } : entry));
+    return { saved: true, check: "no_balance", message: "The key is saved. ", warnings: ["The account has no balance."], providers: state.providers };
+  };
+  const panel = await openSettings({ answers: { key_save: saved } });
+  const workers = () => section(panel, "workers");
+  pick(labelled(workers(), "Provider"), "openrouter");
+  assert.match(workers().textContent, /OpenRouter has no key/);
+  type(labelled(workers(), "Key for OpenRouter"), SECRET);
+  button(workers(), "Save key").click();
+  await until("the key is saved", () => /The key is saved\. The account has no balance\./.test(workers().textContent));
+  assert.doesNotMatch(workers().textContent, /OpenRouter has no key/);
+  assert.equal(buttons(workers()).some((node) => node.textContent === "Save key"), false, "the form of the key is gone");
+  assert.match(panel.document.activeElement.textContent, /The account has no balance\./, "the answer has the focus");
+  assert.match(row(panel, "openrouter").textContent, /Key saved/);
+  assert.equal(labelled(workers(), "Provider").value, "openrouter");
+});
+
+test("the answer about a key does not appear under another provider that was chosen meanwhile", async () => {
+  const panel = await openSettings({ answers: { key_save: () => undefined } });
+  const workers = () => section(panel, "workers");
+  pick(labelled(workers(), "Provider"), "openrouter");
+  type(labelled(workers(), "Key for OpenRouter"), SECRET);
+  button(workers(), "Save key").click();
+  await until("the key is sent", () => panel.calls("key_save").length === 1);
+  pick(labelled(workers(), "Provider"), "deepseek");
+  const { id } = panel.postedMessages.find(({ msg }) => msg.params?.arguments?.action === "key_save").msg;
+  const providers = panel.broker.state.providers.map((entry) => (entry.id === "openrouter" ? { ...entry, key: "file" } : entry));
+  const structuredContent = { saved: true, check: "ok", message: "The key is saved.", warnings: [], providers };
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent } });
+  await until("the key row knows it", () => /Key saved/.test(row(panel, "openrouter").textContent));
+  assert.doesNotMatch(workers().textContent, /The key is saved\./);
+});
+
+test("a key that is typed as a model or an effort is not sent", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  for (const value of ["sk-abcdefghijklmnopqrst", "user_a1B2c3D4e5F6g7H8i9J0", "oc-aB3dE6gH9jK2mN5pQ8-xY1zA4"]) {
+    type(labelled(steps(review).at(-1), "Model"), value);
+    button(bar(panel), "Save").click();
+    await until("the refusal is shown", () => /looks like a key/.test(bar(panel).textContent));
+    assert.equal(rootOf(panel).textContent.includes(value), false);
+  }
+  assert.match(review.textContent, /reviewRouting\.fallbackChain\[\d\]\.model looks like a key/);
+  assert.equal(panel.calls("save").length, 0);
+});
+
+test("an edited chain drops the old single program and model", async () => {
+  const old = { headlessBackend: "claude", headlessModel: "claude-old" };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, ...old } },
+      }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  button(review, "Add a step").click();
+  type(labelled(steps(review).at(-1), "Model"), "gemini-4-neon-high");
+  await save(panel);
+  const { headlessBackend, headlessModel } = lastPatch(panel).reviewRouting;
+  assert.deepEqual({ headlessBackend, headlessModel }, { headlessBackend: null, headlessModel: null });
+});
+
+test("a refusal is in the bar and in the section that it names, and the draft stays", async () => {
+  const refusal = "invalid onboarding state: workers.maxWorkers must be an integer between 1 and 8";
+  const panel = await openSettings({
+    answers: {
+      save: () => {
+        throw new Error(refusal);
+      },
+    },
+  });
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  check(labelled(section(panel, "more"), "Memtrace"));
+  await save(panel);
+  assert.ok(bar(panel).textContent.includes(refusal));
+  assert.ok(section(panel, "workers").textContent.includes(refusal));
+  assert.equal(section(panel, "more").textContent.includes(refusal), false);
+  assert.equal(labelled(section(panel, "workers"), "Workers at once").value, "7");
+  assert.match(bar(panel).textContent, /2 sections changed/);
+  button(bar(panel), "Discard").click();
+  assert.equal(section(panel, "workers").textContent.includes(refusal), false);
+});
+
+test("a save without an answer says that it may still have worked, and keeps the draft", async () => {
+  const panel = await openSettings({ answers: { save: () => undefined } });
+  check(labelled(section(panel, "more"), "Memtrace"));
+  button(bar(panel), "Save").click();
+  await until("the save is posted", () => panel.calls("save").length === 1);
+  panel.advanceTime(120_000);
+  await until("the end is reported", () => /no answer within .* may still have/.test(bar(panel).textContent));
+  assert.equal(button(bar(panel), "Save").disabled, false);
+});
+
+test("a snapshot of the workers does not touch the form", async () => {
+  const panel = await openSettings();
+  const field = labelled(section(panel, "more"), "Transcript size");
+  type(field, "7");
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: { version: 1, totals: {}, workers: [], selected: null } },
+  });
+  panel.tickIntervals();
+  assert.equal(labelled(section(panel, "more"), "Transcript size"), field);
+  assert.equal(field.value, "7");
+  assert.equal(panel.byId.get("view-settings").hidden, false);
+  assert.equal(panel.byId.get("telemetry-bar").hidden, true);
+});
+
+test("the model list is searched, shows 50 rows with context and prices, and counts the others", async () => {
+  const models = Array.from({ length: 120 }, (_, i) => model(`vendor/model-${String(i).padStart(3, "0")}`));
+  const panel = await openSettings({ answers: { models: () => ({ id: "deepseek", label: "DeepSeek", source: "live", error: null, incomplete: null, models }) } });
+  const workers = section(panel, "workers");
+  button(workers, "Change the model").click();
+  await until("the list is open", () => workers.querySelectorAll(".model-row").length > 0);
+  assert.equal(workers.querySelectorAll(".model-row").length, 50);
+  assert.match(workers.textContent, /70 more models match/);
+  assert.match(workers.querySelector(".model-row").textContent, /vendor\/model-000.*1M context.*\$0\.14 in, \$0\.28 out per 1M.*high, max/);
+  type(labelled(workers, "Search"), "MODEL-11");
+  assert.equal(workers.querySelectorAll(".model-row").length, 10);
+  assert.doesNotMatch(workers.textContent, /more models match/);
+  type(labelled(workers, "Search"), "nothing like it");
+  assert.match(workers.textContent, /No model matches\./);
+  assert.equal(panel.calls("models").length, 1);
+});
+
+test("a model without levels gets no effort, and one with levels asks for it", async () => {
+  const panel = await openSettings();
+  const chosen = [];
+  const { modelPicker } = panel.window.IgnisSettings.parts;
+  const picker = modelPicker({ providerId: "deepseek", model: null, effort: null, needsEffort: true, onChange: (choice) => chosen.push({ ...choice }) });
+  await until("the list is open", () => picker.querySelectorAll(".model-row").length === 2);
+  picker.querySelectorAll(".model-row")[1].click();
+  assert.match(picker.textContent, /This model has no effort levels/);
+  button(picker, "Change the model").click();
+  await until("the list is open again", () => picker.querySelectorAll(".model-row").length === 2);
+  picker.querySelectorAll(".model-row")[0].click();
+  assert.match(picker.textContent, /Choose an effort level\./);
+  assert.doesNotMatch(picker.textContent, /Let the model decide/);
+  check(labelled(picker, "max"));
+  assert.deepEqual(chosen, [
+    { model: "deepseek-plain", effort: null },
+    { model: "deepseek-flash", effort: null },
+    { model: "deepseek-flash", effort: "max" },
+  ]);
+});
+
+test("a list that cannot be read leaves a free field for the model and the effort", async () => {
+  const panel = await openSettings({
+    answers: {
+      models: () => {
+        throw new Error("The provider refused the key.");
+      },
+    },
+  });
+  const workers = section(panel, "workers");
+  button(workers, "Change the model").click();
+  await until("the failure is shown", () => /The provider refused the key\./.test(workers.textContent));
+  type(labelled(workers, "Model id"), " my-model ");
+  type(labelled(workers, "Effort level"), "");
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { provider: "deepseek", defaultModel: "my-model", defaultEffort: null } });
+});
+
+test("a list that the provider did not give leaves the free fields, and is asked again", async () => {
+  let isDown = true;
+  const panel = await openSettings({
+    answers: {
+      models: ({ provider }) =>
+        isDown
+          ? { id: provider, label: provider, source: null, error: "The provider did not answer.", incomplete: null, models: [] }
+          : { id: provider, label: provider, source: "live", error: null, incomplete: null, models: [model("deepseek-flash")] },
+    },
+  });
+  const workers = section(panel, "workers");
+  button(workers, "Change the model").click();
+  await until("the failure is shown", () => /The provider did not answer\./.test(workers.textContent));
+  assert.equal(labelled(workers, "Model id").value, "deepseek-flash");
+  isDown = false;
+  button(workers, "Try again").click();
+  await until("the list is there", () => workers.querySelectorAll(".model-row").length === 1);
+  assert.equal(workers.querySelector(".model-row").getAttribute("aria-pressed"), "true");
+});
+
+test("a list that comes after a newer one is not shown", async () => {
+  const panel = await openSettings();
+  const { store, modelPicker } = panel.window.IgnisSettings.parts;
+  const waiting = [];
+  store.models = () => new Promise((resolve) => waiting.push(resolve));
+  const picker = modelPicker({ providerId: "deepseek", model: "old", effort: null, needsEffort: false, onChange() {} });
+  button(picker, "Change the model").click();
+  assert.equal(panel.document.activeElement, button(picker, "Close the list of models"));
+  button(picker, "Close the list of models").click();
+  button(picker, "Change the model").click();
+  waiting[1]({ error: null, incomplete: null, models: [model("new-list")] });
+  await until("the new list is there", () => /new-list/.test(picker.textContent));
+  waiting[0]({ error: null, incomplete: null, models: [model("old-list")] });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(picker.textContent, /new-list/);
+  assert.doesNotMatch(picker.textContent, /old-list/);
+});
+
+test("a saved step without a level that it needs asks for it at once, with the list closed", async () => {
+  const step = { provider: "deepseek", model: "deepseek-flash", effort: null };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, fallbackChain: [step] } },
+      }),
+      models: ({ provider }) => ({ id: provider, label: provider, source: "live", error: null, incomplete: null, models: [model("deepseek-flash")] }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  const asks = () => review.querySelectorAll("p").some((node) => isShown(node) && node.textContent === "Choose an effort level.");
+  await until("the level is asked for", asks);
+  assert.equal(review.querySelectorAll(".model-row").length, 0);
+});
+
+test("a saved step without a level says nothing about its model when the list cannot be read", async () => {
+  const step = { provider: "openrouter", model: "vendor/a", effort: null };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, fallbackChain: [step] } },
+      }),
+      models: ({ provider }) => ({ id: provider, label: provider, source: null, error: "No network.", incomplete: null, models: [] }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  await until("the list is asked", () => panel.calls("models").length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.doesNotMatch(review.textContent, /not in this list/);
+});
+
+test("a review step offers only the models that can review, and asks again for a level that is gone", async () => {
+  const step = { provider: "deepseek", model: "deepseek-flash", effort: "gone" };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, fallbackChain: [step] } },
+      }),
+      models: ({ provider }) => ({
+        id: provider, label: provider, source: "live", error: null, incomplete: null,
+        models: [model("deepseek-flash", { review: true }), model("gemini-helium-high", { review: false })],
+      }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  button(review, "Change the model").click();
+  await until("the list is there", () => review.querySelectorAll(".model-row").length > 0);
+  assert.deepEqual(review.querySelectorAll(".model-row").map((node) => node.querySelector("code").textContent), ["deepseek-flash"]);
+  assert.ok(review.querySelectorAll("p").some((node) => isShown(node) && node.textContent === "Choose an effort level."));
+});
+
+test("a step of Antigravity says that it needs a model only while it has none", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  await until("the models are there", () => review.querySelectorAll(".chain-suggestion").length > 0);
+  assert.doesNotMatch(review.textContent, /The step needs a model\./);
+  const field = review.querySelectorAll("input").find((node) => node.value === "gemini-4-neon-high");
+  type(field, "");
+  assert.match(review.textContent, /The step needs a model\./);
+  button(review, "gemini-4-neon-high").click();
+  assert.doesNotMatch(review.textContent, /The step needs a model\./);
+});
+
+test("a new key leaves an open editor and an open question alone, and offers its provider there", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  const heading = review.querySelector("h4");
+  const deepseek = row(panel, "deepseek");
+  button(deepseek, "Remove the key of DeepSeek").click();
+  const openrouter = row(panel, "openrouter");
+  button(openrouter, "Add the key of OpenRouter").click();
+  type(labelled(openrouter, "Key for OpenRouter"), SECRET);
+  button(openrouter, "Save key").click();
+  await until("the key is saved", () => /The key is saved\./.test(openrouter.textContent));
+  assert.equal(review.querySelector("h4"), heading);
+  const offered = labelled(review, "Provider").children.map((node) => node.textContent);
+  assert.ok(offered.includes("OpenRouter"), offered.join(", "));
+  assert.equal(labelled(review, "Provider").value, "claude");
+  assert.deepEqual(buttons(deepseek).map((node) => node.textContent), ["Remove", "Keep"]);
+  button(openrouter, "Close the key of OpenRouter").click();
+  assert.equal(panel.document.activeElement, button(openrouter, "Replace the key of OpenRouter"));
+});
+
+function assertNoSecret(panel) {
+  assert.equal(JSON.stringify(panel.postedMessages).includes(SECRET), false, "the key is in no message");
+  assert.equal(JSON.stringify(panel.postedMessages).includes(Buffer.from(SECRET).toString("base64")), false, "nor as base64");
+  const walk = (node) => {
+    assert.equal(node._textContent.includes(SECRET), false, "the key is in no text");
+    for (const value of node.attributes.values()) assert.equal(value.includes(SECRET), false, "the key is in no attribute");
+    for (const name of ["value", "title", "placeholder"]) assert.equal(String(node[name]).includes(SECRET), false, `the key is in no ${name}`);
+    node.children.forEach(walk);
+  };
+  walk(panel.document.documentElement);
+}
+
+test("a key leaves the page only in its sealed box, and the field is emptied at once", async () => {
+  const panel = await openSettings();
+  button(row(panel, "openrouter"), "Add the key of OpenRouter").click();
+  const field = labelled(row(panel, "openrouter"), "Key for OpenRouter");
+  assert.equal(field.type, "password");
+  assert.equal(field.getAttribute("autocomplete"), "off");
+  assert.equal(field.getAttribute("spellcheck"), "false");
+  type(field, SECRET);
+  button(row(panel, "openrouter"), "Save key").click();
+  assert.equal(field.value, "");
+  await until("the key is saved", () => /The key is saved\./.test(row(panel, "openrouter").textContent));
+  assert.deepEqual(panel.broker.state.opened, [SECRET]);
+  assert.deepEqual(Object.keys(panel.calls("key_save")[0]).sort(), ["action", "boxId", "data", "iv", "panelKey", "provider", "token"]);
+  assert.match(row(panel, "openrouter").textContent, /Key saved/);
+  assertNoSecret(panel);
+});
+
+test("a refused key and a failed call leave an empty field and no trace of the key", async () => {
+  let isRefused = true;
+  const panel = await openSettings({
+    answers: {
+      key_save: (_, state) => {
+        if (!isRefused) throw new Error("The key could not be read. Type it again.");
+        isRefused = false;
+        return { saved: false, check: "refused", message: "DeepSeek refused the key.", warnings: [], providers: state.providers };
+      },
+    },
+  });
+  const deepseek = row(panel, "deepseek");
+  button(deepseek, "Replace the key of DeepSeek").click();
+  for (const expected of [/DeepSeek refused the key\./, /The key could not be read\. Type it again\./]) {
+    type(labelled(deepseek, "Key for DeepSeek"), SECRET);
+    button(deepseek, "Save key").click();
+    assert.equal(labelled(deepseek, "Key for DeepSeek").value, "");
+    await until(`${expected}`, () => expected.test(deepseek.textContent));
+    assertNoSecret(panel);
+  }
+  assert.equal(buttons(deepseek).some((node) => node.textContent === "Save without a check"), false);
+});
+
+test("an empty key is not sent", async () => {
+  const panel = await openSettings();
+  button(row(panel, "openrouter"), "Add the key of OpenRouter").click();
+  type(labelled(row(panel, "openrouter"), "Key for OpenRouter"), "  ");
+  button(row(panel, "openrouter"), "Save key").click();
+  await until("the field asks for a key", () => /Type the key first\./.test(row(panel, "openrouter").textContent));
+  assert.equal(panel.calls("key_open").length, 0);
+});
+
+test("a key that cannot be checked is saved after a question, in a new box", async () => {
+  const panel = await openSettings({
+    answers: {
+      key_save: (args, state) => {
+        state.opened.push(unseal(state.boxes, args));
+        return args.unchecked
+          ? { saved: true, check: "skipped", message: "The key is saved without a check.", warnings: ["Check it later."], providers: state.providers }
+          : { saved: false, check: "unavailable", message: "OpenRouter did not answer.", warnings: [], providers: state.providers };
+      },
+    },
+  });
+  const openrouter = row(panel, "openrouter");
+  button(openrouter, "Add the key of OpenRouter").click();
+  type(labelled(openrouter, "Key for OpenRouter"), SECRET);
+  button(openrouter, "Save key").click();
+  await until("the question is there", () => /OpenRouter did not answer\..*Save it without a check\?/.test(openrouter.textContent));
+  assertNoSecret(panel);
+  type(labelled(openrouter, "Key for OpenRouter"), SECRET);
+  button(openrouter, "Save without a check").click();
+  await until("the key is saved", () => /The key is saved without a check\..*Check it later\./.test(openrouter.textContent));
+  const [first, second] = panel.calls("key_save");
+  assert.equal(first.unchecked, undefined);
+  assert.equal(second.unchecked, true);
+  assert.notEqual(first.boxId, second.boxId);
+  assert.deepEqual(panel.broker.state.opened, [SECRET, SECRET]);
+  assertNoSecret(panel);
+});
+
+test("without crypto.subtle there is no field but the command", async () => {
+  const panel = await openSettings({ globals: { ...BROWSER, crypto: {} } });
+  button(row(panel, "openrouter"), "Add the key of OpenRouter").click();
+  assert.match(row(panel, "openrouter").textContent, /workers key set openrouter/);
+  assert.equal(row(panel, "openrouter").querySelectorAll("input").length, 0);
+  button(row(panel, "openrouter"), "Copy").click();
+  await until("a copy that fails is reported", () => /Could not copy/.test(row(panel, "openrouter").textContent));
+});
+
+test("a key is removed after one question, and a key of the environment cannot be removed", async () => {
+  const panel = await openSettings();
+  assert.equal(buttons(row(panel, "anthropic")).some((node) => /Remove/.test(node.textContent)), false);
+  assert.match(row(panel, "anthropic").textContent, /The environment wins over a key that is saved here\. Change the key where it is set\./);
+  assert.deepEqual(buttons(row(panel, "anthropic")), [], "a key saved here would have no effect");
+  const deepseek = row(panel, "deepseek");
+  button(deepseek, "Remove the key of DeepSeek").click();
+  assert.match(deepseek.textContent, /Remove the key\?/);
+  button(deepseek, "Keep").click();
+  assert.equal(panel.calls("key_remove").length, 0);
+  button(deepseek, "Remove the key of DeepSeek").click();
+  button(deepseek, "Remove").click();
+  await until("the key is removed", () => /The key is removed\./.test(deepseek.textContent));
+  assert.deepEqual(panel.calls("key_remove"), [{ action: "key_remove", token: TOKEN, provider: "deepseek" }]);
+  assert.match(deepseek.textContent, /No key/);
+});
+
+test("the models are asked once per provider, and again after its key changed", async () => {
+  const panel = await openSettings();
+  const { store } = panel.window.IgnisSettings.parts;
+  await Promise.all([store.models("deepseek"), store.models("deepseek")]);
+  assert.equal(panel.calls("models").length, 1);
+  const deepseek = row(panel, "deepseek");
+  button(deepseek, "Replace the key of DeepSeek").click();
+  type(labelled(deepseek, "Key for DeepSeek"), SECRET);
+  button(deepseek, "Save key").click();
+  await until("the key is saved", () => /The key is saved\./.test(deepseek.textContent));
+  await store.models("deepseek");
+  assert.equal(panel.calls("models").length, 2);
+});
+
+test("a chain is edited step by step, and looks for models only when it is opened", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  assert.equal(panel.calls("detect").length, 0);
+  button(review, "Edit the steps").click();
+  assert.match(review.textContent, /Looking for the programs and models/);
+  await until("the models are found", () => /claude-opus-5-5-medium/.test(review.textContent));
+  assert.equal(panel.calls("detect").length, 1);
+  assert.equal(steps(review).length, 2);
+
+  button(review, "Add a step").click();
+  button(review, "Move step 3 up").click();
+  pick(labelled(steps(review)[1], "Provider"), "codex");
+  assert.match(steps(review)[1].textContent, /Codex was not found on this computer\./);
+  assert.match(steps(review)[1].textContent, /gpt-6-sol/);
+  type(labelled(steps(review)[1], "Model"), "gpt-6-sol");
+  button(review, "Move step 1 down").click();
+  button(review, "Remove step 3").click();
+  check(labelled(steps(review)[1], "max"));
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), {
+    reviewRouting: {
+      ...sampleSettings().reviewRouting,
+      fallbackChain: [
+        { provider: "codex", model: "gpt-6-sol", effort: null },
+        { provider: "claude", model: null, effort: "max" },
+      ],
+    },
+  });
+});
+
+test("a step on Claude Code offers its models, and an empty field means the latest Opus", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  await until("the models are found", () => /claude-opus-5-5-medium/.test(review.textContent));
+  const at = steps(review).findIndex((step) => /Empty: the latest Opus\./.test(step.textContent));
+  assert.notEqual(at, -1, "no step says what an empty model means");
+  button(steps(review)[at], "claude-opus-5-5").click();
+  assert.equal(labelled(steps(review)[at], "Model").value, "claude-opus-5-5");
+  await save(panel);
+  assert.equal(lastPatch(panel).reviewRouting.fallbackChain[at].model, "claude-opus-5-5");
+});
+
+test("the bar hides the page behind it when the app gives translucent colors", () => {
+  const css = fs.readFileSync(new URL("../ui/settings.css", import.meta.url), "utf8");
+  const [, rules] = /\n\.settings-bar \{([^}]*)\}/.exec(css);
+  assert.match(rules, /background:[^;]*, var\(--bg-opaque\);/);
+  const colors = fs.readFileSync(PANEL_PATH, "utf8").match(/--bg-opaque: [^;]+;/g);
+  assert.equal(colors.length, 2, "one color for each theme");
+  for (const color of colors) assert.match(color, /--bg-opaque: #[0-9A-F]{6};/);
+});
+
+test("a chain has 1 to 5 steps", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  for (let i = 0; i < 3; i += 1) button(review, "Add a step").click();
+  assert.equal(steps(review).length, 5);
+  assert.equal(button(review, "Add a step").disabled, true);
+  assert.equal(button(review, "Move step 1 up").disabled, true);
+  assert.equal(button(review, "Move step 5 down").disabled, true);
+  for (let i = 0; i < 4; i += 1) button(review, "Remove step 1").click();
+  assert.equal(steps(review).length, 1);
+  assert.equal(button(review, "Remove step 1").disabled, true);
+});
+
+test("another provider of a step clears its model and its effort, and offers only providers with a key", async () => {
+  const changes = [];
+  const panel = await openSettings();
+  const { chainEditor } = panel.window.IgnisSettings.parts;
+  const editor = chainEditor({
+    steps: [{ provider: "openrouter", model: "vendor/a", effort: "high" }],
+    providers: PROVIDERS,
+    detected: DETECTED,
+    startsOpen: true,
+    onChange: (next) => changes.push(structuredClone(next)),
+  });
+  const provider = () => labelled(steps(editor)[0], "Provider");
+  assert.deepEqual(provider().options.map((option) => option.value), ["agy", "claude", "codex", "deepseek", "openrouter", "anthropic"]);
+  assert.match(editor.textContent, /vendor\/a/);
+  pick(provider(), "claude");
+  assert.deepEqual(changes, [[{ provider: "claude", model: null, effort: null }]]);
+  assert.deepEqual(provider().options.map((option) => option.value), ["agy", "claude", "codex", "deepseek", "anthropic"]);
+  pick(provider(), "deepseek");
+  await until("the list is open", () => editor.querySelectorAll(".model-row").length === 2);
+  editor.querySelectorAll(".model-row")[0].click();
+  assert.match(editor.textContent, /Choose an effort level\./);
+  check(labelled(editor, "high"));
+  assert.deepEqual(changes.at(-1), [{ provider: "deepseek", model: "deepseek-flash", effort: "high" }]);
+});
+
+test("models that arrive while a step is typed do not replace its field", async () => {
+  const waiting = [];
+  const panel = await openSettings({ answers: { detect: () => void waiting.push(true) } });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  const field = labelled(steps(review)[1], "Model");
+  type(field, "gemini-");
+  await until("detect is asked", () => waiting.length === 1);
+  const { id } = panel.postedMessages.find(({ msg }) => msg.params?.arguments?.action === "detect").msg;
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent: DETECTED } });
+  await until("the models are found", () => /claude-opus-5-5-medium/.test(review.textContent));
+  assert.equal(labelled(steps(review)[1], "Model"), field);
+  assert.equal(field.value, "gemini-");
+  button(steps(review)[1], "claude-opus-5-5-medium").click();
+  assert.equal(field.value, "claude-opus-5-5-medium");
+});
+
+test("the plan review takes the steps of the code review, and no chain when it is off", async () => {
+  const panel = await openSettings();
+  const plan = section(panel, "plan");
+  check(labelled(plan, "Steps of its own"));
+  button(plan, "Copy the steps of the code review").click();
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), {
+    planReview: { ...sampleSettings().planReview, strategy: "chain", fallbackChain: sampleSettings().reviewRouting.fallbackChain },
+  });
+  check(labelled(section(panel, "plan"), "Off"));
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { planReview: sampleSettings().planReview });
+});
+
+test("a changed plan review drops the old single program and model", async () => {
+  const old = { strategy: "headless_always", headlessBackend: "claude", headlessModel: "claude-old" };
+  const read = (_, state) => ({
+    ...fakeBroker().answer({ action: "read" }),
+    settings: { ...state.settings, planReview: { ...state.settings.planReview, ...old } },
+  });
+  for (const change of [
+    (plan) => check(labelled(plan, "Native subagent")),
+    (plan) => {
+      check(labelled(plan, "Steps of its own"));
+      button(plan, "Copy the steps of the code review").click();
+    },
+  ]) {
+    const panel = await openSettings({ answers: { read } });
+    change(section(panel, "plan"));
+    await save(panel);
+    const { headlessBackend, headlessModel } = lastPatch(panel).planReview;
+    assert.deepEqual({ headlessBackend, headlessModel }, { headlessBackend: null, headlessModel: null });
+  }
+});
+
+test("servers are looked for on request, and Register acts at once and leaves the draft", async () => {
+  const panel = await openSettings();
+  check(labelled(section(panel, "more"), "Memtrace"));
+  const mcp = section(panel, "mcp");
+  button(mcp, "Look for MCP servers").click();
+  await until("the servers are listed", () => /serena/.test(mcp.textContent));
+  const rows = mcp.querySelectorAll(".mcp-row");
+  assert.deepEqual(rows.map((node) => node.getAttribute("data-server")), ["serena", "notion"]);
+  assert.equal(labelled(rows[0], "One per workspace").getAttribute("aria-label"), "One per workspace: serena");
+  assert.deepEqual(rows.map((node) => labelled(node, "One per workspace").checked), [true, false]);
+  assert.equal(button(mcp, "Register").disabled, true);
+  check(labelled(rows[0], "serena"));
+  button(mcp, "Register").click();
+  check(labelled(rows[1], "notion"));
+  assert.equal(button(mcp, "Register").disabled, true, "one registration at a time");
+  await until("the server is managed", () => /Registered: serena/.test(mcp.textContent));
+  assert.deepEqual(panel.calls("register_mcps"), [{ action: "register_mcps", token: TOKEN, servers: ["serena"], perWorkspace: ["serena"] }]);
+  assert.deepEqual(mcp.querySelectorAll(".mcp-row").map((node) => node.getAttribute("data-server")), ["notion"]);
+  assert.match(bar(panel).textContent, /1 section changed/);
+  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true);
+});

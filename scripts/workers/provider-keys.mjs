@@ -137,14 +137,64 @@ async function checkProviderKey(entry, key, baseUrl, env) {
   return entry.readKeyCheck({ status, json });
 }
 
-function workersNote(dataDir) {
-  try {
-    return loadOnboardingState(dataDir).workers.enabled
-      ? null
-      : "The workers are off. To turn them on, run /ignis-onboarding in Antigravity.";
-  } catch (err) {
-    return `The worker settings could not be read: ${err.message}`;
+function requireKey(key) {
+  if (typeof key !== "string" || !key) throw new Error("no key was given; nothing was changed");
+  if (!KEY_RE.test(key)) {
+    throw new Error("the key has a space, a quote, a line break or another character that no key has; it was not saved");
   }
+}
+
+function workersNote(dataDir, turnOn) {
+  try {
+    return loadOnboardingState(dataDir).workers.enabled ? [] : [`The workers are off. ${turnOn}`];
+  } catch (err) {
+    return [`The worker settings could not be read: ${err.message}`];
+  }
+}
+
+export function providerKeyStates({ entries = READY_PROVIDER_IDS.map((id) => providerOf(id)), home, env }) {
+  return entries.map(({ id, label, keyName }) => {
+    const source = resolveProviderKey(id, null, env) ? "environment" : "file";
+    return { id, label, keyName, key: resolveProviderKey(id, home, env) ? source : "none" };
+  });
+}
+
+async function checkAndSave({ entry, key, home, env, unchecked }) {
+  requireKey(key);
+  const baseUrl = providerBaseUrl(entry, env);
+  const check = unchecked ? "skipped" : await checkProviderKey(entry, key, baseUrl, env);
+  if (check === "refused") {
+    const message = `${entry.label} refused the key; it was not saved and nothing was changed`;
+    return { saved: false, check, message, warnings: [] };
+  }
+  if (check === "unavailable") {
+    return { saved: false, check, message: `${entry.label}: ${CHECK_TEXT.unavailable}.`, warnings: [] };
+  }
+
+  writeDotenvSecrets(home, new Map([[entry.keyName, key]]));
+  const warnings = [];
+  if (check === "no_balance" || check === "no_plan") warnings.push(`Warning: ${CHECK_TEXT[check]}.`);
+  if (resolveProviderKey(entry.id, null, env)) {
+    warnings.push(`Warning: ${entry.keyName} is also set in the environment, and the environment wins over the saved key.`);
+  }
+  return { saved: true, check, message: `The ${entry.label} key was saved.`, warnings };
+}
+
+export async function saveProviderKey({ entry, key, home, dataDir, env, unchecked = false }) {
+  const result = await checkAndSave({ entry, key, home, env, unchecked });
+  if (result.saved) result.warnings.push(...workersNote(dataDir, "They start when you turn them on and save."));
+  return result;
+}
+
+export function removeProviderKey({ entry, home, env }) {
+  const removed = removeDotenvSecret(home, entry.keyName);
+  return {
+    removed,
+    message: removed ? `The saved ${entry.label} key was removed.` : `There was no ${entry.label} key saved.`,
+    warnings: resolveProviderKey(entry.id, null, env)
+      ? [`Warning: ${entry.keyName} is still set in the environment, and the workers use it.`]
+      : [],
+  };
 }
 
 async function setKey({ entry, home, dataDir, terminal, env, say }) {
@@ -153,44 +203,31 @@ async function setKey({ entry, home, dataDir, terminal, env, say }) {
       `key set asks for the key; never paste a key in a chat. Run it in a terminal of your own: ${workersCommand(`key set ${entry.id}`)}`,
     );
   }
-  const baseUrl = providerBaseUrl(entry, env);
+  providerBaseUrl(entry, env);
   const key = await readLine(terminal, `${entry.label} key (it is not shown while you type; Ctrl+C leaves): `);
-  if (!key) throw new Error("no key was given; nothing was changed");
-  if (!KEY_RE.test(key)) {
-    throw new Error("the key has a space, a quote, a line break or another character that no key has; it was not saved");
-  }
+  requireKey(key);
 
   say(`Checking the key with ${entry.label}...`);
-  const result = await checkProviderKey(entry, key, baseUrl, env);
-  if (result === "refused") throw new Error(`${entry.label} refused the key; it was not saved and nothing was changed`);
-  if (result === "unavailable") {
-    const question = `${entry.label}: ${CHECK_TEXT.unavailable}. Save without checking? [y/N] `;
-    const answer = await readLine(terminal, question, YES_NO_RE);
+  let result = await checkAndSave({ entry, key, home, env, unchecked: false });
+  if (result.check === "refused") throw new Error(result.message);
+  if (result.check === "unavailable") {
+    const answer = await readLine(terminal, `${result.message} Save without checking? [y/N] `, YES_NO_RE);
     if (!/^y(es)?$/i.test(answer ?? "")) throw new Error("the key was not saved; nothing was changed");
+    result = await checkAndSave({ entry, key, home, env, unchecked: true });
   }
 
-  writeDotenvSecrets(home, new Map([[entry.keyName, key]]));
-  say(`The ${entry.label} key was saved.`);
-  if (result === "no_balance" || result === "no_plan") say(`Warning: ${CHECK_TEXT[result]}.`);
-  if (resolveProviderKey(entry.id, null, env)) {
-    say(`Warning: ${entry.keyName} is also set in the environment, and the environment wins over the saved key.`);
-  }
-  const note = workersNote(dataDir);
-  if (note) say(note);
+  const note = workersNote(dataDir, "To turn them on, run /ignis-onboarding in Antigravity.");
+  for (const line of [result.message, ...result.warnings, ...note]) say(line);
 }
 
 async function showKeys({ entries, home, env, flags, say }) {
   const providers = await Promise.all(
-    entries.map(async (entry) => {
-      const key = resolveProviderKey(entry.id, home, env);
-      const source = resolveProviderKey(entry.id, null, env) ? "environment" : "file";
-      return {
-        id: entry.id,
-        label: entry.label,
-        keyName: entry.keyName,
-        status: key ? `set (${source})` : "not set",
-        ...(flags.check ? { check: key ? await checkProviderKey(entry, key, providerBaseUrl(entry, env), env) : null } : {}),
-      };
+    providerKeyStates({ entries, home, env }).map(async ({ key: source, ...provider }, i) => {
+      const status = source === "none" ? "not set" : `set (${source})`;
+      if (!flags.check) return { ...provider, status };
+      const key = resolveProviderKey(provider.id, home, env);
+      const check = key ? await checkProviderKey(entries[i], key, providerBaseUrl(entries[i], env), env) : null;
+      return { ...provider, status, check };
     }),
   );
   if (flags.json) {
@@ -203,11 +240,8 @@ async function showKeys({ entries, home, env, flags, say }) {
 }
 
 function removeKey({ entry, home, env, say }) {
-  const removed = removeDotenvSecret(home, entry.keyName);
-  say(removed ? `The saved ${entry.label} key was removed.` : `There was no ${entry.label} key saved.`);
-  if (resolveProviderKey(entry.id, null, env)) {
-    say(`Warning: ${entry.keyName} is still set in the environment, and the workers use it.`);
-  }
+  const { message, warnings } = removeProviderKey({ entry, home, env });
+  for (const line of [message, ...warnings]) say(line);
 }
 
 export async function runKeyCommand({ home, dataDir, positional, flags, terminal, env, entryOf = providerOf }) {

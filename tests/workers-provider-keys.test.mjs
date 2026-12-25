@@ -5,7 +5,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { mk, writeOnboardingState } from "./helpers.mjs";
-import { runKeyCommand } from "../scripts/workers/provider-keys.mjs";
+import { providerKeyStates, removeProviderKey, runKeyCommand, saveProviderKey } from "../scripts/workers/provider-keys.mjs";
 import { PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "../scripts/workers/providers/index.mjs";
 
 const KEY = "sk-new-key-0123456789";
@@ -511,5 +511,149 @@ test("a provider that is not ready is refused with its name, an unknown one with
     const unknown = await run([cmd, "nobody"]);
     assert.ok(unknown.error?.includes(PROVIDER_IDS.join(", ")), unknown.error);
     assert.ok(!unknown.error.includes("nobody"));
+  }
+});
+
+async function panelSetup(t, options = {}) {
+  const { home, provider, file } = await setup(t, options);
+  const env = { DEEPSEEK_BASE_URL: provider.url, ...options.env };
+  const entry = providerOf("deepseek");
+  const save = async (patch = {}) => {
+    const result = await saveProviderKey({ entry, key: KEY, home, dataDir: home, env, ...patch });
+    for (const secret of [KEY, OLD]) assert.ok(!JSON.stringify(result).includes(secret), "a key is in the answer");
+    return result;
+  };
+  return { home, provider, file, env, entry, save };
+}
+
+test("saveProviderKey checks the key, saves it and says so", async (t) => {
+  const { save, file, provider } = await panelSetup(t);
+  assert.deepEqual(await save(), { saved: true, check: "ok", message: "The DeepSeek key was saved.", warnings: [] });
+  assert.equal(file(), SAVED);
+  assert.deepEqual(provider.requests.map((r) => r.url), ["/models", "/user/balance"]);
+});
+
+test("saveProviderKey writes nothing when the provider refuses the key or cannot check it", async (t) => {
+  const before = `DEEPSEEK_API_KEY="${OLD}"\n`;
+  for (const [answer, check, said] of [
+    [REFUSED, "refused", /DeepSeek refused the key; it was not saved/],
+    [DOWN, "unavailable", /DeepSeek: the key could not be checked/],
+  ]) {
+    const { save, file } = await panelSetup(t, { answer, dotenv: before });
+    const { message, ...rest } = await save();
+    assert.deepEqual(rest, { saved: false, check, warnings: [] });
+    assert.match(message, said);
+    assert.equal(file(), before);
+  }
+});
+
+test("saveProviderKey saves without a check when the user asked for that", async (t) => {
+  const { save, file, provider } = await panelSetup(t, { answer: DOWN });
+  assert.deepEqual(await save({ unchecked: true }), {
+    saved: true,
+    check: "skipped",
+    message: "The DeepSeek key was saved.",
+    warnings: [],
+  });
+  assert.equal(file(), SAVED);
+  assert.deepEqual(provider.requests, []);
+});
+
+test("saveProviderKey saves a key without balance or plan and warns", async (t) => {
+  for (const [check, said] of [["no_balance", /no balance/], ["no_plan", /no plan/]]) {
+    const { save, file, entry } = await panelSetup(t);
+    const result = await save({ entry: { ...entry, readKeyCheck: () => check } });
+    assert.equal(result.saved, true);
+    assert.equal(result.check, check);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], said);
+    assert.equal(file(), SAVED);
+  }
+});
+
+test("saveProviderKey refuses a key that no provider has, without repeating it", async (t) => {
+  const { save, file, provider } = await panelSetup(t);
+  for (const unchecked of [false, true]) {
+    for (const [key, said] of [
+      [`${KEY} more`, /a space, a quote/],
+      [`"${KEY}"`, /a space, a quote/],
+      [`${KEY}\nOTHER=1`, /a space, a quote/],
+      [`${KEY}\n`, /a space, a quote/],
+      ["", /no key was given/],
+      [undefined, /no key was given/],
+      [[KEY], /no key was given/],
+    ]) {
+      await assert.rejects(save({ key, unchecked }), (err) => {
+        assert.match(err.message, said);
+        assert.ok(!err.stack.includes(KEY), "the key was repeated");
+        return true;
+      });
+    }
+  }
+  assert.equal(file(), null);
+  assert.deepEqual(provider.requests, []);
+});
+
+test("saveProviderKey refuses a base address that is not safe", async (t) => {
+  const { save, file } = await panelSetup(t, { env: { DEEPSEEK_BASE_URL: "http://example.com" } });
+  await assert.rejects(save(), /loopback/);
+  assert.equal(file(), null);
+});
+
+test("saveProviderKey and removeProviderKey warn when the environment has the same name", async (t) => {
+  const { save, file, home, env, entry } = await panelSetup(t, { env: { DEEPSEEK_API_KEY: OLD } });
+  const { warnings } = await save();
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /DEEPSEEK_API_KEY.*environment.*wins/);
+  assert.equal(file(), SAVED);
+  const removed = removeProviderKey({ entry, home, env });
+  assert.equal(removed.removed, true);
+  assert.equal(removed.warnings.length, 1);
+  assert.match(removed.warnings[0], /DEEPSEEK_API_KEY.*still set in the environment/);
+});
+
+test("saveProviderKey says where to turn the workers on in the panel", async (t) => {
+  const { save } = await panelSetup(t, { workers: false });
+  assert.deepEqual((await save()).warnings, ["The workers are off. They start when you turn them on and save."]);
+});
+
+test("saveProviderKey says that it saved the key when the worker settings are damaged", async (t) => {
+  const { save, home, file } = await panelSetup(t);
+  fs.writeFileSync(path.join(home, "onboarding.json"), "{");
+  const { saved, warnings } = await save();
+  assert.equal(saved, true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /worker settings could not be read/);
+  assert.equal(file(), SAVED);
+});
+
+test("removeProviderKey removes only the line of that key and says when there was none", async (t) => {
+  const { home, env, entry, file } = await panelSetup(t, { dotenv: `A=1\n${SAVED}` });
+  assert.deepEqual(removeProviderKey({ entry, home, env }), {
+    removed: true,
+    message: "The saved DeepSeek key was removed.",
+    warnings: [],
+  });
+  assert.equal(file(), "A=1\n");
+  assert.deepEqual(removeProviderKey({ entry, home, env }), {
+    removed: false,
+    message: "There was no DeepSeek key saved.",
+    warnings: [],
+  });
+});
+
+test("providerKeyStates says where each key is, never the key", async (t) => {
+  const dotenv = `DEEPSEEK_API_KEY="${OLD}"\n`;
+  for (const [options, key] of [
+    [{}, "none"],
+    [{ dotenv }, "file"],
+    [{ dotenv, env: { DEEPSEEK_API_KEY: KEY } }, "environment"],
+  ]) {
+    const { home, env, entry } = await panelSetup(t, options);
+    const state = { id: "deepseek", label: "DeepSeek", keyName: "DEEPSEEK_API_KEY", key };
+    assert.deepEqual(providerKeyStates({ entries: [entry], home, env }), [state]);
+    const all = providerKeyStates({ home, env });
+    assert.deepEqual(all.map((p) => p.id), READY_PROVIDER_IDS);
+    assert.deepEqual(all.find((p) => p.id === "deepseek"), state);
   }
 });

@@ -42,7 +42,13 @@ import {
   runSmokeTest,
   runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
-import { buildReviewUsage, nameStepReason, refuseProviderSteps, resolveProviderStep } from "./lib/provider-steps.mjs";
+import {
+  buildReviewUsage,
+  nameStepReason,
+  refuseProviderSteps,
+  resolveProviderStep,
+  verdictUsageField,
+} from "./lib/provider-steps.mjs";
 import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE4_EFFORT,
@@ -775,6 +781,7 @@ export async function runBlindReviewAsync(rawOpts) {
   }
 
   const durationMs = Math.max(0, Date.now() - startedAtMs);
+  const usage = buildReviewUsage(stepUsages);
   if (chainResult.cancelled || abortController.signal.aborted || recorder.isCancelRequested()) {
     if (!recorder.isCancelRequested()) {
       recorder.cancel(chainResult.reason);
@@ -788,7 +795,7 @@ export async function runBlindReviewAsync(rawOpts) {
       verdict: null,
       reason: chainResult.reason,
       outputPreview: "",
-      usage: buildReviewUsage(stepUsages),
+      usage,
       durationMs,
     });
   } else if (chainResult.completed) {
@@ -799,7 +806,7 @@ export async function runBlindReviewAsync(rawOpts) {
       verdict: chainResult.verdict,
       reason: null,
       outputPreview: chainResult.output || "",
-      usage: buildReviewUsage(stepUsages),
+      usage,
       durationMs,
     });
   } else {
@@ -808,12 +815,12 @@ export async function runBlindReviewAsync(rawOpts) {
       verdict: null,
       reason: chainResult.reason || "blind review blocked",
       outputPreview: "",
-      usage: buildReviewUsage(stepUsages),
+      usage,
       durationMs,
     });
   }
 
-  return finalizeBlindReview(
+  const result = finalizeBlindReview(
     opts,
     configuredSteps,
     shouldPersist,
@@ -821,6 +828,7 @@ export async function runBlindReviewAsync(rawOpts) {
     extracted,
     chainResult
   );
+  return { ...result, ...verdictUsageField(chainResult, usage) };
 }
 
 async function main() {

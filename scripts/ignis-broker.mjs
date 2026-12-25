@@ -24,17 +24,15 @@ import {
   probeEnvironment,
   resetOnboarding,
   parseOnboardingInput,
-  saveOnboardingInput,
   skipOnboarding,
 } from "./broker/onboarding.mjs";
+import { applyOnboardingInput, registerMcpServers } from "./broker/onboarding-save.mjs";
 import { runDaemon } from "./broker/server.mjs";
 import {
   listTrustedLocalConfigs,
   revokeLocalConfig,
   trustLocalConfig,
 } from "./broker/trust.mjs";
-import { isProviderStep, reviewChainNotices } from "./lib/review-chain.mjs";
-import { checkProviderSteps } from "./workers/provider-models.mjs";
 
 const ENTRY_SCRIPT = fileURLToPath(import.meta.url);
 const BOOLEAN_FLAGS = new Set([
@@ -298,27 +296,22 @@ function cmdRegisterMcp({ home, flags, asJson }) {
     flags.all
       ? null
       : flags.servers.split(",").map((s) => s.trim()).filter(Boolean);
-  const imported = importMcpConfig(sourcePath, only);
-  const perWorkspaceSet = new Set(
+  const perWorkspace =
     typeof flags["per-workspace"] === "string"
       ? flags["per-workspace"].split(",").map((s) => s.trim()).filter(Boolean)
-      : []
-  );
-  const cliFallbackMap = new Map();
+      : [];
+  const cliFallback = [];
   if (typeof flags["cli-fallback"] === "string") {
     for (const pair of flags["cli-fallback"].split(",")) {
       const eq = pair.indexOf("=");
       if (eq > 0) {
         const k = pair.slice(0, eq).trim();
         const v = pair.slice(eq + 1).trim();
-        if (k && v) cliFallbackMap.set(k, v);
+        if (k && v) cliFallback.push([k, v]);
       }
     }
   }
-  const { wrote, merged } = storeImportedServers(home, imported.servers, {
-    perWorkspaceSet,
-    cliFallbackMap,
-  });
+  const { wrote, merged } = registerMcpServers({ home, sourcePath, only, perWorkspace, cliFallback });
   const entries = Object.entries(merged.servers);
   if (asJson) {
     console.log(JSON.stringify({ dest: merged.dest, servers: Object.keys(merged.servers), secrets: wrote }, null, 2));
@@ -379,14 +372,6 @@ function readOnboardingInput(flags) {
   return null;
 }
 
-function providerStepsOf(input) {
-  return ["reviewRouting", "planReview"]
-    .flatMap((section) =>
-      (input[section]?.fallbackChain ?? []).map((step, i) => ({ where: `${section}.fallbackChain[${i}]`, step }))
-    )
-    .filter(({ step }) => isProviderStep(step));
-}
-
 async function cmdOnboarding({ home, dataDir, flags, cwd }) {
   if (flags.get) {
     const { state, warnings } = loadOnboardingWithDiagnostics(dataDir);
@@ -402,13 +387,7 @@ async function cmdOnboarding({ home, dataDir, flags, cwd }) {
   }
   const raw = readOnboardingInput(flags);
   if (raw !== null) {
-    const input = parseOnboardingInput(raw);
-    const unchecked = await checkProviderSteps(providerStepsOf(input), { home });
-    const state = saveOnboardingInput(dataDir, input);
-    const notices = [
-      ...reviewChainNotices([...(state.reviewRouting.fallbackChain ?? []), ...(state.planReview.fallbackChain ?? [])]),
-      ...unchecked,
-    ];
+    const { state, notices } = await applyOnboardingInput({ home, dataDir, input: parseOnboardingInput(raw) });
     console.log(JSON.stringify(notices.length > 0 ? { ...state, notices } : state, null, 2));
     return;
   }

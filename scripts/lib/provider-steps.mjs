@@ -36,3 +36,7 @@ export function buildReviewUsage(stepUsages) {
   const cost = paid.length > 0 ? sumWorkerCosts(paid) : { estimatedCostUsd: null, costIncomplete: false };
   return { ...Object.fromEntries(tokens), ...cost };
 }
+
+export function verdictUsageField(chainResult, usage) {
+  return chainResult.completed && isProviderStep({ provider: chainResult.backend }) ? { usage } : {};
+}

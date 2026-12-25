@@ -392,7 +392,7 @@ export function importMcpConfig(fromPath, onlyServers = null) {
   return { version: 1, servers };
 }
 
-const PER_WORKSPACE_HINT_RE = /context|serena|lsp|git|fs|filesystem|workspace|repo|sqlite/i;
+const PER_WORKSPACE_HINT_RE = /context|serena|memtrace|lsp|git|fs|filesystem|workspace|repo|sqlite/i;
 
 function readServersFile(home) {
   const dest = path.join(home, "servers.json");

@@ -17,6 +17,7 @@ import {
   parseAgyModelsOutput,
   validateFallbackChain,
 } from "../lib/review-chain.mjs";
+import { newestCodexModels, probeClaudeModels } from "./cli-models.mjs";
 import { describeServers, discoverLocalConfig, discoverMcpConfig } from "./config.mjs";
 import { readTrustedLocalConfig } from "./trust.mjs";
 import {
@@ -955,6 +956,7 @@ export function probeCodexModels(codexHome) {
     codexHome: resolvedHome,
     solModels,
     otherModels,
+    models: newestCodexModels([...solModels, ...otherModels]),
     configDefaultModel,
   };
 }
@@ -1054,6 +1056,7 @@ export function probeEnvironment(home, dataDir, fromMcpPath, codexHome, cwd) {
   return {
     onboarding,
     ...probeMcpsAndClis(home, fromMcpPath),
+    claude: probeClaudeModels(),
     codex: probeCodexModels(codexHome),
     agy: { ...agy, reviewNotice: agyReviewNotice(agy), workerNotice: agyWorkerNotice(agy) },
     localBrokerConfig: probeLocalBrokerConfig(dataDir, cwd),

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ignis-panel-token" content="__IGNIS_PANEL_TOKEN__">
 <title>Ignis Workers</title>
 <style>
   :root {
@@ -10,6 +11,7 @@
     --ignis-ember-end: #D90429;
     --ignis-ember-soft: rgba(255, 42, 61, 0.14);
     --ignis-ember-border: rgba(255, 42, 61, 0.42);
+    --bg-opaque: #0D0E11;
     --bg-primary: var(--color-background-primary, #0D0E11);
     --bg-secondary: var(--color-background-secondary, #16181D);
     --bg-tertiary: var(--color-background-tertiary, #1E2128);
@@ -36,6 +38,7 @@
   }
 
   :root[data-theme="light"] {
+    --bg-opaque: #F8F9FB;
     --bg-primary: var(--color-background-primary, #F8F9FB);
     --bg-secondary: var(--color-background-secondary, #FFFFFF);
     --bg-tertiary: var(--color-background-tertiary, #F1F3F7);
@@ -890,7 +893,14 @@
     flex-wrap: wrap;
     gap: 6px;
   }
+
+  [data-view][hidden],
+  #setup-notice[hidden],
+  .settings-view [hidden] {
+    display: none;
+  }
 </style>
+<!-- ignis:styles -->
 </head>
 <body>
 <div class="app-shell">
@@ -914,7 +924,11 @@
           <span id="gateway-label">Gateway</span>
         </span>
       </div>
-      <div class="header-controls">
+      <div class="tabs" role="tablist" aria-label="Views">
+        <button type="button" class="tab-btn active" id="nav-workers" role="tab" aria-selected="true">Workers</button>
+        <button type="button" class="tab-btn" id="nav-settings" role="tab" aria-selected="false" aria-controls="view-settings">Settings</button>
+      </div>
+      <div class="header-controls" id="header-controls" data-view="workers">
         <label class="poll-toggle">
           <input type="checkbox" id="toggle-poll" checked>
           <span>Auto-poll</span>
@@ -923,7 +937,7 @@
       </div>
     </div>
 
-    <div class="telemetry-bar">
+    <div class="telemetry-bar" id="telemetry-bar" data-view="workers">
       <div class="metric-card">
         <div class="metric-label">Active</div>
         <div class="metric-value" id="metric-active">0</div>
@@ -941,7 +955,7 @@
       </div>
     </div>
 
-    <div class="filter-toolbar">
+    <div class="filter-toolbar" id="filter-toolbar" data-view="workers">
       <div class="filter-pills" id="source-filter-bar" role="group" aria-label="Filter by source">
         <button type="button" class="filter-pill active" id="filter-all" data-source-filter="all">All (0)</button>
         <button type="button" class="filter-pill" id="filter-native" data-source-filter="native">Native (0)</button>
@@ -952,12 +966,15 @@
     </div>
   </header>
 
-  <div class="status-banner" id="status-banner" hidden></div>
+  <div id="status-area" data-view="workers">
+    <div class="settings-notice" id="setup-notice" hidden></div>
+    <div class="status-banner" id="status-banner" hidden></div>
+  </div>
 
-  <main class="main">
+  <main class="main" id="view-workers" data-view="workers">
     <section aria-label="Worker Roster">
       <div class="section-header">
-        <h2 class="section-title">Workers</h2>
+        <h2 class="section-title" id="workers-title" tabindex="-1">Workers</h2>
         <span class="selected-label" id="snapshot-updated"></span>
       </div>
       <div class="roster-list" id="roster-list">
@@ -986,7 +1003,13 @@
     </section>
   </main>
 
-  <footer class="action-bar">
+  <section class="main settings-view" id="view-settings" role="tabpanel" aria-labelledby="nav-settings" data-view="settings" hidden>
+    <h2 class="section-title" id="settings-title" tabindex="-1">Settings</h2>
+    <div id="settings-root"></div>
+    <div id="setup-root" hidden></div>
+  </section>
+
+  <footer class="action-bar" id="action-bar" data-view="workers">
     <div class="steering-row">
       <input type="text" class="steering-input" id="steering-input" placeholder="Send steering note to selected worker…">
       <button type="button" class="btn btn-primary" id="btn-send" disabled>Send</button>
@@ -1012,6 +1035,7 @@
   const MAX_LINK_CHARS = 2048;
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
+  let activeView = "workers";
   let nextRpcId = 1;
   const pendingRpc = new Map();
   let hostReady = false;
@@ -1096,8 +1120,55 @@
     throw new Error(text || "the request was refused without a message");
   }
 
-  function callTool(name, args) {
-    return rpcRequest("tools/call", { name, arguments: args }).then(rejectErrorResult);
+  function callTool(name, args, timeoutMs) {
+    return rpcRequest("tools/call", { name, arguments: args }, timeoutMs).then(rejectErrorResult);
+  }
+
+  const READING_ACTIONS = ["read", "detect", "models"];
+
+  async function callSettings(action, args, timeoutMs) {
+    const token = document.querySelector('meta[name="ignis-panel-token"]').getAttribute("content");
+    const sent = { ...args, action, ...(!READING_ACTIONS.includes(action) && { token }) };
+    const result = await callTool("worker_ui_settings", sent, timeoutMs);
+    if (!result || !result.structuredContent) throw new Error("the answer has no content");
+    return result.structuredContent;
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    try {
+      area.select();
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(area);
+    }
+  }
+
+  function showView(view) {
+    activeView = view === "settings" ? "settings" : "workers";
+    for (const part of document.querySelectorAll("[data-view]")) part.hidden = part.dataset.view !== activeView;
+    for (const name of ["workers", "settings"]) {
+      const tab = document.getElementById("nav-" + name);
+      tab.classList.toggle("active", name === activeView);
+      tab.setAttribute("aria-selected", String(name === activeView));
+    }
+    handleVisibilityChange();
+    if (activeView === "settings") {
+      if (window.IgnisSettings) {
+        window.IgnisSettings.show();
+      } else {
+        document.getElementById("settings-root").textContent = "The settings could not be loaded.";
+      }
+    }
+    document.getElementById(activeView + "-title").focus();
   }
 
   function errorText(err) {
@@ -1354,12 +1425,12 @@
 
   function emptyRosterText(hasOtherWorkers) {
     const setup = activeSourceFilter === "all" || activeSourceFilter === "deepseek" ? snapshot && snapshot.workersSetup : null;
-    if (setup === "off") return "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
+    if (setup === "off") return "Plugin workers are turned off. Turn them on in Settings, or with /ignis-onboarding.";
     if (setup === "missing_key") {
       const provider = snapshot.workersProvider;
       return (
         (provider ? "No key is saved for " + provider + ". Save it" : "No provider has a key. Save one") +
-        " in a terminal of your own with: " + snapshot.workersKeyCommand
+        " in Settings, or in a terminal of your own with: " + snapshot.workersKeyCommand
       );
     }
     return hasOtherWorkers ? "No workers match the selected filter." : "No active workers.";
@@ -1777,6 +1848,7 @@
     if (chain.length > 0) {
       const stepsWrap = document.createElement("div");
       stepsWrap.className = "chain-steps";
+      const isActive = worker.state === "running" || worker.state === "starting";
       for (let i = 0; i < chain.length; i += 1) {
         const step = chain[i] || {};
         const att = attemptByStep.get(i) || null;
@@ -1798,7 +1870,8 @@
         stepEl.appendChild(left);
 
         const right = document.createElement("span");
-        const stepStatus = att && att.status ? String(att.status) : isCurrent ? "current" : "pending";
+        const waiting = isCurrent ? "current" : "pending";
+        const stepStatus = att && att.status ? String(att.status) : isActive ? waiting : "not run";
         const rightParts = [stepStatus];
         if (att && att.durationMs != null) {
           const attDur = formatDuration(att.durationMs);
@@ -2380,7 +2453,7 @@
   }
 
   function isPollingWanted() {
-    return Boolean(elTogglePoll && elTogglePoll.checked && !document.hidden);
+    return Boolean(elTogglePoll && elTogglePoll.checked && !document.hidden && activeView === "workers");
   }
 
   function handleVisibilityChange() {
@@ -2479,10 +2552,14 @@
   if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
+  for (const name of ["workers", "settings"]) {
+    document.getElementById("nav-" + name).addEventListener("click", () => showView(name));
+  }
+
   document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("message", handleIncomingMessage);
 
-  rpcRequest("ui/initialize", {
+  const hostAnswered = rpcRequest("ui/initialize", {
     protocolVersion: PROTOCOL_VERSION,
     appInfo: APP_INFO,
     appCapabilities: { availableDisplayModes: ["inline"] },
@@ -2504,7 +2581,10 @@
     .catch((err) => {
       showStatus("Initialize failed: " + errorText(err), true);
     });
+
+  window.IgnisPanel = { callSettings, onReady: (fn) => hostAnswered.then(fn), showView, copy: copyText };
 })();
 </script>
+<!-- ignis:scripts -->
 </body>
 </html>

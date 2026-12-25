@@ -1,0 +1,298 @@
+import { execFile } from "node:child_process";
+import "../lib/program-lookup.mjs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { applyOnboardingInput, registerMcpServers } from "../broker/onboarding-save.mjs";
+import {
+  defaultMcpSourcePath,
+  loadOnboardingState,
+  loadOnboardingWithDiagnostics,
+  onboardingPath,
+  parseOnboardingInput,
+  saveOnboardingState,
+} from "../broker/onboarding.mjs";
+import { endChildTree } from "../broker/adapters.mjs";
+import { isPlainObject, pluginScript, workersCommand } from "../lib/common.mjs";
+import { createKeyBoxes } from "../lib/key-box.mjs";
+import { isDisallowedReviewModel, MAX_FALLBACK_CHAIN_LENGTH, VALID_REVIEW_EFFORTS } from "../lib/review-chain.mjs";
+import { MAX_WORKERS_LIMIT } from "./constants.mjs";
+import { isPanelToken } from "./panel-token.mjs";
+import { providerKeyStates, removeProviderKey, saveProviderKey } from "./provider-keys.mjs";
+import { readProviderModels } from "./provider-models.mjs";
+import { READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
+
+const BROKER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "ignis-broker.mjs");
+const DETECT_TIMEOUT_MS = 60_000;
+const DETECT_MAX_BYTES = 8 * 1024 * 1024;
+const NOT_FROM_PANEL = "This change did not come from the panel. Close the panel and open it again.";
+const ARGUMENTS = new Set([
+  "action",
+  "token",
+  "cwd",
+  "provider",
+  "patch",
+  "boxId",
+  "panelKey",
+  "iv",
+  "data",
+  "unchecked",
+  "servers",
+  "perWorkspace",
+]);
+const PATCH_KEYS = new Set([
+  "completed",
+  "skipped",
+  "memtrace",
+  "reviewRouting",
+  "compaction",
+  "planReview",
+  "executionModes",
+  "updateAlerts",
+  "workers",
+]);
+const PATCH_FIELDS = new Set([
+  "enabled",
+  "strategy",
+  "fallbackChain",
+  "headlessBackend",
+  "headlessModel",
+  "effort",
+  "provider",
+  "model",
+  "transcriptThresholdKb",
+  "paidPlan",
+  "defaultModel",
+  "defaultEffort",
+  "maxWorkers",
+  "sandbox",
+]);
+const FREE_TEXT_FIELDS = new Set(["model", "headlessModel", "defaultModel", "effort", "defaultEffort"]);
+
+function pick(source, keys) {
+  return Object.fromEntries(keys.map((key) => [key, source[key] ?? null]));
+}
+
+function settingsOf(state) {
+  return pick(state, [...PATCH_KEYS, "brokerManagedServers"]);
+}
+
+function requireProvider(id) {
+  if (!READY_PROVIDER_IDS.includes(id)) {
+    throw new Error(`The provider must be one of: ${READY_PROVIDER_IDS.join(", ")}.`);
+  }
+  return providerOf(id);
+}
+
+function fieldsOf(value) {
+  if (Array.isArray(value)) return value.flatMap(fieldsOf);
+  if (!isPlainObject(value)) return [];
+  return Object.entries(value).flatMap(([key, inner]) => [[key, inner], ...fieldsOf(inner)]);
+}
+
+function requirePatch(patch) {
+  if (!isPlainObject(patch)) throw new Error("The patch must be an object. Nothing was changed.");
+  const known = Object.keys(patch).every((key) => PATCH_KEYS.has(key));
+  if (!known || !fieldsOf(Object.values(patch)).every(([key]) => PATCH_FIELDS.has(key))) {
+    throw new Error("The patch has a field that Settings cannot change. Nothing was changed.");
+  }
+  return patch;
+}
+
+function withoutFreeText(message, patch) {
+  return fieldsOf(patch)
+    .filter(([key, value]) => FREE_TEXT_FIELDS.has(key) && typeof value === "string")
+    .reduce((text, [, value]) => text.replaceAll(`"${value}"`, '"***"'), message.replace(/^invalid onboarding state: /, ""));
+}
+
+function requireNames(names, label) {
+  if (!Array.isArray(names) || !names.every((name) => typeof name === "string")) {
+    throw new Error(`${label} must be a list of server names. Nothing was changed.`);
+  }
+  return [...new Set(names)];
+}
+
+function modelOf(model) {
+  return {
+    ...pick(model, ["id", "contextWindow", "maxOutputTokens", "efforts", "defaultEffort"]),
+    review: !isDisallowedReviewModel(model.id),
+    prices: model.prices ? pick(model.prices, ["inputUsdPer1M", "cachedReadUsdPer1M", "outputUsdPer1M"]) : null,
+  };
+}
+
+function detectedOf({ clis, agy, claude, codex, discoveredMcps }) {
+  return {
+    clis: Object.fromEntries(["claude", "codex", "memtrace", "agy"].map((name) => [name, clis[name].available])),
+    agy: pick(agy, [
+      "available",
+      "error",
+      "reviewNotice",
+      "workerNotice",
+      "claudeModels",
+      "geminiNeonModels",
+      "geminiCarbonModels",
+    ]),
+    claude: pick(claude, ["models"]),
+    codex: pick(codex, ["models", "configDefaultModel"]),
+    mcps: discoveredMcps.map((server) =>
+      pick(server, ["name", "transport", "alreadyManaged", "disabled", "suggestedPerWorkspace"]),
+    ),
+  };
+}
+
+export function createSettingsService({ home, dataDir, env = process.env, mcpSourcePath = defaultMcpSourcePath() }) {
+  const boxes = createKeyBoxes();
+  let detection = null;
+  let child = null;
+
+  const providers = () =>
+    providerKeyStates({ home, env }).map((state) => ({ ...state, keyCommand: workersCommand(`key set ${state.id}`) }));
+
+  const probe = () =>
+    new Promise((resolve, reject) => {
+      const options = {
+        cwd: dataDir,
+        env: { ...env, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: dataDir },
+        timeout: DETECT_TIMEOUT_MS,
+        maxBuffer: DETECT_MAX_BYTES,
+        windowsHide: true,
+      };
+      const args = [BROKER_SCRIPT, "onboarding", "--probe", "--from", mcpSourcePath];
+      child = execFile(process.execPath, args, options, (err, stdout) => {
+        try {
+          child = null;
+          if (err) throw err;
+          resolve(detectedOf(JSON.parse(stdout)));
+        } catch {
+          reject(new Error("The programs, models and MCP servers of this computer could not be looked up. Try again."));
+        }
+      });
+    });
+
+  const read = () => {
+    const answer = {
+      version: 1,
+      settings: null,
+      warnings: [],
+      damaged: null,
+      providers: providers(),
+      limits: {
+        maxWorkers: MAX_WORKERS_LIMIT,
+        chainSteps: MAX_FALLBACK_CHAIN_LENGTH,
+        reviewEfforts: [...VALID_REVIEW_EFFORTS],
+      },
+    };
+    try {
+      const { state, warnings } = loadOnboardingWithDiagnostics(dataDir);
+      answer.settings = settingsOf(state);
+      answer.warnings = warnings.map(({ message }) => message);
+    } catch (err) {
+      answer.damaged = {
+        path: onboardingPath(dataDir),
+        message: err.message,
+        resetCommand: `node "${pluginScript("ignis-broker.mjs")}" onboarding --reset`,
+      };
+    }
+    return answer;
+  };
+
+  const detect = () => {
+    detection ??= probe().finally(() => {
+      detection = null;
+    });
+    return detection;
+  };
+
+  const models = async ({ provider }) => {
+    const { id } = requireProvider(provider);
+    const [list] = await readProviderModels({ home, env, provider: id });
+    return { ...pick(list, ["id", "label", "source", "error", "incomplete"]), models: list.models.map(modelOf) };
+  };
+
+  const save = async ({ patch }) => {
+    requirePatch(patch);
+    try {
+      const input = parseOnboardingInput(JSON.stringify(patch));
+      const { state, notices } = await applyOnboardingInput({ home, dataDir, input, env, save: saveOnboardingState });
+      return { settings: settingsOf(state), notices };
+    } catch (err) {
+      throw new Error(withoutFreeText(err.message, patch));
+    }
+  };
+
+  const keySave = async ({ provider, boxId, panelKey, iv, data, unchecked }) => {
+    const entry = requireProvider(provider);
+    const key = boxes.unseal({ label: entry.id, boxId, panelKey, iv, data }).trim();
+    const result = await saveProviderKey({ entry, key, home, dataDir, env, unchecked: unchecked === true });
+    return { ...result, providers: providers() };
+  };
+
+  const keyRemove = ({ provider }) => {
+    const result = removeProviderKey({ entry: requireProvider(provider), home, env });
+    return { ...result, providers: providers() };
+  };
+
+  const registerMcps = ({ servers, perWorkspace }) => {
+    const names = requireNames(servers, "servers");
+    const separate = requireNames(perWorkspace, "perWorkspace");
+    if (names.length === 0) throw new Error("Choose at least one server. Nothing was changed.");
+    if (!separate.every((name) => names.includes(name))) {
+      throw new Error("perWorkspace has a name that is not in servers. Nothing was changed.");
+    }
+    const { brokerManagedServers } = loadOnboardingState(dataDir);
+    registerMcpServers({
+      home,
+      sourcePath: mcpSourcePath,
+      only: names,
+      perWorkspace: separate,
+      cliFallback: [["memtrace", "memtrace"]],
+      check(found) {
+        if (!names.every((name) => Object.hasOwn(found, name))) {
+          throw new Error(`A chosen server is not in ${mcpSourcePath}. Nothing was changed.`);
+        }
+        saveOnboardingState(dataDir, {});
+      },
+    });
+    const state = saveOnboardingState(dataDir, {
+      brokerManagedServers: [...new Set([...brokerManagedServers, ...names])],
+    });
+    return { registered: names, settings: settingsOf(state) };
+  };
+
+  const ACTIONS = {
+    read: { run: read, said: "The settings were read." },
+    detect: { run: detect, said: "This computer was looked up." },
+    models: { run: models, said: "The models were read." },
+    save: { run: save, said: "The settings were saved.", isChange: true },
+    key_open: { run: ({ provider }) => boxes.open(requireProvider(provider).id), said: "A key can be sent.", isChange: true },
+    key_save: { run: keySave, said: "The key was handled.", isChange: true },
+    key_remove: { run: keyRemove, said: "The key was handled.", isChange: true },
+    register_mcps: {
+      run: registerMcps,
+      said: "The servers were registered. The broker uses them from the next call; no restart is needed.",
+      isChange: true,
+    },
+  };
+
+  const answer = async (args) => {
+    if (!isPlainObject(args) || !Object.keys(args).every((key) => ARGUMENTS.has(key))) {
+      throw new Error("The request has an argument that Settings does not know. Nothing was changed.");
+    }
+    if (typeof args.action !== "string" || !Object.hasOwn(ACTIONS, args.action)) {
+      throw new Error(`The action must be one of: ${Object.keys(ACTIONS).join(", ")}.`);
+    }
+    const { run, said, isChange } = ACTIONS[args.action];
+    if (isChange && !isPanelToken(dataDir, args.token)) throw new Error(NOT_FROM_PANEL);
+    return { content: [{ type: "text", text: said }], structuredContent: await run(args), isError: false };
+  };
+
+  return {
+    async handle(args) {
+      try {
+        return await answer(args);
+      } catch (err) {
+        return { content: [{ type: "text", text: err.message }], isError: true };
+      }
+    },
+    shutdown: () => endChildTree(child),
+  };
+}

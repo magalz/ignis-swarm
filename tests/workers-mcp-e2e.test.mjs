@@ -318,6 +318,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
     "worker_stop",
     "worker_ui_snapshot",
     "worker_ui_action",
+    "worker_ui_settings",
   ]) {
     assert.ok(toolMap.has(name), `missing MCP tool: ${name}`);
   }
@@ -326,6 +327,12 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.equal(toolMap.get("worker_spawn")._meta?.ui?.resourceUri, WORKERS_UI_URI);
   assert.deepEqual(toolMap.get("worker_ui_snapshot")._meta?.ui?.visibility, ["app"]);
   assert.deepEqual(toolMap.get("worker_ui_action")._meta?.ui?.visibility, ["app"]);
+  const settingsTool = toolMap.get("worker_ui_settings");
+  assert.deepEqual(settingsTool._meta, { ui: { visibility: ["app"] } });
+  assert.equal(settingsTool.description, "App-only settings of the Ignis Workers UI.");
+  for (const property of Object.values(settingsTool.inputSchema.properties)) {
+    assert.deepEqual(Object.keys(property).filter((key) => !["type", "items"].includes(key)), []);
+  }
 
   const resList = await mcpRpc(info, 3, "resources/list");
   const uiResource = resList.result.resources.find((r) => r.uri === WORKERS_UI_URI);
@@ -337,7 +344,21 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.equal(resRead.result.contents.length, 1);
   assert.equal(resRead.result.contents[0].uri, WORKERS_UI_URI);
   assert.equal(resRead.result.contents[0].mimeType, WORKERS_UI_MIME);
-  assert.match(resRead.result.contents[0].text, /Ignis Workers/);
+  const page = resRead.result.contents[0].text;
+  assert.match(page, /Ignis Workers/);
+  assert.match(page, /window\.IgnisSettings = /);
+  const token = page.match(/<meta name="ignis-panel-token" content="([^"]*)">/)[1];
+  const saveSettings = (id, given) =>
+    mcpRpc(info, id, "tools/call", {
+      name: "worker_ui_settings",
+      arguments: { action: "save", patch: { memtrace: { enabled: true } }, ...given },
+    });
+  const refusedSave = await saveSettings(41, {});
+  assert.equal(refusedSave.result.isError, true);
+  assert.match(refusedSave.result.content[0].text, /did not come from the panel/);
+  const acceptedSave = await saveSettings(42, { token });
+  assert.equal(acceptedSave.result.isError, false, acceptedSave.result.content[0].text);
+  assert.equal(acceptedSave.result.structuredContent.settings.memtrace.enabled, true);
 
   const boardResp = await mcpRpc(info, 5, "tools/call", { name: "worker_board", arguments: {} });
   assert.equal(boardResp.result.isError, false);
