@@ -9,7 +9,7 @@
 
   const MAX_MODEL_ROWS = 100;
   const SAVED_BAR_MS = 5000;
-  const MODEL_DATE = /-(?:\d{8}|(?:0[1-9]|1[0-2])-20\d{2}|\d{4}(?:-\d{2}-\d{2})?)(?=[-:]|$)/;
+  const MODEL_DATE = /-(?:\d{8}|(?:0[1-9]|1[0-2])-20\d{2}(?!-\d{2}-\d{2})|\d{4}(?:-\d{2}-\d{2})?)(?=[-:]|$)/;
   const MODEL_VERSION = /\d+(?:\.\d+)*(?![\d.]*[bx])(?:-\d{1,2}(?=[-:]|$))?/;
   const DECIMAL_MINOR = /\.([2-9])0$/;
   const SAVE_TIMEOUT_MS = 90_000;
