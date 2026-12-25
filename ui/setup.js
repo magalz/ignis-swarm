@@ -135,7 +135,7 @@
         refresh();
       };
       store.detect().then(done, (err) => {
-        lookProblem = errorText(err);
+        lookProblem = err.message;
         done();
       });
     }
@@ -164,6 +164,10 @@
     function otherServers() {
       const managed = store.data.settings.brokerManagedServers;
       return store.detected.mcps.filter(({ name, alreadyManaged }) => !alreadyManaged && !managed.includes(name));
+    }
+
+    function serverCount(count) {
+      return count + (count === 1 ? " MCP server" : " MCP servers") + " to add.";
     }
 
     function reviewNotes({ clis, agy }) {
@@ -297,7 +301,7 @@
         return [
           names(true) && "Found: " + names(true) + ".",
           names(false) && "Not found: " + names(false) + ".",
-          servers === 0 ? "No MCP servers to add." : servers + (servers === 1 ? " MCP server" : " MCP servers") + " to add.",
+          servers === 0 ? "No MCP servers to add." : serverCount(servers),
           agy.error,
         ];
       });
@@ -306,6 +310,10 @@
 
     function serversBody() {
       const area = el("div", { className: "settings-stack" });
+      const { node, fill: fillStatus } = foundArea(() => {
+        const count = otherServers().length;
+        return [count === 0 ? "There are no other servers to add." : serverCount(count)];
+      });
       const mark = (set, name) => (isOn) => {
         if (isOn) set.add(name);
         else set.delete(name);
@@ -313,10 +321,8 @@
       };
 
       function fill() {
-        if (!store.detected) {
-          area.replaceChildren(...lookStatus());
-          return;
-        }
+        fillStatus();
+        if (!store.detected) return;
         const servers = otherServers();
         if (!hasSuggested) {
           for (const { name, suggestedPerWorkspace } of servers) {
@@ -327,9 +333,8 @@
         area.replaceChildren(
           ...[
             registered.length > 0 && paragraph("Registered: " + registered.join(", ")),
-            servers.length === 0 && paragraph("There are no other servers to add."),
             ...servers.map(({ name, transport, disabled }) =>
-              el("div", { className: "mcp-row", attrs: { "data-server": name } }, [
+              el("div", { className: "mcp-row", attrs: { "data-server": name, role: "group", "aria-label": name } }, [
                 checkbox({
                   label: name,
                   hint: transport + (disabled ? ", turned off in your MCP settings" : ""),
@@ -344,7 +349,7 @@
       }
 
       fill();
-      return { nodes: [area], onFound: fill };
+      return { nodes: [node, area], onFound: fill };
     }
 
     async function register() {
@@ -404,7 +409,8 @@
     function keyBody() {
       const provider = providerOf(answers.provider);
       shownKeys.add(provider.id);
-      return { nodes: [hasKey(provider.id) ? paragraph(provider.label + " has a key.") : keyForm({ provider, onChange: refresh })] };
+      const form = () => keyForm({ provider, onChange: refresh, onBusy: setBusy });
+      return { nodes: [hasKey(provider.id) ? paragraph(provider.label + " has a key.") : form()] };
     }
 
     function modelBody() {
@@ -462,7 +468,8 @@
             },
           }),
         );
-        if (hadFocus) [...options.querySelectorAll("input")].find(({ checked }) => checked)?.focus();
+        const inputs = [...options.querySelectorAll("input")];
+        if (hadFocus) (inputs.find(({ checked }) => checked) ?? inputs.at(-1)).focus();
       }
 
       renderOptions();
@@ -604,7 +611,10 @@
         id: "key",
         name: "Key",
         title: () => "Key for " + providerOf(answers.provider).label,
-        lines: () => ["No worker can start until a key is saved.", "You can also add it later in Settings."],
+        lines: () =>
+          hasKey(answers.provider)
+            ? ["You can replace or remove this key in Settings."]
+            : ["No worker can start until a key is saved.", "You can also add it later in Settings."],
         applies: () => usesWorkers() && Boolean(answers.provider) && (!hasKey(answers.provider) || shownKeys.has(answers.provider)),
         body: keyBody,
         isDone: () => hasKey(answers.provider) || shownKeys.has(answers.provider),
@@ -678,9 +688,10 @@
 
     function refresh() {
       if (!screen) return;
-      const { step, count, next, back, corner } = screen;
+      const { step, count, lines, next, back, corner } = screen;
       const shown = steps();
       count.textContent = "Step " + (shown.indexOf(step) + 1) + " of " + shown.length;
+      lines.replaceChildren(...step.lines().filter(Boolean).map(paragraph));
       next.textContent = step.nextText();
       next.disabled = isBusy || !step.isDone();
       back.disabled = isBusy;
@@ -696,12 +707,16 @@
       return el("p", { className: "settings-error", text });
     }
 
-    async function busy(work, text) {
-      const { result, body, question } = screen;
-      isBusy = true;
-      body.inert = true;
-      question.inert = true;
+    function setBusy(isOn) {
+      isBusy = isOn;
+      screen.question.inert = isOn;
       refresh();
+    }
+
+    async function busy(work, text) {
+      const { result, body } = screen;
+      body.inert = true;
+      setBusy(true);
       result.replaceChildren(paragraph(text));
       try {
         await work();
@@ -709,11 +724,9 @@
       } catch (err) {
         return errorText(err);
       } finally {
-        isBusy = false;
         body.inert = false;
-        question.inert = false;
         result.replaceChildren();
-        refresh();
+        setBusy(false);
       }
     }
 
@@ -738,6 +751,7 @@
 
     function goBack() {
       const shown = steps();
+      isEditing = false;
       show(shown[shown.indexOf(screen.step) - 1].id);
     }
 
@@ -749,6 +763,7 @@
         attrs: { id: "setup-heading", tabindex: "-1", "aria-describedby": "setup-count" },
       });
       const count = el("p", { className: "settings-hint", attrs: { id: "setup-count" } });
+      const lines = el("div", { className: "setup-lines" });
       const question = el("div", { className: "setup-question" });
       const corner = button(saved.completed ? "Close" : "Skip setup", ask);
       const back = button("Back", goBack);
@@ -758,11 +773,11 @@
       const { nodes, onShown = () => {}, onFound = () => {} } = step.body();
       const body = el("section", { className: "settings-card settings-stack setup-step", attrs: { "aria-labelledby": "setup-heading" } }, [
         heading,
-        el("div", { className: "setup-lines" }, step.lines().filter(Boolean).map(paragraph)),
+        lines,
         problem && errorLine(problem),
         ...nodes,
       ]);
-      screen = { step, heading, count, question, corner, back, next, result, body, onFound };
+      screen = { step, heading, count, lines, question, corner, back, next, result, body, onFound };
       root.replaceChildren(
         el("div", { className: "settings-page" }, [
           el("div", { className: "setup-top" }, [count, corner]),
@@ -786,11 +801,15 @@
         corner.focus();
       });
       const stop = button(isAgain ? "Close without saving" : "Skip", isAgain ? leave : skip);
-      const lines = isAgain
+      const text = isAgain
         ? "Close the setup? Your new answers are not saved. Keys and MCP servers that you added stay."
         : "Skip the setup? You can start it later in Settings. Keys and MCP servers that you added stay.";
       corner.hidden = true;
-      question.replaceChildren(el("div", { className: "settings-notice" }, [paragraph(lines), el("div", { className: "settings-actions" }, [stop, keep])]));
+      question.replaceChildren(el("div", { className: "settings-notice" }, [
+          el("p", { text, attrs: { id: "setup-question-text" } }),
+          el("div", { className: "settings-actions" }, [stop, keep]),
+        ]));
+      keep.setAttribute("aria-describedby", "setup-question-text");
       keep.focus();
     }
 

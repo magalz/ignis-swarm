@@ -223,7 +223,7 @@
     return typed;
   }
 
-  function keyForm({ provider, onChange }) {
+  function keyForm({ provider, onChange, onBusy = () => {} }) {
     if (!window.crypto || !window.crypto.subtle) {
       return el("div", { className: "settings-stack" }, [
         hintLine("This panel cannot protect a key here. Save the key with this command, in a terminal of your own:"),
@@ -249,6 +249,7 @@
         return;
       }
       for (const control of [input, saveButton, uncheckedButton]) control.disabled = true;
+      onBusy(true);
       say(result, [unchecked ? "Saving the key…" : "Checking the key…"]);
       let needsAnswer = false;
       try {
@@ -272,6 +273,7 @@
         typed.fill(0);
         for (const control of [input, saveButton, uncheckedButton]) control.disabled = false;
         uncheckedButton.hidden = !needsAnswer;
+        onBusy(false);
       }
     }
 
