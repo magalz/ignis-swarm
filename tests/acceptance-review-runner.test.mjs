@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,11 +13,13 @@ import {
 import {
   ACCEPTANCE_REVIEW_PROMPT,
   DEFAULT_MAX_PLAN_BYTES,
+  buildReviewUsage,
   parseArgs,
   runAcceptanceReview,
   runAcceptanceReviewAsync,
   snapshotWorkingTree,
 } from "../scripts/run-acceptance-review.mjs";
+import { buildAgySettings } from "../scripts/lib/headless-cli.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { addNestedRepo, countGit, initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, waitUntil, writeOnboardingState } from "./helpers.mjs";
@@ -1794,4 +1797,419 @@ describe("acceptance-review runner: a new folder that is a repository of its own
       );
     });
   }
+});
+
+describe("acceptance-review runner: a step on a worker provider", () => {
+  const KEY = "sk-acceptance-provider-secret-1234";
+  const FLASH = { provider: "deepseek", model: "deepseek-flash", effort: "max" };
+  const PRO = { provider: "deepseek", model: "deepseek-v4-pro", effort: "low" };
+  const COMMANDCODE = { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash", effort: "max" };
+  const AGY_STEP = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+  const FLASH_NAME = "deepseek/deepseek-flash(max)";
+  const USAGE = { prompt_tokens: 1000, completion_tokens: 200, prompt_cache_hit_tokens: 400 };
+  const PASS = { text: "Looks fine.\nStatus: PASS" };
+  const NO_VERDICT = { text: "nothing to say" };
+  const REFUSED = { status: 401, json: { error: { message: `bad key ${KEY}` } } };
+
+  async function startProvider(t, answers) {
+    const requests = [];
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      requests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+      const { status = 200, text, json } = answers[requests.length - 1] ?? answers.at(-1);
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(json ?? { choices: [{ index: 0, message: { role: "assistant", content: text } }], usage: USAGE }));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(resolve));
+    });
+    return { requests, url: `http://127.0.0.1:${server.address().port}` };
+  }
+
+  function createProviderAgyShim(dir, callsFile, mutation = "") {
+    return writeShim(
+      dir,
+      "agy-provider.mjs",
+      `import fs from "node:fs";
+const argv = process.argv.slice(2);
+const settings = JSON.parse(fs.readFileSync(argv[argv.indexOf("--settings") + 1], "utf8"));
+const { message } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { AGY_LLM_GATEWAY_URL: url, AGY_LLM_GATEWAY_API_KEY: token } = process.env;
+const call = { argv, cwd: process.cwd(), settings, content: message.content, viaGateway: Boolean(url) };
+fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(call) + "\\n");
+let result = { status: "SUCCESS", response: "agy itself\\nStatus: PASS" };
+if (url) {
+  ${mutation}
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object" } } }];
+  const res = await fetch(url + "/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: JSON.stringify({ model: "from-agy", messages: [{ role: "user", content: message.content }], tools }),
+  });
+  const json = await res.json();
+  result = res.ok
+    ? { status: "SUCCESS", response: json.choices[0].message.content }
+    : { status: "ERROR", error: json.error.message };
+}
+process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
+`
+    );
+  }
+
+  function withProvider(t, { chain, answers = [PASS], mutation }, fn) {
+    return withFixture(
+      async (fixture) => {
+        const { iso, repo, shimDir, dataDir } = fixture;
+        const provider = await startProvider(t, answers);
+        const callsFile = path.join(iso.dirs.root, "agy-calls.jsonl");
+        const otherStarted = path.join(iso.dirs.root, "other-reviewer-started.txt");
+        const otherShim = createMarkerShim(shimDir, "other-reviewer", otherStarted);
+        const reviewEnv = {
+          IGNIS_AGY_CMD: createProviderAgyShim(shimDir, callsFile, mutation),
+          IGNIS_CLAUDE_CMD: otherShim,
+          IGNIS_CODEX_CMD: otherShim,
+          DEEPSEEK_BASE_URL: provider.url,
+          DEEPSEEK_API_KEY: KEY,
+          COMMANDCODE_API_KEY: "",
+        };
+        const review = (args = []) =>
+          inProcess(iso, reviewEnv, () =>
+            runAcceptanceReviewAsync(parseArgs(["--base", "base-ref", "--cwd", repo, ...args]))
+          );
+        const reviewSync = (options = {}) =>
+          inProcess(iso, reviewEnv, () => runAcceptanceReview({ base: "base-ref", cwd: repo, ...options }));
+        const calls = () =>
+          fs.existsSync(callsFile)
+            ? fs.readFileSync(callsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+            : [];
+        const record = () => {
+          const dir = path.join(dataDir, "review-runs");
+          const files = fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
+          assert.equal(files.length, 1);
+          return JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8"));
+        };
+        await fn({ ...fixture, provider, reviewEnv, review, reviewSync, calls, record });
+        assert.equal(fs.existsSync(otherStarted), false, "claude or codex was started");
+      },
+      { routing: chainRouting(chain) }
+    );
+  }
+
+  it("runs first with its model and effort, reads the project in the sandbox, and gives its name in every record", async (t) => {
+    await withProvider(t, { chain: [FLASH, AGY_STEP] }, async ({ repo, review, calls, provider, record, assertState }) => {
+      const out = await review();
+      assert.deepEqual(
+        [out.completed, out.backend, out.model, out.effort, out.verdict, out.output],
+        [true, "deepseek", FLASH.model, "max", "PASS", PASS.text],
+        out.reason
+      );
+      assert.equal(Object.hasOwn(out, "checks"), false);
+      assert.deepEqual(out.attempts, [{ ...FLASH, ok: true, reason: null }]);
+      const [{ headers, body }] = provider.requests;
+      assert.deepEqual([body.model, body.reasoning_effort, headers.authorization], [FLASH.model, "max", `Bearer ${KEY}`]);
+
+      const [call, ...others] = calls();
+      assert.equal(others.length, 0);
+      assert.equal(fs.realpathSync.native(call.cwd), fs.realpathSync.native(repo));
+      assert.ok(call.argv.includes("--sandbox"));
+      assert.deepEqual(call.settings, buildAgySettings({ mode: "acceptance" }));
+
+      const { chain, provider: name, model, state, attempts, usage } = record();
+      assert.deepEqual([chain, name, model, state], [[FLASH, AGY_STEP], "deepseek", FLASH.model, "passed"]);
+      assert.deepEqual(
+        attempts.map((item) => [item.provider, item.model, item.effort]),
+        [["deepseek", FLASH.model, "max"]]
+      );
+      assert.deepEqual(
+        [usage.inputTokens, usage.cachedReadTokens, usage.outputTokens, usage.totalTokens],
+        [600, 400, 200, 1200]
+      );
+      assertState("reviewed");
+    });
+  });
+
+  it("gets the prompt and the input of the agy step, also when checks are given", async (t) => {
+    await withProvider(t, { chain: [FLASH, AGY_STEP], answers: [NO_VERDICT] }, async ({ iso, review, calls }) => {
+      const checks = path.join(iso.dirs.root, "checks.json");
+      fs.writeFileSync(checks, checksText(UNIT_CHECK));
+      const out = await review(["--checks", checks]);
+      assert.equal(out.backend, "agy", String(out.reason));
+      const [step, agy] = calls().map((call) => ({
+        ...call,
+        content: call.content.replace(/\b[0-9a-f]{32}\b/g, "<token>"),
+      }));
+      assert.deepEqual([step.viaGateway, agy.viaGateway], [true, false]);
+      assert.equal(step.content, agy.content);
+      assert.ok(step.content.includes(ACCEPTANCE_REVIEW_PROMPT));
+      assert.doesNotMatch(step.content, /run_check|unit/);
+    });
+  });
+
+  for (const [label, { step = FLASH, name = FLASH_NAME, answers, reason, tokens }] of [
+    [
+      "has no key",
+      {
+        step: COMMANDCODE,
+        name: "commandcode/deepseek/deepseek-v4.1-flash(max)",
+        reason: /COMMANDCODE_API_KEY not configured/,
+        tokens: 0,
+      },
+    ],
+    ["has a key that the provider refuses", { answers: [REFUSED], reason: /DeepSeek refused the key/, tokens: 0 }],
+    ["gives no verdict", { answers: [NO_VERDICT], reason: /returned no verdict.*nothing to say/, tokens: 1200 }],
+  ]) {
+    it(`a provider step that ${label} fails with its name and without the key, and the agy step runs`, async (t) => {
+      await withProvider(t, { chain: [step, AGY_STEP], answers }, async ({ review, record, assertState }) => {
+        const out = await review();
+        assert.deepEqual([out.completed, out.backend, out.verdict], [true, "agy", "PASS"], String(out.reason));
+        assert.equal(Object.hasOwn(out, "effort"), false);
+        const [failed, passed] = out.attempts;
+        assert.deepEqual({ ...failed, reason: null }, { ...step, ok: false, reason: null });
+        assert.ok(failed.reason.startsWith(`${name}: `), failed.reason);
+        assert.match(failed.reason, reason);
+        assert.deepEqual(passed, { provider: "agy", model: AGY_STEP.model, ok: true, reason: null });
+        const stored = record();
+        assert.equal(stored.attempts[0].reason, failed.reason);
+        assert.equal(stored.usage.totalTokens, tokens);
+        assert.equal(JSON.stringify([out, stored]).includes(KEY), false);
+        assertState("reviewed");
+      });
+    });
+  }
+
+  it("the state file names the provider when every step failed", async (t) => {
+    await withProvider(t, { chain: [FLASH], answers: [NO_VERDICT] }, async ({ review, assertState }) => {
+      const out = await review();
+      assert.equal(out.blocked, true);
+      assert.ok(assertState("blocked").reason.includes(FLASH_NAME));
+    });
+  });
+
+  it("runs in a swarm, and the agy steps after it are handed over with the index of the step after them", async (t) => {
+    const chain = [FLASH, AGY_STEP, PRO];
+    await withProvider(t, { chain, answers: [NO_VERDICT, PASS] }, async ({ review, calls, assertState }) => {
+      const out = await review(["--execution-context", "swarm"]);
+      assert.deepEqual(
+        [out.swarmHandoff, out.swarmSteps, out.nextResumeIndex, out.stateError],
+        [true, [AGY_STEP], 2, undefined]
+      );
+      assert.equal(out.attempts.length, 1);
+      assert.equal(calls().length, 1);
+      const state = assertState("swarm_handoff");
+      assert.deepEqual([state.allowedSwarmModels, state.nextResumeIndex], [[AGY_STEP.model], 2]);
+
+      const resumed = await review(["--execution-context", "swarm", "--start-index", "2"]);
+      assert.deepEqual(
+        [resumed.backend, resumed.model, resumed.effort],
+        ["deepseek", PRO.model, "low"],
+        resumed.reason
+      );
+      assert.deepEqual(resumed.attempts, [{ ...PRO, ok: true, reason: null }]);
+    });
+  });
+
+  it("a provider step that changed a file stops the review, and its tokens are counted", async (t) => {
+    const mutation = 'fs.writeFileSync("stray.txt", "oops");';
+    await withProvider(t, { chain: [FLASH, AGY_STEP], mutation }, async ({ review, calls, record, assertState }) => {
+      const out = await review();
+      assert.deepEqual(
+        [out.completed, out.blocked, out.mutatedWorkingTree, out.mutatedPaths],
+        [false, true, true, ["stray.txt"]]
+      );
+      assert.equal(calls().length, 1);
+      assert.equal(record().usage.totalTokens, 1200);
+      assertState("blocked");
+    });
+  });
+
+  it("the tokens of two provider steps are added", async (t) => {
+    await withProvider(t, { chain: [FLASH, PRO], answers: [NO_VERDICT, PASS] }, async ({ review, record }) => {
+      assert.equal((await review()).model, PRO.model);
+      assert.equal(record().usage.totalTokens, 2400);
+    });
+  });
+
+  describe("usage", () => {
+    const usage = (estimatedCostUsd, costIncomplete = false) => ({
+      inputTokens: 600,
+      outputTokens: 200,
+      cachedReadTokens: 400,
+      totalTokens: 1200,
+      estimatedCostUsd,
+      costIncomplete,
+    });
+    const twice = { inputTokens: 1200, outputTokens: 400, cachedReadTokens: 800, totalTokens: 2400 };
+    const agy = { step: AGY_STEP, usage: { totalTokens: 7, estimatedCostUsd: 3 } };
+    const none = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0, estimatedCostUsd: null };
+
+    for (const [label, steps, expected] of [
+      ["one provider step keeps its cost", [{ step: FLASH, usage: usage(0.01) }], usage(0.01)],
+      [
+        "two provider steps are added",
+        [{ step: FLASH, usage: usage(0.01) }, { step: PRO, usage: usage(0.02) }],
+        { ...twice, estimatedCostUsd: 0.03, costIncomplete: false },
+      ],
+      [
+        "a step with an incomplete cost makes the sum incomplete",
+        [{ step: FLASH, usage: usage(0.01, true) }, { step: PRO, usage: usage(0.02) }],
+        { ...twice, estimatedCostUsd: 0.03, costIncomplete: true },
+      ],
+      [
+        "a step without known prices makes the sum incomplete",
+        [{ step: FLASH, usage: usage(0.01) }, { step: PRO, usage: usage(null) }],
+        { ...twice, estimatedCostUsd: 0.01, costIncomplete: true },
+      ],
+      ["the cost of a failed provider step stays when agy answers", [{ step: FLASH, usage: usage(0.01) }, agy], usage(0.01)],
+      ["agy alone has no cost", [agy], { totalTokens: 7, estimatedCostUsd: null }],
+      ["a review without usage has no cost", [], none],
+    ]) {
+      it(label, () => assert.deepEqual(buildReviewUsage(steps), expected));
+    }
+  });
+
+  describe("--backend", () => {
+    it("without --model takes the model and the effort of the only step of the provider", async (t) => {
+      await withProvider(t, { chain: [CLAUDE_STEP, FLASH] }, async ({ review, assertState }) => {
+        const plain = await review(["--backend", "deepseek"]);
+        assert.deepEqual(plain.attempts, [{ ...FLASH, ok: true, reason: null }]);
+        const other = await review(["--backend", "deepseek", "--effort", "low"]);
+        assert.deepEqual([other.model, other.effort], [FLASH.model, "low"]);
+        assertState("reviewed");
+      });
+    });
+
+    it("with --model takes no effort from the chain", async (t) => {
+      await withProvider(t, { chain: [FLASH] }, async ({ review, provider }) => {
+        const out = await review(["--backend", "deepseek", "--model", PRO.model]);
+        assert.deepEqual([out.model, out.effort], [PRO.model, null]);
+        assert.equal(Object.hasOwn(provider.requests[0].body, "reasoning_effort"), false);
+      });
+    });
+
+    it("records no state when the chain has no step of the provider", async (t) => {
+      await withProvider(t, { chain: [CLAUDE_STEP] }, async ({ review, readAcceptanceState }) => {
+        const out = await review(["--backend", "deepseek", "--model", PRO.model, "--effort", "max"]);
+        assert.deepEqual([out.backend, out.model, out.effort], ["deepseek", PRO.model, "max"]);
+        assert.equal(readAcceptanceState(), null);
+      });
+    });
+
+    for (const [label, chain] of [["no step", [AGY_STEP]], ["two steps", [FLASH, PRO]]]) {
+      it(`without --model is refused when the chain has ${label} of the provider`, async (t) => {
+        await withProvider(t, { chain }, async ({ review, calls }) => {
+          await assert.rejects(review(["--backend", "deepseek"]), {
+            message: "--backend deepseek requires --model <slug>",
+          });
+          assert.equal(calls().length, 0);
+        });
+      });
+    }
+
+    it("accepts the model ids and the efforts of providers, and keeps the rules of claude, codex and agy", () => {
+      const parse = (backend, model, effort) =>
+        parseArgs(["--base", "x", "--backend", backend, "--model", model, ...(effort ? ["--effort", effort] : [])]);
+      const model = `~maker/${"m".repeat(70)}+x@1`;
+      const parsed = parse("commandcode", model, "ultra-2");
+      assert.deepEqual([parsed.model, parsed.effort], [model, "ultra-2"]);
+      assert.throws(() => parse("commandcode", "a b"), /invalid --model/);
+      assert.throws(() => parse("commandcode", "maker/ok", "a b"), /invalid --effort/);
+      assert.throws(() => parse("commandcode", "google/gemini-hydrogen"), /disallowed for review/);
+      for (const backend of ["claude", "codex", "agy"]) {
+        assert.throws(() => parse(backend, model), /invalid --model/);
+        assert.throws(() => parse(backend, "opus", "ultra-2"), /invalid --effort/);
+      }
+    });
+
+    it("auto with --effort leaves the provider step as it is", async (t) => {
+      await withProvider(t, { chain: [FLASH] }, async ({ review }) => {
+        assert.equal((await review(["--effort", "low"])).effort, "max");
+      });
+    });
+
+    it("works on the command line, which names the provider when the key is missing", async (t) => {
+      await withProvider(t, { chain: [CLAUDE_STEP] }, async ({ repo, run, reviewEnv }) => {
+        const { provider, model, effort } = COMMANDCODE;
+        const args = ["--base", "base-ref", "--cwd", repo, "--backend", provider, "--model", model, "--effort", effort];
+        const out = parseOut(run([...args, "--json"], reviewEnv));
+        assert.deepEqual({ ...out.attempts[0], reason: null }, { ...COMMANDCODE, ok: false, reason: null });
+        assert.match(out.reason, /COMMANDCODE_API_KEY not configured/);
+      });
+    });
+  });
+
+  describe("the synchronous review", () => {
+    for (const [label, chain, options] of [
+      ["the first step is one", [FLASH, AGY_STEP], {}],
+      ["a later step is one", [AGY_STEP, FLASH], {}],
+      ["it comes before the hand-off of a swarm", [CODEX_STEP, FLASH, AGY_STEP], { executionContext: "swarm" }],
+      ["--backend names one", [AGY_STEP], { backend: "deepseek", model: FLASH.model, effort: "max" }],
+    ]) {
+      it(`refuses a provider step before any reviewer starts when ${label}`, async (t) => {
+        await withProvider(t, { chain }, async ({ reviewSync, calls, readAcceptanceState }) => {
+          await assert.rejects(reviewSync(options), {
+            message: `the step ${FLASH_NAME} needs the asynchronous review: use runAcceptanceReviewAsync`,
+          });
+          assert.equal(calls().length, 0);
+          assert.equal(readAcceptanceState(), null);
+        });
+      });
+    }
+
+    it("runs when no provider step would have to run", async (t) => {
+      await withProvider(t, { chain: [FLASH, AGY_STEP, PRO] }, async ({ reviewSync }) => {
+        const out = await reviewSync({ executionContext: "swarm", startIndex: 1 });
+        assert.deepEqual([out.swarmHandoff, out.nextResumeIndex], [true, 2]);
+      });
+      await withProvider(t, { chain: [FLASH, AGY_STEP] }, async ({ reviewSync }) => {
+        assert.equal((await reviewSync({ startIndex: 1 })).backend, "agy");
+      });
+    });
+  });
+
+  describe("smoke test", () => {
+    it("asks the provider, with no effort of its own", async (t) => {
+      const answers = [{ text: "OK" }];
+      await withProvider(t, { chain: [AGY_STEP], answers }, async ({ review, provider, readAcceptanceState }) => {
+        const args = ["--smoke-test", "--backend", "deepseek", "--model", FLASH.model];
+        const out = await review(args);
+        assert.deepEqual(out, {
+          ok: true,
+          backend: "deepseek",
+          model: FLASH.model,
+          effort: null,
+          output: "OK",
+          stderr: "",
+        });
+        assert.equal((await review([...args, "--effort", "max"])).effort, "max");
+        assert.deepEqual(provider.requests.map(({ body }) => body.reasoning_effort), [undefined, "max"]);
+        assert.equal(readAcceptanceState(), null);
+      });
+    });
+
+    it("runs asynchronously on the command line, and is refused by the synchronous function", async (t) => {
+      await withProvider(t, { chain: [AGY_STEP] }, async ({ run, reviewEnv, reviewSync, calls }) => {
+        const { provider, model } = COMMANDCODE;
+        const out = parseOut(run(["--smoke-test", "--backend", provider, "--model", model], reviewEnv));
+        assert.deepEqual([out.ok, out.backend, out.model], [false, provider, model]);
+        assert.match(out.stderr, /COMMANDCODE_API_KEY not configured/);
+        const refused = await reviewSync({ smokeTest: true, backend: provider, model });
+        assert.equal(refused.ok, false);
+        assert.match(refused.stderr, /asynchronous review/);
+        assert.equal(calls().length, 0);
+      });
+    });
+
+    it("needs a model, and names the providers when the backend is missing", () => {
+      assert.throws(() => parseArgs(["--smoke-test", "--backend", "commandcode"]), {
+        message: "--smoke-test with --backend commandcode requires --model <slug>",
+      });
+      assert.throws(
+        () => parseArgs(["--smoke-test"]),
+        /--smoke-test requires --backend claude\|codex\|agy\|.*commandcode/
+      );
+    });
+  });
 });
