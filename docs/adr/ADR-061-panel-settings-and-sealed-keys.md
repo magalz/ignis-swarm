@@ -28,7 +28,7 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 - `worker_ui_settings` is marked for the panel only (`visibility: ["app"]`). Its actions are `read`, `detect`, `models`, `save`, `key_open`, `key_save`, `key_remove` and `register_mcps`. No answer holds a key or the token.
 
 ### A token for every change
-- `save`, `key_open`, `key_save`, `key_remove` and `register_mcps` need the token of the panel's page. `read`, `detect` and `models` change nothing and need none. The broker puts the token in the page when it serves it.
+- `save`, `key_open`, `key_save`, `key_remove` and `register_mcps` need the token of the panel's page. `read`, `detect` and `models` change nothing and need none, so the panel sends it only with a change. The broker puts the token in the page when it serves it.
 - The token is in the file `panel-token` of the broker data folder, because a host may keep the page longer than the broker lives.
 - It keeps a tool call of a model or of another MCP client from changing the settings by itself. It does not stop a program with the user's rights: that can read the file, or run the command line.
 
@@ -36,6 +36,7 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 - For each key the broker opens a box and gives its public key (ECDH on P-256). The panel makes its own pair and encrypts with AES-256-GCM, with a key derived by HKDF-SHA256. The box is bound to the provider.
 - A box works once, for 5 minutes, and at most 8 are open. Its private half is only in memory.
 - The panel empties the field when it reads it. A key that could not be checked is typed again to be saved without a check, so the panel keeps no plain text.
+- The panel does not send settings with a model or an effort that looks like a key: `sk-` at the start, or 16 letters and digits without a break. No model of the public lists (4,498 ids of models.dev on 2026-12-25) has that form.
 - A panel without `crypto.subtle` shows no key field. It shows the `key set` command.
 
 ### One path for save and check

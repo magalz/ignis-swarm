@@ -19,6 +19,8 @@
     more: ["memtrace", "executionModes", "updateAlerts", "compaction"],
   };
   const DRAFT_KEYS = Object.values(SECTION_KEYS).flat();
+  const TYPED_FIELDS = ["model", "effort", "defaultModel", "defaultEffort"];
+  const KEY_LIKE = /^sk-|(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{16,}/;
   const NAMED_KEY = new RegExp("\\b(" + DRAFT_KEYS.join("|") + ")\\.[a-z]", "i");
 
   let nextName = 1;
@@ -144,6 +146,16 @@
   let detecting = null;
   let reading = null;
 
+  function keyLikePath(value, path) {
+    for (const [name, inner] of Object.entries(value ?? {})) {
+      const at = Array.isArray(value) ? path + "[" + name + "]" : [path, name].filter(Boolean).join(".");
+      if (typeof inner === "string" && TYPED_FIELDS.includes(name) && KEY_LIKE.test(inner)) return at;
+      const found = typeof inner === "object" && keyLikePath(inner, at);
+      if (found) return found;
+    }
+    return null;
+  }
+
   const store = {
     data: null,
     detected: null,
@@ -182,6 +194,13 @@
         list.then((answer) => answer.models.length === 0 && forget(), forget);
       }
       return modelLists.get(providerId);
+    },
+    async save(patch) {
+      const path = keyLikePath(patch, "");
+      if (path) throw new Error(path + " looks like a key, so nothing was sent. A key goes only in the field of its provider.");
+      const answer = await panel.callSettings("save", { patch }, SAVE_TIMEOUT_MS);
+      store.patchData({ settings: answer.settings });
+      return answer;
     },
     patchData(partial) {
       Object.assign(store.data, partial);
@@ -321,7 +340,9 @@
     const node = el("div", { className: "model-picker" }, [summary, status, listArea, effortArea]);
 
     function emit() {
-      onChange({ model, effort });
+      const spec = models?.find(({ id }) => id === model);
+      const isEffortMissing = Boolean(needsEffort && spec?.efforts && !spec.efforts.includes(effort));
+      onChange({ model, effort }, isEffortMissing);
     }
 
     function renderSummary() {
@@ -456,6 +477,18 @@
       summary.querySelector("button").focus();
     }
 
+    function offered(list) {
+      return list.filter((spec) => !forReview || spec.review !== false);
+    }
+
+    async function askForEffort() {
+      const answer = await store.models(providerId).catch(() => null);
+      if (!answer || isOpen || request > 0) return;
+      models = offered(answer.models);
+      renderSummary();
+      renderEfforts();
+    }
+
     async function open() {
       const mine = ++request;
       const isStale = () => !isOpen || mine !== request;
@@ -470,7 +503,7 @@
           renderFreeText(answer.error || "The provider gave no models.");
           return;
         }
-        models = answer.models.filter((spec) => !forReview || spec.review !== false);
+        models = offered(answer.models);
         const part = answer.incomplete && "A part of the list could not be read: " + answer.incomplete;
         say(status, [answer.error, part], true);
         renderList();
@@ -482,6 +515,7 @@
 
     renderSummary();
     if (isOpen) open();
+    else if (needsEffort && !effort) askForEffort();
     return node;
   }
 
@@ -490,7 +524,7 @@
     return CLI_LABELS[id] ?? (entry ? entry.label : id);
   }
 
-  function chainEditor({ steps: given, providers: offeredFirst, detected: known, onChange }) {
+  function chainEditor({ steps: given, providers: offeredFirst, detected: known = null, startsOpen = false, onChange }) {
     let providers = offeredFirst;
     const steps = given.map((step) => ({ ...step }));
     const maxSteps = store.data.limits.chainSteps;
@@ -501,14 +535,20 @@
     let detected = known;
     let fillers = [];
     let offers = [];
+    const withoutEffort = new Set();
 
     node.setProviders = (next) => {
       providers = next;
       for (const fill of offers) fill();
     };
 
+    node.setDetected = (next) => {
+      detected = next;
+      for (const fill of fillers) fill();
+    };
+
     function emit() {
-      onChange(steps.map((step) => ({ ...step })));
+      onChange(steps.map((step) => ({ ...step })), steps.some((step) => withoutEffort.has(step)));
     }
 
     function change(edit, focusAt) {
@@ -608,8 +648,10 @@
           effort: step.effort,
           needsEffort: true,
           forReview: true,
-          onChange: (chosen) => {
+          onChange: (chosen, isEffortMissing) => {
             Object.assign(step, chosen);
+            if (isEffortMissing) withoutEffort.add(step);
+            else withoutEffort.delete(step);
             emit();
           },
         }),
@@ -627,7 +669,11 @@
         label: "Provider",
         value: step.provider,
         options: offered(),
-        onChange: (id) => change(() => Object.assign(step, { provider: id, model: null, effort: null }), i),
+        onChange: (id) =>
+          change(() => {
+            Object.assign(step, { provider: id, model: null, effort: null });
+            withoutEffort.delete(step);
+          }, i),
       });
       offers.push(() => fillOptions(provider.querySelector("select"), offered(), step.provider));
       const moveTo = (place) => change(() => steps.splice(place, 0, ...steps.splice(i, 1)), place);
@@ -657,9 +703,8 @@
     async function detect() {
       say(status, ["Looking for the programs and models on this computer. This takes a few seconds…"]);
       try {
-        detected = store.detected ?? (await store.detect());
+        node.setDetected(store.detected ?? (await store.detect()));
         say(status, []);
-        for (const fill of fillers) fill();
       } catch (err) {
         say(status, ["The programs and models of this computer could not be read: " + errorText(err)], true);
         status.appendChild(button("Try again", detect));
@@ -669,7 +714,7 @@
     function open() {
       renderSteps();
       node.replaceChildren(status, list, el("div", { className: "settings-actions" }, [addButton]));
-      if (!detected) detect();
+      if (!detected && !startsOpen) detect();
     }
 
     function openByUser() {
@@ -678,7 +723,7 @@
       (heading ?? addButton).focus();
     }
 
-    if (known) {
+    if (startsOpen) {
       open();
       return node;
     }
@@ -787,8 +832,7 @@
     renderBar();
     let report;
     try {
-      const { settings, notices } = await panel.callSettings("save", { patch: draftPatch() }, SAVE_TIMEOUT_MS);
-      store.patchData({ settings });
+      const { settings, notices } = await store.save(draftPatch());
       base = draftOf(settings);
       draft = draftOf(settings);
       renderDraft();
@@ -901,6 +945,7 @@
       onDraftChange();
     };
     const keyNote = hintLine("");
+    keyNote.setAttribute("aria-live", "polite");
     const keyArea = el("div", { className: "settings-stack" });
     const modelArea = el("div");
     let shownKey;
@@ -937,7 +982,8 @@
         return;
       }
       shownKey = provider.key;
-      keyNote.textContent = "";
+      keyNote.textContent = KEY_STATES[shownKey];
+      keyArea.replaceChildren();
       renderModel();
     };
 
@@ -987,9 +1033,8 @@
     chains[key] = chainEditor({
       steps: draft[key].fallbackChain ?? [],
       providers: store.data.providers,
-      detected: null,
       onChange: (steps) => {
-        draft[key] = { ...draft[key], strategy: "chain", fallbackChain: steps };
+        draft[key] = { ...draft[key], strategy: "chain", fallbackChain: steps, headlessBackend: null, headlessModel: null };
         onDraftChange();
       },
     });
@@ -1184,18 +1229,19 @@
   }
 
   function setupButton(text) {
-    if (!window.IgnisSetup) return null;
-    const start = () => {
-      if (changedSections().length > 0) {
-        renderBar({ lines: ["Save or discard your changes first."], isError: true }).focus();
-        return;
-      }
-      startSetup();
-    };
-    return button(text, start);
+    return window.IgnisSetup ? button(text, startSetup) : null;
   }
 
   function startSetup() {
+    if (!setupRoot.hidden) {
+      panel.showView("settings");
+      return;
+    }
+    if (base && hasDraft()) {
+      panel.showView("settings");
+      renderBar({ lines: ["Save or discard your changes first."], isError: true }).focus();
+      return;
+    }
     settingsRoot.hidden = true;
     setupRoot.hidden = false;
     panel.showView("settings");

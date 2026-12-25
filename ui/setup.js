@@ -126,12 +126,14 @@
     let isEditing = false;
     let isBusy = false;
     let screen = null;
+    let ownEditor = null;
 
     function look() {
       lookProblem = null;
       const done = () => {
         if (!screen) return;
         screen.onFound();
+        if (store.detected) ownEditor?.setDetected(store.detected);
         refresh();
       };
       store.detect().then(done, (err) => {
@@ -261,15 +263,22 @@
     }
 
     function ownSteps(answer) {
-      return chainEditor({
+      ownEditor = chainEditor({
         steps: answer.own,
         providers: store.data.providers,
         detected: store.detected,
-        onChange: (steps) => {
+        startsOpen: true,
+        onChange: (steps, isEffortMissing) => {
           answer.own = steps;
+          answer.isEffortMissing = isEffortMissing;
           refresh();
         },
       });
+      return ownEditor;
+    }
+
+    function isOwnReady({ kind, own, isEffortMissing }) {
+      return kind !== "own" || (isChainReady(own) && !isEffortMissing);
     }
 
     function reviewSteps() {
@@ -326,7 +335,7 @@
         const servers = otherServers();
         if (!hasSuggested) {
           for (const { name, suggestedPerWorkspace } of servers) {
-            if (suggestedPerWorkspace || name === "memtrace") perWorkspace.add(name);
+            if (suggestedPerWorkspace) perWorkspace.add(name);
           }
           hasSuggested = true;
         }
@@ -641,7 +650,7 @@
           "Each step uses the plan or the key of its own program.",
         ],
         body: reviewBody,
-        isDone: () => answers.review.kind !== undefined && isChainReady(reviewSteps()),
+        isDone: () => answers.review.kind !== undefined && isChainReady(reviewSteps()) && isOwnReady(answers.review),
         summary: () => chainText(reviewSteps()),
       },
       {
@@ -650,7 +659,7 @@
         title: "Plan review",
         lines: () => ["A reviewer checks a plan before you see it.", "It can find mistakes early, but each plan takes longer and uses more tokens."],
         body: planBody,
-        isDone: () => answers.plan.kind !== undefined && (planSteps() === null || isChainReady(planSteps())),
+        isDone: () => answers.plan.kind !== undefined && (planSteps() === null || isChainReady(planSteps())) && isOwnReady(answers.plan),
         summary: () =>
           ({ disabled: "Off", native_subagent: "Native subagent", same: "The same steps as the code review" })[answers.plan.kind] ??
           chainText(planSteps()),
@@ -813,15 +822,9 @@
       keep.focus();
     }
 
-    async function send(patch) {
-      const answer = await panel.callSettings("save", { patch }, SAVE_TIMEOUT_MS);
-      store.patchData({ settings: answer.settings });
-      return answer;
-    }
-
     async function skip() {
       if (isBusy) return;
-      const problem = await busy(() => send({ completed: false, skipped: true }), "Saving…");
+      const problem = await busy(() => store.save({ completed: false, skipped: true }), "Saving…");
       if (problem) showError([errorLine(problem)]);
       else leave();
     }
@@ -845,7 +848,7 @@
     async function save() {
       let answer;
       const problem = await busy(async () => {
-        answer = await send(patchOf());
+        answer = await store.save(patchOf());
       }, "Saving…");
       if (!problem) {
         showDone(answer.notices);

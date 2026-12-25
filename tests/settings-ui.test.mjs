@@ -225,14 +225,14 @@ async function save(panel) {
   await until("the save is answered", () => panel.calls("save").length > before && !/Saving/.test(bar(panel).textContent));
 }
 
-test("the page reads the settings once at the start, with the token, and again when the view is opened again", async () => {
+test("the page reads the settings once at the start, without the token, and again when the view is opened again", async () => {
   const panel = bootSettings();
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(panel.calls().length, 0, "nothing before the host has answered");
   panel.completeHandshake();
   panel.byId.get("nav-settings").click();
   await until("the settings are read", () => /Provider keys/.test(textOf(panel)));
-  assert.deepEqual(panel.calls(), [{ action: "read", token: TOKEN }]);
+  assert.deepEqual(panel.calls(), [{ action: "read" }]);
 
   check(labelled(section(panel, "more"), "Memtrace"));
   panel.broker.state.settings = sampleSettings({ compaction: { transcriptThresholdKb: 900 } });
@@ -273,6 +273,30 @@ test("the first screen offers the setup until it is done or skipped", async () =
     assert.equal(panel.byId.get("setup-root").hidden, false);
     assert.equal(rootOf(panel).hidden, true);
   }
+});
+
+test("the offer on the first screen goes back to a setup that is open, and does not throw a draft away", async () => {
+  const started = [];
+  const panel = await openSettings({
+    answers: { read: (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: { ...state.settings, completed: false } }) },
+  });
+  panel.window.IgnisSetup = { start: () => started.push(true) };
+  const offer = () => {
+    panel.byId.get("nav-workers").click();
+    button(panel.byId.get("setup-notice"), "Start setup").click();
+    assert.equal(panel.byId.get("view-settings").hidden, false);
+  };
+  check(labelled(section(panel, "more"), "Memtrace"));
+  offer();
+  assert.equal(started.length, 0);
+  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true);
+  assert.match(bar(panel).textContent, /Save or discard your changes first\./);
+  button(bar(panel), "Discard").click();
+  offer();
+  assert.equal(started.length, 1);
+  offer();
+  assert.equal(started.length, 1, "the open setup is shown again, not started again");
+  assert.equal(panel.byId.get("setup-root").hidden, false);
 });
 
 test("a view opened before the host has answered is read after the handshake", async () => {
@@ -499,10 +523,44 @@ test("a provider without a key says so and takes the key there", async () => {
   assert.match(workers().textContent, /OpenRouter has no key/);
   type(labelled(workers(), "Key for OpenRouter"), SECRET);
   button(workers(), "Save key").click();
-  await until("the key is saved", () => /The key is saved\./.test(workers().textContent));
+  await until("the key is saved", () => /Key saved/.test(workers().textContent));
   assert.doesNotMatch(workers().textContent, /OpenRouter has no key/);
+  assert.equal(buttons(workers()).some((node) => node.textContent === "Save key"), false, "the form of the key is gone");
   assert.match(row(panel, "openrouter").textContent, /Key saved/);
   assert.equal(labelled(workers(), "Provider").value, "openrouter");
+});
+
+test("a key that is typed as a model or an effort is not sent", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  for (const value of ["sk-abcdefghijklmnopqrst", "user_a1B2c3D4e5F6g7H8i9J0", "oc-aB3dE6gH9jK2mN5pQ8-xY1zA4"]) {
+    type(labelled(steps(review).at(-1), "Model"), value);
+    button(bar(panel), "Save").click();
+    await until("the refusal is shown", () => /looks like a key/.test(bar(panel).textContent));
+    assert.equal(rootOf(panel).textContent.includes(value), false);
+  }
+  assert.match(review.textContent, /reviewRouting\.fallbackChain\[\d\]\.model looks like a key/);
+  assert.equal(panel.calls("save").length, 0);
+});
+
+test("an edited chain drops the old single program and model", async () => {
+  const old = { headlessBackend: "claude", headlessModel: "claude-old" };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, ...old } },
+      }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  button(review, "Add a step").click();
+  type(labelled(steps(review).at(-1), "Model"), "gemini-4-neon-high");
+  await save(panel);
+  const { headlessBackend, headlessModel } = lastPatch(panel).reviewRouting;
+  assert.deepEqual({ headlessBackend, headlessModel }, { headlessBackend: null, headlessModel: null });
 });
 
 test("a refusal is in the bar and in the section that it names, and the draft stays", async () => {
@@ -643,6 +701,24 @@ test("a list that comes after a newer one is not shown", async () => {
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.match(picker.textContent, /new-list/);
   assert.doesNotMatch(picker.textContent, /old-list/);
+});
+
+test("a saved step without a level that it needs asks for it at once, with the list closed", async () => {
+  const step = { provider: "deepseek", model: "deepseek-flash", effort: null };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, fallbackChain: [step] } },
+      }),
+      models: ({ provider }) => ({ id: provider, label: provider, source: "live", error: null, incomplete: null, models: [model("deepseek-flash")] }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  const asks = () => review.querySelectorAll("p").some((node) => isShown(node) && node.textContent === "Choose an effort level.");
+  await until("the level is asked for", asks);
+  assert.equal(review.querySelectorAll(".model-row").length, 0);
 });
 
 test("a review step offers only the models that can review, and asks again for a level that is gone", async () => {
@@ -883,6 +959,7 @@ test("another provider of a step clears its model and its effort, and offers onl
     steps: [{ provider: "openrouter", model: "vendor/a", effort: "high" }],
     providers: PROVIDERS,
     detected: DETECTED,
+    startsOpen: true,
     onChange: (next) => changes.push(structuredClone(next)),
   });
   const provider = () => labelled(steps(editor)[0], "Provider");
