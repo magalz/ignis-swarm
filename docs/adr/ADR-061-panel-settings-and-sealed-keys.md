@@ -4,8 +4,8 @@ title: "The Panel Changes Settings, and Receives Keys Only Sealed"
 status: accepted
 date: 2026-12-25
 superseded_by: null
-issues: [AGYSWM-320, AGYSWM-338, AGYSWM-339, AGYSWM-340, AGYSWM-341, AGYSWM-342]
-scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scripts/lib/key-box.mjs, scripts/workers/panel-token.mjs, scripts/workers/panel-html.mjs, scripts/workers/settings-service.mjs, scripts/workers/provider-keys.mjs, scripts/broker/onboarding-save.mjs, scripts/broker/server.mjs, scripts/workers/mcp-tools.mjs, scripts/ignis-broker.mjs]
+issues: [AGYSWM-320, AGYSWM-338, AGYSWM-339, AGYSWM-340, AGYSWM-341, AGYSWM-342, AGYSWM-343]
+scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scripts/lib/key-box.mjs, scripts/workers/panel-token.mjs, scripts/workers/panel-html.mjs, scripts/workers/settings-service.mjs, scripts/workers/provider-keys.mjs, scripts/broker/onboarding-save.mjs, scripts/broker/cli-models.mjs, scripts/broker/server.mjs, scripts/workers/mcp-tools.mjs, scripts/ignis-broker.mjs]
 ---
 
 # ADR-061: The Panel Changes Settings, and Receives Keys Only Sealed
@@ -15,7 +15,8 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 ## Context
 - The setup ran in the chat only, and a key was typed in a terminal. The Ignis Workers panel showed workers and could not change a setting.
 - The panel reaches the broker only through the host, with `tools/call`.
-- The host is closed and updates itself. What it keeps from a call cannot be relied on. Whether it records the arguments of a panel's calls was not measured in the real app.
+- The host is closed and updates itself. What it keeps from a call cannot be relied on.
+- Measured in the Antigravity app on Windows, 2026-12-25, with a test plugin: none of the panel's calls, arguments or answers was in the app's files (398 with the app open, 720 with it closed) or in the hook payloads. A call of the model, made as a control, was in both. The keys stay sealed, because an update of the app can change this.
 
 ## Options Considered
 1. **The key in plain text in the call (rejected):** the host would see it.
@@ -47,6 +48,11 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 ### The look at the computer
 - `detect` runs `onboarding --probe` in a child process, because the probe blocks its process. It has 60 seconds, a second call shares the running one, and the daemon ends it when it stops. The answer holds no environment value, URL, command or header of a server.
 
+### The models of a review step
+- Antigravity: what `agy models` lists.
+- Claude Code and Codex: the newest two versions of each model. Neither program has a command that lists its models, so `detect` reads the names from the files they keep: `additionalModelCostsCache` in `.claude.json`, and `models_cache.json`. Only the names leave the Claude file.
+- These files are not documented. Without the Claude file, the panel offers the models known at the release. An empty field stays the latest Opus, and a name can always be typed.
+
 ### Drafts and polling
 - Settings keeps the changes in the panel until Save. Keys and MCP servers are saved at once.
 - The panel reads the settings at its start and again when Settings is opened, and then shows a change made elsewhere if there is no draft. The polling of the workers stops while Settings is shown and never redraws it.
@@ -63,6 +69,6 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 - A refused `servers.json` in `register_mcps` can leave an `onboarding.json` with the defaults.
 
 ## Verification & Links
-- **Code / Contracts:** `scripts/workers/settings-service.mjs`, `scripts/lib/key-box.mjs`, `scripts/workers/panel-token.mjs`, `scripts/workers/panel-html.mjs`, `scripts/broker/onboarding-save.mjs`, `ui/settings.js`, `ui/setup.js`
-- **Tests:** `tests/settings-service.test.mjs`, `tests/key-box.test.mjs`, `tests/panel-token.test.mjs`, `tests/panel-html.test.mjs`, `tests/settings-ui.test.mjs`, `tests/setup-ui.test.mjs`, `tests/workers-provider-keys.test.mjs`
+- **Code / Contracts:** `scripts/workers/settings-service.mjs`, `scripts/lib/key-box.mjs`, `scripts/workers/panel-token.mjs`, `scripts/workers/panel-html.mjs`, `scripts/broker/onboarding-save.mjs`, `scripts/broker/cli-models.mjs`, `ui/settings.js`, `ui/setup.js`
+- **Tests:** `tests/settings-service.test.mjs`, `tests/onboarding-cli.test.mjs`, `tests/key-box.test.mjs`, `tests/panel-token.test.mjs`, `tests/panel-html.test.mjs`, `tests/settings-ui.test.mjs`, `tests/setup-ui.test.mjs`, `tests/workers-provider-keys.test.mjs`
 - **Tracker:** AGYSWM-320; see ADR-020 and ADR-025
