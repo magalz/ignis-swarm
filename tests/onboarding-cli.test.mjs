@@ -229,7 +229,9 @@ test("onboarding --probe lists the visible Sol models of the Codex models cache,
 test("onboarding --probe offers the newest two versions of each visible Codex model, Sol first", () => {
   withIso((iso) => {
     const names = ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5-luna", "gpt-5.10-sol", "gpt-6-sol", "gpt-5.9-sol"];
-    const models = [...names.map((slug) => ({ slug, visibility: "list" })), { slug: "gpt-7-sol", visibility: "hide" }];
+    const refused = ["", " ", "gpt 7", "g".repeat(65), "pro", "gemini-4-helium"];
+    const visible = [...names, ...refused].map((slug) => ({ slug, visibility: "list" }));
+    const models = [...visible, { slug: "gpt-7-sol", visibility: "hide" }];
     fs.writeFileSync(path.join(iso.dirs.codexHome, "models_cache.json"), JSON.stringify({ models }));
     assert.deepEqual(probeWithPath(iso, iso.dirs.root).codex.models, [
       "gpt-6-sol",
@@ -277,6 +279,21 @@ test("onboarding --probe offers the newest two versions of each Claude model tha
       ],
     });
     assert.ok(!JSON.stringify(probed).includes("hidden-address"), "the account of the user is in the answer");
+  });
+});
+
+test("onboarding --probe prefers the Claude name without a date, then the newest date", () => {
+  withIso((iso) => {
+    const known = ["claude-opus-7-20260101", "claude-opus-7", "claude-opus-6-20260101", "claude-opus-6-20260601"];
+    const { models } = probeWithClaudeFile(iso, claudeFile(known)).claude;
+    assert.deepEqual(models.slice(0, 2), ["claude-opus-7", "claude-opus-6-20260601"]);
+  });
+});
+
+test("onboarding --probe leaves out a Claude name that a review step refuses", () => {
+  withIso((iso) => {
+    const known = ["claude-" + "x".repeat(70) + "-9", "claude-helium-9"];
+    assert.deepEqual(probeWithClaudeFile(iso, claudeFile(known)).claude.models, RELEASED_CLAUDE_MODELS);
   });
 });
 
