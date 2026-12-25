@@ -675,6 +675,28 @@ test("an own step on a provider is ready only with the effort level that its mod
   assert.equal(isNextOff(panel), false);
 });
 
+test("a step without a level that its model needs blocks Next also after Back and on a second run", async () => {
+  const step = { provider: "deepseek", model: "vendor/model-a", effort: null };
+  for (const effort of [null, "gone"]) {
+    const settings = { ...DONE, reviewRouting: { ...DONE.reviewRouting, fallbackChain: [{ ...step, effort }] } };
+    const panel = await startFound({ settings });
+    while (titleOf(panel) !== "Code review") press(panel, "Next");
+    const isAsked = () => rootOf(panel).querySelectorAll("p").some((node) => isShown(node) && node.textContent === "Choose an effort level.");
+    await until("the level is asked for", isAsked);
+    assert.equal(isNextOff(panel), true);
+    press(panel, "Add a step");
+    press(panel, "gemini-4-neon-high");
+    await until("the level is asked for again", isAsked);
+    assert.equal(isNextOff(panel), true, "another step does not answer the question");
+    press(panel, "Back");
+    press(panel, "Next");
+    await until("the level is asked for after Back", isAsked);
+    assert.equal(isNextOff(panel), true);
+    pick(panel, "high");
+    assert.equal(isNextOff(panel), false);
+  }
+});
+
 test("a key that is typed as the model leads back to that step and is not sent", async () => {
   const panel = await startFound();
   await toReview(panel, { workers: "Yes" });

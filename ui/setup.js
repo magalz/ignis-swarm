@@ -268,9 +268,12 @@
         providers: store.data.providers,
         detected: store.detected,
         startsOpen: true,
-        onChange: (steps, isEffortMissing) => {
+        onChange: (steps) => {
           answer.own = steps;
-          answer.isEffortMissing = isEffortMissing;
+          refresh();
+        },
+        onEffortMissing: (isMissing) => {
+          answer.isEffortMissing = isMissing;
           refresh();
         },
       });
