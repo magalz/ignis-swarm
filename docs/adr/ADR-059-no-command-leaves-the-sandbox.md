@@ -29,7 +29,7 @@ scope: [scripts/workers/acp-client.mjs, scripts/lib/headless-cli.mjs, scripts/ru
 - The prompt of the acceptance review says that commands run in a sandbox and that a request to leave it is refused.
 
 ## Consequences
-- **Positive:** the sandbox holds for every command of a worker with the sandbox on and of an acceptance review by `agy`, and a review by `agy` cannot write in the repository with a command.
+- **Positive:** the sandbox holds for every command of a worker with the sandbox on and of an acceptance review by `agy`, and on Windows, as measured, a review by `agy` cannot write in the repository with a command.
 - **Negative / Risks:**
   - A check that writes in the repository fails in an acceptance review by `agy` on Windows. The reviewer reports it.
   - After a refusal, `agy` can end a headless review without an answer. The review then has no verdict, and the chain goes on to its next step.
