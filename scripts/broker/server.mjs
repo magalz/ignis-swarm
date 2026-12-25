@@ -25,6 +25,8 @@ import {
   validateStopInput,
   workerToolsCatalog,
 } from "../workers/mcp-tools.mjs";
+import { buildPanelHtml } from "../workers/panel-html.mjs";
+import { panelToken } from "../workers/panel-token.mjs";
 import { WorkerPool } from "../workers/pool.mjs";
 import { createSettingsService } from "../workers/settings-service.mjs";
 
@@ -294,7 +296,7 @@ async function handleMcpRpc(supervisor, workerPool, boardAggregator, settingsSer
       return;
     }
     try {
-      const html = fs.readFileSync(resolveWorkersUiHtmlPath(), "utf8");
+      const html = buildPanelHtml({ htmlPath: resolveWorkersUiHtmlPath(), token: panelToken(dataDir) });
       rpcOk({
         contents: [
           {
