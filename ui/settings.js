@@ -284,7 +284,7 @@
         say(result, [answer.message, ...answer.warnings, question], !answer.saved);
         if (answer.saved) {
           applyKeyChange(provider.id, answer.providers);
-          onChange(answer.providers);
+          onChange(answer.providers, [answer.message, ...answer.warnings]);
         }
       } catch (err) {
         say(result, [changeErrorText(err)], true);
@@ -329,7 +329,7 @@
       .join(" · ");
   }
 
-  function modelPicker({ providerId, model, effort, needsEffort, forReview = false, onChange }) {
+  function modelPicker({ providerId, model, effort, needsEffort, forReview = false, onChange, onEffortMissing = () => {} }) {
     let models = null;
     let isOpen = !model;
     let request = 0;
@@ -340,9 +340,7 @@
     const node = el("div", { className: "model-picker" }, [summary, status, listArea, effortArea]);
 
     function emit() {
-      const spec = models?.find(({ id }) => id === model);
-      const isEffortMissing = Boolean(needsEffort && spec?.efforts && !spec.efforts.includes(effort));
-      onChange({ model, effort }, isEffortMissing);
+      onChange({ model, effort });
     }
 
     function renderSummary() {
@@ -380,6 +378,8 @@
 
     function renderEfforts() {
       const spec = models.find(({ id }) => id === model);
+      const isMissing = Boolean(needsEffort && spec?.efforts && !spec.efforts.includes(effort));
+      onEffortMissing(isMissing);
       if (!spec) {
         effortArea.replaceChildren(...(model ? [hintLine("The saved model is not in this list.")] : []));
         return;
@@ -389,7 +389,7 @@
         return;
       }
       const missing = hintLine("Choose an effort level.");
-      missing.hidden = !needsEffort || spec.efforts.includes(effort);
+      missing.hidden = !isMissing;
       effortArea.replaceChildren(
         choice({
           name: "effort",
@@ -402,6 +402,7 @@
           onChange: (level) => {
             effort = level;
             missing.hidden = true;
+            onEffortMissing(false);
             emit();
           },
         }),
@@ -443,6 +444,7 @@
 
     function renderFreeText(problem) {
       models = null;
+      onEffortMissing(false);
       effortArea.replaceChildren();
       say(status, [problem], true);
       const change = () => {
@@ -481,9 +483,9 @@
       return list.filter((spec) => !forReview || spec.review !== false);
     }
 
-    async function askForEffort() {
+    async function loadEfforts() {
       const answer = await store.models(providerId).catch(() => null);
-      if (!answer || isOpen || request > 0) return;
+      if (!answer || answer.models.length === 0 || isOpen || request > 0) return;
       models = offered(answer.models);
       renderSummary();
       renderEfforts();
@@ -515,7 +517,7 @@
 
     renderSummary();
     if (isOpen) open();
-    else if (needsEffort && !effort) askForEffort();
+    else if (needsEffort) loadEfforts();
     return node;
   }
 
@@ -524,7 +526,7 @@
     return CLI_LABELS[id] ?? (entry ? entry.label : id);
   }
 
-  function chainEditor({ steps: given, providers: offeredFirst, detected: known = null, startsOpen = false, onChange }) {
+  function chainEditor({ steps: given, providers: offeredFirst, detected: known = null, startsOpen = false, onChange, onEffortMissing = () => {} }) {
     let providers = offeredFirst;
     const steps = given.map((step) => ({ ...step }));
     const maxSteps = store.data.limits.chainSteps;
@@ -535,7 +537,7 @@
     let detected = known;
     let fillers = [];
     let offers = [];
-    const withoutEffort = new Set();
+    let withoutEffort = new Set();
 
     node.setProviders = (next) => {
       providers = next;
@@ -548,7 +550,7 @@
     };
 
     function emit() {
-      onChange(steps.map((step) => ({ ...step })), steps.some((step) => withoutEffort.has(step)));
+      onChange(steps.map((step) => ({ ...step })));
     }
 
     function change(edit, focusAt) {
@@ -640,6 +642,7 @@
         const hint = () => "Empty: Codex uses the model of its own settings" + (configured() ? " (" + configured() + ")." : ".");
         return [cliNote(step), ...modelField(step, hint, () => detected.codex.solModels)];
       }
+      const missing = withoutEffort;
       return [
         hintLine("The provider bills each review to your key."),
         modelPicker({
@@ -648,11 +651,14 @@
           effort: step.effort,
           needsEffort: true,
           forReview: true,
-          onChange: (chosen, isEffortMissing) => {
+          onChange: (chosen) => {
             Object.assign(step, chosen);
-            if (isEffortMissing) withoutEffort.add(step);
-            else withoutEffort.delete(step);
             emit();
+          },
+          onEffortMissing: (isMissing) => {
+            if (isMissing) missing.add(step);
+            else missing.delete(step);
+            if (missing === withoutEffort) onEffortMissing(missing.size > 0);
           },
         }),
       ];
@@ -669,11 +675,7 @@
         label: "Provider",
         value: step.provider,
         options: offered(),
-        onChange: (id) =>
-          change(() => {
-            Object.assign(step, { provider: id, model: null, effort: null });
-            withoutEffort.delete(step);
-          }, i),
+        onChange: (id) => change(() => Object.assign(step, { provider: id, model: null, effort: null }), i),
       });
       offers.push(() => fillOptions(provider.querySelector("select"), offered(), step.provider));
       const moveTo = (place) => change(() => steps.splice(place, 0, ...steps.splice(i, 1)), place);
@@ -696,6 +698,8 @@
     function renderSteps() {
       fillers = [];
       offers = [];
+      withoutEffort = new Set();
+      onEffortMissing(false);
       list.replaceChildren(...steps.map(renderStep));
       addButton.disabled = steps.length >= maxSteps;
     }
@@ -778,7 +782,11 @@
 
   function draftPatch() {
     const keys = DRAFT_KEYS.filter(isChanged);
-    return Object.fromEntries(keys.map((key) => [key, key === "workers" ? workersPatch() : draft[key]]));
+    const patch = Object.fromEntries(keys.map((key) => [key, key === "workers" ? workersPatch() : draft[key]]));
+    for (const key of ["reviewRouting", "planReview"]) {
+      if (patch[key]) patch[key] = { ...patch[key], headlessBackend: null, headlessModel: null };
+    }
+    return patch;
   }
 
   function closeBar() {
@@ -944,8 +952,8 @@
       Object.assign(workers, partial);
       onDraftChange();
     };
-    const keyNote = hintLine("");
-    keyNote.setAttribute("aria-live", "polite");
+    const keyNote = live();
+    keyNote.setAttribute("tabindex", "-1");
     const keyArea = el("div", { className: "settings-stack" });
     const modelArea = el("div");
     let shownKey;
@@ -969,8 +977,13 @@
     function renderProvider() {
       const provider = providerOf(workers.provider);
       shownKey = provider && provider.key;
-      keyNote.textContent = shownKey === "none" ? provider.label + " has no key. No worker can start without one." : "";
-      keyArea.replaceChildren(...(shownKey === "none" ? [keyForm({ provider, onChange: onProvidersChange })] : []));
+      const onSaved = (_, lines) => {
+        onProvidersChange();
+        say(keyNote, lines);
+        keyNote.focus();
+      };
+      say(keyNote, [shownKey === "none" && provider.label + " has no key. No worker can start without one."]);
+      keyArea.replaceChildren(...(shownKey === "none" ? [keyForm({ provider, onChange: onSaved })] : []));
       renderModel();
     }
 
@@ -982,7 +995,7 @@
         return;
       }
       shownKey = provider.key;
-      keyNote.textContent = KEY_STATES[shownKey];
+      say(keyNote, [KEY_STATES[shownKey] + "."]);
       keyArea.replaceChildren();
       renderModel();
     };
@@ -1034,7 +1047,7 @@
       steps: draft[key].fallbackChain ?? [],
       providers: store.data.providers,
       onChange: (steps) => {
-        draft[key] = { ...draft[key], strategy: "chain", fallbackChain: steps, headlessBackend: null, headlessModel: null };
+        draft[key] = { ...draft[key], strategy: "chain", fallbackChain: steps };
         onDraftChange();
       },
     });
