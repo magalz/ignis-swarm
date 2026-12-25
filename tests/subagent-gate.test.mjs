@@ -1064,7 +1064,7 @@ for (const action of ["status", "models", "kill", "title", "send", undefined]) {
   });
 }
 
-const IMPORT_RE = /\bfrom\s*"([^"]+)"|\bimport\s*"([^"]+)"|\bimport\(\s*(?:"([^"]+)"|[^)]*)/g;
+const IMPORT_RE = /\bfrom\s*["']([^"']+)["']|\bimport\s*["']([^"']+)["']|\bimport\(\s*(?:["']([^"']+)["']|[^)]*)/g;
 
 function importGraph(entry) {
   const graph = new Map();
