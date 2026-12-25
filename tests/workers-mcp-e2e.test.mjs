@@ -344,7 +344,21 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.equal(resRead.result.contents.length, 1);
   assert.equal(resRead.result.contents[0].uri, WORKERS_UI_URI);
   assert.equal(resRead.result.contents[0].mimeType, WORKERS_UI_MIME);
-  assert.match(resRead.result.contents[0].text, /Ignis Workers/);
+  const page = resRead.result.contents[0].text;
+  assert.match(page, /Ignis Workers/);
+  assert.match(page, /window\.IgnisSettings = /);
+  const token = page.match(/<meta name="ignis-panel-token" content="([^"]*)">/)[1];
+  const saveSettings = (id, given) =>
+    mcpRpc(info, id, "tools/call", {
+      name: "worker_ui_settings",
+      arguments: { action: "save", patch: { memtrace: { enabled: true } }, ...given },
+    });
+  const refusedSave = await saveSettings(41, {});
+  assert.equal(refusedSave.result.isError, true);
+  assert.match(refusedSave.result.content[0].text, /did not come from the panel/);
+  const acceptedSave = await saveSettings(42, { token });
+  assert.equal(acceptedSave.result.isError, false, acceptedSave.result.content[0].text);
+  assert.equal(acceptedSave.result.structuredContent.settings.memtrace.enabled, true);
 
   const boardResp = await mcpRpc(info, 5, "tools/call", { name: "worker_board", arguments: {} });
   assert.equal(boardResp.result.isError, false);
