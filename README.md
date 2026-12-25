@@ -282,7 +282,7 @@ node "<plugin-root>/scripts/ignis-workers.mjs" spawn --id <id> --task "<text>" -
 
 **Reviewers on your own key.** A step `{ "provider": "commandcode", "model": "deepseek/deepseek-v4.1-flash", "effort": "max" }` in a review chain runs that model for the plan, blind or acceptance review, with the isolation of an `agy` step. When the step fails, the chain goes on to its next step; a cancel, or a changed working tree in an acceptance review, still ends the review. Saving a chain checks the provider steps you give: a model or effort that the model list does not have is refused, and so is a missing effort when the model has levels. When a step cannot be checked (no key, refused key, no network, a part of the list missing), it is saved with a notice.
 
-**What `no estimate` means.** The plugin does not know the price of that model; the provider still bills you. DeepSeek estimates cover the two built-in models, from a table in the plugin. The other providers' estimates come from their model lists, and a model has none when the list does not state one fixed price for it
+**What `no estimate` means.** The plugin does not know the price of that model; the provider still bills you. DeepSeek estimates cover the two built-in models, from a table in the plugin. The other providers' estimates come from their model lists, and a model has none when the list does not state one fixed price for it.
 
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |
