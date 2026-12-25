@@ -681,7 +681,7 @@ function createSafeReviewRecorder(options) {
   };
 }
 
-function buildReviewUsage(raw) {
+export function buildReviewUsage(raw) {
   if (!raw || typeof raw !== "object") {
     return {
       inputTokens: 0,
