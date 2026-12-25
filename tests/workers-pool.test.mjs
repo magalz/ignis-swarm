@@ -904,6 +904,46 @@ describe("WorkerPool saved settings", () => {
     ));
   }
 
+  const writeNote = /^Work\n\n[^\n]*file edit tools[^\n]*terminal command[^\n]*$/;
+  for (const [label, saved, extra, noted] of [
+    ["the saved sandbox is on", true, {}, true],
+    ["the request turns the sandbox on", false, { sandbox: true }, true],
+    ["permission mode sandbox overrides a sandbox that is off", true, { permissionMode: "sandbox", sandbox: false }, true],
+    ["the saved sandbox is off", false, {}, false],
+    ["the request turns the sandbox off", true, { sandbox: false }, false],
+    ["permission mode full runs without the sandbox", true, { permissionMode: "full", sandbox: true, isolation: "worktree" }, false],
+  ]) {
+    it(`${noted ? "adds the file edit note to" : "sends only the task in"} the first message when ${label}`, withDir(
+      () => makeEnabledDir({ sandbox: saved }),
+      async (tmp) => {
+        const h = makePoolHarness(tmp);
+        await h.spawn("w1", extra);
+        const { prompts } = h.acp.clients.get("w1");
+        assert.equal(prompts.length, 1);
+        if (noted) assert.match(prompts[0], writeNote);
+        else assert.equal(prompts[0], "Work");
+        await h.pool.shutdown();
+      },
+    ));
+  }
+
+  it("keeps the file edit note out of later messages and of what the pool shows", withDir(
+    () => makeEnabledDir({ sandbox: true }),
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const spawned = await h.spawn("w1");
+      const client = h.acp.clients.get("w1");
+      assert.match(client.prompts[0], writeNote);
+      client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "done" });
+      await nextTick();
+      await h.pool.send({ id: "w1", message: "More" });
+      assert.deepEqual(client.prompts.slice(1), ["More"]);
+      const shown = [spawned, await h.pool.status({ id: "w1" }), await h.pool.snapshot({ selectedId: "w1" })];
+      assert.doesNotMatch(JSON.stringify(shown), /file edit tools/);
+      await h.pool.shutdown();
+    },
+  ));
+
   it("applies the saved maxWorkers and picks up a change without a restart", withDir(
     () => makeEnabledDir({ maxWorkers: 2 }),
     async (tmp) => {
@@ -1203,7 +1243,7 @@ describe("WorkerPool with a worker that is starting", () => {
       const old = await h.spawnHeld("held-1");
       await h.pool.stop({ id: "held-1" });
 
-      const next = await h.spawnHeld("held-1");
+      const next = await h.spawnHeld("held-1", { sandbox: false });
       old.client.emit("message", { text: "late" });
       old.client.triggerExit({ code: 1, signal: null, error: new Error("late exit") });
       old.fail(new Error("late failure"));

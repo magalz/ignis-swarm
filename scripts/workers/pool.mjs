@@ -40,6 +40,13 @@ const MAX_EVENT_STRING_BYTES = 4096;
 const MAX_STATUS_EVENTS_BYTES = 64 * 1024;
 const MASKED_HELD_CHARS = 8;
 const WORKERS_OFF_ERROR = "Plugin workers are turned off; turn them on with /ignis-onboarding";
+const SANDBOX_WRITE_NOTE =
+  "Note from ignis-swarm, not part of the task: create and change files with the file edit tools, because a terminal command may be unable to write in this folder.";
+
+function firstMessage(task, permissionMode, sandbox) {
+  const sandboxed = permissionMode === "sandbox" || (permissionMode !== "full" && sandbox);
+  return sandboxed ? `${task}\n\n${SANDBOX_WRITE_NOTE}` : task;
+}
 
 function nonNegativeInt(value) {
   const num = Number(value);
@@ -692,7 +699,7 @@ export class WorkerPool {
       throw new WorkerError("conflict", `Worker "${id}" was stopped while it was starting`);
     }
 
-    const turnPromise = this.#runTurn(worker, task);
+    const turnPromise = this.#runTurn(worker, firstMessage(task, permissionMode, sandbox));
     if (wait) {
       return await turnPromise;
     }
