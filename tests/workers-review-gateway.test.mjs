@@ -50,16 +50,16 @@ async function startProvider(t, respond) {
   return { requests, url: `http://127.0.0.1:${server.address().port}` };
 }
 
-function sendTo(gateway, body = {}) {
+function sendTo(gateway, body = {}, signal = AbortSignal.timeout(5000)) {
   return fetch(`${gateway.env.AGY_LLM_GATEWAY_URL}/v1/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${gateway.env.AGY_LLM_GATEWAY_API_KEY}` },
     body: JSON.stringify({ model: "from-agy", messages: [{ role: "user", content: "go" }], tools: TOOLS, ...body }),
-    signal: AbortSignal.timeout(5000),
+    signal,
   });
 }
 
-async function setup(t, { step = STEP, spec = SPEC, respond = answer(USAGE), env, now = OFF_PEAK } = {}) {
+async function setup(t, { step = STEP, spec = SPEC, respond = answer(USAGE), env, fetchImpl, now = () => OFF_PEAK } = {}) {
   const provider = await startProvider(t, respond);
   const gateway = await openReviewGateway({
     step,
@@ -70,9 +70,10 @@ async function setup(t, { step = STEP, spec = SPEC, respond = answer(USAGE), env
       new DeepSeekGateway({
         ...options,
         upstreamBaseUrl: provider.url,
+        fetchImpl,
         providerOf: (id) => (id === "deepseek" ? providerOf(id) : { ...providerOf(id), baseUrl: provider.url }),
       }),
-    now: () => now,
+    now,
   });
   t.after(() => gateway.close());
   const ask = async () => {
@@ -144,9 +145,13 @@ test("the usage and the cost are the sum over the requests", async (t) => {
 test("the cost follows the price factor of the provider at the time of the request", async (t) => {
   const usage = { prompt_tokens: 1_000_000, completion_tokens: 0, prompt_cache_hit_tokens: 0 };
   const step = { provider: "deepseek", model: "deepseek-flash" };
-  const { gateway, ask } = await setup(t, { step, respond: answer(usage), now: PEAK });
+  let at = OFF_PEAK;
+  const { gateway, ask } = await setup(t, { step, respond: answer(usage), now: () => at });
   await ask();
-  assert.equal(gateway.usage().estimatedCostUsd, 0.3);
+  assert.equal(gateway.usage().estimatedCostUsd, 0.15);
+  at = PEAK;
+  await ask();
+  assert.equal(gateway.usage().estimatedCostUsd, 0.45);
 });
 
 test("a request without usage makes the cost incomplete and keeps what is known", async (t) => {
@@ -240,14 +245,84 @@ test("a gateway that cannot start is closed, and the error does not show the key
   assert.equal(closed, 1);
 });
 
-test("an address that the gateway refuses gives a WorkerError", async (t) => {
-  const opening = openReviewGateway({
-    step: { provider: "deepseek", model: "deepseek-flash" },
-    home: mk(t, "ignis-review-gateway-"),
-    env: { DEEPSEEK_API_KEY: KEY, DEEPSEEK_BASE_URL: "http://example.com" },
+for (const [kind, model] of [["a built-in model", "deepseek-flash"], ["a model of the list", "deepseek-other"]]) {
+  test(`a refused DEEPSEEK_BASE_URL gives a WorkerError for ${kind} of DeepSeek`, async (t) => {
+    const opening = openReviewGateway({
+      step: { provider: "deepseek", model },
+      home: mk(t, "ignis-review-gateway-"),
+      env: { DEEPSEEK_API_KEY: KEY, DEEPSEEK_BASE_URL: "http://example.com" },
+    });
+    await assert.rejects(opening, {
+      name: "WorkerError",
+      kind: "config",
+      message: /^The gateway of the reviewer did not start: Non-HTTPS upstream URL/,
+    });
   });
-  await assert.rejects(opening, { name: "WorkerError", message: /^The gateway of the reviewer did not start: Non-HTTPS upstream URL/ });
+}
+
+test("a refused DEEPSEEK_BASE_URL does not stop a step of another provider", async (t) => {
+  const gateway = await openReviewGateway({
+    step: STEP,
+    home: mk(t, "ignis-review-gateway-"),
+    env: { COMMANDCODE_API_KEY: KEY, DEEPSEEK_BASE_URL: "http://example.com" },
+    listModels: async () => ({ models: [SPEC], error: null }),
+  });
+  await gateway.close();
 });
+
+test("an unexpected error of the model list becomes a WorkerError that does not show the key", async (t) => {
+  const opening = openReviewGateway({
+    step: STEP,
+    home: mk(t, "ignis-review-gateway-"),
+    env: { COMMANDCODE_API_KEY: KEY },
+    listModels: async () => {
+      throw new Error(`no list for ${KEY}`);
+    },
+  });
+  await assert.rejects(opening, {
+    name: "WorkerError",
+    kind: "config",
+    message: "The gateway of the reviewer did not start: no list for ***",
+  });
+});
+
+const HALF = 'data: {"choices":[{"index":0,"delta":{"content":"Half"}}]}\n\n';
+
+for (const [label, contentType, parts, tokens, costIncomplete] of [
+  ["a stream that gave its usage", "text/event-stream", [HALF, `data: ${JSON.stringify({ choices: [], usage: USAGE })}\n\n`], 1200, false],
+  ["a stream that gave no usage", "text/event-stream", [HALF], 0, true],
+  ["a JSON answer that never ends", "application/json", ['{"usage":'], 0, true],
+]) {
+  for (const clientLeaves of [false, true]) {
+    test(`usage is complete after close ${clientLeaves ? "when the client left" : "during"} ${label}`, async (t) => {
+      const waiting = Promise.withResolvers();
+      const left = [...parts];
+      const body = new ReadableStream(
+        {
+          pull(controller) {
+            if (left.length > 0) return controller.enqueue(Buffer.from(left.shift()));
+            waiting.resolve();
+            return new Promise(() => {});
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const fetchImpl = async () => new Response(body, { headers: { "Content-Type": contentType } });
+      const { gateway } = await setup(t, { fetchImpl });
+      const client = new AbortController();
+      const asked = sendTo(gateway, { stream: true }, client.signal)
+        .then((res) => res.text())
+        .catch(() => {});
+      await waiting.promise;
+      if (clientLeaves) client.abort();
+      await gateway.close();
+      const usage = gateway.usage();
+      assert.deepEqual([usage.totalTokens, usage.costIncomplete], [tokens, costIncomplete]);
+      await asked;
+      assert.deepEqual(gateway.usage(), usage);
+    });
+  }
+}
 
 test("the key saved in the home and the address of DEEPSEEK_BASE_URL are used", async (t) => {
   const provider = await startProvider(t, answer(USAGE));
