@@ -11,7 +11,6 @@ import {
   reviewStatePath,
 } from "../scripts/broker/review-state.mjs";
 import { buildClaudeArgs, buildCodexArgs, buildReviewUsage, parseArgs } from "../scripts/run-blind-review.mjs";
-import { readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
 import {
   addNestedRepo,
   countGit,
@@ -1789,7 +1788,12 @@ describe("blind-review runner: a step on a provider", () => {
           assert.equal([res.stdout, res.stderr, ...texts].join("\n").includes(standIn.key), false);
           return res;
         };
-        const record = () => readReviewRunsSnapshot({ dataDir })[0];
+        const record = () => {
+          const dir = path.join(dataDir, "review-runs");
+          const files = fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
+          assert.equal(files.length, 1);
+          return JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8"));
+        };
         return fn({ ...fixture, ...standIn, review, record });
       },
       { routing: chainRouting(chain) }
@@ -1880,7 +1884,7 @@ describe("blind-review runner: a step on a provider", () => {
   for (const [label, extra, model, effort, sent] of [
     ["takes the model and the effort of the only configured step", [], "deepseek-flash", "max", "max"],
     ["takes --effort over the effort of that step", ["--effort", "low"], "deepseek-flash", "low", "low"],
-    ["with --model does not take the effort of that step", ["--model", "deepseek-v4-pro"], "deepseek-v4-pro", null, "high"],
+    ["with --model does not take the effort of that step", ["--model", "deepseek-v4-pro"], "deepseek-v4-pro", null, undefined],
   ]) {
     it(`--backend deepseek ${label}`, async (t) => {
       await withProvider(t, [AGY_STEP, DEEPSEEK_STEP], async ({ requests, review, assertState }) => {

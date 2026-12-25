@@ -10,7 +10,6 @@ import {
   readFdBounded,
   runPlanReview,
 } from "../scripts/run-plan-review.mjs";
-import { readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
 import { isolatedEnv, mkTemp, providerStandIn, runNode, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1295,10 +1294,15 @@ describe("plan-review runner: a step on a provider", () => {
     await withFixture(
       (fixture) => {
         const { iso, planPath, dataDir } = fixture;
-        const record = () => readReviewRunsSnapshot({ dataDir })[0];
+        const record = () => {
+          const dir = path.join(dataDir, "review-runs");
+          const files = fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
+          assert.equal(files.length, 1);
+          return JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8"));
+        };
         const review = async (args = [], env = {}) => {
           const res = await runNodeAsync(RUNNER_PATH, ["--plan", planPath, "--json", ...args], { env: { ...iso.env, ...standIn.env, ...env } });
-          assert.equal([res.stdout, res.stderr, JSON.stringify(record() ?? null)].join("\n").includes(standIn.key), false);
+          assert.equal([res.stdout, res.stderr, JSON.stringify(record())].join("\n").includes(standIn.key), false);
           return res;
         };
         return fn({ ...fixture, ...standIn, review, record });
@@ -1364,7 +1368,7 @@ describe("plan-review runner: a step on a provider", () => {
     ["--model with --backend auto changes a chain of one provider step", ["--model", "deepseek-v4-pro"], "deepseek-v4-pro", "max", "max"],
     ["--backend deepseek takes the only configured step", ["--backend", "deepseek"], "deepseek-flash", "max", "max"],
     ["--backend deepseek takes --effort", ["--backend", "deepseek", "--effort", "low"], "deepseek-flash", "low", "low"],
-    ["--backend deepseek takes --model", ["--backend", "deepseek", "--model", "deepseek-v4-pro"], "deepseek-v4-pro", null, "high"],
+    ["--backend deepseek takes --model", ["--backend", "deepseek", "--model", "deepseek-v4-pro"], "deepseek-v4-pro", null, undefined],
   ]) {
     it(label, async (t) => {
       await withProvider(t, [DEEPSEEK_STEP], async ({ requests, review }) => {
