@@ -5,7 +5,7 @@ description: Interactive first-run setup and reconfiguration wizard for ignis-sw
 
 # Ignis Onboarding — First-Run Setup & Reconfiguration
 
-Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, Memtrace, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill.
+Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, Memtrace, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill. The Ignis Workers panel has the same setup under Settings; the user may choose it.
 
 ## Step 0 — Find the broker CLI
 
@@ -123,7 +123,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
 
 8. **Q8 — Internal Quota (`agy`) Models & Custom Chain Steps (`is_multi_select: false` — ONLY when Q3 or Q5 includes `agy` selection or a custom chain)**
    - Question: *"Which probed Antigravity (`agy`) model slugs should fill the internal-quota steps (or custom chain steps)?"*
-   - Present the probed `agy.claudeModels` (e.g. `claude-opus-5-5-medium`), `agy.geminiNeonModels` (e.g. `gemini-4-neon-high`) and `agy.geminiCarbonModels` neutrally. When offering a Carbon slug, show the Carbon cost notice from Q3. If `--probe` found no `agy` models, note that `agy` was unavailable or returned no allowed models and let the user supply a slug the review accepts, or use a step on an external CLI or a worker provider instead.
+   - Present the probed `agy.claudeModels` (e.g. `claude-opus-5-5-medium`), `agy.geminiNeonModels` (e.g. `gemini-4-neon-high`) and `agy.geminiCarbonModels` neutrally. When offering a Carbon slug, show the Carbon cost notice from Q3. If `--probe` found no allowed `agy` model, say so and let the user supply a slug the review accepts, or use a step on an external CLI or a worker provider instead.
    - For `"Custom fallback chain"`, confirm 1–5 ordered steps (`{ provider, model, effort }`: `provider` is `claude`, `codex`, `agy`, or the id of a worker provider; `codex` and `agy` take no `effort`; `agy` requires an explicit model slug; among Gemini only Neon or Carbon).
    - **A step on a worker provider** runs with the user's own key, and the provider bills each review; `workers.enabled` can stay `false`. Offer only providers that are `true` in `workers.keys`. For another one, show the `key set <id>` command of Q7 for a terminal of the user's own; the key never goes in the chat. Let the user pick a model from `node "<broker-cli-dir>/ignis-workers.mjs" models --provider <id>`. When it has effort levels, always ask for one and name its default, if it has one; otherwise save `effort: null`. The save checks these steps. Then offer the smoke test of Q9.
 
@@ -138,7 +138,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
 
 ## Step 3 — Apply Configuration Automatically
 
-Execute the setup commands on the user's behalf based on their answers.
+Run the setup commands for the user, from their answers.
 
 1. **Register Managed MCPs.** `register-mcp` reads `~/.gemini/config/mcp_config.json` (or `--from <path>`), moves literal `env`/`headers` secrets into `~/.ignis-broker/.env` as `IGNIS_<SERVER>_<KEY>`, and merges into `~/.ignis-broker/servers.json` (a server with the same name is replaced, and re-registering resets its `--per-workspace` and `--cli-fallback` settings, so pass them again). Pool a server per workspace with `--per-workspace <names>`: list the servers whose `suggestedPerWorkspace` is true in the probe, and let the user add or drop names. The flag takes a comma-separated list; a bare `--per-workspace` is ignored. Omit it when no registered server is suggested.
    - All discovered MCPs:

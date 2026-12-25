@@ -77,6 +77,18 @@ When enabled, `SessionStart` checks for newer stable releases at most once every
 
 On your first interactive session in a project workspace, `ignis-swarm` prompts you to run **`/ignis-onboarding`** (you can also run it any time to reconfigure). Subagents and `/swarm` workers never receive onboarding prompts.
 
+A new user can start in either place: open the Ignis Workers panel and press **Start setup**, or run `/ignis-onboarding` in the chat.
+
+**In the panel.** Ask the agent to open the Ignis Workers panel (it calls `worker_board`). The first screen offers **Start setup** until the setup is done or skipped. The setup asks one question per screen. Keys and MCP servers are saved at once, and everything else at the end. The **Settings** tab changes the same settings later:
+
+- provider keys: add, replace or remove
+- workers: on or off, provider, model, effort, how many at once, sandbox
+- the steps of the code review and of the plan review
+- MCP servers: add them to the broker
+- Memtrace, update alerts, `/boost` and `/teamwork`, and the transcript size of the compaction notice
+
+Changes in Settings are saved with **Save**; keys and MCP servers are saved at once. A key is typed in the panel or in a terminal of your own, never in the chat. A key that is set in the environment is changed where it is set. The panel does not offer to trust a repository's broker config and does not set up a project: the chat skills do that.
+
 The wizard probes your environment (with secrets redacted), briefs you neutrally before every question (no default labels), and configures 7 areas across Batch 1 (Q1–Q7) + conditional Batch 2 (Q8–Q9), saved to `~/.ignis-broker/onboarding.json`:
 
 1. **Managed MCP Servers (Q1)** — Selectively register discovered MCP servers into `ignis-broker` without modifying your existing `~/.gemini/config/mcp_config.json`.
@@ -221,7 +233,7 @@ The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mi
 - **Native `/swarm` (read-only observer):** Tracks the active swarm roster, board messages, per-member token usage, and read-only worktree diffs for `share`/`branch` workers without mutating host swarm state.
 - **Opt-in ACP workers on your own provider key:** When enabled via `/ignis-onboarding` (Q7), dispatches workers on the provider and model you choose over unmodified `agy acp` (ToS-compliant: zero OAuth extraction, routed through a `127.0.0.1` loopback gateway with an ephemeral Bearer token per worker). See [Worker providers](#worker-providers).
 - **Level 2 external/chain reviewers (`claude`, `codex`, `agy`, worker providers):** Shows live streaming output, fallback-chain attempts, and cooperative cancel controls for active plan, blind, and acceptance review runs.
-- **Saved worker settings:** Plugin workers are off until you turn them on in `/ignis-onboarding` (Q7); until then a spawn is refused. The saved settings are read at each spawn, so a change needs no restart. A spawn that names no `model` or `sandbox` uses the saved ones (the saved model only when it also names no other provider), and the saved effort goes with the saved model. The saved `maxWorkers` limits how many are open at once; a worker that waits for a message counts until `worker_stop`. A changed key in `~/.ignis-broker/.env` is used from the next spawn of that provider, without a restart. A key in the environment of the broker daemon wins over that file, and changing it needs a restart of the daemon.
+- **Saved worker settings:** Plugin workers are off until you turn them on in the Settings tab of the Ignis Workers panel or in `/ignis-onboarding` (Q7); until then a spawn is refused. The saved settings are read at each spawn, so a change needs no restart. A spawn that names no `model` or `sandbox` uses the saved ones (the saved model only when it also names no other provider), and the saved effort goes with the saved model. The saved `maxWorkers` limits how many are open at once; a worker that waits for a message counts until `worker_stop`. A changed key in `~/.ignis-broker/.env` is used from the next spawn of that provider, without a restart. A key in the environment of the broker daemon wins over that file, and changing it needs a restart of the daemon.
 - **Worker permissions:** outside `permissionMode: "full"`, a worker's requests to read, search or write outside its workspace are refused. A refusal can end the turn; when there is no other answer, the result says what was refused, and the next `worker_send` continues. These checks have limits: see [SECURITY.md](SECURITY.md).
 - **Worker MCP tools (`ignis-swarm_broker`):** `worker_board`, `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, and `worker_stop`. `worker_cancel` ends a running turn; it fails when no turn is running. To end the worker itself, use `worker_stop`. `worker_status` of one worker gives its newest events, up to 64 KB; `eventsLeftOut` counts the older ones it left out.
 - **Removing a worktree:** apply the diff first, and read what the answer leaves out: `submodulesNotApplied` names submodules whose change was not applied, and `nestedRepos` names new folders that are git repositories of their own. Both exist only in the worktree, so save them first. When `worker_stop` with `removeWorktree: true` answers a `worktreeError` that is not null, the folder is still there, mostly because a program still uses it: end that program and repeat that stop. Repeat it also after deleting the folder by hand. Until then the worker gives no diff, and its ID stays taken. The Diff tab of the panel shows the same reason and a button, Retry removal, that repeats that stop. It deletes the folder with all changes in it that were not applied. The broker forgets its workers when its daemon ends, and then their folders stay. After a failed removal, take what you still need from the folder, delete it by hand and run `git worktree prune` in the repository. In any other case the folder can hold the only copy of the worker's changes: look at `git status --ignored` and `git log` in it, save what you need (commits on a branch), and then run `git worktree remove --force <folder>` in the repository.
@@ -230,11 +242,11 @@ The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mi
 
 ### Worker providers
 
-Plugin workers are coding workers that run on a model you pay for yourself. They are optional and off by default. Turn them on in `/ignis-onboarding` (Q7). The Phase 0 and Phase 4 reviewers use these providers only through a step of their chain, also when workers are off.
+Plugin workers are coding workers that run on a model you pay for yourself. They are optional and off by default. Turn them on in the Settings tab of the Ignis Workers panel or in `/ignis-onboarding` (Q7). The Phase 0 and Phase 4 reviewers use these providers only through a step of their chain, also when workers are off.
 
 `ignis-workers` is not a command on your `PATH`. Run the script of the installed plugin, where `<plugin-root>` is the plugin folder, normally `~/.gemini/config/plugins/ignis-swarm` (`%USERPROFILE%\.gemini\config\plugins\ignis-swarm` on Windows). Onboarding shows the command with the full path.
 
-**1. Save a key.** Run this in a terminal of your own, and never paste a key into a chat:
+**1. Save a key.** Type it in the Settings tab of the Ignis Workers panel, or run this in a terminal of your own. Never paste a key into a chat:
 
 ```bash
 node "<plugin-root>/scripts/ignis-workers.mjs" key set <provider>   # deepseek, openrouter, opencode, commandcode or anthropic
