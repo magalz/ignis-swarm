@@ -220,14 +220,22 @@ function readChatUsage(usage) {
   };
 }
 
-function usageReporter({ onUsage }) {
+function trackUsage({ onUsage }, signal) {
+  let usage = null;
   let reported = false;
-  return (usage) => {
+  const report = () => {
     if (reported) return;
     reported = true;
     try {
       onUsage?.({ usage });
     } catch {}
+  };
+  signal.addEventListener("abort", report, { once: true });
+  return {
+    read(raw) {
+      usage = readChatUsage(raw) ?? usage;
+    },
+    report,
   };
 }
 
@@ -607,16 +615,16 @@ export class DeepSeekGateway {
       }
 
       const contentType = upstreamRes.headers.get("content-type") || "";
-      const reportUsage = usageReporter(route);
+      const routeUsage = trackUsage(route, controller.signal);
       try {
         if (contentType.includes("text/event-stream") && upstreamRes.body) {
-          await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel, reportUsage);
+          await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
           return;
         }
 
-        await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, reportUsage);
+        await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
       } finally {
-        reportUsage(null);
+        routeUsage.report();
       }
     } catch (err) {
       if (controller.signal.aborted) {
@@ -636,7 +644,7 @@ export class DeepSeekGateway {
     }
   }
 
-  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel, reportUsage) {
+  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
     res.writeHead(upstreamRes.status, {
       "Content-Type": contentType,
       "Cache-Control": "no-cache",
@@ -648,13 +656,12 @@ export class DeepSeekGateway {
     let pending = Buffer.alloc(0);
     let failed = false;
     let lastUsage = null;
-    let readUsage = null;
     let responseModel = requestedModel;
 
     const handleSsePayload = (data) => {
       if (data === "[DONE]") {
         if (!failed) this.#rememberReasoning(route, answer);
-        reportUsage(readUsage);
+        routeUsage.report();
         return null;
       }
       const parsed = parseJsonSafe(data);
@@ -664,7 +671,7 @@ export class DeepSeekGateway {
       }
       if (parsed.usage && typeof parsed.usage === "object") {
         lastUsage = parsed.usage;
-        readUsage = readChatUsage(parsed.usage) ?? readUsage;
+        routeUsage.read(parsed.usage);
       }
       const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
       for (const choice of choices) {
@@ -713,7 +720,7 @@ export class DeepSeekGateway {
       forwardLines(pending);
     } finally {
       reader.releaseLock();
-      reportUsage(readUsage);
+      routeUsage.report();
     }
 
     this.#emitUsage(responseModel, lastUsage);
@@ -723,10 +730,11 @@ export class DeepSeekGateway {
     }
   }
 
-  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, reportUsage) {
+  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
     const rawText = await upstreamRes.text();
     const parsed = parseJsonSafe(rawText);
-    reportUsage(readChatUsage(parsed?.usage));
+    routeUsage.read(parsed?.usage);
+    routeUsage.report();
     if (parsed && typeof parsed === "object") {
       const responseModel = typeof parsed.model === "string" ? parsed.model : requestedModel;
       const choices = Array.isArray(parsed.choices) && !parsed.error ? parsed.choices : [];
