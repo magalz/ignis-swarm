@@ -1025,6 +1025,21 @@ test("a second save keeps its own bar for the whole time", async () => {
   assert.equal(bar(panel).hidden, true);
 });
 
+test("damaged settings read right after a save show their message, and the old bar does nothing", async () => {
+  const damaged = { path: "C:/data/onboarding.json", message: "onboarding.json is not valid JSON", resetCommand: "broker onboarding --reset" };
+  let isDamaged = false;
+  const read = (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: state.settings, ...(isDamaged ? { settings: null, damaged } : {}) });
+  const panel = await openSettings({ answers: { read } });
+  await changeWorkers(panel, "2");
+  await save(panel);
+  isDamaged = true;
+  panel.byId.get("nav-workers").click();
+  panel.byId.get("nav-settings").click();
+  await until("the damage is shown", () => textOf(panel).includes(damaged.message));
+  panel.advanceTime(SAVED_BAR_MS);
+  assert.ok(textOf(panel).includes(damaged.resetCommand));
+});
+
 function groupsOf(node, itemClass) {
   const groups = [];
   for (const child of node.children) {
@@ -1050,7 +1065,15 @@ const LATEST = [
   "openai/gpt-5.2",
   "x-ai/grok-4.7",
   "vendor/plain",
+  "vendor/plain-1",
   "other/deepseek-v4-flash",
+  "cohere/command-r",
+  "cohere/command-r-08-2024",
+  "cohere/command-r-03-2025",
+  "vendor/model-4",
+  "vendor/model-4.0",
+  "mistralai/mixtral-8x7b-instruct",
+  "mistralai/mixtral-8x22b-instruct",
 ];
 const OLDER = [
   "claude-opus-5-20260514",

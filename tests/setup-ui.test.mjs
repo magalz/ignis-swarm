@@ -538,6 +538,24 @@ test("DeepSeek without a key offers its two models", async () => {
   onStep(panel, "Code review");
 });
 
+test("the saved DeepSeek model is apart when the list has a newer version of it", async () => {
+  const settings = { ...DONE, workers: { ...DONE.workers, defaultModel: "deepseek-v3-pro" } };
+  const read = (_, state) => ({
+    version: 1,
+    settings: state.settings,
+    warnings: [],
+    damaged: null,
+    providers: PROVIDERS.map((entry) => ({ ...entry, key: "none" })),
+    limits: { maxWorkers: 8, chainSteps: 5, reviewEfforts: ["medium"] },
+  });
+  const panel = await startFound({ settings, answers: { read } });
+  for (let i = 0; i < 12 && !/Which model\?/.test(textOf(panel)); i += 1) {
+    press(panel, buttonNames(panel).includes("Later") ? "Later" : "Next");
+  }
+  assert.deepEqual(rootOf(panel).querySelectorAll(".model-group").map((node) => node.textContent), ["Latest", "Older versions"]);
+  assert.equal(option(panel, "deepseek-v3-pro").checked, true);
+});
+
 test("a key that is typed in the setup is in no message, no text and no answer", async () => {
   const panel = await startFound();
   await toReview(panel, { workers: "Yes" });
