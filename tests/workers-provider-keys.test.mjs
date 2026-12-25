@@ -614,7 +614,7 @@ test("saveProviderKey and removeProviderKey warn when the environment has the sa
 
 test("saveProviderKey says where to turn the workers on in the panel", async (t) => {
   const { save } = await panelSetup(t, { workers: false });
-  assert.deepEqual((await save()).warnings, ["The workers are off. Turn them on in Settings."]);
+  assert.deepEqual((await save()).warnings, ["The workers are off. They start when you turn them on and save."]);
 });
 
 test("saveProviderKey says that it saved the key when the worker settings are damaged", async (t) => {

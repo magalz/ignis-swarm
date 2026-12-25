@@ -416,3 +416,7 @@
 .setup-step > .settings-live {
   padding-bottom: 0;
 }
+
+#setup-notice {
+  margin: 8px 12px 0;
+}

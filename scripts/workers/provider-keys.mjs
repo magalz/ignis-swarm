@@ -182,7 +182,7 @@ async function checkAndSave({ entry, key, home, env, unchecked }) {
 
 export async function saveProviderKey({ entry, key, home, dataDir, env, unchecked = false }) {
   const result = await checkAndSave({ entry, key, home, env, unchecked });
-  if (result.saved) result.warnings.push(...workersNote(dataDir, "Turn them on in Settings."));
+  if (result.saved) result.warnings.push(...workersNote(dataDir, "They start when you turn them on and save."));
   return result;
 }
 
