@@ -226,6 +226,97 @@ test("onboarding --probe lists the visible Sol models of the Codex models cache,
   });
 });
 
+test("onboarding --probe offers the newest two versions of each visible Codex model, Sol first", () => {
+  withIso((iso) => {
+    const names = ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5-luna", "gpt-5.10-sol", "gpt-6-sol", "gpt-5.9-sol"];
+    const refused = ["", " ", "gpt 7", "g".repeat(65), "pro", "gemini-4-helium"];
+    const visible = [...names, ...refused].map((slug) => ({ slug, visibility: "list" }));
+    const models = [...visible, { slug: "gpt-7-sol", visibility: "hide" }];
+    fs.writeFileSync(path.join(iso.dirs.codexHome, "models_cache.json"), JSON.stringify({ models }));
+    assert.deepEqual(probeWithPath(iso, iso.dirs.root).codex.models, [
+      "gpt-6-sol",
+      "gpt-5.10-sol",
+      "gpt-6-luna",
+      "gpt-5.6-luna",
+      "gpt-5.6-terra",
+    ]);
+  });
+});
+
+function probeWithClaudeFile(iso, content, env = {}) {
+  fs.writeFileSync(path.join(iso.dirs.home, ".claude.json"), content);
+  const mcpPath = writeMcpConfig(iso, {});
+  return cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env: { ...iso.env, PATH: iso.dirs.root, ...env } });
+}
+
+const RELEASED_CLAUDE_MODELS = [
+  "claude-opus-5-6",
+  "claude-opus-5-5",
+  "claude-sonnet-5-6",
+  "claude-sonnet-5-5",
+  "claude-fable-5-2",
+  "claude-fable-5-1",
+];
+
+function claudeFile(names) {
+  return JSON.stringify({ oauthAccount: { emailAddress: "hidden-address" }, additionalModelCostsCache: Object.fromEntries(names.map((name) => [name, {}])) });
+}
+
+test("onboarding --probe offers the newest two versions of each Claude model that Claude Code knows", () => {
+  withIso((iso) => {
+    const known = ["claude-opus-5-10", "claude-opus-6", "claude-opus-4-5-20251101", "claude-haiku-4-5-20251001", "claude-haiku-5-5", "claude-haiku-3-5", "other", "claude-opus-6 --flag"];
+    const probed = probeWithClaudeFile(iso, claudeFile(known));
+    assert.deepEqual(probed.claude, {
+      models: [
+        "claude-opus-6",
+        "claude-opus-5-10",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-5",
+        "claude-fable-5-2",
+        "claude-fable-5-1",
+        "claude-haiku-5-5",
+        "claude-haiku-4-5-20251001",
+      ],
+    });
+    assert.ok(!JSON.stringify(probed).includes("hidden-address"), "the account of the user is in the answer");
+  });
+});
+
+test("onboarding --probe prefers the Claude name without a date, then the newest date", () => {
+  withIso((iso) => {
+    const known = ["claude-opus-7-20260101", "claude-opus-7", "claude-opus-6-20260101", "claude-opus-6-20260601"];
+    const { models } = probeWithClaudeFile(iso, claudeFile(known)).claude;
+    assert.deepEqual(models.slice(0, 2), ["claude-opus-7", "claude-opus-6-20260601"]);
+  });
+});
+
+test("onboarding --probe leaves out a Claude name that a review step refuses", () => {
+  withIso((iso) => {
+    const known = ["claude-" + "x".repeat(70) + "-9", "claude-helium-9"];
+    assert.deepEqual(probeWithClaudeFile(iso, claudeFile(known)).claude.models, RELEASED_CLAUDE_MODELS);
+  });
+});
+
+test("onboarding --probe offers the Claude models of this release when Claude Code has no list", () => {
+  withIso((iso) => {
+    for (const content of ["not json", "[]", "{}", '{"additionalModelCostsCache":[]}', '{"additionalModelCostsCache":null}']) {
+      assert.deepEqual(probeWithClaudeFile(iso, content).claude.models, RELEASED_CLAUDE_MODELS, content);
+    }
+    fs.rmSync(path.join(iso.dirs.home, ".claude.json"));
+    assert.deepEqual(probeWithPath(iso, iso.dirs.root).claude.models, RELEASED_CLAUDE_MODELS);
+  });
+});
+
+test("onboarding --probe reads the list of Claude Code in CLAUDE_CONFIG_DIR", () => {
+  withIso((iso) => {
+    const dir = path.join(iso.dirs.root, "claude-config");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, ".claude.json"), claudeFile(["claude-opus-7"]));
+    const { models } = probeWithClaudeFile(iso, claudeFile(["claude-opus-8"]), { CLAUDE_CONFIG_DIR: dir }).claude;
+    assert.deepEqual(models.slice(0, 2), ["claude-opus-7", "claude-opus-5-6"]);
+  });
+});
+
 test("onboarding --probe lists the other visible Codex models", () => {
   withIso((iso) => {
     assert.deepEqual(probeWithCodexFiles(iso).codex.otherModels, ["o4-mini"]);

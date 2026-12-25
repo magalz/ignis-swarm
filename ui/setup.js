@@ -183,9 +183,10 @@
     }
 
     function slotOptions(slot) {
-      const { clis, agy, codex } = store.detected;
+      const { clis, agy, claude, codex } = store.detected;
       if (slot === "external") return REVIEW_CLIS.filter((id) => clis[id]);
-      if (slot === "codex") return [null, ...codex.solModels];
+      if (slot === "claudeCode") return [null, ...claude.models];
+      if (slot === "codex") return [null, ...codex.models];
       if (slot === "claude") return agy.claudeModels;
       return agy.geminiNeonModels.length > 0 ? [...agy.geminiNeonModels, ...agy.geminiCarbonModels] : [];
     }
@@ -194,7 +195,7 @@
       const options = slotOptions(slot);
       const { picks } = answers.review;
       if (options.includes(picks[slot])) return picks[slot];
-      if (options.length === 1) return options[0];
+      if (options.length === 1 || slot === "claudeCode") return options[0];
       return slot === "gemini" ? store.detected.agy.geminiNeonModels.find((id) => id.endsWith("-high")) : undefined;
     }
 
@@ -202,7 +203,7 @@
       return PRESETS[kind].map((slot) => {
         if (slot !== "external") return { provider: "agy", model: pickOf(slot), effort: null };
         const provider = pickOf("external");
-        if (provider === "claude") return { provider, model: null, effort: "medium" };
+        if (provider === "claude") return { provider, model: pickOf("claudeCode"), effort: "medium" };
         return { provider, model: provider && pickOf("codex"), effort: null };
       });
     }
@@ -222,7 +223,7 @@
     function presetEditor(kind) {
       const { review } = answers;
       const list = el("div");
-      const codexArea = el("div");
+      const programArea = el("div");
       const pick = (slot, legend, labelOf = (id) => id) => {
         const options = slotOptions(slot);
         if (options.length < 2) return null;
@@ -234,7 +235,7 @@
           onChange: (id) => {
             review.picks[slot] = id;
             update();
-            if (slot === "external") renderCodex();
+            if (slot === "external") renderProgramModel();
           },
         });
       };
@@ -245,19 +246,25 @@
         refresh();
       }
 
-      function renderCodex() {
+      function programModel() {
+        const program = PRESETS[kind].includes("external") && pickOf("external");
+        if (program === "claude") return pick("claudeCode", "Model of Claude Code", (id) => id ?? "The latest Opus");
+        if (program !== "codex") return null;
         const configured = store.detected.codex.configDefaultModel;
         const ownModel = "The model of its own settings" + (configured ? " (" + configured + ")" : "");
-        const isUsed = PRESETS[kind].includes("external") && pickOf("external") === "codex";
-        codexArea.replaceChildren(...[isUsed && pick("codex", "Model of Codex", (id) => id ?? ownModel)].filter(Boolean));
+        return pick("codex", "Model of Codex", (id) => id ?? ownModel);
+      }
+
+      function renderProgramModel() {
+        programArea.replaceChildren(...[programModel()].filter(Boolean));
       }
 
       update();
-      renderCodex();
+      renderProgramModel();
       return el("div", { className: "settings-stack" }, [
         list,
         PRESETS[kind].includes("external") && pick("external", "Program of step 1", (id) => PROGRAMS[id]),
-        codexArea,
+        programArea,
         PRESETS[kind].includes("claude") && pick("claude", "Claude model"),
         pick("gemini", "Gemini model"),
       ]);
