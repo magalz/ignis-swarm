@@ -46,7 +46,7 @@ test("every list of the provider is asked for with the key, and one that failed 
       return lists.models.data;
     },
   });
-  assert.deepEqual(await list(), { models: [SPEC], source: "live", error: null });
+  assert.deepEqual(await list(), { models: [SPEC], source: "live", error: null, incomplete: "HTTP 500" });
   assert.deepEqual(seen, { models: { data: [SPEC] }, plan: null });
   assert.deepEqual(server.requests.map((r) => [r.method, r.url, r.authorization]).sort(), [
     ["GET", "/list", `Bearer ${KEY}`],
@@ -198,6 +198,18 @@ test("steps that their provider can run give no notice, and each provider is ask
   ]);
   assert.deepEqual(notices, []);
   assert.deepEqual(asked, [["openrouter", KEY], ["opencode", "sk-other"]]);
+});
+
+test("a step is not checked against a list with a part missing", async (t) => {
+  const { notices } = await checkSteps(
+    t,
+    [{ ...STEP, effort: "high" }, STEP, { ...STEP, model: "maker/none" }],
+    () => ({ ...listOf({ ...SPEC, efforts: null, defaultEffort: null }), incomplete: "HTTP 500" }),
+  );
+  assert.deepEqual(
+    notices,
+    [0, 1, 2].map((i) => `chain[${i}] was not checked: A part of the model list of OpenRouter could not be read: HTTP 500`),
+  );
 });
 
 test("a step without an effort is refused with the levels of its model, and with the default when there is one", async (t) => {
