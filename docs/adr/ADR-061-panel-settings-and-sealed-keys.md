@@ -52,7 +52,7 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 - Antigravity: what `agy models` lists.
 - Claude Code and Codex: the newest two versions of each model. Neither program has a command that lists its models, so `detect` reads the names from the files they keep: `additionalModelCostsCache` in `.claude.json`, and `models_cache.json`. Only the names leave the Claude file.
 - These files are not documented. The plugin also has a list of its own, read at each release: it completes the Claude file, and it completes a Codex file that is older than it. A newer Codex file is used alone, because it holds what the account can use. An empty field stays the latest Opus, and a name can always be typed.
-- In the list of a provider, a newer version of the same model comes before the older one.
+- Every list has two groups, "Latest" and "Older versions". A model is latest until a newer version of the same name exists, whatever its age. The providers do not say this, so the panel reads the version in the name: a date or a size (`-20260514`, `-70b`) is not a version. A name that it cannot compare stays in "Latest".
 
 ### Drafts and polling
 - Settings keeps the changes in the panel until Save. Keys and MCP servers are saved at once.

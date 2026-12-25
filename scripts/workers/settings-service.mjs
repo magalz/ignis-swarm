@@ -24,7 +24,6 @@ import { READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
 const BROKER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "ignis-broker.mjs");
 const DETECT_TIMEOUT_MS = 60_000;
 const DETECT_MAX_BYTES = 8 * 1024 * 1024;
-const MODEL_VERSION_RE = /\d+(?:[.-]\d+)*/;
 const NOT_FROM_PANEL = "This change did not come from the panel. Close the panel and open it again.";
 const ARGUMENTS = new Set([
   "action",
@@ -120,25 +119,6 @@ function modelOf(model) {
   };
 }
 
-function versionsOf(id) {
-  return (MODEL_VERSION_RE.exec(id)?.[0].match(/\d+/g) ?? []).map(Number);
-}
-
-function compareNewestFirst(a, b) {
-  const [ours, theirs] = [versionsOf(a.id), versionsOf(b.id)];
-  const at = ours.findIndex((part, i) => part !== theirs[i]);
-  return at === -1 ? theirs.length - ours.length : (theirs[at] ?? -1) - ours[at];
-}
-
-function newerVersionsFirst(models) {
-  const families = new Map();
-  for (const model of models) {
-    const family = model.id.replace(MODEL_VERSION_RE, "#");
-    families.set(family, [...(families.get(family) ?? []), model]);
-  }
-  return [...families.values()].flatMap((family) => family.sort(compareNewestFirst));
-}
-
 function detectedOf({ clis, agy, claude, codex, discoveredMcps }) {
   return {
     clis: Object.fromEntries(["claude", "codex", "memtrace", "agy"].map((name) => [name, clis[name].available])),
@@ -225,7 +205,7 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
   const models = async ({ provider }) => {
     const { id } = requireProvider(provider);
     const [list] = await readProviderModels({ home, env, provider: id });
-    return { ...pick(list, ["id", "label", "source", "error", "incomplete"]), models: newerVersionsFirst(list.models).map(modelOf) };
+    return { ...pick(list, ["id", "label", "source", "error", "incomplete"]), models: list.models.map(modelOf) };
   };
 
   const save = async ({ patch }) => {

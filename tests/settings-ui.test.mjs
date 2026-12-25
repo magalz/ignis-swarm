@@ -635,14 +635,14 @@ test("a snapshot of the workers does not touch the form", async () => {
   assert.equal(panel.byId.get("telemetry-bar").hidden, true);
 });
 
-test("the model list is searched, shows 50 rows with context and prices, and counts the others", async () => {
+test("the model list is searched, shows 100 rows with context and prices, and counts the others", async () => {
   const models = Array.from({ length: 120 }, (_, i) => model(`vendor/model-n${String(i).padStart(3, "0")}x`));
   const panel = await openSettings({ answers: { models: () => ({ id: "deepseek", label: "DeepSeek", source: "live", error: null, incomplete: null, models }) } });
   const workers = section(panel, "workers");
   button(workers, "Change the model").click();
   await until("the list is open", () => workers.querySelectorAll(".model-row").length > 0);
-  assert.equal(workers.querySelectorAll(".model-row").length, 50);
-  assert.match(workers.textContent, /70 more models match/);
+  assert.equal(workers.querySelectorAll(".model-row").length, 100);
+  assert.match(workers.textContent, /20 more models match/);
   assert.match(workers.querySelector(".model-row").textContent, /vendor\/model-n000x.*1M context.*\$0\.14 in, \$0\.28 out per 1M.*high, max/);
   type(labelled(workers, "Search"), "MODEL-N11");
   assert.equal(workers.querySelectorAll(".model-row").length, 10);
@@ -997,7 +997,7 @@ test("the bar of a save goes away by itself after some seconds", async () => {
   assert.equal(bar(panel).hidden, true);
   const title = panel.document.activeElement;
   assert.equal(title.id, "settings-title", "the focus does not stay in a hidden bar");
-  assert.deepEqual(title.focusOptions, { preventScroll: true });
+  assert.equal(title.focusOptions?.preventScroll, true);
 });
 
 test("the bar goes away without taking the focus from another control", async () => {

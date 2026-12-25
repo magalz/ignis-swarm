@@ -7,8 +7,11 @@
   const settingsTitle = document.getElementById("settings-title");
   const setupNotice = document.getElementById("setup-notice");
 
-  const MAX_MODEL_ROWS = 50;
+  const MAX_MODEL_ROWS = 100;
   const SAVED_BAR_MS = 5000;
+  const MODEL_DATE = /-(?:\d{8}|\d{4}(?:-\d{2}-\d{2})?)(?=[-:]|$)/;
+  const MODEL_VERSION = /\d+(?:\.\d+)*(?![\d.]*[bx])(?:-\d{1,2}(?=[-:]|$))?/;
+  const DECIMAL_MINOR = /\.([2-9])0$/;
   const SAVE_TIMEOUT_MS = 90_000;
   const DETECT_TIMEOUT_MS = 90_000;
   const CLI_LABELS = { agy: "Antigravity", claude: "Claude Code", codex: "Codex" };
@@ -109,6 +112,47 @@
     ]);
   }
 
+  function splitModelId(id) {
+    const at = id.lastIndexOf("/") + 1;
+    const vendor = id.slice(0, at).toLowerCase();
+    const name = id.slice(at).toLowerCase().replace(MODEL_DATE, "");
+    const version = (MODEL_VERSION.exec(name)?.[0] ?? "").replace(DECIMAL_MINOR, ".$1");
+    const words = name.replace(MODEL_VERSION, "#").split(/[-:]/).filter((word) => word !== "#");
+    return { family: vendor + words.sort().join("-"), version: (version.match(/\d+/g) ?? []).map(Number) };
+  }
+
+  function compareVersions(a, b) {
+    const at = Array.from({ length: Math.max(a.length, b.length) }, (_, i) => i).find((i) => a[i] !== b[i]);
+    return at === undefined ? 0 : (a[at] ?? -1) - (b[at] ?? -1);
+  }
+
+  function olderModels(ids) {
+    const parts = ids.map((id) => ({ id, ...splitModelId(id) }));
+    const newest = new Map();
+    for (const { family, version } of parts) {
+      if (!newest.has(family) || compareVersions(version, newest.get(family)) > 0) newest.set(family, version);
+    }
+    return new Set(parts.filter(({ family, version }) => compareVersions(version, newest.get(family)) < 0).map(({ id }) => id));
+  }
+
+  function modelGroups(ids, older = olderModels(ids)) {
+    const groups = [
+      { title: "Latest", ids: ids.filter((id) => !older.has(id)) },
+      { title: "Older versions", ids: ids.filter((id) => older.has(id)) },
+    ];
+    return groups.filter((group) => group.ids.length > 0).map((group) => ({ ...group, title: older.size > 0 && group.title }));
+  }
+
+  function groupTitle(title) {
+    return title && el("div", { className: "model-group", text: title });
+  }
+
+  function modelOptions(ids, labelOf) {
+    return modelGroups(ids).flatMap(({ title, ids: grouped }) =>
+      grouped.map((id, i) => ({ value: id, label: labelOf(id), title: i === 0 && title })),
+    );
+  }
+
   function choice({ name, legend, options, value, onChange }) {
     const group = name + "-" + nextName++;
     return el("fieldset", { className: "settings-choice" }, [
@@ -116,16 +160,17 @@
       el(
         "div",
         { className: "settings-choice-cards" },
-        options.map((option) => {
+        options.flatMap((option) => {
           const input = el("input", { attrs: { type: "radio", name: group }, on: { change: () => onChange(option.value) } });
           input.checked = option.value === value;
-          return el("label", { className: "settings-choice-card" }, [
+          const card = el("label", { className: "settings-choice-card" }, [
             input,
             el("span", { className: "settings-choice-text" }, [
               el("span", { text: option.label }),
               option.hint && el("span", { className: "settings-hint", text: option.hint }),
             ]),
           ]);
+          return [groupTitle(option.title), card].filter(Boolean);
         }),
       ),
     ]);
@@ -416,25 +461,31 @@
       const count = live();
       const rows = el("div", { className: "model-rows", attrs: { role: "group", "aria-label": "Models" } });
       const search = textField({ label: "Search", type: "search", onInput: renderRows });
+      const specs = new Map(models.map((spec) => [spec.id, spec]));
+      const ids = [...specs.keys()];
+      const older = olderModels(ids);
+
+      function renderRow(spec) {
+        return el(
+          "button",
+          {
+            className: "model-row" + (spec.id === model ? " selected" : ""),
+            attrs: { type: "button", "aria-pressed": spec.id === model },
+            on: { click: () => choose(spec) },
+          },
+          [el("code", { text: spec.id }), el("span", { className: "settings-hint", text: describeModel(spec) })],
+        );
+      }
 
       function renderRows(typed) {
         const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
-        const found = models.filter(({ id }) => words.every((word) => id.toLowerCase().includes(word)));
+        const found = ids.filter((id) => words.every((word) => id.toLowerCase().includes(word)));
+        const shown = modelGroups(found, older).map((group) => ({ ...group, ids: group.ids.slice(0, MAX_MODEL_ROWS) }));
         rows.hidden = found.length === 0;
         rows.replaceChildren(
-          ...found.slice(0, MAX_MODEL_ROWS).map((spec) =>
-            el(
-              "button",
-              {
-                className: "model-row" + (spec.id === model ? " selected" : ""),
-                attrs: { type: "button", "aria-pressed": spec.id === model },
-                on: { click: () => choose(spec) },
-              },
-              [el("code", { text: spec.id }), el("span", { className: "settings-hint", text: describeModel(spec) })],
-            ),
-          ),
+          ...shown.flatMap((group) => [groupTitle(group.title), ...group.ids.map((id) => renderRow(specs.get(id)))]).filter(Boolean),
         );
-        const hidden = found.length - MAX_MODEL_ROWS;
+        const hidden = found.length - shown.reduce((sum, group) => sum + group.ids.length, 0);
         if (found.length === 0) say(count, ["No model matches."]);
         else if (hidden > 0) say(count, [hidden + (hidden === 1 ? " more model matches" : " more models match") + ". Type more to find it."]);
         else say(count, []);
@@ -581,8 +632,17 @@
       });
       field.appendChild(hint);
 
+      function suggestion(id) {
+        const pickIt = () => {
+          input.value = id;
+          step.model = id;
+          onModel();
+        };
+        return button(id, pickIt, { className: "chain-suggestion" });
+      }
+
       function markChosen() {
-        for (const item of suggestions.children) item.setAttribute("aria-pressed", item.textContent === step.model);
+        for (const item of suggestions.querySelectorAll(".chain-suggestion")) item.setAttribute("aria-pressed", item.textContent === step.model);
       }
 
       function onModel() {
@@ -594,13 +654,7 @@
       onDetected(() => {
         hint.textContent = hintOf();
         suggestions.replaceChildren(
-          ...modelsOf().map((id) =>
-            button(id, () => {
-              input.value = id;
-              step.model = id;
-              onModel();
-            }, { className: "chain-suggestion" }),
-          ),
+          ...modelGroups(modelsOf()).flatMap(({ title, ids }) => [groupTitle(title), ...ids.map(suggestion)]).filter(Boolean),
         );
         markChosen();
       });
@@ -1386,5 +1440,5 @@
 
   panel.onReady(() => store.load().catch(() => {}));
 
-  window.IgnisSettings = { open, show, parts: { el, choice, keyForm, modelPicker, chainEditor, store } };
+  window.IgnisSettings = { open, show, parts: { el, choice, modelOptions, keyForm, modelPicker, chainEditor, store } };
 })();
