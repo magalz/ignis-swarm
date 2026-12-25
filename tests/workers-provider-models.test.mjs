@@ -81,7 +81,7 @@ for (const [label, answer, reason] of [
   ["an error", { status: 503, json: { error: "SECRET TEXT" } }, /HTTP 503/],
   ["a refused key", { status: 401, json: { error: "SECRET TEXT" } }, /refused the key/],
   ["no JSON", { raw: "SECRET TEXT" }, /not valid JSON/],
-  ["another shape", { json: { data: null } }, /no usable model/],
+  ["another shape", { json: { data: null } }, /no model list/],
   ["only ids that no spawn accepts", { json: { data: [{ ...SPEC, id: "SECRET TEXT" }] } }, /no usable model/],
   ["too much", { raw: `"${"x".repeat(8 * 1024 * 1024)}"` }, /8 MB/],
 ]) {
