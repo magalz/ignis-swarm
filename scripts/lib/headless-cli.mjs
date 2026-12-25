@@ -853,6 +853,10 @@ export function runSmokeTest(options) {
     : { ...result, output: redactCliText(result.output), stderr: redactCliText(result.stderr) };
 }
 
+export async function runSmokeTestAsync() {
+  return {};
+}
+
 function callForSmokeTest({
   backend,
   model = null,
