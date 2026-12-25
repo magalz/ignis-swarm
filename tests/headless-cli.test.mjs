@@ -628,7 +628,7 @@ describe("headless-cli: agy builders, parser, and acceptance helpers", () => {
     });
     assert.deepEqual(buildAgySettings({ mode: "plan" }), buildAgySettings({ mode: "blind" }));
     assert.deepEqual(buildAgySettings({ mode: "acceptance" }), {
-      agentMode: "auto",
+      agentMode: "",
       toolPermission: "proceed-in-sandbox",
       allowNonWorkspaceAccess: false,
       enableTerminalSandbox: true,
