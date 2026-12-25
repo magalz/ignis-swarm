@@ -1090,8 +1090,9 @@ const LATEST = [
   "cohere/command-r-03-2025",
   "vendor/model-4",
   "vendor/model-4.0",
+  "vendor/dated-11",
+  "mistralai/mixtral-4x7b-instruct",
   "mistralai/mixtral-8x7b-instruct",
-  "mistralai/mixtral-8x22b-instruct",
 ];
 const OLDER = [
   "claude-opus-5-20260514",
@@ -1103,6 +1104,7 @@ const OLDER = [
   "meta-llama/llama-3-70b-instruct",
   "openai/gpt-5-2025-08-07",
   "x-ai/grok-4.20",
+  "vendor/dated-10-2025-12-01",
 ];
 
 test("a list of models has the newest version of each model first, and the older versions apart", async () => {
