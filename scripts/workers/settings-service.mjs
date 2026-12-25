@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import "../lib/program-lookup.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyOnboardingInput, registerMcpServers } from "../broker/onboarding-save.mjs";
