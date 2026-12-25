@@ -214,9 +214,10 @@ export function evaluateSwarm(payload) {
   if (leadingAgy.includes(requestedModel.toLowerCase())) return null;
 
   const chainSummary = formatChainSummary(steps);
-  if (!steps.some((step) => step.provider === "agy")) {
+  const agyModels = steps.filter((step) => step.provider === "agy").map((step) => step.model.toLowerCase());
+  if (agyModels.length === 0) {
     return deny(
-      `Blocked by ignis-swarm: reviewRouting chain=[${chainSummary}] is external-CLI-only; swarm reviewer workers are disallowed (report BLOCKED if the CLI runner fails).`,
+      `Blocked by ignis-swarm: reviewRouting chain=[${chainSummary}] has no agy step, and only agy steps can run as swarm reviewers; swarm reviewer workers are disallowed (report BLOCKED if the runner fails).`,
     );
   }
 
@@ -241,8 +242,9 @@ export function evaluateSwarm(payload) {
       allowedModels: [],
     };
   }
-  if (decision.allow) return null;
+  if (decision.allow && agyModels.includes(requestedModel.toLowerCase())) return null;
 
+  const allowedModels = decision.allowedModels.filter((model) => agyModels.includes(model.toLowerCase()));
   const lines = [
     `Blocked by ignis-swarm: swarm Phase 4 reviewer \`${roleLabel(role)}\` with model "${requestedModel}" is not authorized yet (chain=[${chainSummary}]).`,
   ];
@@ -258,8 +260,8 @@ export function evaluateSwarm(payload) {
     lines.push(...decision.errors.map(({ dir, message }) => `- ${dir ?? "(no directory)"}: ${message}`));
   }
   if (decision.missing.length === 0 && decision.errors.length === 0) {
-    if (decision.allowedModels.length > 0) {
-      lines.push(`Authorized swarm handoff models for this HEAD: ${decision.allowedModels.join(", ")}.`);
+    if (allowedModels.length > 0) {
+      lines.push(`Authorized swarm handoff models for this HEAD: ${allowedModels.join(", ")}.`);
     } else if (decision.roots.length > 0) {
       lines.push("No fresh swarm_handoff authorizes this model at the current HEAD. Run:");
       lines.push(
