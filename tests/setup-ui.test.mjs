@@ -172,7 +172,7 @@ const press = (panel, name) => {
 };
 const option = (panel, name) => {
   const labels = rootOf(panel).querySelectorAll("label").filter(isShown);
-  const label = labels.find((node) => node.textContent.startsWith(name));
+  const label = labels.find((node) => node.textContent === name) ?? labels.find((node) => node.textContent.startsWith(name));
   assert.ok(label, `the option "${name}" is shown; there are: ${labels.map((node) => node.textContent).join(" | ")}`);
   return label.querySelector("input") ?? label.querySelector("select");
 };

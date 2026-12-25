@@ -242,7 +242,7 @@ test("onboarding --probe offers the newest two versions of each visible Codex mo
 });
 
 function probeWithClaudeFile(iso, content, env = {}) {
-  fs.writeFileSync(path.join(iso.dirs.brokerHome, ".claude.json"), content);
+  fs.writeFileSync(path.join(iso.dirs.home, ".claude.json"), content);
   const mcpPath = writeMcpConfig(iso, {});
   return cliJson(iso, ["onboarding", "--probe", "--from", mcpPath], { env: { ...iso.env, PATH: iso.dirs.root, ...env } });
 }
@@ -285,7 +285,7 @@ test("onboarding --probe offers the Claude models of this release when Claude Co
     for (const content of ["not json", "[]", "{}", '{"additionalModelCostsCache":[]}', '{"additionalModelCostsCache":null}']) {
       assert.deepEqual(probeWithClaudeFile(iso, content).claude.models, RELEASED_CLAUDE_MODELS, content);
     }
-    fs.rmSync(path.join(iso.dirs.brokerHome, ".claude.json"));
+    fs.rmSync(path.join(iso.dirs.home, ".claude.json"));
     assert.deepEqual(probeWithPath(iso, iso.dirs.root).claude.models, RELEASED_CLAUDE_MODELS);
   });
 });

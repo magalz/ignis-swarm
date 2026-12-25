@@ -626,7 +626,7 @@
       if (step.provider === "claude") {
         return [
           cliNote(step),
-          ...modelField(step, () => "Empty: Claude Code chooses the model.", () => []),
+          ...modelField(step, () => "Empty: the latest Opus.", () => detected.claude.models),
           choice({
             name: "effort",
             legend: "Effort",
@@ -642,7 +642,7 @@
       if (step.provider === "codex") {
         const configured = () => detected && detected.codex.configDefaultModel;
         const hint = () => "Empty: Codex uses the model of its own settings" + (configured() ? " (" + configured() + ")." : ".");
-        return [cliNote(step), ...modelField(step, hint, () => detected.codex.solModels)];
+        return [cliNote(step), ...modelField(step, hint, () => detected.codex.models)];
       }
       const missing = withoutEffort;
       return [

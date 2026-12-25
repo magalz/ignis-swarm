@@ -1,0 +1,65 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { isPlainObject, stripBom } from "../lib/common.mjs";
+
+const RELEASED_CLAUDE_MODELS = [
+  "claude-opus-5-6",
+  "claude-opus-5-5",
+  "claude-sonnet-5-6",
+  "claude-sonnet-5-5",
+  "claude-fable-5-2",
+  "claude-fable-5-1",
+];
+const CLAUDE_FAMILIES = ["opus", "sonnet", "fable"];
+const CLAUDE_MODEL_RE = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
+const CODEX_VERSION_RE = /(\d+)(?:\.(\d+))?/;
+const VERSIONS_PER_FAMILY = 2;
+
+function versionOf(major, minor) {
+  return Number(major) * 1000 + Number(minor ?? 0);
+}
+
+function claudeModelOf(id) {
+  const match = CLAUDE_MODEL_RE.exec(id);
+  return match && { id, family: match[1], version: versionOf(match[2], match[3]) };
+}
+
+function codexModelOf(id) {
+  const match = CODEX_VERSION_RE.exec(id);
+  return { id, family: id.replace(CODEX_VERSION_RE, ""), version: match ? versionOf(match[1], match[2]) : 0 };
+}
+
+function newestOfEachFamily(models, rankOf) {
+  const families = [...new Set(models.map(({ family }) => family))];
+  families.sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
+  return families.flatMap((family) => {
+    const newestFirst = models.filter((model) => model.family === family).sort((a, b) => b.version - a.version);
+    const versions = [...new Set(newestFirst.map(({ version }) => version))].slice(0, VERSIONS_PER_FAMILY);
+    return versions.map((version) => newestFirst.find((model) => model.version === version).id);
+  });
+}
+
+function claudeRank(family) {
+  const place = CLAUDE_FAMILIES.indexOf(family);
+  return place === -1 ? CLAUDE_FAMILIES.length : place;
+}
+
+function claudeCodeModelNames() {
+  const dir = (process.env.CLAUDE_CONFIG_DIR || "").trim() || os.homedir();
+  try {
+    const { additionalModelCostsCache } = JSON.parse(stripBom(fs.readFileSync(path.join(dir, ".claude.json"), "utf8")));
+    return isPlainObject(additionalModelCostsCache) ? Object.keys(additionalModelCostsCache) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function probeClaudeModels() {
+  const names = [...new Set([...RELEASED_CLAUDE_MODELS, ...claudeCodeModelNames()])];
+  return { models: newestOfEachFamily(names.map(claudeModelOf).filter(Boolean), claudeRank) };
+}
+
+export function newestCodexModels(slugs) {
+  return newestOfEachFamily(slugs.map(codexModelOf), (family) => (/sol/i.test(family) ? 0 : 1));
+}

@@ -119,7 +119,7 @@ function modelOf(model) {
   };
 }
 
-function detectedOf({ clis, agy, codex, discoveredMcps }) {
+function detectedOf({ clis, agy, claude, codex, discoveredMcps }) {
   return {
     clis: Object.fromEntries(["claude", "codex", "memtrace", "agy"].map((name) => [name, clis[name].available])),
     agy: pick(agy, [
@@ -131,7 +131,8 @@ function detectedOf({ clis, agy, codex, discoveredMcps }) {
       "geminiNeonModels",
       "geminiCarbonModels",
     ]),
-    codex: pick(codex, ["solModels", "configDefaultModel"]),
+    claude: pick(claude, ["models"]),
+    codex: pick(codex, ["models", "configDefaultModel"]),
     mcps: discoveredMcps.map((server) =>
       pick(server, ["name", "transport", "alreadyManaged", "disabled", "suggestedPerWorkspace"]),
     ),

@@ -356,7 +356,7 @@
   gap: 8px;
   margin-top: 12px;
   padding: 10px 14px;
-  background: var(--bg-tertiary);
+  background: linear-gradient(var(--bg-tertiary), var(--bg-tertiary)), var(--bg-opaque);
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
 }
