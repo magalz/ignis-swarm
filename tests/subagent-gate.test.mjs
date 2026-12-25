@@ -7,6 +7,7 @@ import { evaluateSwarm } from "../hooks/subagent-gate.mjs";
 import { REVIEW_STATE_TTL_MS, recordReviewState, reviewChainHash } from "../scripts/broker/review-state.mjs";
 import { gitToplevel, headSha } from "../scripts/lib/git-changes.mjs";
 import { DEFAULT_WORKER_MODELS } from "../scripts/lib/review-chain.mjs";
+import { PROVIDER_KEY_NAMES } from "../scripts/workers/providers/index.mjs";
 import { initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,13 @@ const CHAIN_AGY_CLAUDE_AGY = {
 const CHAIN_CLAUDE_ONLY = {
   strategy: "chain",
   fallbackChain: [{ provider: "claude", model: "opus", effort: "medium" }],
+};
+
+const PROVIDER_STEP = { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash", effort: "max" };
+const AGY_LOOKALIKE_STEP = { provider: "openrouter", model: "gemini-4-neon-high", effort: null };
+const CHAIN_PROVIDER_FIRST = {
+  strategy: "chain",
+  fallbackChain: [PROVIDER_STEP, ...CHAIN_CLAUDE_THEN_AGY.fallbackChain.slice(1), CHAIN_CLAUDE_ONLY.fallbackChain[0]],
 };
 
 const CHAIN_UNCONFIGURED = {
@@ -465,14 +473,56 @@ test("swarm denies reviewer under unconfigured reviewRouting pointing to /ignis-
   assert.match(out.reason, /\/ignis-onboarding/);
 });
 
-test("swarm denies reviewer under external-CLI-only chain and mentions BLOCKED", (t) => {
-  const { swarmGate } = setup(t);
-  const { out } = swarmGate({
-    args: { action: "add", name: "blind-edge-hunter", model: "claude-opus-5-5-medium" },
-    reviewRouting: CHAIN_CLAUDE_ONLY,
+for (const [fallbackChain, summary] of [
+  [CHAIN_CLAUDE_ONLY.fallbackChain, "claude/opus(medium)"],
+  [[{ provider: "codex", model: null, effort: null }], "codex"],
+  [[PROVIDER_STEP], "commandcode/deepseek/deepseek-v4.1-flash(max)"],
+  [[AGY_LOOKALIKE_STEP, ...CHAIN_CLAUDE_ONLY.fallbackChain], "openrouter/gemini-4-neon-high -> claude/opus(medium)"],
+]) {
+  test(`swarm denies a reviewer under the chain ${summary}, which has no agy step`, (t) => {
+    const { swarmGate, mark, repo } = setup(t, { git: true });
+    mark(repo, "swarm_handoff", { allowedSwarmModels: ["gemini-4-neon-high"] });
+    const { out } = swarmGate({
+      args: { action: "add", name: "blind-edge-hunter", model: "gemini-4-neon-high" },
+      reviewRouting: { strategy: "chain", fallbackChain },
+    });
+    assert.deepEqual(out, {
+      decision: "deny",
+      reason: `Blocked by ignis-swarm: reviewRouting chain=[${summary}] has no agy step, and only agy steps can run as swarm reviewers; swarm reviewer workers are disallowed (report BLOCKED if the runner fails).`,
+    });
   });
-  assert.equal(out.decision, "deny");
-  assert.match(out.reason, /BLOCKED/);
+}
+
+test("a handoff never authorizes a model that only a provider step of the chain has", (t) => {
+  const { swarmGate, mark, repo } = setup(t, { git: true });
+  const [, claudeOnAgy, geminiOnAgy] = CHAIN_CLAUDE_THEN_AGY.fallbackChain;
+  const decide = (model, fallbackChain) =>
+    swarmGate({
+      args: { action: "add", name: "blind-edge-hunter", model },
+      reviewRouting: { strategy: "chain", fallbackChain },
+    }).out;
+  mark(repo, "swarm_handoff", { allowedSwarmModels: [claudeOnAgy.model, geminiOnAgy.model] });
+
+  const denied = decide(geminiOnAgy.model, [AGY_LOOKALIKE_STEP, claudeOnAgy]);
+  assert.equal(denied.decision, "deny");
+  assert.ok(
+    denied.reason.endsWith(`Authorized swarm handoff models for this HEAD: ${claudeOnAgy.model}.`),
+    denied.reason,
+  );
+  assert.equal(decide(claudeOnAgy.model, [AGY_LOOKALIKE_STEP, claudeOnAgy]).decision, "allow");
+  assert.equal(decide(geminiOnAgy.model, [AGY_LOOKALIKE_STEP, geminiOnAgy]).decision, "allow");
+});
+
+test("a leading provider step authorizes no reviewer, and a leading agy step does it for the same model", (t) => {
+  const { swarmGate } = setup(t, { git: true });
+  const agyStep = { provider: "agy", model: AGY_LOOKALIKE_STEP.model, effort: null };
+  const decide = (fallbackChain) =>
+    swarmGate({
+      args: { action: "add", name: "blind-edge-hunter", model: AGY_LOOKALIKE_STEP.model },
+      reviewRouting: { strategy: "chain", fallbackChain },
+    }).out.decision;
+  assert.equal(decide([AGY_LOOKALIKE_STEP, agyStep]), "deny");
+  assert.equal(decide([agyStep, AGY_LOOKALIKE_STEP]), "allow");
 });
 
 for (const [role, name, runner] of [
@@ -593,6 +643,13 @@ const CHAIN_CODEX_THEN_AGY = {
   ],
 };
 
+const NO_REVIEW_PROGRAMS = {
+  ...Object.fromEntries(PROVIDER_KEY_NAMES.map((name) => [name, ""])),
+  ...Object.fromEntries(
+    ["CLAUDE", "CODEX", "AGY"].map((name) => [`IGNIS_${name}_CMD`, "ignis-nonexistent-binary-xyz-9999"]),
+  ),
+};
+
 function reviewerRunner({ dirs, env, repo }, runner) {
   runGit(repo, ["tag", "base-ref"], { env });
   fs.writeFileSync(path.join(repo, "feature.txt"), "feature\n");
@@ -601,7 +658,7 @@ function reviewerRunner({ dirs, env, repo }, runner) {
   return (reviewRouting, base = "base-ref", cwd = repo) => {
     writeOnboardingState(dirs.brokerData, { reviewRouting });
     const res = runNode(runner, ["--base", base, "--cwd", cwd, "--execution-context", "swarm", "--json"], {
-      env: { ...env, IGNIS_CLAUDE_CMD: "ignis-nonexistent-binary-xyz-9999" },
+      env: { ...env, ...NO_REVIEW_PROGRAMS },
       cwd: PLUGIN_ROOT,
       timeoutMs: HOOK_TIMEOUT_MS,
     });
@@ -618,6 +675,7 @@ for (const [name, runner] of [
 
   for (const [label, reviewRouting] of [
     ["chain", CHAIN_CLAUDE_THEN_AGY],
+    ["chain with a provider step first", CHAIN_PROVIDER_FIRST],
     ["chain without efforts", { strategy: "chain", fallbackChain: STEPS_WITHOUT_EFFORT }],
     ["headless_always without a chain", { ...LEGACY, strategy: "headless_always", headlessBackend: "claude" }],
     ["headless_always with a chain", { ...LEGACY, strategy: "headless_always", fallbackChain: STEPS_WITHOUT_EFFORT }],
@@ -1005,3 +1063,63 @@ for (const action of ["status", "models", "kill", "title", "send", undefined]) {
     }
   });
 }
+
+const IMPORT_RE = /\bfrom\s*"([^"]+)"|\bimport\s*"([^"]+)"|\bimport\(\s*(?:"([^"]+)"|[^)]*)/g;
+
+function importGraph(entry) {
+  const graph = new Map();
+  const queue = [path.join(PLUGIN_ROOT, entry)];
+  while (queue.length > 0) {
+    const file = queue.pop();
+    const name = path.relative(PLUGIN_ROOT, file).replaceAll(path.sep, "/");
+    if (graph.has(name)) continue;
+    const imports = [];
+    graph.set(name, imports);
+    for (const [text, from, bare, dynamic] of fs.readFileSync(file, "utf8").matchAll(IMPORT_RE)) {
+      const target = from ?? bare ?? dynamic;
+      assert.ok(target, `${name} has an import that this test cannot follow: ${text}`);
+      if (target.startsWith(".")) {
+        const imported = path.resolve(path.dirname(file), target);
+        queue.push(imported);
+        imports.push(path.relative(PLUGIN_ROOT, imported).replaceAll(path.sep, "/"));
+      } else {
+        imports.push(target);
+      }
+    }
+  }
+  return graph;
+}
+
+const NETWORK_MODULE_RE = /^(?:node:)?(?:https?|http2|net|tls|dgram|undici)$/;
+const CONSTANTS = "scripts/workers/constants.mjs";
+const LIGHT_WORKER_MODULES = [
+  CONSTANTS,
+  ...["anthropic", "commandcode", "deepseek", "index", "opencode", "openrouter"].map(
+    (name) => `scripts/workers/providers/${name}.mjs`,
+  ),
+];
+
+for (const [entry, constantsImporters] of [
+  ["hooks/subagent-gate.mjs", ["scripts/broker/onboarding.mjs"]],
+  ["hooks/session-start.mjs", ["hooks/session-start.mjs", "scripts/broker/onboarding.mjs"]],
+]) {
+  test(`${entry} reaches no gateway and no network module, and no chain module leads it to constants.mjs`, () => {
+    const graph = importGraph(entry);
+    const importersOf = (matches) =>
+      [...graph].filter(([, imports]) => imports.some(matches)).map(([name]) => name).sort();
+    assert.deepEqual(
+      [...graph.keys()].filter((name) => name.startsWith("scripts/workers/")).sort(),
+      LIGHT_WORKER_MODULES,
+    );
+    assert.deepEqual(importersOf((name) => NETWORK_MODULE_RE.test(name)), []);
+    assert.deepEqual(importersOf((name) => name === CONSTANTS), constantsImporters);
+    assert.equal(importGraph("scripts/lib/review-chain.mjs").has(CONSTANTS), false);
+  });
+}
+
+test("the import walk sees the gateway and its network module where they are loaded", () => {
+  const graph = importGraph("scripts/lib/headless-cli.mjs");
+  assert.ok(graph.has("scripts/workers/review-gateway.mjs"));
+  assert.ok(graph.get("scripts/workers/deepseek-gateway.mjs").some((name) => NETWORK_MODULE_RE.test(name)));
+  assert.ok(importGraph("hooks/pre-tool-use.mjs").has("hooks/subagent-gate.mjs"));
+});

@@ -555,6 +555,33 @@ test("session-start names no --checks for a chain without a claude step", () => 
   });
 });
 
+const PROVIDER_CHAIN = [
+  { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash", effort: "max" },
+  { provider: "openrouter", model: "maker/any:free", effort: null },
+  { provider: "agy", model: "gemini-4-neon-high", effort: null },
+];
+const PROVIDER_CHAIN_SUMMARY =
+  "commandcode/deepseek/deepseek-v4.1-flash(max) -> openrouter/maker/any:free -> agy/gemini-4-neon-high";
+
+for (const [label, lastSteps, lastSummary, checksOption] of [
+  ["without a claude step", [], "", ""],
+  ["with a claude step", [{ provider: "claude", model: "opus", effort: "medium" }], " -> claude/opus(medium)", CHECKS_OPTION],
+]) {
+  test(`session-start shows the provider steps of both review chains ${label}`, () => {
+    withIso((iso) => {
+      const section = { strategy: "chain", fallbackChain: [...PROVIDER_CHAIN, ...lastSteps] };
+      const summary = PROVIDER_CHAIN_SUMMARY + lastSummary;
+      assert.equal(
+        sessionMessage(routingMessage(iso, { planReview: section, reviewRouting: section })),
+        [
+          `[ignis-swarm][Phase 0 Plan Review] chain=[${summary}]. Optional pre-proposal runner: \`node "${PLAN_REVIEW_RUNNER}" --plan <plan-path>\`.`,
+          chainRoutingNotice(summary, checksOption),
+        ].join("\n"),
+      );
+    });
+  });
+}
+
 test("session-start injects unconfigured routing alert when strategy=chain has no fallbackChain", () => {
   withIso((iso) => {
     const out = routingMessage(iso, {
