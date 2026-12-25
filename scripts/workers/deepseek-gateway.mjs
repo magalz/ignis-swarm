@@ -813,15 +813,17 @@ export class DeepSeekGateway {
         this.#emitUsage(model, chunks.at(-1).usage);
         lines.push("data: [DONE]\n\n");
       }
-      if (res.writableEnded || res.destroyed) return;
-      if (lines.length > 0) res.write(lines.join(""));
-      if (isLast) res.end();
+      if (!res.writableEnded && !res.destroyed) {
+        if (lines.length > 0) res.write(lines.join(""));
+        if (isLast) res.end();
+      }
+      return isLast;
     };
 
     for await (const bytes of upstreamRes.body) {
-      forward(stream.push(decoder.decode(bytes, { stream: true })));
+      if (forward(stream.push(decoder.decode(bytes, { stream: true })))) return;
     }
-    forward(stream.push(decoder.decode()));
+    if (forward(stream.push(decoder.decode()))) return;
     forward(stream.end());
   }
 
