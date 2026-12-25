@@ -58,7 +58,8 @@ const DETECTED = {
     geminiNeonModels: ["gemini-4-neon-medium", "gemini-4-neon-high"],
     geminiCarbonModels: ["gemini-4-carbon-high"],
   },
-  codex: { solModels: ["gpt-6-sol"], configDefaultModel: "gpt-6-sol" },
+  claude: { models: ["claude-opus-5-6", "claude-opus-5-5"] },
+  codex: { models: ["gpt-6-sol"], configDefaultModel: "gpt-6-sol" },
   mcps: [
     { name: "context7", transport: "stdio", alreadyManaged: true, disabled: false, suggestedPerWorkspace: false },
     { name: "serena", transport: "stdio", alreadyManaged: false, disabled: false, suggestedPerWorkspace: true },
@@ -292,6 +293,12 @@ test("a first run with everything sends every answer", async () => {
   onStep(panel, "Code review");
   pick(panel, "Claude Code or Codex, then Claude in Antigravity, then Gemini Neon in Antigravity");
   assert.equal(isNextOff(panel), true, "the program and the Claude model are not chosen yet");
+  pick(panel, "Claude Code");
+  assert.match(textOf(panel), /Model of Claude Code.*The latest Opus.*claude-opus-5-6.*claude-opus-5-5/);
+  pick(panel, "claude-opus-5-5");
+  assert.match(textOf(panel), /Claude Code claude-opus-5-5 medium/);
+  pick(panel, "The latest Opus");
+  assert.match(textOf(panel), /Claude Code medium/);
   pick(panel, "Codex");
   pick(panel, "gpt-6-sol");
   assert.equal(isNextOff(panel), true, "the Claude model is not chosen yet");

@@ -440,7 +440,7 @@ test("detect runs one child for two calls, and another call is answered while it
   assert.deepEqual(first, second);
   assert.equal(agy.runs(), 1);
 
-  const { clis, agy: found, codex, mcps, ...rest } = first.data;
+  const { clis, agy: found, claude, codex, mcps, ...rest } = first.data;
   assert.deepEqual(rest, {});
   assert.deepEqual(Object.keys(clis).sort(), ["agy", "claude", "codex", "memtrace"]);
   for (const present of Object.values(clis)) assert.equal(typeof present, "boolean");
@@ -454,7 +454,9 @@ test("detect runs one child for two calls, and another call is answered while it
     geminiCarbonModels: [],
   });
   assert.match(found.workerNotice, /no Gemini Helium/);
-  assert.deepEqual(codex, { solModels: [], configDefaultModel: null });
+  assert.deepEqual(codex, { models: [], configDefaultModel: null });
+  assert.deepEqual(Object.keys(claude), ["models"]);
+  assert.equal(claude.models[0], "claude-opus-5-6");
   assert.deepEqual(mcps, [
     { name: "linear", transport: "http", alreadyManaged: false, disabled: false, suggestedPerWorkspace: false },
     { name: "memtrace", transport: "stdio", alreadyManaged: false, disabled: false, suggestedPerWorkspace: true },

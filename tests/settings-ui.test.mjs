@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { buildPanelHtml } from "../scripts/workers/panel-html.mjs";
 import { PANEL_PATH, bootPanelSandbox } from "./helpers/mock-dom.mjs";
 
@@ -60,7 +61,8 @@ const DETECTED = {
     geminiNeonModels: ["gemini-4-neon-high"],
     geminiCarbonModels: [],
   },
-  codex: { solModels: ["gpt-6-sol"], configDefaultModel: "gpt-6-sol" },
+  claude: { models: ["claude-opus-5-6", "claude-opus-5-5"] },
+  codex: { models: ["gpt-6-sol"], configDefaultModel: "gpt-6-sol" },
   mcps: [
     { name: "context7", transport: "stdio", alreadyManaged: true, disabled: false, suggestedPerWorkspace: false },
     { name: "serena", transport: "stdio", alreadyManaged: false, disabled: false, suggestedPerWorkspace: true },
@@ -974,6 +976,28 @@ test("a chain is edited step by step, and looks for models only when it is opene
       ],
     },
   });
+});
+
+test("a step on Claude Code offers its models, and an empty field means the latest Opus", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  await until("the models are found", () => /claude-opus-5-5-medium/.test(review.textContent));
+  const at = steps(review).findIndex((step) => /Empty: the latest Opus\./.test(step.textContent));
+  assert.notEqual(at, -1, "no step says what an empty model means");
+  button(steps(review)[at], "claude-opus-5-5").click();
+  assert.equal(labelled(steps(review)[at], "Model").value, "claude-opus-5-5");
+  await save(panel);
+  assert.equal(lastPatch(panel).reviewRouting.fallbackChain[at].model, "claude-opus-5-5");
+});
+
+test("the bar hides the page behind it when the app gives translucent colors", () => {
+  const css = fs.readFileSync(new URL("../ui/settings.css", import.meta.url), "utf8");
+  const [, rules] = /\n\.settings-bar \{([^}]*)\}/.exec(css);
+  assert.match(rules, /background:[^;]*, var\(--bg-opaque\);/);
+  const colors = fs.readFileSync(PANEL_PATH, "utf8").match(/--bg-opaque: [^;]+;/g);
+  assert.equal(colors.length, 2, "one color for each theme");
+  for (const color of colors) assert.match(color, /--bg-opaque: #[0-9A-F]{6};/);
 });
 
 test("a chain has 1 to 5 steps", async () => {
