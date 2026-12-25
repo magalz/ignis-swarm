@@ -49,7 +49,7 @@ Since ADR-058 the gateway serves several providers, with one route and one token
 - Applies a prompt-injection defense on `ui/message`: only fixed, metadata-only control summaries are sent back to the host chat—raw DeepSeek output is never forwarded to the Coordinator.
 
 ### 4. Reusing `ignis-swarm_broker` MCP Server (`scripts/broker/server.mjs`, `scripts/workers/mcp-tools.mjs`, `scripts/workers/pool.mjs`)
-- Hosts all 9 worker MCP tools directly in `ignis-swarm_broker`: 7 model-visible tools (`worker_board`, `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, `worker_stop`) and 2 app-only tools (`worker_ui_snapshot`, `worker_ui_action` with `visibility: ["app"]`).
+- Hosts all 10 worker MCP tools directly in `ignis-swarm_broker`: 7 model-visible tools (`worker_board`, `worker_spawn`, `worker_send`, `worker_cancel`, `worker_status`, `worker_apply_diff`, `worker_stop`) and 3 app-only tools (`worker_ui_snapshot`, `worker_ui_action`, `worker_ui_settings` of ADR-061, with `visibility: ["app"]`).
 - Serves `ui://ignis-swarm/workers.html` with MIME type `text/html;profile=mcp-app`, exposes authenticated `/v1/workers/*` HTTP routes for `scripts/ignis-workers.mjs`, and extends broker idle-shutdown logic to stay alive while workers are active while preserving unapplied worktrees on daemon shutdown.
 - Preserves the exact plugin inventory (`11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server`) and zero-dependency Node.js >= 22 ESM architecture.
 
