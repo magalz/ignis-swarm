@@ -991,6 +991,8 @@ test("a Codex step has an effort to choose, or leaves it to Codex", async () => 
   check(labelled(steps(review)[0], "xhigh"));
   await save(panel);
   assert.deepEqual(lastPatch(panel).reviewRouting.fallbackChain, [{ provider: "codex", model: null, effort: "xhigh" }]);
+  button(review, "Edit the steps").click();
+  assert.equal(labelled(steps(review)[0], "xhigh").checked, true);
   pick(labelled(steps(review)[0], "Provider"), "agy");
   pick(labelled(steps(review)[0], "Provider"), "codex");
   assert.equal(isLeftToCodex(), true, "another provider does not keep the effort");

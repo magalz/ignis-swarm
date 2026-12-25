@@ -187,6 +187,7 @@
       if (slot === "external") return REVIEW_CLIS.filter((id) => clis[id]);
       if (slot === "claudeCode") return [null, ...claude.models];
       if (slot === "codex") return [null, ...codex.models];
+      if (slot === "codexEffort") return [null, ...store.data.limits.reviewEfforts];
       if (slot === "claude") return agy.claudeModels;
       return agy.geminiNeonModels.length > 0 ? [...agy.geminiNeonModels, ...agy.geminiCarbonModels] : [];
     }
@@ -195,7 +196,7 @@
       const options = slotOptions(slot);
       const { picks } = answers.review;
       if (options.includes(picks[slot])) return picks[slot];
-      if (options.length === 1 || slot === "claudeCode") return options[0];
+      if (options.length === 1 || slot === "claudeCode" || slot === "codexEffort") return options[0];
       return slot === "gemini" ? store.detected.agy.geminiNeonModels.find((id) => id.endsWith("-high")) : undefined;
     }
 
@@ -204,7 +205,7 @@
         if (slot !== "external") return { provider: "agy", model: pickOf(slot), effort: null };
         const provider = pickOf("external");
         if (provider === "claude") return { provider, model: pickOf("claudeCode"), effort: "medium" };
-        return { provider, model: provider && pickOf("codex"), effort: null };
+        return { provider, model: provider && pickOf("codex"), effort: provider ? pickOf("codexEffort") : null };
       });
     }
 
@@ -238,7 +239,7 @@
           onChange: (id) => {
             review.picks[slot] = id;
             update();
-            if (slot === "external") renderProgramModel();
+            if (slot === "external") renderProgram();
           },
         });
       };
@@ -249,21 +250,24 @@
         refresh();
       }
 
-      function programModel() {
+      function programFields() {
         const program = PRESETS[kind].includes("external") && pickOf("external");
-        if (program === "claude") return pick("claudeCode", "Model of Claude Code", (id) => id ?? "The latest Opus");
-        if (program !== "codex") return null;
+        if (program === "claude") return [pick("claudeCode", "Model of Claude Code", (id) => id ?? "The latest Opus")];
+        if (program !== "codex") return [];
         const configured = store.detected.codex.configDefaultModel;
         const ownModel = "The model of its own settings" + (configured ? " (" + configured + ")" : "");
-        return pick("codex", "Model of Codex", (id) => id ?? ownModel);
+        return [
+          pick("codex", "Model of Codex", (id) => id ?? ownModel),
+          pick("codexEffort", "Effort of Codex", (level) => level ?? "The effort of its own settings"),
+        ];
       }
 
-      function renderProgramModel() {
-        programArea.replaceChildren(...[programModel()].filter(Boolean));
+      function renderProgram() {
+        programArea.replaceChildren(...programFields().filter(Boolean));
       }
 
       update();
-      renderProgramModel();
+      renderProgram();
       return el("div", { className: "settings-stack" }, [
         list,
         PRESETS[kind].includes("external") && pick("external", "Program of step 1", (id) => PROGRAMS[id]),

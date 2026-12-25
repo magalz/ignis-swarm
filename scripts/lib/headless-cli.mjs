@@ -116,7 +116,7 @@ export function buildClaudeAcceptanceArgs(prompt, model, effort, mcpConfigPath, 
   ];
 }
 
-export function buildCodexArgs(model, { skipGitRepoCheck = false } = {}) {
+export function buildCodexArgs(model, { effort = null, skipGitRepoCheck = false } = {}) {
   return [
     "exec",
     ...(model ? ["-m", model] : []),
@@ -125,6 +125,7 @@ export function buildCodexArgs(model, { skipGitRepoCheck = false } = {}) {
     "read-only",
     "-c",
     "approval_policy=never",
+    ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
     "-",
   ];
 }
@@ -638,7 +639,7 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
     if (isAcceptance || !invokeOptions?.isolateCwd) {
       return {
         cmd,
-        args: buildCodexArgs(model, { skipGitRepoCheck: false }),
+        args: buildCodexArgs(model, { effort, skipGitRepoCheck: false }),
         cliOptions,
       };
     }
@@ -646,7 +647,7 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
     cleanupDirs.push(isolatedDir);
     return {
       cmd,
-      args: buildCodexArgs(model, { skipGitRepoCheck: true }),
+      args: buildCodexArgs(model, { effort, skipGitRepoCheck: true }),
       cliOptions: {
         ...cliOptions,
         cwd: isolatedDir,
@@ -958,7 +959,7 @@ function smokeTestCall({ backend, model = null, effort = null, cwd = process.cwd
   }
   const isProvider = isProviderStep({ provider: backend });
   const usedModel = backend === "claude" ? model || "opus" : model || null;
-  const usedEffort = isProvider ? effort : effort || "high";
+  const usedEffort = backend === "claude" ? effort || "high" : effort;
   const invokeOptions = {
     isolateCwd: true,
     cwd,
@@ -967,7 +968,7 @@ function smokeTestCall({ backend, model = null, effort = null, cwd = process.cwd
     ...(openGateway ? { openGateway } : {}),
   };
   return {
-    shown: { backend, model: usedModel, ...(isProvider ? { effort } : {}) },
+    shown: { backend, model: usedModel, ...(backend === "claude" ? {} : effortField({ provider: backend }, effort)) },
     call: [backend, SMOKE_PROMPT, usedModel, usedEffort, invokeOptions],
   };
 }
@@ -982,6 +983,11 @@ function readSmokeAnswer(shown, res) {
   return ok
     ? { ok, ...shown, output, stderr }
     : { ok, ...shown, output: redactCliText(output), stderr: redactCliText(stderr) };
+}
+
+function effortField({ provider }, effort) {
+  const isShown = provider === "claude" || isProviderStep({ provider }) || (provider === "codex" && effort !== null);
+  return isShown ? { effort } : {};
 }
 
 function attemptOf(step, ok, reason) {
@@ -1044,7 +1050,7 @@ export function executeFallbackChain({
         nextResumeIndex: null,
         backend: step.provider,
         model: resolvedModel,
-        ...(step.provider === "claude" || isProviderStep(step) ? { effort: resolvedEffort } : {}),
+        ...effortField(step, resolvedEffort),
         verdict: result.verdict,
         output: result.output,
         stderr: result.stderr ?? "",
@@ -1205,7 +1211,7 @@ export async function executeFallbackChainAsync({
         nextResumeIndex: null,
         backend: step.provider,
         model: resolvedModel,
-        ...(step.provider === "claude" || isProviderStep(step) ? { effort: resolvedEffort } : {}),
+        ...effortField(step, resolvedEffort),
         verdict: result.verdict,
         output: result.output,
         stderr: result.stderr ?? "",

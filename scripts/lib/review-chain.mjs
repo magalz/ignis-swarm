@@ -123,20 +123,10 @@ export function validateChainStep(step, where = "step") {
     }
     return null;
   }
-  if (step.provider === "claude") {
-    const modelError = validateModelValue(step.model, where, { required: false });
-    if (modelError) return modelError;
-    if (step.effort !== undefined && step.effort !== null) {
-      if (typeof step.effort !== "string" || !VALID_REVIEW_EFFORTS.has(step.effort)) {
-        return `${where}.effort must be one of ${[...VALID_REVIEW_EFFORTS].join(", ")}`;
-      }
-    }
-    return null;
-  }
   const modelError = validateModelValue(step.model, where, { required: false });
   if (modelError) return modelError;
-  if (step.effort !== undefined && step.effort !== null) {
-    return `${where}.effort is not supported for provider "codex"`;
+  if (step.effort !== undefined && step.effort !== null && !VALID_REVIEW_EFFORTS.has(step.effort)) {
+    return `${where}.effort must be one of ${[...VALID_REVIEW_EFFORTS].join(", ")}`;
   }
   return null;
 }
@@ -167,7 +157,7 @@ export function normalizeChainStep(step, { defaultEffort = "medium" } = {}) {
     return {
       provider: "codex",
       model: step.model ?? null,
-      effort: null,
+      effort: step.effort ?? null,
     };
   }
   return {

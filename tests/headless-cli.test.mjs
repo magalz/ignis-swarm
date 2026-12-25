@@ -335,6 +335,8 @@ process.exit(2);
         "read-only",
         "-c",
         "approval_policy=never",
+        "-c",
+        "model_reasoning_effort=high",
         "-",
       ]);
       assertUntrustedBlock(seen.stdin, plan, `${prompt}\n\n`);
