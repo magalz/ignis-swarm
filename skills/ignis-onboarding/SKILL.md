@@ -92,15 +92,15 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
 
 5. **Q5 — Phase 0 Plan Review (`is_multi_select: false`)**
    - Question: *"Enable opt-in Phase 0 pre-proposal plan review before presenting a `/plan` for approval?"* (neutrally explain that Phase 0 plan review uses `planReview.effort: "medium"` for balanced pre-proposal checks, accepts `low`, `medium`, `high`, `xhigh`, or `max`, and accepts only Neon and Carbon among Gemini models; when a Carbon model was probed, offer it through Q8 and show the Carbon cost notice from Q3)
-   - Options:
-     - `"Disabled — skip automated Phase 0 plan review"` → `planReview.strategy: "disabled"`, `fallbackChain: null`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
-     - `"Native subagent only — fresh-context Antigravity plan reviewer"` → `planReview.strategy: "native_subagent"`, `fallbackChain: null`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
+   - Options (each also saves `headlessBackend: null`, `headlessModel: null` and `effort: "medium"`):
+     - `"Disabled — skip automated Phase 0 plan review"` → `planReview.strategy: "disabled"`, `fallbackChain: null`
+     - `"Native subagent only — fresh-context Antigravity plan reviewer"` → `planReview.strategy: "native_subagent"`, `fallbackChain: null`
      - `"Reuse Phase 4 fallback chain"` → `planReview.strategy: "chain"`, reuses the Q3 `fallbackChain` (with `effort: "medium"` on `claude` steps)
      - `"External CLI -> Internal Quota Claude -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 3-step preset (uses Batch 2 Q8–Q9)
      - `"Internal Quota Claude -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 2-step `agy` preset
      - `"External CLI -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 2-step external + Gemini Neon High preset (uses Batch 2 Q9)
-     - `"Gemini Neon High only"` → `planReview.strategy: "chain"`, `fallbackChain: [{ provider: "agy", model: "<probed-gemini-neon-high>", effort: null }]`, `headlessBackend: null`, `headlessModel: null`, `effort: "medium"`
-     - `"Custom fallback chain"` → define 1–5 ordered steps (`claude`, `codex`, `agy`, or a worker provider) in Batch 2 (Q8–Q9); among Gemini models only Neon and Carbon
+     - `"Gemini Neon High only"` → `planReview.strategy: "chain"`, `fallbackChain: [{ provider: "agy", model: "<probed-gemini-neon-high>", effort: null }]`
+     - `"Custom fallback chain"` → define the steps as for Q3, in Batch 2 (Q8–Q9)
 
 6. **Q6 — Opt-In Update Alerts (`is_multi_select: false`)**
    - Question: *"Notify you at session start when a newer `ignis-swarm` release is published?"* (neutrally explain that update alerts check for new releases in the background at most once every 24 hours without blocking session start, and make no network request when off)
