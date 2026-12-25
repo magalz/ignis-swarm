@@ -217,3 +217,15 @@ export async function runKeyCommand({ home, dataDir, positional, flags, terminal
   const [entry] = entries;
   return cmd === "set" ? setKey({ entry, home, dataDir, terminal, env, say }) : removeKey({ entry, home, env, say });
 }
+
+export function providerKeyStates() {
+  return [];
+}
+
+export async function saveProviderKey() {
+  return { warnings: [] };
+}
+
+export function removeProviderKey() {
+  return { warnings: [] };
+}
