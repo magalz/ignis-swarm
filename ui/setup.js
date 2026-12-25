@@ -822,15 +822,9 @@
       keep.focus();
     }
 
-    async function send(patch) {
-      const answer = await panel.callSettings("save", { patch }, SAVE_TIMEOUT_MS);
-      store.patchData({ settings: answer.settings });
-      return answer;
-    }
-
     async function skip() {
       if (isBusy) return;
-      const problem = await busy(() => send({ completed: false, skipped: true }), "Saving…");
+      const problem = await busy(() => store.save({ completed: false, skipped: true }), "Saving…");
       if (problem) showError([errorLine(problem)]);
       else leave();
     }
@@ -854,7 +848,7 @@
     async function save() {
       let answer;
       const problem = await busy(async () => {
-        answer = await send(patchOf());
+        answer = await store.save(patchOf());
       }, "Saving…");
       if (!problem) {
         showDone(answer.notices);

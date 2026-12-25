@@ -19,6 +19,8 @@
     more: ["memtrace", "executionModes", "updateAlerts", "compaction"],
   };
   const DRAFT_KEYS = Object.values(SECTION_KEYS).flat();
+  const TYPED_FIELDS = ["model", "effort", "defaultModel", "defaultEffort"];
+  const KEY_LIKE = /^sk-|(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{16,}/;
   const NAMED_KEY = new RegExp("\\b(" + DRAFT_KEYS.join("|") + ")\\.[a-z]", "i");
 
   let nextName = 1;
@@ -144,6 +146,16 @@
   let detecting = null;
   let reading = null;
 
+  function keyLikePath(value, path) {
+    for (const [name, inner] of Object.entries(value ?? {})) {
+      const at = Array.isArray(value) ? path + "[" + name + "]" : [path, name].filter(Boolean).join(".");
+      if (typeof inner === "string" && TYPED_FIELDS.includes(name) && KEY_LIKE.test(inner)) return at;
+      const found = typeof inner === "object" && keyLikePath(inner, at);
+      if (found) return found;
+    }
+    return null;
+  }
+
   const store = {
     data: null,
     detected: null,
@@ -182,6 +194,13 @@
         list.then((answer) => answer.models.length === 0 && forget(), forget);
       }
       return modelLists.get(providerId);
+    },
+    async save(patch) {
+      const path = keyLikePath(patch, "");
+      if (path) throw new Error(path + " looks like a key, so nothing was sent. A key goes only in the field of its provider.");
+      const answer = await panel.callSettings("save", { patch }, SAVE_TIMEOUT_MS);
+      store.patchData({ settings: answer.settings });
+      return answer;
     },
     patchData(partial) {
       Object.assign(store.data, partial);
@@ -813,8 +832,7 @@
     renderBar();
     let report;
     try {
-      const { settings, notices } = await panel.callSettings("save", { patch: draftPatch() }, SAVE_TIMEOUT_MS);
-      store.patchData({ settings });
+      const { settings, notices } = await store.save(draftPatch());
       base = draftOf(settings);
       draft = draftOf(settings);
       renderDraft();
@@ -927,6 +945,7 @@
       onDraftChange();
     };
     const keyNote = hintLine("");
+    keyNote.setAttribute("aria-live", "polite");
     const keyArea = el("div", { className: "settings-stack" });
     const modelArea = el("div");
     let shownKey;
@@ -963,7 +982,8 @@
         return;
       }
       shownKey = provider.key;
-      keyNote.textContent = "";
+      keyNote.textContent = KEY_STATES[shownKey];
+      keyArea.replaceChildren();
       renderModel();
     };
 
@@ -1014,7 +1034,7 @@
       steps: draft[key].fallbackChain ?? [],
       providers: store.data.providers,
       onChange: (steps) => {
-        draft[key] = { ...draft[key], strategy: "chain", fallbackChain: steps };
+        draft[key] = { ...draft[key], strategy: "chain", fallbackChain: steps, headlessBackend: null, headlessModel: null };
         onDraftChange();
       },
     });
