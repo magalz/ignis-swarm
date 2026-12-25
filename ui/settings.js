@@ -9,7 +9,7 @@
 
   const MAX_MODEL_ROWS = 100;
   const SAVED_BAR_MS = 5000;
-  const MODEL_DATE = /-(?:\d{8}|\d{4}(?:-\d{2}-\d{2})?)(?=[-:]|$)/;
+  const MODEL_DATE = /-(?:\d{8}|(?:0[1-9]|1[0-2])-20\d{2}|\d{4}(?:-\d{2}-\d{2})?)(?=[-:]|$)/;
   const MODEL_VERSION = /\d+(?:\.\d+)*(?![\d.]*[bx])(?:-\d{1,2}(?=[-:]|$))?/;
   const DECIMAL_MINOR = /\.([2-9])0$/;
   const SAVE_TIMEOUT_MS = 90_000;
@@ -122,12 +122,12 @@
   }
 
   function compareVersions(a, b) {
-    const at = Array.from({ length: Math.max(a.length, b.length) }, (_, i) => i).find((i) => a[i] !== b[i]);
-    return at === undefined ? 0 : (a[at] ?? -1) - (b[at] ?? -1);
+    const at = Array.from({ length: Math.max(a.length, b.length) }, (_, i) => i).find((i) => (a[i] ?? 0) !== (b[i] ?? 0));
+    return at === undefined ? 0 : (a[at] ?? 0) - (b[at] ?? 0);
   }
 
   function olderModels(ids) {
-    const parts = ids.map((id) => ({ id, ...splitModelId(id) }));
+    const parts = ids.map((id) => ({ id, ...splitModelId(id) })).filter(({ version }) => version.length > 0);
     const newest = new Map();
     for (const { family, version } of parts) {
       if (!newest.has(family) || compareVersions(version, newest.get(family)) > 0) newest.set(family, version);
@@ -853,7 +853,7 @@
 
   function closeLater(shown) {
     setTimeout(() => {
-      if (bar.firstChild !== shown) return;
+      if (!base || bar.firstChild !== shown) return;
       const hadFocus = bar.contains(document.activeElement);
       renderBar();
       if (hadFocus) settingsTitle.focus({ preventScroll: true });

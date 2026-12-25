@@ -450,7 +450,7 @@
       const pick = (id) => change({ model: id, effort: null });
       if (provider === "deepseek") {
         const ids = [...new Set([...DEEPSEEK_MODELS, model].filter(Boolean))];
-        const options = ids.map((id) => ({ value: id, label: id }));
+        const options = modelOptions(ids, (id) => id);
         return { nodes: [choice({ name: "model", legend: "Which model?", options, value: model, onChange: pick })] };
       }
       const input = el("input", {
