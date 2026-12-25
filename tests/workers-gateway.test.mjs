@@ -2096,8 +2096,12 @@ describe("DeepSeekGateway routes of the messages format", () => {
     });
   });
 
-  it("ends a complete answer and reports it without waiting for the provider to close", async () => {
+  it("ends a complete answer, reports it and closes a call that the provider leaves open", async () => {
+    let isClosed = false;
     const respond = (res) => {
+      res.on("close", () => {
+        isClosed = true;
+      });
       openStream(res);
       const blocks = [{ type: "text", text: "ok" }];
       res.write(startOf(blocks) + endOf(blocks));
@@ -2107,6 +2111,8 @@ describe("DeepSeekGateway routes of the messages format", () => {
       assert.ok(text.endsWith("data: [DONE]\n\n"));
       assert.deepEqual(chunksOf(text).at(-1).usage, CHAT_USAGE);
       assert.deepEqual(reports, [{ usage: READ }]);
+      for (let tries = 0; tries < 100 && !isClosed; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.ok(isClosed, "the call to the provider stayed open");
     });
   });
 
