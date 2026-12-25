@@ -298,7 +298,7 @@ test("a first run with everything sends every answer", async () => {
   assert.equal(isNextOff(panel), true, "the Claude model is not chosen yet");
   pick(panel, "claude-opus-5-5-medium");
   pick(panel, "Claude Code");
-  assert.match(textOf(panel), /Model of Claude Code.*The latest Opus.*claude-opus-5-6.*claude-opus-5-5/);
+  assert.match(textOf(panel), /Model of Claude Code.*The latest Opus.*Latest.*claude-opus-5-6.*Older versions.*claude-opus-5-5/);
   assert.equal(option(panel, "The latest Opus").checked, true);
   assert.match(textOf(panel), /Claude Code medium/);
   assert.equal(isNextOff(panel), false, "the latest Opus is chosen beforehand");

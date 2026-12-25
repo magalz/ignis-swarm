@@ -200,8 +200,9 @@ export function createMockDom(html) {
       const list = this.listeners.get(evt.type) || [];
       for (const fn of list) fn(evt);
     }
-    focus() {
+    focus(options) {
       document.activeElement = this;
+      this.focusOptions = options;
     }
     contains(node) {
       return node === this || Boolean(node?.parentNode && this.contains(node.parentNode));

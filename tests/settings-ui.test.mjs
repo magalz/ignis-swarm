@@ -636,15 +636,15 @@ test("a snapshot of the workers does not touch the form", async () => {
 });
 
 test("the model list is searched, shows 50 rows with context and prices, and counts the others", async () => {
-  const models = Array.from({ length: 120 }, (_, i) => model(`vendor/model-${String(i).padStart(3, "0")}`));
+  const models = Array.from({ length: 120 }, (_, i) => model(`vendor/model-n${String(i).padStart(3, "0")}x`));
   const panel = await openSettings({ answers: { models: () => ({ id: "deepseek", label: "DeepSeek", source: "live", error: null, incomplete: null, models }) } });
   const workers = section(panel, "workers");
   button(workers, "Change the model").click();
   await until("the list is open", () => workers.querySelectorAll(".model-row").length > 0);
   assert.equal(workers.querySelectorAll(".model-row").length, 50);
   assert.match(workers.textContent, /70 more models match/);
-  assert.match(workers.querySelector(".model-row").textContent, /vendor\/model-000.*1M context.*\$0\.14 in, \$0\.28 out per 1M.*high, max/);
-  type(labelled(workers, "Search"), "MODEL-11");
+  assert.match(workers.querySelector(".model-row").textContent, /vendor\/model-n000x.*1M context.*\$0\.14 in, \$0\.28 out per 1M.*high, max/);
+  type(labelled(workers, "Search"), "MODEL-N11");
   assert.equal(workers.querySelectorAll(".model-row").length, 10);
   assert.doesNotMatch(workers.textContent, /more models match/);
   type(labelled(workers, "Search"), "nothing like it");
@@ -995,7 +995,98 @@ test("the bar of a save goes away by itself after some seconds", async () => {
   assert.equal(bar(panel).hidden, false);
   panel.advanceTime(1);
   assert.equal(bar(panel).hidden, true);
-  assert.equal(panel.document.activeElement.tagName, "H2", "the focus does not stay in a hidden bar");
+  const title = panel.document.activeElement;
+  assert.equal(title.id, "settings-title", "the focus does not stay in a hidden bar");
+  assert.deepEqual(title.focusOptions, { preventScroll: true });
+});
+
+test("the bar goes away without taking the focus from another control", async () => {
+  const panel = await openSettings();
+  await changeWorkers(panel, "2");
+  await save(panel);
+  const field = labelled(section(panel, "workers"), "Workers at once");
+  field.focus();
+  panel.advanceTime(SAVED_BAR_MS);
+  assert.equal(bar(panel).hidden, true);
+  assert.equal(panel.document.activeElement, field);
+});
+
+test("a second save keeps its own bar for the whole time", async () => {
+  const panel = await openSettings();
+  await changeWorkers(panel, "2");
+  await save(panel);
+  panel.advanceTime(SAVED_BAR_MS - 1000);
+  await changeWorkers(panel, "3");
+  await save(panel);
+  panel.advanceTime(SAVED_BAR_MS - 1);
+  assert.match(bar(panel).textContent, /Saved\./);
+  assert.equal(bar(panel).hidden, false);
+  panel.advanceTime(1);
+  assert.equal(bar(panel).hidden, true);
+});
+
+function groupsOf(node, itemClass) {
+  const groups = [];
+  for (const child of node.children) {
+    if (child.className.includes("model-group")) groups.push([child.textContent]);
+    else if (child.className.includes(itemClass)) (groups.at(-1) ?? groups[groups.push([]) - 1]).push((child.querySelector("code") ?? child).textContent);
+  }
+  return groups;
+}
+
+const listOf = (ids) => ({ id: "deepseek", label: "DeepSeek", source: "live", error: null, incomplete: null, models: ids.map((id) => model(id)) });
+
+const LATEST = [
+  "claude-opus-5-6",
+  "claude-haiku-4-5-20251001",
+  "deepseek/deepseek-v4-pro",
+  "deepseek/deepseek-v4.1-flash",
+  "deepseek/deepseek-v4.1-flash-1017",
+  "moonshotai/kimi-k3",
+  "meta-llama/llama-3.3-70b-instruct",
+  "meta-llama/llama-3-8b-instruct",
+  "openai/gpt-oss-20b",
+  "openai/gpt-oss-120b",
+  "openai/gpt-5.2",
+  "x-ai/grok-4.7",
+  "vendor/plain",
+  "other/deepseek-v4-flash",
+];
+const OLDER = [
+  "claude-opus-5-20260514",
+  "claude-3.7-opus",
+  "claude-opus-4-20250514",
+  "deepseek/deepseek-v4-flash",
+  "deepseek/deepseek-v3-flash-0324",
+  "moonshotai/Kimi-K2.6",
+  "meta-llama/llama-3-70b-instruct",
+  "openai/gpt-5-2025-08-07",
+  "x-ai/grok-4.20",
+];
+
+test("a list of models has the newest version of each model first, and the older versions apart", async () => {
+  const ids = [...OLDER, ...LATEST];
+  const panel = await openSettings({ answers: { models: () => listOf(ids) } });
+  const workers = section(panel, "workers");
+  button(workers, "Change the model").click();
+  await until("the list is open", () => workers.querySelectorAll(".model-row").length > 0);
+  const rows = () => groupsOf(workers.querySelector(".model-rows"), "model-row");
+  assert.deepEqual(rows(), [["Latest", ...LATEST], ["Older versions", ...OLDER]]);
+  type(labelled(workers, "Search"), "v4 flash");
+  assert.deepEqual(rows(), [
+    ["Latest", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017", "other/deepseek-v4-flash"],
+    ["Older versions", "deepseek/deepseek-v4-flash"],
+  ]);
+  type(labelled(workers, "Search"), "grok-4.20");
+  assert.deepEqual(rows(), [["Older versions", "x-ai/grok-4.20"]]);
+});
+
+test("a list without older versions has no group titles", async () => {
+  const panel = await openSettings({ answers: { models: () => listOf(["a-1", "b-2"]) } });
+  const workers = section(panel, "workers");
+  button(workers, "Change the model").click();
+  await until("the list is open", () => workers.querySelectorAll(".model-row").length > 0);
+  assert.deepEqual(groupsOf(workers.querySelector(".model-rows"), "model-row"), [["a-1", "b-2"]]);
 });
 
 test("a save with a notice keeps the bar until it is closed", async () => {
@@ -1028,6 +1119,8 @@ test("a step on Claude Code offers its models, and an empty field means the late
   await until("the models are found", () => /claude-opus-5-5-medium/.test(review.textContent));
   const at = steps(review).findIndex((step) => /Empty: the latest Opus\./.test(step.textContent));
   assert.notEqual(at, -1, "no step says what an empty model means");
+  const chips = steps(review)[at].querySelector(".chain-suggestions");
+  assert.deepEqual(groupsOf(chips, "chain-suggestion"), [["Latest", "claude-opus-5-6"], ["Older versions", "claude-opus-5-5"]]);
   button(steps(review)[at], "claude-opus-5-5").click();
   assert.equal(labelled(steps(review)[at], "Model").value, "claude-opus-5-5");
   await save(panel);

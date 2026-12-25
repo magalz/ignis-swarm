@@ -246,7 +246,7 @@ test("onboarding --probe offers the Codex models of this release when the Codex 
   withIso((iso) => {
     const models = ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"].map((slug) => ({ slug, visibility: "list" }));
     assert.deepEqual(probeWithPath(iso, iso.dirs.root).codex.models, RELEASED_CODEX_MODELS);
-    for (const fetched_at of ["2026-11-20T11:58:47.009484300Z", "soon", undefined]) {
+    for (const fetched_at of ["2026-11-20T11:58:47.009484300Z", "2026-12-24T23:59:59.999Z", "soon", undefined]) {
       assert.deepEqual(probeWithCodexCache(iso, { fetched_at, models }), RELEASED_CODEX_MODELS, fetched_at);
     }
     const newer = [...models, { slug: "gpt-6.4-astra", visibility: "list" }];
@@ -261,7 +261,7 @@ test("onboarding --probe offers the newest two versions of each visible model of
     const refused = ["", " ", "gpt 7", "g".repeat(65), "pro", "gemini-4-helium"];
     const visible = [...names, ...refused].map((slug) => ({ slug, visibility: "list" }));
     const models = [...visible, { slug: "gpt-7-sol", visibility: "hide" }];
-    assert.deepEqual(probeWithCodexCache(iso, { fetched_at: "2027-01-01T00:00:00Z", models }), [
+    assert.deepEqual(probeWithCodexCache(iso, { fetched_at: "2026-12-25T00:00:00.000000000Z", models }), [
       "gpt-6-sol",
       "gpt-5.10-sol",
       "gpt-5.6-terra",
