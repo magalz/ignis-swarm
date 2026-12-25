@@ -517,15 +517,20 @@ test("a new provider empties the model, and the saved one brings the saved model
 });
 
 test("a provider without a key says so and takes the key there", async () => {
-  const panel = await openSettings();
+  const saved = ({ provider }, state) => {
+    state.providers = state.providers.map((entry) => (entry.id === provider ? { ...entry, key: "file" } : entry));
+    return { saved: true, check: "no_balance", message: "The key is saved. ", warnings: ["The account has no balance."], providers: state.providers };
+  };
+  const panel = await openSettings({ answers: { key_save: saved } });
   const workers = () => section(panel, "workers");
   pick(labelled(workers(), "Provider"), "openrouter");
   assert.match(workers().textContent, /OpenRouter has no key/);
   type(labelled(workers(), "Key for OpenRouter"), SECRET);
   button(workers(), "Save key").click();
-  await until("the key is saved", () => /Key saved/.test(workers().textContent));
+  await until("the key is saved", () => /The key is saved\. The account has no balance\./.test(workers().textContent));
   assert.doesNotMatch(workers().textContent, /OpenRouter has no key/);
   assert.equal(buttons(workers()).some((node) => node.textContent === "Save key"), false, "the form of the key is gone");
+  assert.match(panel.document.activeElement.textContent, /The account has no balance\./, "the answer has the focus");
   assert.match(row(panel, "openrouter").textContent, /Key saved/);
   assert.equal(labelled(workers(), "Provider").value, "openrouter");
 });
@@ -719,6 +724,24 @@ test("a saved step without a level that it needs asks for it at once, with the l
   const asks = () => review.querySelectorAll("p").some((node) => isShown(node) && node.textContent === "Choose an effort level.");
   await until("the level is asked for", asks);
   assert.equal(review.querySelectorAll(".model-row").length, 0);
+});
+
+test("a saved step without a level says nothing about its model when the list cannot be read", async () => {
+  const step = { provider: "openrouter", model: "vendor/a", effort: null };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, fallbackChain: [step] } },
+      }),
+      models: ({ provider }) => ({ id: provider, label: provider, source: null, error: "No network.", incomplete: null, models: [] }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  await until("the list is asked", () => panel.calls("models").length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.doesNotMatch(review.textContent, /not in this list/);
 });
 
 test("a review step offers only the models that can review, and asks again for a level that is gone", async () => {
@@ -1005,6 +1028,27 @@ test("the plan review takes the steps of the code review, and no chain when it i
   check(labelled(section(panel, "plan"), "Off"));
   await save(panel);
   assert.deepEqual(lastPatch(panel), { planReview: sampleSettings().planReview });
+});
+
+test("a changed plan review drops the old single program and model", async () => {
+  const old = { strategy: "headless_always", headlessBackend: "claude", headlessModel: "claude-old" };
+  const read = (_, state) => ({
+    ...fakeBroker().answer({ action: "read" }),
+    settings: { ...state.settings, planReview: { ...state.settings.planReview, ...old } },
+  });
+  for (const change of [
+    (plan) => check(labelled(plan, "Native subagent")),
+    (plan) => {
+      check(labelled(plan, "Steps of its own"));
+      button(plan, "Copy the steps of the code review").click();
+    },
+  ]) {
+    const panel = await openSettings({ answers: { read } });
+    change(section(panel, "plan"));
+    await save(panel);
+    const { headlessBackend, headlessModel } = lastPatch(panel).planReview;
+    assert.deepEqual({ headlessBackend, headlessModel }, { headlessBackend: null, headlessModel: null });
+  }
 });
 
 test("servers are looked for on request, and Register acts at once and leaves the draft", async () => {
