@@ -2080,7 +2080,7 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
       await withProvider(t, { chain: [FLASH] }, async ({ review, provider }) => {
         const out = await review(["--backend", "deepseek", "--model", PRO.model]);
         assert.deepEqual([out.model, out.effort], [PRO.model, null]);
-        assert.equal(provider.requests[0].body.reasoning_effort, "high");
+        assert.equal(Object.hasOwn(provider.requests[0].body, "reasoning_effort"), false);
       });
     });
 
@@ -2183,7 +2183,7 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
           stderr: "",
         });
         assert.equal((await review([...args, "--effort", "max"])).effort, "max");
-        assert.deepEqual(provider.requests.map(({ body }) => body.reasoning_effort), ["high", "max"]);
+        assert.deepEqual(provider.requests.map(({ body }) => body.reasoning_effort), [undefined, "max"]);
         assert.equal(readAcceptanceState(), null);
       });
     });
