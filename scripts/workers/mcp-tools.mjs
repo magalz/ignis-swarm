@@ -450,6 +450,30 @@ export function workerToolsCatalog() {
         ui: { visibility: ["app"] },
       },
     },
+    {
+      name: "worker_ui_settings",
+      description: "App-only settings of the Ignis Workers UI.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string" },
+          token: { type: "string" },
+          provider: { type: "string" },
+          patch: { type: "object" },
+          boxId: { type: "string" },
+          panelKey: { type: "string" },
+          iv: { type: "string" },
+          data: { type: "string" },
+          unchecked: { type: "boolean" },
+          servers: { type: "array", items: { type: "string" } },
+          perWorkspace: { type: "array", items: { type: "string" } },
+        },
+        required: ["action"],
+      },
+      _meta: {
+        ui: { visibility: ["app"] },
+      },
+    },
   ];
 }
 
@@ -561,6 +585,8 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
       isError: false,
     };
   }
+
+  if (toolName === "worker_ui_settings") return context.settingsService.handle(args);
 
   throw badInput(`unknown worker tool: ${String(toolName)}`);
 }
