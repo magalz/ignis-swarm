@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -33,9 +34,13 @@ import {
   parseVerdict,
   resolveCommand,
   runSmokeTest,
+  runSmokeTestAsync,
 } from "../scripts/lib/headless-cli.mjs";
 import { REVIEW_TOOLS_SERVER_NAME } from "../scripts/lib/review-tools.mjs";
-import { killIfOwn, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
+import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
+import { READY_PROVIDER_IDS, providerOf } from "../scripts/workers/providers/index.mjs";
+import { openReviewGateway } from "../scripts/workers/review-gateway.mjs";
+import { killIfOwn, mk, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
 
 const REVIEW_TOOLS_URL = new URL("../scripts/lib/review-tools.mjs", import.meta.url).href;
 
@@ -109,7 +114,7 @@ describe("headless-cli: exported constants", () => {
     assert.equal(DEFAULT_SMOKE_TIMEOUT_MS, 45_000);
     assert.equal(EMPTY_MCP_CONFIG, '{"mcpServers":{}}');
     assert.equal(SMOKE_PROMPT, "Reply with the exact word: OK");
-    assert.deepEqual([...VALID_BACKENDS], ["auto", "native", "claude", "codex", "agy"]);
+    assert.deepEqual([...VALID_BACKENDS], ["auto", "native", "claude", "codex", "agy", ...READY_PROVIDER_IDS]);
     assert.deepEqual([...VALID_EXECUTION_CONTEXTS], ["standalone", "swarm"]);
   });
 });
@@ -402,6 +407,14 @@ describe("headless-cli: secrets in the reason of a failed review", () => {
       reason("x".repeat(5000)),
       "headless reviewer returned no verdict (no clean final Status line; its end has no spaces and is not shown)"
     );
+  });
+
+  it("failedCallReason leaves out the technical line that agy writes after its error", () => {
+    const stderr = 'error: The key was refused.\nAGY_ERROR: {"short_error":"request failed (code 401): The key was refused."}\n';
+    const parsedAgyResult = { ok: false, error: "agy failed" };
+    assert.equal(failedCallReason("agy", { status: 3, stderr, parsedAgyResult }), "agy exited with status 3: error: The key was refused.");
+    const onlyTechnical = { status: 3, stderr: 'AGY_ERROR: {"error_id":"1"}', parsedAgyResult };
+    assert.equal(failedCallReason("commandcode", onlyTechnical), "commandcode exited with status 3: agy failed");
   });
 
   it("failedCallReason masks a call error, an agy error with exit code 0 and a token at the cut", () => {
@@ -1910,4 +1923,391 @@ process.exit(0);
       }
     });
   }
+});
+
+describe("headless-cli: a review step on a provider", () => {
+  const KEY = "sk-provider-step-secret-1234";
+  const MODEL = "deepseek/deepseek-v4.1-flash";
+  const SPEC = Object.freeze({
+    id: MODEL,
+    name: "Flash",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 384_000,
+    efforts: ["low", "high", "max"],
+    defaultEffort: "high",
+    format: "chat",
+    prices: { inputUsdPer1M: 1, cachedReadUsdPer1M: 0.1, outputUsdPer1M: 2 },
+  });
+  const USAGE = { prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 400 } };
+  const EXPECTED_USAGE = {
+    inputTokens: 600,
+    outputTokens: 200,
+    cachedReadTokens: 400,
+    totalTokens: 1200,
+    estimatedCostUsd: 0.00104,
+    costIncomplete: false,
+  };
+  const TOOLS = [{ type: "function", function: { name: "read", parameters: { type: "object" } } }];
+  const PRINT_ANSWER =
+    'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: text, usage: { totalTokens: 7 } } }) + "\\n");';
+
+  async function setup(t, { text = "Looks fine.\nStatus: PASS", then = PRINT_ANSWER, env = {} } = {}) {
+    const dir = mk(t, "ignis-provider-step-");
+    const project = path.join(dir, "project");
+    fs.mkdirSync(project);
+    const requests = [];
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      requests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: text } }], usage: USAGE }));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(resolve));
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    const seenFile = path.join(dir, "seen.json");
+    const stub = writeStub(
+      dir,
+      "agy-provider.mjs",
+      `import fs from "node:fs";
+const argv = process.argv.slice(2);
+const { AGY_LLM_GATEWAY_URL: url, AGY_LLM_GATEWAY_API_KEY: token } = process.env;
+const settings = fs.readFileSync(argv[argv.indexOf("--settings") + 1], "utf8");
+fs.writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ argv, env: process.env, cwd: process.cwd(), files: fs.readdirSync("."), settings }));
+const { message } = JSON.parse(fs.readFileSync(0, "utf8"));
+const res = await fetch(url + "/v1/chat/completions", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+  body: JSON.stringify({ model: "from-agy", messages: [{ role: "user", content: message.content }], tools: ${JSON.stringify(TOOLS)} }),
+});
+let text = (await res.json()).choices[0].message.content;
+${then}
+`
+    );
+    const opened = [];
+    const openGateway = async (options) => {
+      const gateway = await openReviewGateway({
+        ...options,
+        listModels: async () => ({ models: [SPEC], error: null }),
+        createGateway: (settings) => new DeepSeekGateway({ ...settings, providerOf: (id) => ({ ...providerOf(id), baseUrl }) }),
+      });
+      opened.push(gateway);
+      return gateway;
+    };
+    const inEnv = (fn) =>
+      withEnvAsync({ IGNIS_AGY_CMD: stub, IGNIS_BROKER_HOME: dir, COMMANDCODE_API_KEY: KEY, ...env }, fn);
+    const call = (options = {}, { model = MODEL, effort = "max" } = {}) =>
+      inEnv(() =>
+        invokeBackendAsync("commandcode", "Review the diff", model, effort, {
+          mode: "blind",
+          cwd: project,
+          input: "diff body",
+          timeoutMs: 20_000,
+          openGateway,
+          ...options,
+        })
+      );
+    const seen = () => JSON.parse(fs.readFileSync(seenFile, "utf8"));
+    const assertClosed = async () => {
+      assert.equal(opened.length, 1);
+      const url = `${opened[0].env.AGY_LLM_GATEWAY_URL}/v1/models`;
+      await assert.rejects(fetch(url, { signal: AbortSignal.timeout(5000) }), { name: "TypeError" });
+    };
+    const assertNoAgy = () => assert.equal(fs.existsSync(seenFile), false);
+    return { project, requests, opened, openGateway, inEnv, call, seen, assertClosed, assertNoAgy };
+  }
+
+  it("gives the answer of agy with the usage and the cost of the gateway, and closes the gateway", async (t) => {
+    const { call, requests, assertClosed } = await setup(t);
+    let pid = null;
+    const res = await call({
+      onSpawn(value) {
+        pid = value;
+      },
+    });
+    assert.deepEqual([res.error, res.status, res.cancelled], [null, 0, false], res.stderr);
+    assert.equal(parseVerdict(res.parsedAgyResult.response), "PASS");
+    assert.deepEqual(res.parsedAgyResult.usage, EXPECTED_USAGE);
+    assert.ok(pid > 0);
+    assert.equal(requests.length, 1);
+    assert.deepEqual([requests[0].body.model, requests[0].body.reasoning_effort], [MODEL, "max"]);
+    assert.equal(requests[0].headers.authorization, `Bearer ${KEY}`);
+    assert.ok(requests[0].body.messages[0].content.startsWith(HEADLESS_REVIEW_MARKER));
+    await assertClosed();
+  });
+
+  it("uses the default effort of the model when the step has none", async (t) => {
+    const { call, requests } = await setup(t);
+    assert.equal((await call({}, { effort: null })).status, 0);
+    assert.equal(requests[0].body.reasoning_effort, "high");
+  });
+
+  it("gives agy no provider key in its environment, its arguments or its settings", async (t) => {
+    const { call, seen, opened } = await setup(t, { env: { OPENAI_API_KEY: "sk-foreign-9876" } });
+    await call({ env: { OPENAI_API_KEY: "sk-foreign-9876" } });
+    const text = JSON.stringify(seen());
+    assert.equal(text.includes(KEY), false);
+    assert.equal(text.includes("sk-foreign-9876"), false);
+    assert.equal(seen().env.AGY_LLM_GATEWAY_API_KEY, opened[0].env.AGY_LLM_GATEWAY_API_KEY);
+  });
+
+  it("runs a blind step with strict settings in an empty folder that is removed", async (t) => {
+    const { call, seen, project } = await setup(t);
+    await call();
+    const { argv, cwd, files, settings } = seen();
+    assert.notEqual(cwd, project);
+    assert.deepEqual(files, []);
+    assert.equal(fs.existsSync(cwd), false);
+    assert.equal(argv.includes("--sandbox"), false);
+    assert.deepEqual(JSON.parse(settings), buildAgySettings({ mode: "blind" }));
+  });
+
+  it("runs an acceptance step with the sandbox in the project folder", async (t) => {
+    const { call, seen, project } = await setup(t);
+    await call({ mode: "acceptance" });
+    const { argv, cwd, settings } = seen();
+    assert.equal(fs.realpathSync(cwd), fs.realpathSync(project));
+    assert.ok(argv.includes("--sandbox"));
+    assert.deepEqual(JSON.parse(settings), buildAgySettings({ mode: "acceptance" }));
+  });
+
+  it("closes the gateway and keeps the usage when agy ends with status 1", async (t) => {
+    const { call, assertClosed } = await setup(t, { then: 'process.stderr.write("boom " + token); process.exitCode = 1;' });
+    const res = await call();
+    assert.equal(res.status, 1);
+    assert.equal(res.parsedAgyResult.ok, false);
+    assert.deepEqual(res.parsedAgyResult.usage, EXPECTED_USAGE);
+    assert.equal(failedCallReason("commandcode", res), "commandcode exited with status 1: boom ***");
+    await assertClosed();
+  });
+
+  it("closes the gateway when agy takes too long", async (t) => {
+    const { call, opened, assertClosed } = await setup(t, { then: "setInterval(() => {}, 1000);" });
+    const res = await call({ timeoutMs: 1500 });
+    assert.equal(res.error?.code, "ETIMEDOUT");
+    assert.deepEqual(res.parsedAgyResult.usage, opened[0].usage());
+    await assertClosed();
+  });
+
+  it("closes the gateway when the review is cancelled", async (t) => {
+    const { call, assertClosed } = await setup(t, { then: 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);' });
+    const controller = new AbortController();
+    const res = await call({
+      signal: controller.signal,
+      onChunk(_stream, text) {
+        if (text.includes("ready")) controller.abort("stop");
+      },
+    });
+    assert.deepEqual([res.cancelled, res.status, res.error?.message], [true, null, "stop"]);
+    assert.deepEqual(res.parsedAgyResult.usage, EXPECTED_USAGE);
+    await assertClosed();
+  });
+
+  it("closes the gateway when the call of agy throws", async (t) => {
+    const { call, assertClosed, assertNoAgy } = await setup(t);
+    const res = await call({ input: Symbol("no text") });
+    assert.equal(res.error?.name, "TypeError");
+    assert.equal(res.parsedAgyResult.ok, false);
+    assertNoAgy();
+    await assertClosed();
+  });
+
+  it("starts nothing after a cancel before the gateway opens", async (t) => {
+    const { call, opened, assertNoAgy } = await setup(t);
+    const res = await call({ signal: AbortSignal.abort("stop") });
+    assert.deepEqual([res.cancelled, res.status, res.parsedAgyResult.ok], [true, null, false]);
+    assert.equal(opened.length, 0);
+    assertNoAgy();
+  });
+
+  it("starts no agy after a cancel while the gateway opens, and closes the gateway", async (t) => {
+    const { call, openGateway, assertClosed, assertNoAgy } = await setup(t);
+    const controller = new AbortController();
+    const res = await call({
+      signal: controller.signal,
+      async openGateway(options) {
+        const gateway = await openGateway(options);
+        controller.abort("stop");
+        return gateway;
+      },
+    });
+    assert.deepEqual([res.cancelled, res.status, res.error?.message], [true, null, "stop"]);
+    assertNoAgy();
+    await assertClosed();
+  });
+
+  it("reports a cancel when the gateway fails to open after it", async (t) => {
+    const { call } = await setup(t);
+    const controller = new AbortController();
+    const res = await call({
+      signal: controller.signal,
+      async openGateway() {
+        controller.abort("stop");
+        throw new Error("no list");
+      },
+    });
+    assert.deepEqual([res.cancelled, res.error?.message], [true, "stop"]);
+  });
+
+  for (const [label, { env, step = {}, reason }] of [
+    ["a missing key", { env: { COMMANDCODE_API_KEY: undefined }, reason: /^COMMANDCODE_API_KEY not configured/ }],
+    ["an unknown model", { step: { model: "maker/none" }, reason: /has no model "maker\/none"/ }],
+    ["an unknown effort", { step: { effort: "ultra" }, reason: /has no effort "ultra"/ }],
+    ["no model", { step: { model: null }, reason: /requires a valid explicit model/ }],
+    ["a model id of a wrong shape", { step: { model: "a b" }, reason: /requires a valid explicit model/ }],
+    ["a refused model", { step: { model: "google/gemini-hydrogen" }, reason: /is disallowed for review/ }],
+  ]) {
+    it(`starts no agy with ${label}, and the next step of the chain runs`, async (t) => {
+      const { inEnv, openGateway, opened, assertNoAgy } = await setup(t, { env });
+      const res = await inEnv(() =>
+        executeFallbackChainAsync({
+          steps: [
+            { provider: "commandcode", model: MODEL, effort: "max", ...step },
+            { provider: "claude", model: "opus", effort: "medium" },
+          ],
+          async invokeStep({ provider, model, effort }) {
+            if (provider === "claude") return { ok: true, verdict: "PASS", output: "Status: PASS" };
+            const answer = await invokeBackendAsync(provider, "Review", model, effort, { input: "diff", openGateway });
+            assert.deepEqual([answer.status, answer.cancelled, answer.parsedAgyResult.ok], [null, false, false]);
+            return { ok: false, reason: failedCallReason(provider, answer) };
+          },
+        })
+      );
+      assert.equal(res.backend, "claude");
+      assert.equal(res.attempts[0].provider, "commandcode");
+      assert.match(res.attempts[0].reason, reason);
+      assert.equal(opened.length, 0);
+      assertNoAgy();
+    });
+  }
+
+  it("is refused by the synchronous call, which starts nothing", async (t) => {
+    const { inEnv, assertNoAgy } = await setup(t);
+    const res = await inEnv(() => invokeBackend("commandcode", "Review", MODEL, "max", { input: "diff", timeoutMs: 5000 }));
+    assert.deepEqual([res.status, res.stdout, res.stderr, res.parsedAgyResult.ok], [null, "", "", false]);
+    assert.match(failedCallReason("commandcode", res), /asynchronous review/);
+    assertNoAgy();
+  });
+
+  it("runs here in a swarm, and the agy step after it is handed over", async (t) => {
+    const { inEnv, openGateway, requests } = await setup(t, { text: "nothing to say" });
+    const agyStep = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+    const res = await inEnv(() =>
+      executeFallbackChainAsync({
+        steps: [{ provider: "commandcode", model: MODEL, effort: "max" }, agyStep],
+        executionContext: "swarm",
+        async invokeStep({ provider, model, effort }) {
+          const answer = await invokeBackendAsync(provider, "Review", model, effort, { input: "diff", openGateway });
+          return { ok: false, reason: noVerdictReason(answer.parsedAgyResult.response) };
+        },
+      })
+    );
+    assert.equal(requests.length, 1);
+    assert.deepEqual([res.swarmHandoff, res.swarmSteps, res.nextResumeIndex], [true, [agyStep], null]);
+    assert.match(res.attempts[0].reason, /no verdict.*nothing to say/);
+  });
+
+  for (const [label, execute] of [
+    ["executeFallbackChain", executeFallbackChain],
+    ["executeFallbackChainAsync", executeFallbackChainAsync],
+  ]) {
+    it(`${label} gives the name and the effort of the step`, async () => {
+      const run = (step) => execute({ steps: [step], executionContext: "swarm", invokeStep: () => ({ ok: true, verdict: "PASS" }) });
+      const res = await run({ provider: "commandcode", model: MODEL, effort: "max" });
+      assert.deepEqual([res.backend, res.model, res.effort], ["commandcode", MODEL, "max"]);
+      assert.equal(Object.hasOwn(await run({ provider: "codex", model: null, effort: null }), "effort"), false);
+    });
+  }
+
+  it("fails with the error that agy reported at status 0", () => {
+    const res = { status: 0, parsedAgyResult: { ok: false, error: "no balance" } };
+    assert.equal(failedCallReason("commandcode", res), "no balance");
+  });
+
+  it("masks the token in the result, in a stream that splits it, and later in collectReviewSecrets", async (t) => {
+    const { call, opened } = await setup(t, {
+      then: `process.stdout.write("one " + token.slice(0, 20));
+await new Promise((resolve) => setTimeout(resolve, 200));
+process.stdout.write(token.slice(20) + " two\\n");
+process.stderr.write("err " + token);
+text = "leak " + token;
+${PRINT_ANSWER}`,
+    });
+    const shown = { stdout: "", stderr: "" };
+    const res = await call({
+      onChunk(stream, text) {
+        shown[stream] += text;
+      },
+    });
+    const token = opened[0].env.AGY_LLM_GATEWAY_API_KEY;
+    assert.equal(res.parsedAgyResult.response, "leak ***");
+    assert.match(shown.stdout, /^one \*\*\* two\n/);
+    assert.equal(shown.stderr, "err ***");
+    assert.equal(JSON.stringify([res, shown]).includes(token), false);
+    assert.ok(collectReviewSecrets().includes(token));
+    assert.equal(failedCallReason("claude", { status: 1, stderr: `saw ${token}` }), "claude exited with status 1: saw ***");
+  });
+
+  describe("smoke test", () => {
+    const smoke = ({ inEnv, openGateway, project }, options = {}) =>
+      inEnv(() =>
+        runSmokeTestAsync({ backend: "commandcode", model: MODEL, effort: "max", cwd: project, timeoutMs: 20_000, openGateway, ...options })
+      );
+
+    it("is ok when the provider answers OK", async (t) => {
+      const step = await setup(t, { text: "OK" });
+      const res = await smoke(step);
+      assert.deepEqual(res, { ok: true, backend: "commandcode", model: MODEL, effort: "max", output: "OK", stderr: "" });
+      assert.ok(step.requests[0].body.messages[0].content.endsWith(SMOKE_PROMPT));
+      await step.assertClosed();
+    });
+
+    it("asks for no effort when none is given, and shows null", async (t) => {
+      const step = await setup(t, { text: "OK" });
+      const res = await smoke(step, { effort: undefined });
+      assert.deepEqual([res.ok, res.effort, step.requests[0]?.body.reasoning_effort], [true, null, "high"]);
+    });
+
+    it("is not ok with another answer, a failed agy or a missing key", async (t) => {
+      const other = await smoke(await setup(t, { text: "no" }));
+      assert.deepEqual([other.ok, other.output], [false, "no"]);
+      const failed = await smoke(await setup(t, { then: 'process.stderr.write("bad " + token); process.exitCode = 1;' }));
+      assert.deepEqual([failed.ok, failed.stderr], [false, "bad ***"]);
+      const noKey = await smoke(await setup(t, { env: { COMMANDCODE_API_KEY: undefined } }));
+      assert.deepEqual([noKey.ok, noKey.output, noKey.effort], [false, "", "max"]);
+      assert.match(noKey.stderr, /^COMMANDCODE_API_KEY not configured/);
+    });
+
+    it("runs claude, codex and agy with the result of the synchronous smoke test", async (t) => {
+      const dir = mk(t, "ignis-smoke-async-");
+      const plain = writeStub(dir, "plain.mjs", 'process.stdout.write("OK\\n");\n');
+      const agy = writeStub(
+        dir,
+        "agy.mjs",
+        'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "OK" } }));\n'
+      );
+      await withEnvAsync({ IGNIS_CLAUDE_CMD: plain, IGNIS_CODEX_CMD: plain, IGNIS_AGY_CMD: agy }, async () => {
+        for (const [backend, model] of [["claude", null], ["codex", "gpt-5.4"], ["agy", "gemini-4-neon-high"]]) {
+          const options = { backend, model, cwd: dir, timeoutMs: 15_000 };
+          const res = await runSmokeTestAsync(options);
+          assert.equal(res.ok, true, JSON.stringify(res));
+          assert.deepEqual(res, runSmokeTest(options));
+        }
+      });
+    });
+
+    it("is refused by the synchronous smoke test, and a wrong backend names the providers", async () => {
+      const message = `--smoke-test requires --backend claude|codex|agy|${READY_PROVIDER_IDS.join("|")}`;
+      assert.throws(() => runSmokeTest({ backend: "auto" }), { message });
+      await assert.rejects(async () => runSmokeTestAsync({ backend: "native" }), { message });
+      const res = runSmokeTest({ backend: "commandcode", model: MODEL });
+      assert.equal(res.ok, false);
+      assert.match(res.stderr, /asynchronous review/);
+    });
+  });
 });

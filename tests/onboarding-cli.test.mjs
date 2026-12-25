@@ -26,7 +26,7 @@ import { resolveEffectiveChain } from "../scripts/lib/review-chain.mjs";
 import { DEEPSEEK_MODELS } from "../scripts/workers/constants.mjs";
 import { chooseWorkerModel, findWorkerModel } from "../scripts/workers/provider-models.mjs";
 import { PROVIDER_KEY_NAMES, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
-import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, runNode, writeOnboardingState } from "./helpers.mjs";
+import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, listServer, runNode, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
 
 const T = { timeoutMs: 30_000 };
 const ISO_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -537,7 +537,7 @@ const REJECTED = [
   ["updateAlerts unknown nested key", { updateAlerts: { enabled: true, extra: 1 } }, /unknown key.*updateAlerts\.extra/],
   ["workers not an object", { workers: true }, /workers.*object/],
   ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
-  ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode/],
+  ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode, anthropic/],
   ["workers.defaultModel not a model id", { workers: { defaultModel: "a b" } }, /workers\.defaultModel must be a model id/],
   ["workers.defaultModel null", { workers: { defaultModel: null } }, /workers\.defaultModel must be a model id/],
   ["workers.defaultModel a retired model", { workers: { defaultModel: "deepseek-chat" } }, /workers\.defaultModel "deepseek-chat" is retired.*deepseek-flash, deepseek-v4-pro/],
@@ -1630,7 +1630,7 @@ test("onboarding --probe reports clis.agy and workers.deepseekKeySet false when 
     assert.deepEqual(probed.clis.agy, { available: false, path: null });
     assert.deepEqual(probed.workers, {
       deepseekKeySet: false,
-      keys: { deepseek: false, openrouter: false, opencode: false, commandcode: false },
+      keys: { deepseek: false, openrouter: false, opencode: false, commandcode: false, anthropic: false },
     });
   });
 });
@@ -1648,7 +1648,7 @@ test("onboarding --probe reports workers.deepseekKeySet true from env without le
     const probed = JSON.parse(res.stdout);
     assert.deepEqual(probed.workers, {
       deepseekKeySet: true,
-      keys: { deepseek: true, openrouter: false, opencode: true, commandcode: false },
+      keys: { deepseek: true, openrouter: false, opencode: true, commandcode: false, anthropic: false },
     });
     assert.equal(typeof probed.clis.agy.available, "boolean");
   });
@@ -1667,9 +1667,144 @@ test("onboarding --probe reports workers.deepseekKeySet true from brokerHome .en
     const probed = JSON.parse(res.stdout);
     assert.deepEqual(probed.workers, {
       deepseekKeySet: true,
-      keys: { deepseek: true, openrouter: false, opencode: false, commandcode: false },
+      keys: { deepseek: true, openrouter: false, opencode: false, commandcode: false, anthropic: false },
     });
   });
+});
+
+const STEP_KEY = "sk-onboarding-step-0123456789";
+const DEEPSEEK_LIST = {
+  data: [
+    { id: "deepseek-next", effort: { supported_levels: ["low", "max"], default_level: "low" } },
+    { id: "deepseek-plain" },
+  ],
+};
+
+async function providerSave(t, answer = { json: DEEPSEEK_LIST }) {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const server = await listServer(t, () => answer);
+  const env = { ...withoutProviderKeys(noAgyEnv(iso)), DEEPSEEK_API_KEY: STEP_KEY, DEEPSEEK_BASE_URL: server.url };
+  const save = async (input, flag = "--save") => {
+    let value = JSON.stringify(input);
+    if (flag === "--save-file") {
+      const file = path.join(iso.dirs.root, "input.json");
+      fs.writeFileSync(file, value);
+      value = file;
+    }
+    const res = await runNodeAsync(BROKER_BIN, ["onboarding", flag, value], { env });
+    assert.equal(`${res.stdout}${res.stderr}`.includes(STEP_KEY), false, "the key is in the output");
+    return res;
+  };
+  return { iso, server, save };
+}
+
+const chainOf = (...steps) => ({ strategy: "chain", fallbackChain: steps });
+const NEXT_STEP = { provider: "deepseek", model: "deepseek-next", effort: "max" };
+const AGY_STEP = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+
+test("a save checks the provider steps of both chains with one request and saves them", async (t) => {
+  const { iso, server, save } = await providerSave(t);
+  const reviewRouting = chainOf(AGY_STEP, NEXT_STEP, { ...NEXT_STEP, model: "deepseek-plain", effort: null });
+  const planReview = chainOf({ ...NEXT_STEP, effort: "low" });
+  const res = await save({ reviewRouting, planReview });
+  assert.equal(res.status, 0, res.stderr);
+  const { notices, ...state } = JSON.parse(res.stdout);
+  assert.equal(notices, undefined);
+  assert.deepEqual(state.reviewRouting.fallbackChain, reviewRouting.fallbackChain);
+  assert.deepEqual(state.planReview.fallbackChain, planReview.fallbackChain);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stateFile(iso), "utf8")), state);
+  assert.deepEqual(server.requests.map((r) => [r.url, r.authorization]), [["/models", `Bearer ${STEP_KEY}`]]);
+});
+
+for (const [label, input, pattern] of [
+  [
+    "a model that the provider does not have",
+    { reviewRouting: chainOf({ ...NEXT_STEP, model: "deepseek-gone" }) },
+    /reviewRouting\.fallbackChain\[0\]: DeepSeek has no model "deepseek-gone".*ignis-workers\.mjs" models --provider deepseek/,
+  ],
+  [
+    "an effort that the model does not have",
+    { planReview: chainOf(AGY_STEP, { ...NEXT_STEP, effort: "high" }) },
+    /planReview\.fallbackChain\[1\]: .*no effort "high" \(accepted levels: low, max\)/,
+  ],
+  [
+    "an effort for a model without known levels",
+    { reviewRouting: chainOf({ ...NEXT_STEP, model: "deepseek-plain" }) },
+    /reviewRouting\.fallbackChain\[0\]: .*"deepseek-plain" has no known effort levels/,
+  ],
+  [
+    "no effort for a model that has levels",
+    { reviewRouting: chainOf({ ...NEXT_STEP, effort: null }) },
+    /reviewRouting\.fallbackChain\[0\]: .*accepted levels: low, max; default: low/,
+  ],
+  [
+    "no effort for a built-in model",
+    { reviewRouting: chainOf({ provider: "deepseek", model: "deepseek-flash" }) },
+    /reviewRouting\.fallbackChain\[0\]: .*accepted levels: low, high, max; default: high/,
+  ],
+]) {
+  test(`a save refuses a provider step with ${label} and changes nothing`, async (t) => {
+    const { iso, save } = await providerSave(t);
+    const { file, before } = stateWithBackup(iso);
+    for (const flag of ["--save", "--save-file"]) {
+      const res = await save({ memtrace: { enabled: true }, ...input }, flag);
+      assert.equal(res.status, 1, res.stderr);
+      assert.match(res.stderr, pattern);
+      assert.equal(res.stdout, "");
+      assert.equal(fs.readFileSync(file, "utf8"), before);
+    }
+  });
+}
+
+for (const [label, answer, reason] of [
+  ["is down", { status: 503 }, /HTTP 503/],
+  ["refuses the key", { status: 401, json: { error: STEP_KEY } }, /refused the key/],
+]) {
+  test(`a save keeps a step that was not checked because the provider ${label}, and says so`, async (t) => {
+    const { iso, server, save } = await providerSave(t, answer);
+    const steps = [NEXT_STEP, { ...NEXT_STEP, effort: "low" }];
+    const res = await save({ reviewRouting: chainOf(...steps) });
+    assert.equal(res.status, 0, res.stderr);
+    const { notices } = JSON.parse(res.stdout);
+    assert.equal(notices?.length, 2);
+    for (const [i, notice] of notices.entries()) {
+      assert.ok(notice.startsWith(`reviewRouting.fallbackChain[${i}] was not checked: `), notice);
+      assert.match(notice, reason);
+    }
+    const stored = JSON.parse(fs.readFileSync(stateFile(iso), "utf8"));
+    assert.deepEqual(stored.reviewRouting.fallbackChain, steps);
+    assert.equal(Object.hasOwn(stored, "notices"), false);
+    assert.equal(server.requests.length, 1);
+  });
+}
+
+test("a save keeps a step of a provider without a key and gives the command that saves the key", () => {
+  withIso((iso) => {
+    const step = { provider: "commandcode", model: "maker/any", effort: "high" };
+    const carbon = { provider: "agy", model: "gemini-4-carbon-high", effort: null };
+    const env = withoutProviderKeys(noAgyEnv(iso));
+    const saved = onbJson(iso, ["--stdin"], { env, input: JSON.stringify({ planReview: chainOf(carbon, step) }) });
+    assert.deepEqual(saved.planReview.fallbackChain, [carbon, step]);
+    assert.equal(saved.notices.length, 2);
+    assert.match(saved.notices[0], /^Gemini Carbon/);
+    assert.match(
+      saved.notices[1],
+      /^planReview\.fallbackChain\[1\] was not checked: COMMANDCODE_API_KEY.*ignis-workers\.mjs" key set commandcode$/,
+    );
+  });
+});
+
+test("a save of another section does not check the provider steps that were saved before", async (t) => {
+  const { iso, server, save } = await providerSave(t);
+  const { fallbackChain } = chainOf({ ...NEXT_STEP, model: "deepseek-gone" });
+  writeOnboardingState(iso.dirs.brokerData, { reviewRouting: { strategy: "chain", fallbackChain } });
+  const res = await save({ reviewRouting: { effort: "high" }, planReview: chainOf(AGY_STEP) });
+  assert.equal(res.status, 0, res.stderr);
+  const { notices, reviewRouting } = JSON.parse(res.stdout);
+  assert.equal(notices, undefined);
+  assert.deepEqual(reviewRouting.fallbackChain, fallbackChain);
+  assert.deepEqual(server.requests, []);
 });
 
 test("loadOnboardingState requires strict boolean true for updateAlerts.enabled", () => {
@@ -2130,7 +2265,7 @@ for (const value of [5, null, [], "x"]) {
 }
 
 const DAMAGED_CHAIN_CASES = [
-  ["an unknown provider", [NEON_STEP, { provider: "cluade" }, NEON_STEP], "[1].provider must be one of claude, codex, agy"],
+  ["an unknown provider", [NEON_STEP, { provider: "cluade" }, NEON_STEP], "[1].provider must be one of claude, codex, agy, deepseek, openrouter, opencode, commandcode, anthropic"],
   ["agy without a model", [{ provider: "agy" }, NEON_STEP], "[0].model must be a non-empty model slug"],
   ["a step that is not an object", [NEON_STEP, NEON_STEP, "s3cret-marker"], "[2] must be a plain object"],
   [

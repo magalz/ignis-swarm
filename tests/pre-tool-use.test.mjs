@@ -8,6 +8,15 @@ import { isolatedEnv, runNode } from "./helpers.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const HOOK_TIMEOUT_MS = 60_000;
+const SLOWER_WITH_COVERAGE = process.env.NODE_V8_COVERAGE ? 5 : 1;
+
+function assertQuick(run, limitMs = 2000) {
+  const started = performance.now();
+  run();
+  const elapsed = performance.now() - started;
+  const limit = limitMs * SLOWER_WITH_COVERAGE;
+  assert.ok(elapsed < limit, `took ${elapsed} ms of ${limit}`);
+}
 
 function runHook(scriptRelPath, inputObj) {
   const iso = isolatedEnv();
@@ -1471,10 +1480,7 @@ for (const [label, command, decision] of [
   ["itself many times", `${"env -S ".repeat(20_000)}ls`, "force_ask"],
 ]) {
   test(`evaluateCommand stays within its limits on env -S with ${label}`, () => {
-    const started = performance.now();
-    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 10_000, `took ${elapsed} ms`);
+    assertQuick(() => assert.equal(evaluateCommand(command)?.decision ?? null, decision), 10_000);
   });
 }
 
@@ -1502,10 +1508,7 @@ for (const [label, target] of [
   ["an unclosed home variable", `"\${HOME:?${"a".repeat(100_000)}"`],
 ]) {
   test(`evaluateCommand is quick on a long argument with ${label}`, () => {
-    const started = performance.now();
-    assert.equal(withFakeHome(FAKE_HOME, () => evaluateCommand(`rm -rf ${target}`)), null);
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+    assertQuick(() => assert.equal(withFakeHome(FAKE_HOME, () => evaluateCommand(`rm -rf ${target}`)), null));
   });
 }
 
@@ -1515,10 +1518,7 @@ test("evaluateCommand is quick on a deletion continued over many lines", () => {
     [`rm -rf x${" \\\n".repeat(33_000)}/`, "deny", "deny"],
     [`rm -rf \\\n x${" \n".repeat(50_000)}y`, "deny", "deny"],
   ]) {
-    const started = performance.now();
-    assert.equal(evaluateCommand(command)?.decision ?? null, WINDOWS ? onWindows : elsewhere);
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+    assertQuick(() => assert.equal(evaluateCommand(command)?.decision ?? null, WINDOWS ? onWindows : elsewhere));
   }
 });
 
@@ -1528,10 +1528,7 @@ for (const [label, command, decision] of [
   ["a long here-document after a split string", `env -S 'cat' <<EOF\n${"a".repeat(150_000)}\nEOF`, null],
 ]) {
   test(`evaluateCommand is quick on ${label}`, () => {
-    const started = performance.now();
-    assert.equal(evaluateCommand(command)?.decision ?? null, decision);
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 2000, `took ${elapsed} ms`);
+    assertQuick(() => assert.equal(evaluateCommand(command)?.decision ?? null, decision));
   });
 }
 
@@ -1665,9 +1662,7 @@ for (const [label, command] of [
   ["closed variable braces", `git commit -m ${"${x}".repeat(130_000)}`],
 ]) {
   test(`evaluateCommand is quick on ${label}`, () => {
-    const started = performance.now();
-    assert.equal(evaluateCommand(command), null);
-    assert.ok(performance.now() - started < 10_000);
+    assertQuick(() => assert.equal(evaluateCommand(command), null), 10_000);
   });
 }
 

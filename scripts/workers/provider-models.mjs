@@ -50,7 +50,8 @@ async function requestList(url, headers, fetchImpl) {
   }
   if (text === null) return failed("the answer is larger than 8 MB");
   try {
-    return { json: JSON.parse(text), problem: null };
+    const json = JSON.parse(text);
+    return { json, problem: Array.isArray(json?.data) ? null : "the answer has no model list" };
   } catch {
     return failed("the answer is not valid JSON");
   }
@@ -86,7 +87,7 @@ export async function listProviderModels(
   const kept = keptLists.get(keptAs);
   if (kept && Number(now()) < kept.expiresAt) return kept.list;
 
-  const headers = { ...entry.headers({ sessionId: crypto.randomUUID() }), Authorization: `Bearer ${apiKey}` };
+  const headers = { ...entry.headers({ sessionId: crypto.randomUUID() }), ...entry.authHeaders(apiKey) };
   const answers = await Promise.all(
     entry.listRequests.map(async ({ name, path }) => ({ name, ...(await requestList(`${baseUrl}${path}`, headers, fetchImpl)) })),
   );
@@ -98,7 +99,12 @@ export async function listProviderModels(
     if (entry.builtinModels.length === 0) throw new WorkerError("config", error);
     return { models: entry.builtinModels, source: "builtin", error };
   }
-  const list = Object.freeze({ models: Object.freeze(models), source: "live", error: null });
+  const list = Object.freeze({
+    models: Object.freeze(models),
+    source: "live",
+    error: null,
+    ...(problem && { incomplete: problem }),
+  });
   if (!problem) keptLists.set(keptAs, { list, expiresAt: Number(now()) + LIST_TTL_MS });
   return list;
 }
@@ -129,9 +135,18 @@ export function chooseWorkerModel({ provider, model, effort }, saved) {
   return { provider: chosenProvider, model: chosenModel, effort: effort ?? (usesSaved ? saved.defaultEffort : undefined) };
 }
 
-async function findListedModel({ provider, model }, listModels, options) {
-  const { models, error } = await listModels(provider, options);
+function missingPart(label, problem) {
+  return `A part of the model list of ${label} could not be read: ${problem}`;
+}
+
+async function findListedModel({ provider, model, effort }, listModels, options) {
+  const { models, error, incomplete } = await listModels(provider, options);
   const spec = models.find(({ id }) => id === model);
+  if (incomplete && (!spec || (effort !== undefined && !spec.efforts))) {
+    const unknown = spec ? `the effort "${effort}" of the model "${model}"` : `the model "${model}"`;
+    const advice = spec ? "try again later, or leave the effort out" : "try again later";
+    throw new WorkerError("config", `${missingPart(providerOf(provider).label, incomplete)}. So ${unknown} cannot be checked; ${advice}`);
+  }
   if (spec) return spec;
   if (error) {
     const known = models.map(({ id }) => id).join(", ");
@@ -165,6 +180,39 @@ export function requireProviderKey(provider, home, env) {
   return apiKey;
 }
 
+async function checkProviderStep({ where, step }, listModels, { home, env }) {
+  const { provider, model } = step;
+  const effort = step.effort ?? undefined;
+  try {
+    const apiKey = requireProviderKey(provider, home, env);
+    const { spec } = await findWorkerModel({ provider, model, effort }, listModels, { apiKey, env });
+    if (effort === undefined && spec.efforts) {
+      const preset = spec.defaultEffort ? `; default: ${spec.defaultEffort}` : "";
+      throw new WorkerError("validation", `The model "${model}" needs an effort (accepted levels: ${spec.efforts.join(", ")}${preset})`);
+    }
+    return null;
+  } catch (err) {
+    if (err.kind === "validation") throw new WorkerError("validation", `${where}: ${err.message}`);
+    return `${where} was not checked: ${err.message}`;
+  }
+}
+
+export async function checkProviderSteps(steps, { home, env = process.env, listModels = listProviderModels }) {
+  const lists = new Map();
+  const listOnce = async (provider, options) => {
+    if (!lists.has(provider)) lists.set(provider, listModels(provider, options));
+    const list = await lists.get(provider);
+    if (list.incomplete) {
+      throw new WorkerError("config", missingPart(providerOf(provider).label, list.incomplete));
+    }
+    return list;
+  };
+  const results = await Promise.allSettled(steps.map((step) => checkProviderStep(step, listOnce, { home, env })));
+  const refused = results.find(({ status }) => status === "rejected");
+  if (refused) throw refused.reason;
+  return results.map(({ value }) => value).filter(Boolean);
+}
+
 export async function readProviderModels({ home, env, provider, listModels = listProviderModels }) {
   if (provider !== undefined) requireProviderKey(validateWorkerProvider(provider), home, env);
   const asked = (provider === undefined ? READY_PROVIDER_IDS : [provider])
@@ -177,8 +225,8 @@ export async function readProviderModels({ home, env, provider, listModels = lis
     asked.map(async ({ id, apiKey }) => {
       const { label } = providerOf(id);
       try {
-        const { models, source, error } = await listModels(id, { apiKey, env });
-        return { id, label, source, error, models };
+        const { models, source, error, incomplete } = await listModels(id, { apiKey, env });
+        return { id, label, source, error, ...(incomplete && { incomplete }), models };
       } catch (err) {
         return { id, label, source: null, error: err.message, models: [] };
       }
@@ -196,14 +244,15 @@ function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort,
 }
 
 export function modelLines(providers) {
-  return providers.flatMap(({ id, label, source, error, models }) => {
+  return providers.flatMap(({ id, label, source, error, incomplete, models }) => {
     const title = `${label} (${id})`;
     if (source === null) return [`${title}: ${error}`];
     const room = MAX_LINES_PER_PROVIDER - 1;
     const shown = models.length > room ? models.slice(0, room - 1) : models;
     const left = models.length - shown.length;
+    const note = error ?? (incomplete ? missingPart(label, incomplete) : null);
     return [
-      `${title}: ${models.length} ${source === "builtin" ? "built-in " : ""}models${error ? `. ${error}` : ""}`,
+      `${title}: ${models.length} ${source === "builtin" ? "built-in " : ""}models${note ? `. ${note}` : ""}`,
       ...shown.map(modelLine),
       ...(left > 0 ? [`  and ${left} more; --json shows all of them`] : []),
     ];

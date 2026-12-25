@@ -12,14 +12,18 @@ import { brokerHome } from "../broker/config.mjs";
 import { detectCli } from "../broker/onboarding.mjs";
 import { isPlainObject } from "./common.mjs";
 import {
+  executionBackendOf,
   extractSwarmHandoffSegment,
   isDisallowedReviewModel,
+  isProviderStep,
   MODEL_SLUG_RE,
 } from "./review-chain.mjs";
 import { jsonLine } from "./json-lines.mjs";
 import { readReviewToolsReport, reviewToolPermissions, writeReviewToolsFiles } from "./review-tools.mjs";
 import { spawnSyncWithInput } from "./spawn-input.mjs";
-import { collectBrokerSecrets } from "../workers/constants.mjs";
+import { collectBrokerSecrets, redactSecretValues, splitRedactedText } from "../workers/constants.mjs";
+import { MODEL_ID_RE, READY_PROVIDER_IDS } from "../workers/providers/index.mjs";
+import { openReviewGateway } from "../workers/review-gateway.mjs";
 import { redactCliOutput } from "../workers/review-runs.mjs";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
@@ -27,7 +31,7 @@ export const DEFAULT_SMOKE_TIMEOUT_MS = 45_000;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 export const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
 export const SMOKE_PROMPT = "Reply with the exact word: OK";
-export const VALID_BACKENDS = new Set(["auto", "native", "claude", "codex", "agy"]);
+export const VALID_BACKENDS = new Set(["auto", "native", "claude", "codex", "agy", ...READY_PROVIDER_IDS]);
 export const VALID_EXECUTION_CONTEXTS = new Set(["standalone", "swarm"]);
 
 const VERDICT_LINE =
@@ -46,6 +50,10 @@ const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
+const AGY_TECHNICAL_LINE = /^AGY_ERROR: .*$/gm;
+export const SMOKE_BACKENDS = ["claude", "codex", "agy", ...READY_PROVIDER_IDS];
+const MASKED_HELD_CHARS = 8;
+const gatewaySecrets = new Set();
 
 export function assertTimeoutMs(value, shown = value) {
   if (!Number.isInteger(value) || value <= 0 || value > MAX_TIMEOUT_MS) {
@@ -576,6 +584,23 @@ function validateAgyModel(model) {
   return null;
 }
 
+function validateProviderModel({ provider, model }) {
+  if (typeof model !== "string" || !MODEL_ID_RE.test(model)) {
+    return `a ${provider} step requires a valid explicit model id`;
+  }
+  return isDisallowedReviewModel(model) ? `model "${model}" is disallowed for review` : null;
+}
+
+function agyNotStarted(error) {
+  return {
+    error,
+    status: null,
+    stdout: "",
+    stderr: "",
+    parsedAgyResult: { ok: false, error: error.message },
+  };
+}
+
 function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOptions, cleanupDirs) {
   const mode = invokeOptions?.mode || "blind";
   const isAcceptance = mode === "acceptance";
@@ -659,6 +684,9 @@ function withReviewTools(res, reportPath) {
 }
 
 export function invokeBackend(backend, prompt, model, effort, invokeOptions) {
+  if (isProviderStep({ provider: backend })) {
+    return agyNotStarted(new Error(`a ${backend} step needs the asynchronous review`));
+  }
   const cmd = resolveCommand(backend);
 
   if (backend === "agy") {
@@ -709,9 +737,70 @@ export function invokeBackend(backend, prompt, model, effort, invokeOptions) {
   }
 }
 
-export async function invokeBackendAsync(backend, prompt, model, effort, invokeOptions) {
-  const cmd = resolveCommand(backend);
+function createChunkMask(onChunk, secrets) {
+  const heldText = { stdout: "", stderr: "" };
+  const forward = (stream, text) => {
+    if (text) onChunk?.(stream, text);
+  };
+  return {
+    push(stream, text) {
+      const { shown, held } = splitRedactedText(heldText[stream] + text, secrets);
+      heldText[stream] = held;
+      forward(stream, shown);
+    },
+    end() {
+      for (const [stream, held] of Object.entries(heldText)) {
+        forward(stream, held.length >= MASKED_HELD_CHARS ? "***" : redactSecretValues(held, secrets));
+      }
+    },
+  };
+}
 
+function maskAgyResult(res, secrets) {
+  const mask = (text) => redactSecretValues(text, secrets);
+  const parsed = res.parsedAgyResult;
+  return {
+    ...res,
+    stdout: mask(res.stdout),
+    stderr: mask(res.stderr),
+    parsedAgyResult: parsed.ok ? { ...parsed, response: mask(parsed.response) } : { ...parsed, error: mask(parsed.error) },
+  };
+}
+
+async function invokeProviderStepAsync(step, prompt, { openGateway = openReviewGateway, onChunk, ...options } = {}) {
+  const { signal } = options;
+  const cancelled = () => ({ ...agyNotStarted(createAbortError(signal.reason)), cancelled: true });
+  const failed = (error) => ({ ...agyNotStarted(error), cancelled: false });
+
+  const modelError = validateProviderModel(step);
+  if (modelError) return failed(new Error(modelError));
+  if (signal?.aborted) return cancelled();
+
+  let gateway;
+  try {
+    gateway = await openGateway({ step, home: brokerHome(), env: process.env });
+  } catch (err) {
+    return signal?.aborted ? cancelled() : failed(err);
+  }
+
+  const { secrets } = gateway;
+  let res;
+  try {
+    for (const secret of secrets) gatewaySecrets.add(secret);
+    const chunks = createChunkMask(onChunk, secrets);
+    res = await runBackendAsync("agy", prompt, step.model, null, { ...options, env: gateway.env, onChunk: chunks.push });
+    chunks.end();
+  } finally {
+    await gateway.close();
+  }
+  const masked = maskAgyResult(res, secrets);
+  return { ...masked, parsedAgyResult: { ...masked.parsedAgyResult, usage: gateway.usage() } };
+}
+
+export async function invokeBackendAsync(backend, prompt, model, effort, invokeOptions) {
+  if (isProviderStep({ provider: backend })) {
+    return invokeProviderStepAsync({ provider: backend, model, effort }, prompt, invokeOptions);
+  }
   if (backend === "agy") {
     const modelError = validateAgyModel(model);
     if (modelError) {
@@ -725,6 +814,11 @@ export async function invokeBackendAsync(backend, prompt, model, effort, invokeO
       };
     }
   }
+  return runBackendAsync(backend, prompt, model, effort, invokeOptions);
+}
+
+async function runBackendAsync(backend, prompt, model, effort, invokeOptions) {
+  const cmd = resolveCommand(backend);
 
   if (invokeOptions?.signal?.aborted) {
     return {
@@ -811,7 +905,7 @@ export function collectReviewSecrets(extraSecrets = null) {
     .filter(([name]) => hasSecretName(name))
     .map(([, value]) => value.trim())
     .filter((value) => value && !PLAIN_VALUE.test(value));
-  return [...new Set([...collectBrokerSecrets(brokerHome(), process.env, extraSecrets), ...fromEnv])];
+  return [...new Set([...collectBrokerSecrets(brokerHome(), process.env, extraSecrets), ...fromEnv, ...gatewaySecrets])];
 }
 
 function redactCliText(text) {
@@ -820,9 +914,11 @@ function redactCliText(text) {
 
 export function failedCallReason(provider, res) {
   if (res.error) return redactCliText(res.error.message);
-  const agyError = provider === "agy" && !res.parsedAgyResult?.ok ? res.parsedAgyResult?.error || "agy returned no result" : "";
+  const isAgy = executionBackendOf({ provider }) === "agy";
+  const agyError = isAgy && !res.parsedAgyResult?.ok ? res.parsedAgyResult?.error || "agy returned no result" : "";
   if (res.status !== 0) {
-    const detail = (res.stderr || "").trim() || agyError || (res.stdout || "").trim();
+    const stderr = (res.stderr || "").replace(isAgy ? AGY_TECHNICAL_LINE : "", "");
+    const detail = stderr.trim() || agyError || (res.stdout || "").trim();
     return `${provider} exited with status ${res.status}: ${redactCliText(detail).slice(0, FAILURE_DETAIL_CHARS)}`;
   }
   return agyError ? redactCliText(agyError).slice(0, FAILURE_DETAIL_CHARS) : null;
@@ -847,81 +943,50 @@ export function noVerdictReason(output) {
 }
 
 export function runSmokeTest(options) {
-  const result = callForSmokeTest(options);
-  return result.ok
-    ? result
-    : { ...result, output: redactCliText(result.output), stderr: redactCliText(result.stderr) };
+  const { shown, call } = smokeTestCall(options);
+  return readSmokeAnswer(shown, invokeBackend(...call));
 }
 
-function callForSmokeTest({
-  backend,
-  model = null,
-  effort = "high",
-  cwd = process.cwd(),
-  timeoutMs = DEFAULT_SMOKE_TIMEOUT_MS,
-} = {}) {
-  if (backend !== "claude" && backend !== "codex" && backend !== "agy") {
-    throw new Error("--smoke-test requires --backend claude|codex|agy");
-  }
+export async function runSmokeTestAsync(options) {
+  const { shown, call } = smokeTestCall(options);
+  return readSmokeAnswer(shown, await invokeBackendAsync(...call));
+}
 
-  if (backend === "agy") {
-    const res = invokeBackend("agy", SMOKE_PROMPT, model, null, {
-      mode: "blind",
-      cwd,
-      input: "",
-      timeoutMs: timeoutMs ?? DEFAULT_SMOKE_TIMEOUT_MS,
-    });
-    if (res.error) {
-      return {
-        ok: false,
-        backend,
-        model,
-        output: "",
-        stderr: res.error.message,
-      };
-    }
-    const parsed = res.parsedAgyResult;
-    const output = parsed?.ok ? parsed.response.trim() : (res.stdout || "").trim();
-    const stderr = (res.stderr || "").trim() || (parsed && !parsed.ok ? parsed.error : "");
-    const ok = res.status === 0 && Boolean(parsed?.ok) && /\bOK\b/i.test(parsed.response);
-    return {
-      ok,
-      backend,
-      model,
-      output,
-      stderr,
-    };
+function smokeTestCall({ backend, model = null, effort = null, cwd = process.cwd(), timeoutMs, openGateway } = {}) {
+  if (!SMOKE_BACKENDS.includes(backend)) {
+    throw new Error(`--smoke-test requires --backend ${SMOKE_BACKENDS.join("|")}`);
   }
-
-  const effectiveModel = backend === "claude" ? model || "opus" : model || null;
-  const res = invokeBackend(backend, SMOKE_PROMPT, effectiveModel, effort || "high", {
+  const isProvider = isProviderStep({ provider: backend });
+  const usedModel = backend === "claude" ? model || "opus" : model || null;
+  const usedEffort = isProvider ? effort : effort || "high";
+  const invokeOptions = {
     isolateCwd: true,
     cwd,
     input: "",
     timeoutMs: timeoutMs ?? DEFAULT_SMOKE_TIMEOUT_MS,
-  });
-
-  if (res.error) {
-    return {
-      ok: false,
-      backend,
-      model: effectiveModel,
-      output: "",
-      stderr: res.error.message,
-    };
-  }
-
-  const output = (res.stdout || "").trim();
-  const stderr = (res.stderr || "").trim();
-  const ok = res.status === 0 && /\bOK\b/i.test(output);
-
-  return {
-    ok,
-    backend,
-    model: effectiveModel,
-    output,
-    stderr,
+    ...(openGateway ? { openGateway } : {}),
   };
+  return {
+    shown: { backend, model: usedModel, ...(isProvider ? { effort } : {}) },
+    call: [backend, SMOKE_PROMPT, usedModel, usedEffort, invokeOptions],
+  };
+}
+
+function readSmokeAnswer(shown, res) {
+  if (res.error) return { ok: false, ...shown, output: "", stderr: redactCliText(res.error.message) };
+  const parsed = res.parsedAgyResult;
+  const answer = parsed?.ok ? parsed.response : res.stdout || "";
+  const output = answer.trim();
+  const stderr = (res.stderr || "").trim() || (parsed && !parsed.ok ? parsed.error : "");
+  const ok = res.status === 0 && parsed?.ok !== false && /\bOK\b/i.test(answer);
+  return ok
+    ? { ok, ...shown, output, stderr }
+    : { ok, ...shown, output: redactCliText(output), stderr: redactCliText(stderr) };
+}
+
+function attemptOf(step, ok, reason) {
+  const { provider, model, effort } = step;
+  return { provider, model: model ?? null, ...(isProviderStep(step) ? { effort: effort ?? null } : {}), ok, reason };
 }
 
 export function executeFallbackChain({
@@ -979,14 +1044,14 @@ export function executeFallbackChain({
         nextResumeIndex: null,
         backend: step.provider,
         model: resolvedModel,
-        ...(step.provider === "claude" ? { effort: resolvedEffort } : {}),
+        ...(step.provider === "claude" || isProviderStep(step) ? { effort: resolvedEffort } : {}),
         verdict: result.verdict,
         output: result.output,
         stderr: result.stderr ?? "",
         ...(result.checks ? { checks: result.checks } : {}),
         attempts: [
           ...attempts,
-          { provider: step.provider, model: resolvedModel, ok: true, reason: null },
+          attemptOf({ ...step, model: resolvedModel }, true, null),
         ],
       };
     }
@@ -1002,7 +1067,7 @@ export function executeFallbackChain({
         nextResumeIndex: null,
         attempts: [
           ...attempts,
-          { provider: step.provider, model: step.model ?? null, ok: false, reason },
+          attemptOf(step, false, reason),
         ],
         reason,
         ...extra,
@@ -1010,7 +1075,7 @@ export function executeFallbackChain({
     }
 
     const reason = result?.reason || "step failed";
-    attempts.push({ provider: step.provider, model: step.model ?? null, ok: false, reason });
+    attempts.push(attemptOf(step, false, reason));
   }
 
   const lastReason = attempts.length > 0 ? attempts[attempts.length - 1].reason : null;
@@ -1108,12 +1173,7 @@ export async function executeFallbackChainAsync({
       if (signal?.aborted) {
         const cancelResult = { ok: false, cancelled: true, reason: CANCELLED_CHAIN_REASON };
         await onStepEnd?.(step, i, cancelResult, durationMs);
-        attempts.push({
-          provider: step.provider,
-          model: step.model ?? null,
-          ok: false,
-          reason: CANCELLED_CHAIN_REASON,
-        });
+        attempts.push(attemptOf(step, false, CANCELLED_CHAIN_REASON));
         return buildCancelledChainResult(attempts);
       }
       throw err;
@@ -1125,12 +1185,7 @@ export async function executeFallbackChainAsync({
     if (signal?.aborted || result?.cancelled) {
       const reason = result?.reason || CANCELLED_CHAIN_REASON;
       const extra = isPlainObject(result?.extra) ? result.extra : null;
-      attempts.push({
-        provider: step.provider,
-        model: step.model ?? null,
-        ok: false,
-        reason,
-      });
+      attempts.push(attemptOf(step, false, reason));
       return buildCancelledChainResult(
         attempts,
         extra,
@@ -1150,14 +1205,14 @@ export async function executeFallbackChainAsync({
         nextResumeIndex: null,
         backend: step.provider,
         model: resolvedModel,
-        ...(step.provider === "claude" ? { effort: resolvedEffort } : {}),
+        ...(step.provider === "claude" || isProviderStep(step) ? { effort: resolvedEffort } : {}),
         verdict: result.verdict,
         output: result.output,
         stderr: result.stderr ?? "",
         ...(result.checks ? { checks: result.checks } : {}),
         attempts: [
           ...attempts,
-          { provider: step.provider, model: resolvedModel, ok: true, reason: null },
+          attemptOf({ ...step, model: resolvedModel }, true, null),
         ],
       };
     }
@@ -1174,7 +1229,7 @@ export async function executeFallbackChainAsync({
         nextResumeIndex: null,
         attempts: [
           ...attempts,
-          { provider: step.provider, model: step.model ?? null, ok: false, reason },
+          attemptOf(step, false, reason),
         ],
         reason,
         ...extra,
@@ -1182,7 +1237,7 @@ export async function executeFallbackChainAsync({
     }
 
     const reason = result?.reason || "step failed";
-    attempts.push({ provider: step.provider, model: step.model ?? null, ok: false, reason });
+    attempts.push(attemptOf(step, false, reason));
   }
 
   const lastReason = attempts.length > 0 ? attempts[attempts.length - 1].reason : null;

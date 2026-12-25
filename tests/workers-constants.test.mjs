@@ -71,6 +71,7 @@ describe("workers/constants frozen exports", () => {
       maxOutputTokens: 384_000,
       efforts: ["low", "high", "max"],
       defaultEffort: "high",
+      format: "chat",
       prices: { inputUsdPer1M: 0.15, cachedReadUsdPer1M: 0.003, outputUsdPer1M: 0.6 },
     });
     assert.deepEqual(DEEPSEEK_MODELS["deepseek-v4-pro"], {
@@ -80,6 +81,7 @@ describe("workers/constants frozen exports", () => {
       maxOutputTokens: 384_000,
       efforts: ["low", "high", "max"],
       defaultEffort: "high",
+      format: "chat",
       prices: { inputUsdPer1M: 0.66, cachedReadUsdPer1M: 0.022, outputUsdPer1M: 1.98 },
     });
   });
@@ -389,15 +391,27 @@ describe("estimateCostUsd", () => {
     const spec = { ...FLASH, prices: { inputUsdPer1M: 2, cachedReadUsdPer1M: null, outputUsdPer1M: 5 } };
     assert.equal(estimateCostUsd(spec, { inputTokens: 1_000_000, cachedReadTokens: 1_000_000 }, OFF_PEAK), 4);
   });
+
+  for (const [label, cacheWriteUsdPer1M, expected] of [
+    ["at their own price", 2.5, 5],
+    ["at a price of 0", 0, 0],
+    ["at the input price when their own is null", null, 4],
+    ["at the input price when their own is missing", undefined, 4],
+  ]) {
+    it(`counts the tokens written to the cache ${label}, with the price factor`, () => {
+      const spec = { ...FLASH, prices: { inputUsdPer1M: 2, cachedReadUsdPer1M: 0.2, cacheWriteUsdPer1M, outputUsdPer1M: 10 } };
+      assert.equal(estimateCostUsd(spec, { cacheWriteTokens: 1_000_000 }, PEAK, 2), expected);
+    });
+  }
 });
 
 describe("keys of the providers", () => {
-  const KEY_NAMES = ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY"];
+  const KEY_NAMES = ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY", "ANTHROPIC_API_KEY"];
 
   it("resolves each key from the environment first, then from .env, trimmed, or null", (t) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-const-"));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-    const ids = ["deepseek", "openrouter", "opencode", "commandcode"];
+    const ids = ["deepseek", "openrouter", "opencode", "commandcode", "anthropic"];
     for (const id of ids) assert.equal(resolveProviderKey(id, home, {}), null);
     fs.writeFileSync(path.join(home, ".env"), KEY_NAMES.map((name) => `${name}=" saved-${name} "\n`).join(""));
     for (const [n, id] of ids.entries()) {

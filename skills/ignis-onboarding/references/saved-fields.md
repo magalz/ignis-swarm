@@ -4,7 +4,12 @@ Accepted values when `onboarding --save-file` or `--stdin` saves the answers.
 
 - Tracker `kind` is `none`, `linear`, `itsaplan`, `github`, or `other` (lowercase).
 - `reviewRouting.strategy` is `chain` (legacy `antigravity_gemini_only`, `antigravity_first`, `headless_always` remain read-compatible).
-- `reviewRouting.fallbackChain` is required when `strategy` is `chain` (1–5 steps of `{ provider: "claude" | "codex" | "agy", model, effort }`, where `agy` requires an explicit model slug, `effort` is allowed only on `claude`, and every Gemini model except Neon and Carbon is rejected, as are the bare aliases `pro` and `flash`).
+- `reviewRouting.fallbackChain` is required when `strategy` is `chain` (1–5 steps of `{ provider, model, effort }`). For every provider, each Gemini model except Neon and Carbon is rejected, as are the bare aliases `pro` and `flash`. By `provider`:
+  - `claude`: `model` is a slug or `null`; `effort` is `low`, `medium`, `high`, `xhigh`, `max`, or `null`.
+  - `codex`: `model` is a slug or `null`; no `effort`.
+  - `agy`: `model` is required, an explicit slug; no `effort`.
+  - `deepseek`, `openrouter`, `opencode`, `commandcode`, `anthropic` (worker providers): `model` is required, a model id of that provider that matches `MODEL_ID_RE` (`/^[~A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,127}$/`). `effort` is one of the levels of that model, required when it has levels; otherwise it is `null`.
+- A save checks each step on a worker provider that its input gives, in both chains, against the model list of the provider. An unknown model, a wrong effort or a missing one is refused, and nothing is saved. Without a key, or when the list cannot be read, the step is saved, and `notices` says that it was not checked and why. A review goes on to its next step when such a step fails.
 - `reviewRouting.headlessBackend` is `null`, `claude`, or `codex`.
 - `reviewRouting.headlessModel` is `null` or a model slug matching `MODEL_SLUG_RE` (`/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/`).
 - `reviewRouting.effort` is `low`, `medium`, `high`, `xhigh`, or `max`.
@@ -18,7 +23,7 @@ Accepted values when `onboarding --save-file` or `--stdin` saves the answers.
 - `executionModes.paidPlan` is `true`, `false`, or `null`.
 - `updateAlerts.enabled` is a boolean.
 - `workers.enabled` is a boolean.
-- `workers.provider` is `deepseek`, `openrouter`, `opencode`, or `commandcode`, and a new one needs `workers.defaultModel` in the same save.
+- `workers.provider` is `deepseek`, `openrouter`, `opencode`, `commandcode`, or `anthropic`, and a new one needs `workers.defaultModel` in the same save.
 - `workers.defaultModel` is a model id of that provider.
 - `workers.defaultEffort` is an effort level of that model, or `null` for the default of the model (a new model without it drops the old one).
 - `workers.maxWorkers` is an integer between `1` and `8`.

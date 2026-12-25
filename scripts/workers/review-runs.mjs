@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { MAX_SCANNED_CHARS, redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { isPlainObject, pause } from "../lib/common.mjs";
+import { isProviderStep } from "../lib/review-chain.mjs";
 import {
   MAX_REVIEW_EVENTS,
   MAX_REVIEW_EVENT_BYTES,
@@ -21,6 +22,7 @@ import {
   truncateUtf8,
   validateReviewRunId,
 } from "./constants.mjs";
+import { PROVIDERS } from "./providers/index.mjs";
 
 const REVIEW_RUNS_DIRNAME = "review-runs";
 const STREAM_FLUSH_THROTTLE_MS = 400;
@@ -257,28 +259,26 @@ function normalizeChain(chain) {
   return chain.map((step) => normalizeStep(step));
 }
 
-function normalizeReviewUsage(raw) {
-  if (!raw || typeof raw !== "object") {
-    return {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedReadTokens: 0,
-      totalTokens: 0,
-      estimatedCostUsd: null,
-    };
-  }
-  const inputTokens = nonNegativeInt(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens);
-  const outputTokens = nonNegativeInt(raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens);
+export function knownUsd(value) {
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function normalizeReviewUsage(raw, chain = []) {
+  const usage = raw && typeof raw === "object" ? raw : {};
+  const isPaid = chain.some(isProviderStep);
+  const inputTokens = nonNegativeInt(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens);
+  const outputTokens = nonNegativeInt(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens);
   const cachedReadTokens = nonNegativeInt(
-    raw.cachedReadTokens ?? raw.cached_read_tokens ?? raw.prompt_cache_hit_tokens,
+    usage.cachedReadTokens ?? usage.cached_read_tokens ?? usage.prompt_cache_hit_tokens,
   );
-  const totalTokens = nonNegativeInt(raw.totalTokens ?? raw.total_tokens ?? inputTokens + outputTokens);
+  const totalTokens = nonNegativeInt(usage.totalTokens ?? usage.total_tokens ?? inputTokens + outputTokens);
   return {
     inputTokens,
     outputTokens,
     cachedReadTokens,
     totalTokens,
-    estimatedCostUsd: null,
+    estimatedCostUsd: isPaid ? knownUsd(usage.estimatedCostUsd) : null,
+    costIncomplete: isPaid && usage.costIncomplete === true,
   };
 }
 
@@ -331,7 +331,7 @@ function normalizeStoredRecord(parsed) {
       typeof parsed.outputPreview === "string" ? parsed.outputPreview : "",
       MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
     ),
-    usage: normalizeReviewUsage(parsed.usage),
+    usage: normalizeReviewUsage(parsed.usage, chain),
     attempts,
     events,
     eventSeq: nonNegativeInt(parsed.eventSeq ?? events.length),
@@ -374,6 +374,7 @@ function toWorkerSummary(record) {
     null;
   const model =
     record.model ?? lastAttempt?.model ?? currentStep?.model ?? record.chain?.[0]?.model ?? null;
+  const currentAttempt = record.attempts.findLast((attempt) => attempt?.stepIndex === record.currentStepIndex);
   const state = record.state;
 
   return {
@@ -382,7 +383,9 @@ function toWorkerSummary(record) {
     source: "reviewer",
     role: record.role,
     provider,
+    providerLabel: PROVIDERS.get(provider)?.label ?? provider,
     model,
+    effort: normalizeStep(currentAttempt).effort ?? currentStep?.effort ?? null,
     state,
     repoRoot: typeof record.repoRoot === "string" ? record.repoRoot : null,
     headSha: typeof record.headSha === "string" ? record.headSha : null,
@@ -392,7 +395,7 @@ function toWorkerSummary(record) {
     verdict: record.verdict ?? null,
     reason: record.reason ?? null,
     durationMs: record.durationMs ?? null,
-    usage: normalizeReviewUsage(record.usage),
+    usage: normalizeReviewUsage(record.usage, record.chain),
     capabilities: {
       send: false,
       cancel: state === "running",
@@ -681,8 +684,8 @@ export function createReviewRunRecorder({
         : Math.max(0, Date.now() - startedAtMs);
     const finalUsage =
       usage !== undefined && usage !== null
-        ? normalizeReviewUsage(usage)
-        : normalizeReviewUsage(record.usage);
+        ? normalizeReviewUsage(usage, record.chain)
+        : normalizeReviewUsage(record.usage, record.chain);
 
     const active = findActiveAttempt(record.attempts);
     if (active) {

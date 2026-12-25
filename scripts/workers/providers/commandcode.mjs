@@ -1,5 +1,16 @@
 const LIST_PATH = "/provider/v1/models";
 const CHAT_PATH = "/provider/v1/chat/completions";
+const MESSAGES_PATH = "/provider/v1/messages";
+const FORMAT_BY_ENDPOINT = Object.freeze([
+  ["/chat/completions", "chat"],
+  ["/messages", "messages"],
+]);
+const STATUS_OF_ERROR = new Map([
+  ["authentication_error", 401],
+  ["billing_error", 402],
+  ["permission_error", 403],
+  ["rate_limit_error", 429],
+]);
 const SMALL_MODEL = "deepseek/deepseek-v4-flash-fast";
 
 function positiveInt(value) {
@@ -10,29 +21,34 @@ function isPrice(value) {
   return Number.isFinite(value) && value >= 0;
 }
 
-function readPrices(pricing) {
-  const { inputCost, outputCost, cacheReadCost, cacheWriteCost, cacheWrite1hCost, contextTiers } = pricing ?? {};
+function readBasePrices({ inputCost, outputCost, cacheReadCost, contextTiers }) {
   const cachedRead = cacheReadCost ?? null;
   const isKnown =
-    isPrice(inputCost) &&
-    isPrice(outputCost) &&
-    (cachedRead === null || isPrice(cachedRead)) &&
-    [cacheWriteCost ?? 0, cacheWrite1hCost ?? 0].every((price) => isPrice(price) && price <= inputCost) &&
-    !contextTiers;
-  if (!isKnown) return null;
-  return Object.freeze({ inputUsdPer1M: inputCost, cachedReadUsdPer1M: cachedRead, outputUsdPer1M: outputCost });
+    isPrice(inputCost) && isPrice(outputCost) && (cachedRead === null || isPrice(cachedRead)) && !contextTiers;
+  return isKnown ? { inputUsdPer1M: inputCost, cachedReadUsdPer1M: cachedRead, outputUsdPer1M: outputCost } : null;
 }
 
-function isOffered(entry) {
-  return (
-    typeof entry?.id === "string" &&
-    entry.id !== "" &&
-    Array.isArray(entry.supported_endpoints) &&
-    entry.supported_endpoints.includes("/chat/completions")
-  );
+function readChatPrices(pricing) {
+  const prices = readBasePrices(pricing);
+  const writes = [pricing.cacheWriteCost ?? 0, pricing.cacheWrite1hCost ?? 0];
+  return prices && writes.every((price) => isPrice(price) && price <= prices.inputUsdPer1M) ? Object.freeze(prices) : null;
+}
+
+function readMessagesPrices(pricing) {
+  const prices = readBasePrices(pricing);
+  const cacheWriteUsdPer1M = pricing.cacheWriteCost ?? null;
+  const isKnown = prices && (cacheWriteUsdPer1M === null || isPrice(cacheWriteUsdPer1M));
+  return isKnown ? Object.freeze({ ...prices, cacheWriteUsdPer1M }) : null;
+}
+
+function formatOf(entry) {
+  if (typeof entry?.id !== "string" || !entry.id || !Array.isArray(entry.supported_endpoints)) return null;
+  return FORMAT_BY_ENDPOINT.find(([endpoint]) => entry.supported_endpoints.includes(endpoint))?.[1] ?? null;
 }
 
 function readModel(entry, details) {
+  const format = formatOf(entry);
+  const pricing = details?.pricing ?? {};
   const levels = details?.reasoningEfforts;
   const efforts = Array.isArray(levels) ? levels.filter((level) => typeof level === "string" && level) : [];
   return Object.freeze({
@@ -42,7 +58,8 @@ function readModel(entry, details) {
     maxOutputTokens: positiveInt(details?.maxOutputTokens),
     efforts: efforts.length > 0 ? Object.freeze(efforts) : null,
     defaultEffort: null,
-    prices: readPrices(details?.pricing),
+    format,
+    prices: format === "messages" ? readMessagesPrices(pricing) : readChatPrices(pricing),
   });
 }
 
@@ -50,7 +67,7 @@ function readModels({ models, client }) {
   const entries = Array.isArray(models?.data) ? models.data : [];
   const details = new Map((Array.isArray(client?.data) ? client.data : []).map((entry) => [entry?.id, entry]));
   const specs = entries
-    .filter((entry) => isOffered(entry) && !details.get(entry.id)?.hidden)
+    .filter((entry) => formatOf(entry) && !details.get(entry.id)?.hidden)
     .map((entry) => readModel(entry, details.get(entry.id)));
   if (specs.length === 0) {
     throw new Error("Command Code gave no usable model list");
@@ -67,7 +84,9 @@ function turnPrice({ prices }) {
 }
 
 function keyCheck({ models }) {
-  const [cheapest] = (models ?? []).filter((spec) => turnPrice(spec) > 0).sort((a, b) => turnPrice(a) - turnPrice(b));
+  const [cheapest] = (models ?? [])
+    .filter((spec) => spec.format === "chat" && turnPrice(spec) > 0)
+    .sort((a, b) => turnPrice(a) - turnPrice(b));
   return {
     method: "POST",
     path: CHAT_PATH,
@@ -89,7 +108,14 @@ function isForbidden({ status, json }) {
   return status === 403 || json?.error?.code === "FORBIDDEN" || isModelAbovePlan(json);
 }
 
-function readKeyCheck({ status, json }) {
+function statusOf({ status, json }) {
+  if (status !== 200) return status;
+  return STATUS_OF_ERROR.get(json?.error?.code) ?? STATUS_OF_ERROR.get(json?.error?.type) ?? status;
+}
+
+function readKeyCheck(answer) {
+  const { json } = answer;
+  const status = statusOf(answer);
   if (status === 401) return "refused";
   if (status === 402) return "no_balance";
   if (isForbidden({ status, json })) return "no_plan";
@@ -97,7 +123,9 @@ function readKeyCheck({ status, json }) {
   return status === 200 && isAnswer ? "ok" : "unavailable";
 }
 
-function explainError({ status, json }) {
+function explainError(answer) {
+  const { json } = answer;
+  const status = statusOf(answer);
   if (isModelAbovePlan(json)) return "This model is above your Command Code plan; choose another model or raise the plan.";
   if (status === 401) return "Command Code refused the key; check COMMANDCODE_API_KEY.";
   if (status === 402) return "The Command Code account has no balance; add credit to it.";
@@ -120,7 +148,9 @@ export const provider = Object.freeze({
   ]),
   readModels,
   chatPath: CHAT_PATH,
+  messagesPath: MESSAGES_PATH,
   headers: ({ sessionId }) => ({ "CommandCode-Session-Id": sessionId }),
+  authHeaders: (key) => ({ Authorization: `Bearer ${key}` }),
   adaptRequest,
   retryRequest: () => null,
   keepsReasoning: false,

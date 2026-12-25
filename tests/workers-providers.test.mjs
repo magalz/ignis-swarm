@@ -38,7 +38,7 @@ function filesLoadedBy(file, seen = new Set()) {
 }
 
 describe("provider registry", () => {
-  it("has the four providers with their labels, key names and addresses", () => {
+  it("has the five providers with their labels, key names and addresses", () => {
     assert.deepEqual(
       [...PROVIDERS].map(([id, p]) => [id, p.id, p.label, p.keyName, p.baseUrl]),
       [
@@ -46,15 +46,16 @@ describe("provider registry", () => {
         ["openrouter", "openrouter", "OpenRouter", "OPENROUTER_API_KEY", "https://openrouter.ai"],
         ["opencode", "opencode", "OpenCode", "OPENCODE_API_KEY", "https://opencode.ai"],
         ["commandcode", "commandcode", "Command Code", "COMMANDCODE_API_KEY", "https://api.commandcode.ai"],
+        ["anthropic", "anthropic", "Anthropic", "ANTHROPIC_API_KEY", "https://api.anthropic.com"],
       ],
     );
     assert.deepEqual([...PROVIDER_IDS], [...PROVIDERS.keys()]);
     assert.deepEqual([...PROVIDER_KEY_NAMES], [...PROVIDERS.values()].map((p) => p.keyName));
-    assert.equal(new Set(PROVIDER_KEY_NAMES).size, 4);
+    assert.equal(new Set(PROVIDER_KEY_NAMES).size, 5);
   });
 
   it("uses https addresses without a path or credentials", () => {
-    assert.equal(PROVIDERS.size, 4);
+    assert.equal(PROVIDERS.size, 5);
     for (const { baseUrl } of PROVIDERS.values()) {
       const url = new URL(baseUrl);
       assert.equal(url.protocol, "https:");
@@ -63,7 +64,7 @@ describe("provider registry", () => {
   });
 
   it("cannot be changed", () => {
-    assert.equal(PROVIDERS.size, 4);
+    assert.equal(PROVIDERS.size, 5);
     assert.throws(() => PROVIDERS.set("other", {}), TypeError);
     assert.throws(() => PROVIDERS.delete("deepseek"), TypeError);
     assert.throws(() => PROVIDERS.clear(), TypeError);
@@ -71,11 +72,18 @@ describe("provider registry", () => {
   });
 
   it("has every provider ready, and only DeepSeek with an address from the environment", () => {
-    assert.deepEqual([...READY_PROVIDER_IDS], ["deepseek", "openrouter", "opencode", "commandcode"]);
+    assert.deepEqual([...READY_PROVIDER_IDS], ["deepseek", "openrouter", "opencode", "commandcode", "anthropic"]);
     assert.deepEqual(
       [...PROVIDERS.values()].map((p) => [p.ready, p.baseUrlEnv]),
-      [[true, "DEEPSEEK_BASE_URL"], [true, null], [true, null], [true, null]],
+      [[true, "DEEPSEEK_BASE_URL"], [true, null], [true, null], [true, null], [true, null]],
     );
+  });
+
+  it("gives each provider its own authentication headers for a key", () => {
+    for (const { id, authHeaders } of PROVIDERS.values()) {
+      const expected = id === "anthropic" ? { "x-api-key": "sk-1" } : { Authorization: "Bearer sk-1" };
+      assert.deepEqual(authHeaders?.("sk-1"), expected, id);
+    }
   });
 
   it("gives an entry by its id and refuses an unknown id", () => {
@@ -102,7 +110,7 @@ describe("DeepSeek model list", () => {
 
   it("gives the two models with their live limits, levels and known prices", () => {
     const specs = readModels(listOf(FLASH_ENTRY, PRO_ENTRY));
-    const shared = { contextWindow: 1048576, maxOutputTokens: 393216, efforts: ["low", "high", "max"], defaultEffort: "high" };
+    const shared = { contextWindow: 1048576, maxOutputTokens: 393216, efforts: ["low", "high", "max"], defaultEffort: "high", format: "chat" };
     assert.deepEqual(specs, [
       { id: "deepseek-flash", name: "DeepSeek-V4.1-Flash", ...shared, prices: flashPrices },
       {
@@ -124,7 +132,7 @@ describe("DeepSeek model list", () => {
   });
 
   it("gives null for limits, levels and a default that the entry does not state", () => {
-    const bare = { name: "deepseek-v5", contextWindow: null, maxOutputTokens: null, efforts: null, defaultEffort: null, prices: null };
+    const bare = { name: "deepseek-v5", contextWindow: null, maxOutputTokens: null, efforts: null, defaultEffort: null, format: "chat", prices: null };
     assert.deepEqual(readModels(listOf({ id: "deepseek-v5" })), [{ id: "deepseek-v5", ...bare }]);
     const odd = { id: "deepseek-v5", context_window: -1, max_output_tokens: "many", effort: { supported_levels: [], default_level: "high" } };
     assert.deepEqual(readModels(listOf(odd)), [{ id: "deepseek-v5", ...bare }]);

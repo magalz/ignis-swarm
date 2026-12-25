@@ -1,5 +1,7 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
-import { PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
+import { EFFORT_RE, MODEL_ID_RE, PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
+
+export { EFFORT_RE, MODEL_ID_RE };
 
 export const DEEPSEEK_MODELS = Object.freeze(
   Object.fromEntries(providerOf("deepseek").builtinModels.map((spec) => [spec.id, spec])),
@@ -7,8 +9,6 @@ export const DEEPSEEK_MODELS = Object.freeze(
 
 export const DEFAULT_WORKER_MODEL = "deepseek-flash";
 
-export const MODEL_ID_RE = /^[~A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,127}$/;
-export const EFFORT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const NATIVE_MEMBER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -258,11 +258,13 @@ export function estimateCostUsd(spec, usage, at, priceFactor = 1) {
   const uncachedInput = nonNegativeNumber(
     usage.inputTokens ?? usage.prompt_cache_miss_tokens ?? usage.prompt_tokens - cachedInput,
   );
+  const cacheWriteTokens = nonNegativeNumber(usage.cacheWriteTokens);
   const outputTokens = nonNegativeNumber(usage.outputTokens ?? usage.completion_tokens);
 
   const cost =
     ((uncachedInput * prices.inputUsdPer1M +
       cachedInput * (prices.cachedReadUsdPer1M ?? prices.inputUsdPer1M) +
+      cacheWriteTokens * (prices.cacheWriteUsdPer1M ?? prices.inputUsdPer1M) +
       outputTokens * prices.outputUsdPer1M) *
       priceFactor) /
     1_000_000;
@@ -270,15 +272,31 @@ export function estimateCostUsd(spec, usage, at, priceFactor = 1) {
   return roundUsd(cost);
 }
 
-export function addCostUsd(a, b) {
+function addCostUsd(a, b) {
   return a === null || b === null ? null : roundUsd(a + b);
 }
 
-export function sumWorkerCosts(costs) {
-  const known = costs.filter((cost) => cost !== null);
+export function openRequestCosts({ provider, spec, now }) {
+  const { priceFactor } = providerOf(provider);
+  const sum = { estimatedCostUsd: estimateCostUsd(spec, null), costIncomplete: false };
   return {
-    estimatedCostUsd: known.length === 0 && costs.length > 0 ? null : known.reduce(addCostUsd, 0),
-    costIncomplete: known.length < costs.length,
+    add(usage) {
+      if (!usage) {
+        sum.costIncomplete = true;
+        return;
+      }
+      const at = now();
+      sum.estimatedCostUsd = addCostUsd(sum.estimatedCostUsd, estimateCostUsd(spec, usage, at, priceFactor(at)));
+    },
+    read: () => ({ ...sum }),
+  };
+}
+
+export function sumWorkerCosts(usages) {
+  const known = usages.map((usage) => usage.estimatedCostUsd).filter((cost) => cost !== null);
+  return {
+    estimatedCostUsd: known.length === 0 && usages.length > 0 ? null : known.reduce(addCostUsd, 0),
+    costIncomplete: known.length < usages.length || usages.some((usage) => usage.costIncomplete),
   };
 }
 

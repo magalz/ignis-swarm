@@ -42,6 +42,16 @@ const HAIKU = {
   context_length: 200000,
   supported_endpoints: ["/messages"],
 };
+const CLAUDE_PRICING = { cacheReadCost: 0.1, cacheWriteCost: 1.25, cacheWrite1hCost: 2, inputCost: 1, outputCost: 5 };
+const HAIKU_CLIENT = {
+  id: HAIKU.id,
+  name: HAIKU.name,
+  context_length: 200000,
+  maxOutputTokens: 64000,
+  pricing: CLAUDE_PRICING,
+  reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+};
+const RESPONSES_ONLY = { ...HAIKU, id: "maker/responses-only", supported_endpoints: ["/responses"] };
 const QWEN_MAX_PRICING = { cacheReadCost: 0.075, cacheWriteCost: 1.875, inputCost: 1.5, outputCost: 4.5 };
 const GROK_PRICING = {
   cacheReadCost: 0.5,
@@ -60,6 +70,9 @@ const NOT_IN_PLAN = {
     code: "FORBIDDEN",
   },
 };
+const messagesError = (type, message = "user_EXAMPLE did it") => ({ type: "error", error: { type, message } });
+const streamError = (code) => ({ error: { code, message: "user_EXAMPLE did it" } });
+const CLAUDE_NOT_IN_PLAN = messagesError("permission_error", NOT_IN_PLAN.error.message);
 const FORBIDDEN = { error: { message: "user_EXAMPLE may not do this", type: "permission_error", code: "FORBIDDEN" } };
 
 const read = (plain, client) => commandcode.readModels({ models: { data: plain }, client: client && { data: client } });
@@ -68,7 +81,7 @@ const readGlm = (change) => read([GLM], [{ ...GLM_CLIENT, ...change }])[0];
 const pricesOf = (pricing) => readGlm({ pricing }).prices;
 
 describe("Command Code entry", () => {
-  it("is ready, with two lists and the chat path", () => {
+  it("is ready, with two lists and the paths of both formats", () => {
     assert.equal(commandcode.ready, true);
     assert.ok(READY_PROVIDER_IDS.includes("commandcode"));
     assert.deepEqual(commandcode.listRequests, [
@@ -76,6 +89,7 @@ describe("Command Code entry", () => {
       { name: "client", path: "/provider/v1/models?view=client" },
     ]);
     assert.equal(commandcode.chatPath, CHAT_PATH);
+    assert.equal(commandcode.messagesPath, "/provider/v1/messages");
     assert.deepEqual(commandcode.builtinModels, []);
   });
 });
@@ -91,6 +105,7 @@ describe("Command Code model list", () => {
         maxOutputTokens: 131072,
         efforts: ["low", "high", "max"],
         defaultEffort: null,
+        format: "chat",
         prices: { inputUsdPer1M: 0.15, cachedReadUsdPer1M: 0.03, outputUsdPer1M: 0.5 },
       },
       {
@@ -100,27 +115,68 @@ describe("Command Code model list", () => {
         maxOutputTokens: null,
         efforts: ["off", "high"],
         defaultEffort: null,
+        format: "chat",
         prices: { inputUsdPer1M: 0.14, cachedReadUsdPer1M: 0.0028, outputUsdPer1M: 0.28 },
       },
     ]);
     for (const part of [specs[0], specs[0].efforts, specs[0].prices]) assert.equal(Object.isFrozen(part), true);
   });
 
-  it("offers a model only when the plain list says that it accepts the chat endpoint", () => {
+  it("offers a model that accepts chat, else messages, as the plain list says", () => {
     const onlyInClient = { ...GLM_CLIENT, id: "xiaomi/mimo-v2.5" };
-    const haikuClient = { ...GLM_CLIENT, id: HAIKU.id };
-    assert.deepEqual(idsOf(read([HAIKU, GLM], [onlyInClient, haikuClient, GLM_CLIENT])), [GLM.id]);
+    const specs = read([HAIKU, RESPONSES_ONLY, GLM, MIMO], [onlyInClient, HAIKU_CLIENT, GLM_CLIENT]);
+    assert.deepEqual(specs.map(({ id, format }) => [id, format]), [
+      [HAIKU.id, "messages"],
+      [GLM.id, "chat"],
+      [MIMO.id, "chat"],
+    ]);
   });
+
+  it("gives the limits, levels and prices of a messages model", () => {
+    assert.deepEqual(read([HAIKU], [HAIKU_CLIENT]), [
+      {
+        id: HAIKU.id,
+        name: "Claude Haiku 4.5",
+        contextWindow: 200000,
+        maxOutputTokens: 64000,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: null,
+        format: "messages",
+        prices: { inputUsdPer1M: 1, cachedReadUsdPer1M: 0.1, cacheWriteUsdPer1M: 1.25, outputUsdPer1M: 5 },
+      },
+    ]);
+  });
+
+  for (const [label, change, expected] of [
+    ["no price of a cache write", { cacheWriteCost: undefined }, null],
+    ["a strange price of a cache write for an hour", { cacheWrite1hCost: "x" }, 1.25],
+  ]) {
+    it(`keeps the prices of a messages model with ${label}`, () => {
+      const [spec] = read([GLM, HAIKU], [{ ...HAIKU_CLIENT, pricing: { ...CLAUDE_PRICING, ...change } }]).slice(1);
+      assert.deepEqual(spec?.prices, { inputUsdPer1M: 1, cachedReadUsdPer1M: 0.1, cacheWriteUsdPer1M: expected, outputUsdPer1M: 5 });
+    });
+  }
+
+  for (const [label, change] of [
+    ["prices by size", { contextTiers: GROK_PRICING.contextTiers }],
+    ["a cache write price that is no number", { cacheWriteCost: "1.25" }],
+    ["no input price", { inputCost: undefined }],
+  ]) {
+    it(`has unknown prices for a messages model with ${label}`, () => {
+      const [spec] = read([GLM, HAIKU], [{ ...HAIKU_CLIENT, pricing: { ...CLAUDE_PRICING, ...change } }]).slice(1);
+      assert.deepEqual([spec?.id, spec?.prices], [HAIKU.id, null]);
+    });
+  }
 
   it("does not offer a hidden model", () => {
     assert.deepEqual(idsOf(read([GLM, MIMO], [{ ...GLM_CLIENT, hidden: true }, { ...MIMO_CLIENT, hidden: false }])), [MIMO.id]);
   });
 
   it("gives the same models without levels and prices when the fuller view is missing or has another shape", () => {
-    const bare = { maxOutputTokens: null, efforts: null, defaultEffort: null, prices: null };
+    const bare = { maxOutputTokens: null, efforts: null, defaultEffort: null, format: "chat", prices: null };
     const expected = [GLM, MIMO].map(({ id, name, context_length: contextWindow }) => ({ id, name, contextWindow, ...bare }));
     for (const client of [undefined, null, [], "x", { data: {} }, { models: [GLM_CLIENT] }, { data: [] }]) {
-      assert.deepEqual(commandcode.readModels({ models: { data: [GLM, HAIKU, MIMO] }, client }), expected, JSON.stringify(client));
+      assert.deepEqual(commandcode.readModels({ models: { data: [GLM, RESPONSES_ONLY, MIMO] }, client }), expected, JSON.stringify(client));
     }
   });
 
@@ -173,7 +229,7 @@ describe("Command Code model list", () => {
 
   it("throws when the plain list is missing, has a wrong shape or holds no model to offer", () => {
     const client = { data: [GLM_CLIENT] };
-    for (const models of [undefined, null, [], { data: {} }, { data: [] }, { data: [HAIKU] }]) {
+    for (const models of [undefined, null, [], { data: {} }, { data: [] }, { data: [RESPONSES_ONLY] }]) {
       assert.throws(() => commandcode.readModels({ models, client }), /Command Code.*model list/, JSON.stringify(models));
     }
   });
@@ -253,6 +309,12 @@ describe("Command Code key check", () => {
     assert.deepEqual(asks([free]), wordFor("deepseek/deepseek-v4-flash-fast"));
   });
 
+  it("does not ask a messages model, even a cheaper one", () => {
+    const cheap = { ...HAIKU_CLIENT, pricing: { inputCost: 0.01, outputCost: 0.01 } };
+    assert.deepEqual(asks(read([HAIKU, GLM], [cheap, GLM_CLIENT])), wordFor(GLM.id));
+    assert.deepEqual(asks(read([HAIKU], [cheap])), wordFor("deepseek/deepseek-v4-flash-fast"));
+  });
+
   it("asks a fixed small model when no model or no price is known", () => {
     for (const models of [null, [], read([GLM])]) {
       assert.deepEqual(asks(models), wordFor("deepseek/deepseek-v4-flash-fast"));
@@ -270,6 +332,10 @@ describe("Command Code key check", () => {
     ["no_plan on a 403", { status: 403, json: FORBIDDEN }, "no_plan"],
     ["no_plan on a 403 without JSON", { status: 403, json: null }, "no_plan"],
     ["no_balance on a 402", { status: 402, json: null }, "no_balance"],
+    ["no_plan on a messages model above the plan", { status: 403, json: CLAUDE_NOT_IN_PLAN }, "no_plan"],
+    ["refused on a refused key inside a 200", { status: 200, json: messagesError("authentication_error") }, "refused"],
+    ["no_balance on a missing balance inside a 200", { status: 200, json: messagesError("billing_error") }, "no_balance"],
+    ["no_plan on a missing permission inside a 200", { status: 200, json: messagesError("permission_error") }, "no_plan"],
     ["unavailable on a 400", { status: 400, json: { error: {} } }, "unavailable"],
     ["unavailable on a 429", { status: 429, json: null }, "unavailable"],
     ["unavailable on a 500", { status: 500, json: null }, "unavailable"],
@@ -290,6 +356,12 @@ describe("Command Code errors", () => {
     ["a 403 without JSON", { status: 403, json: null }, /plan.*access to the API/],
     ["a refused key", { status: 401, json: other }, /refused the key; check COMMANDCODE_API_KEY/],
     ["no balance", { status: 402, json: other }, /no balance/],
+    ["a messages model above the plan", { status: 403, json: CLAUDE_NOT_IN_PLAN }, /choose another model or raise the plan/],
+    ["a refused key inside a stream", { status: 200, json: streamError("authentication_error") }, /refused the key/],
+    ["no balance inside a stream", { status: 200, json: streamError("billing_error") }, /no balance/],
+    ["no permission inside a stream", { status: 200, json: streamError("permission_error") }, /plan.*access to the API/],
+    ["the rate inside a stream", { status: 200, json: streamError("rate_limit_error") }, /too many requests/],
+    ["the rate inside a messages answer", { status: 200, json: messagesError("rate_limit_error") }, /too many requests/],
     ["the rate", { status: 429, json: other }, /too many requests/],
   ]) {
     it(`explains ${label} in one sentence without the text of the provider`, () => {
@@ -301,7 +373,7 @@ describe("Command Code errors", () => {
   }
 
   it("has nothing to say about another error", () => {
-    for (const json of [null, "x", other, { error: "x" }, { error: { message: ["MODEL_NOT_IN_PLAN"] } }]) {
+    for (const json of [null, "x", other, messagesError("invalid_request_error"), streamError("overloaded_error"), { error: "x" }, { error: { message: ["MODEL_NOT_IN_PLAN"] } }]) {
       for (const status of [200, 400, 500]) assert.equal(commandcode.explainError({ status, json }), null);
     }
   });

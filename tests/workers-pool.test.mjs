@@ -301,6 +301,9 @@ describe("WorkerPool", () => {
       assert.equal(stMid.events[stMid.events.length - 1].data.index, 300);
       assert.equal(stMid.events[0].data.tokenLeak, "***");
 
+      gwTracker.added[0].onUsage?.({
+        usage: { inputTokens: 1200, cachedReadTokens: 400, cacheWriteTokens: 0, outputTokens: 300 },
+      });
       client1.resolvePrompt({
         stopReason: "end_turn",
         usage: {
@@ -754,6 +757,12 @@ const MILLION_TOKENS_USAGE = {
   outputTokens: 1_000_000,
   totalTokens: 3_000_000,
 };
+const MILLION_TOKENS_REQUEST = {
+  inputTokens: 1_000_000,
+  cachedReadTokens: 1_000_000,
+  cacheWriteTokens: 0,
+  outputTokens: 1_000_000,
+};
 const OFF_PEAK_COST = 0.753;
 const PEAK_COST = 1.506;
 
@@ -762,6 +771,11 @@ const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 const noList = async () => assert.fail("the model list was asked for");
 const TWO_KEYS = { DEEPSEEK_API_KEY: "sk-test", OPENROUTER_API_KEY: "sk-openrouter" };
 const WITHOUT_PRICES = { ...DEEPSEEK_MODELS["deepseek-v4-pro"], id: "maker/no-prices", prices: null };
+const WITH_CACHE_WRITES = {
+  ...DEEPSEEK_MODELS["deepseek-v4-pro"],
+  id: "maker/with-cache-writes",
+  prices: { inputUsdPer1M: 2, cachedReadUsdPer1M: 0.2, cacheWriteUsdPer1M: 2.5, outputUsdPer1M: 10 },
+};
 const listOf = (...models) => async () => ({ models, source: "live", error: null });
 
 function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gatewayFactory, listModels = noList } = {}) {
@@ -788,6 +802,11 @@ function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gate
     },
   });
   const spawn = (id, extra = {}) => pool.spawn({ id, task: "Work", cwd: dir, isolation: "shared", ...extra });
+  const requestsOf = (id) => {
+    const { gatewayToken } = acp.clients.get(id).opts;
+    const route = gateway.added.find(({ token }) => token === gatewayToken);
+    return (usage) => route.onUsage?.({ usage });
+  };
   return {
     pool,
     gateway,
@@ -802,6 +821,12 @@ function makePoolHarness(dir, { env = { DEEPSEEK_API_KEY: "sk-test" }, now, gate
       assert.ok(heldStarts.has(id), `${id} should be starting`);
       const { resolve, reject } = heldStarts.get(id);
       return { release: resolve, fail: reject, pending, client: acp.clients.get(id) };
+    },
+    requestsOf,
+    request: (id, usage) => requestsOf(id)(usage),
+    async costOf(id) {
+      const { usage } = await pool.status({ id, includeEvents: false });
+      return [usage.estimatedCostUsd, usage.costIncomplete];
     },
     async cost(id) {
       return (await pool.status({ id, includeEvents: false })).usage.estimatedCostUsd;
@@ -878,6 +903,46 @@ describe("WorkerPool saved settings", () => {
       },
     ));
   }
+
+  const writeNote = /^Work\n\n[^\n]*file edit tools[^\n]*terminal command[^\n]*$/;
+  for (const [label, saved, extra, noted] of [
+    ["the saved sandbox is on", true, {}, true],
+    ["the request turns the sandbox on", false, { sandbox: true }, true],
+    ["permission mode sandbox overrides a sandbox that is off", true, { permissionMode: "sandbox", sandbox: false }, true],
+    ["the saved sandbox is off", false, {}, false],
+    ["the request turns the sandbox off", true, { sandbox: false }, false],
+    ["permission mode full runs without the sandbox", true, { permissionMode: "full", sandbox: true, isolation: "worktree" }, false],
+  ]) {
+    it(`${noted ? "adds the file edit note to" : "sends only the task in"} the first message when ${label}`, withDir(
+      () => makeEnabledDir({ sandbox: saved }),
+      async (tmp) => {
+        const h = makePoolHarness(tmp);
+        await h.spawn("w1", extra);
+        const { prompts } = h.acp.clients.get("w1");
+        assert.equal(prompts.length, 1);
+        if (noted) assert.match(prompts[0], writeNote);
+        else assert.equal(prompts[0], "Work");
+        await h.pool.shutdown();
+      },
+    ));
+  }
+
+  it("keeps the file edit note out of later messages and of what the pool shows", withDir(
+    () => makeEnabledDir({ sandbox: true }),
+    async (tmp) => {
+      const h = makePoolHarness(tmp);
+      const spawned = await h.spawn("w1");
+      const client = h.acp.clients.get("w1");
+      assert.match(client.prompts[0], writeNote);
+      client.resolvePrompt({ stopReason: "end_turn", usage: null, text: "done" });
+      await nextTick();
+      await h.pool.send({ id: "w1", message: "More" });
+      assert.deepEqual(client.prompts.slice(1), ["More"]);
+      const shown = [spawned, await h.pool.status({ id: "w1" }), await h.pool.snapshot({ selectedId: "w1" })];
+      assert.doesNotMatch(JSON.stringify(shown), /file edit tools/);
+      await h.pool.shutdown();
+    },
+  ));
 
   it("applies the saved maxWorkers and picks up a change without a restart", withDir(
     () => makeEnabledDir({ maxWorkers: 2 }),
@@ -1058,7 +1123,7 @@ describe("WorkerPool provider, model and effort of a spawn", () => {
 
   it("asks for the provider of another model when none is saved, and lists nothing", withProvider({}, async (h) => {
     fs.writeFileSync(path.join(h.tmp, "onboarding.json"), JSON.stringify({ version: 1, workers: { enabled: true } }));
-    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode, commandcode/);
+    await refused(h, { model: "maker/levels" }, /maker\/levels.*provider.*deepseek, openrouter, opencode, commandcode, anthropic/);
     assert.deepEqual(h.listed, []);
     assert.deepEqual(chosen(await h.spawn("w1")), ["deepseek", "deepseek-flash", null]);
   }));
@@ -1178,7 +1243,7 @@ describe("WorkerPool with a worker that is starting", () => {
       const old = await h.spawnHeld("held-1");
       await h.pool.stop({ id: "held-1" });
 
-      const next = await h.spawnHeld("held-1");
+      const next = await h.spawnHeld("held-1", { sandbox: false });
       old.client.emit("message", { text: "late" });
       old.client.triggerExit({ code: 1, signal: null, error: new Error("late exit") });
       old.fail(new Error("late failure"));
@@ -1840,16 +1905,20 @@ describe("WorkerPool cost", () => {
     async (tmp) => {
       const h = makePoolHarness(tmp, withoutPrices);
       await h.spawn("w1", { provider: "openrouter", model: WITHOUT_PRICES.id });
-      const client = h.acp.clients.get("w1");
       assert.equal(await h.cost("w1"), null);
-      client.emit("usage", MILLION_TOKENS_USAGE);
+      h.request("w1", MILLION_TOKENS_REQUEST);
       assert.equal(await h.cost("w1"), null);
-      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+      h.acp.clients.get("w1").resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
       await nextTick();
       const { usage } = await h.pool.status({ id: "w1" });
-      assert.deepEqual([usage.estimatedCostUsd, usage.totalTokens], [null, MILLION_TOKENS_USAGE.totalTokens]);
+      assert.deepEqual(
+        [usage.estimatedCostUsd, usage.costIncomplete, usage.totalTokens],
+        [null, false, MILLION_TOKENS_USAGE.totalTokens],
+      );
       const { totals } = await h.pool.status();
       assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [null, true]);
+      h.request("w1", null);
+      assert.deepEqual(await h.costOf("w1"), [null, true]);
       await h.pool.shutdown();
     },
   ));
@@ -1858,14 +1927,9 @@ describe("WorkerPool cost", () => {
     makeEnabledDir,
     async (tmp) => {
       const h = makePoolHarness(tmp, withoutPrices);
-      for (const [id, request] of [
-        ["known", { model: "deepseek-flash" }],
-        ["unknown", { provider: "openrouter", model: WITHOUT_PRICES.id }],
-      ]) {
-        await h.spawn(id, request);
-        h.acp.clients.get(id).resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
-        await nextTick();
-      }
+      await h.spawn("known", { model: "deepseek-flash" });
+      await h.spawn("unknown", { provider: "openrouter", model: WITHOUT_PRICES.id });
+      for (const id of ["known", "unknown"]) h.request(id, MILLION_TOKENS_REQUEST);
       for (const { totals } of [await h.pool.status(), await h.pool.snapshot()]) {
         assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [OFF_PEAK_COST, true]);
       }
@@ -1873,54 +1937,128 @@ describe("WorkerPool cost", () => {
     },
   ));
 
-  it("prices each turn at the rate of the moment it ends and keeps the sum when the clock moves on", withDir(
+  it("sums the requests of a turn while it runs, with what they write to the cache, and adds nothing when it ends", withDir(
+    makeEnabledDir,
+    async (tmp) => {
+      const h = makePoolHarness(tmp, { env: TWO_KEYS, listModels: listOf(WITH_CACHE_WRITES) });
+      await h.spawn("w1", { provider: "openrouter", model: WITH_CACHE_WRITES.id });
+      assert.deepEqual(await h.costOf("w1"), [0, false]);
+      h.request("w1", { inputTokens: 1000, cachedReadTokens: 0, cacheWriteTokens: 27_000, outputTokens: 100 });
+      assert.deepEqual(await h.costOf("w1"), [0.0705, false]);
+      h.request("w1", { inputTokens: 1000, cachedReadTokens: 27_000, cacheWriteTokens: 2000, outputTokens: 100 });
+      assert.deepEqual(await h.costOf("w1"), [0.0839, false]);
+
+      const client = h.acp.clients.get("w1");
+      client.emit("usage", MILLION_TOKENS_USAGE);
+      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
+      await nextTick();
+      assert.deepEqual((await h.pool.status({ id: "w1" })).usage, {
+        ...MILLION_TOKENS_USAGE,
+        estimatedCostUsd: 0.0839,
+        costIncomplete: false,
+      });
+      await h.pool.shutdown();
+    },
+  ));
+
+  for (const [label, usages] of [
+    ["before", [null, MILLION_TOKENS_REQUEST]],
+    ["after", [MILLION_TOKENS_REQUEST, null]],
+  ]) {
+    it(`keeps the known cost and marks it incomplete when a request without usage comes ${label} one with usage`, withDir(
+      makeEnabledDir,
+      async (tmp) => {
+        const h = makePoolHarness(tmp, { now: () => OFF_PEAK });
+        await h.spawn("w1");
+        await h.spawn("w2");
+        for (const usage of usages) h.request("w1", usage);
+        h.request("w2", MILLION_TOKENS_REQUEST);
+        assert.deepEqual(await h.costOf("w1"), [OFF_PEAK_COST, true]);
+        assert.deepEqual(await h.costOf("w2"), [OFF_PEAK_COST, false]);
+        for (const { totals } of [await h.pool.status(), await h.pool.snapshot()]) {
+          assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [PEAK_COST, true]);
+        }
+        await h.pool.shutdown();
+      },
+    ));
+  }
+
+  it("prices each request of a turn at the rate of its moment and keeps the sum when the clock moves on", withDir(
     makeEnabledDir,
     async (tmp) => {
       let clock = OFF_PEAK;
       const h = makePoolHarness(tmp, { now: () => clock });
       await h.spawn("w1");
-      const client = h.acp.clients.get("w1");
-      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
-      await nextTick();
+      h.request("w1", MILLION_TOKENS_REQUEST);
       assert.equal(await h.cost("w1"), OFF_PEAK_COST);
 
       clock = PEAK;
       assert.equal(await h.cost("w1"), OFF_PEAK_COST);
-      await h.pool.send({ id: "w1", message: "two" });
-      client.emit("usage", MILLION_TOKENS_USAGE);
+      h.request("w1", MILLION_TOKENS_REQUEST);
       assert.equal(await h.cost("w1"), 2.259);
-      client.resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "two" });
+
+      clock = OFF_PEAK;
+      h.acp.clients.get("w1").resolvePrompt({ stopReason: "end_turn", usage: MILLION_TOKENS_USAGE, text: "one" });
       await nextTick();
       assert.equal(await h.cost("w1"), 2.259);
-
-      clock = OFF_PEAK;
-      assert.equal(await h.cost("w1"), 2.259);
       assert.equal((await h.pool.status()).totals.estimatedCostUsd, 2.259);
       await h.pool.shutdown();
     },
   ));
 
-  it("counts the cost of a failed turn once, at the rate of the moment it failed", withDir(
+  it("keeps the cost of the requests of a turn that failed", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp, { now: () => PEAK });
+    await h.spawn("w1");
+    h.request("w1", MILLION_TOKENS_REQUEST);
+    h.acp.clients.get("w1").rejectPrompt(new Error("turn failed"));
+    await nextTick();
+    assert.equal((await h.pool.status({ id: "w1" })).state, "error");
+    assert.deepEqual(await h.costOf("w1"), [PEAK_COST, false]);
+    await h.pool.shutdown();
+  }));
+
+  it("counts a request that ends after its worker was stopped, and not for a new worker with the same id", withDir(
     makeEnabledDir,
     async (tmp) => {
-      let clock = OFF_PEAK;
-      const h = makePoolHarness(tmp, { now: () => clock });
-      for (const [id, at, expected] of [["off-peak", OFF_PEAK, OFF_PEAK_COST], ["peak", PEAK, PEAK_COST]]) {
-        clock = at;
-        await h.spawn(id);
-        const client = h.acp.clients.get(id);
-        client.emit("usage", MILLION_TOKENS_USAGE);
-        client.rejectPrompt(new Error("turn failed"));
-        await nextTick();
-        assert.equal((await h.pool.status({ id })).state, "error");
-        assert.equal(await h.cost(id), expected);
-      }
-      clock = OFF_PEAK;
-      assert.equal(await h.cost("peak"), PEAK_COST);
-      assert.equal((await h.pool.status()).totals.estimatedCostUsd, 2.259);
+      const h = makePoolHarness(tmp, { now: () => OFF_PEAK });
+      await h.spawn("w1");
+      const requestOfFirst = h.requestsOf("w1");
+      requestOfFirst(MILLION_TOKENS_REQUEST);
+      await h.pool.stop({ id: "w1" });
+      assert.deepEqual(await h.costOf("w1"), [OFF_PEAK_COST, false]);
+      requestOfFirst(null);
+      assert.deepEqual(await h.costOf("w1"), [OFF_PEAK_COST, true]);
+
+      await h.spawn("w1");
+      requestOfFirst(MILLION_TOKENS_REQUEST);
+      assert.deepEqual(await h.costOf("w1"), [0, false]);
       await h.pool.shutdown();
     },
   ));
+
+  it("takes the cost from the answers that pass the real gateway", withDir(makeEnabledDir, async (tmp) => {
+    const answers = [{ usage: { prompt_tokens: 2_000_000, prompt_cache_hit_tokens: 1_000_000, completion_tokens: 1_000_000 } }, {}];
+    const h = makePoolHarness(tmp, {
+      now: () => OFF_PEAK,
+      gatewayFactory: (opts) => new DeepSeekGateway({ ...opts, fetchImpl: async () => Response.json(answers.shift()) }),
+    });
+    try {
+      await h.spawn("w1");
+      const { gatewayUrl, gatewayToken } = h.acp.clients.get("w1").opts;
+      for (const expected of [[OFF_PEAK_COST, false], [OFF_PEAK_COST, true]]) {
+        const res = await fetch(`${gatewayUrl}/v1/chat/completions`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${gatewayToken}` },
+          body: JSON.stringify({ model: "deepseek-flash", messages: [] }),
+        });
+        assert.equal(res.status, 200);
+        await res.text();
+        assert.deepEqual(await h.costOf("w1"), expected);
+      }
+    } finally {
+      await h.pool.shutdown();
+    }
+  }));
 
   it("does not read the raw token counts of DeepSeek, which include cached tokens in the input", withDir(
     makeEnabledDir,
@@ -1935,6 +2073,7 @@ describe("WorkerPool cost", () => {
         outputTokens: 0,
         totalTokens: 0,
         estimatedCostUsd: 0,
+        costIncomplete: false,
       });
       await h.pool.shutdown();
     },
@@ -1951,7 +2090,6 @@ describe("WorkerPool cost", () => {
       client.emit("usage", MILLION_TOKENS_USAGE);
       const { usage } = await h.pool.status({ id: "w1" });
       assert.equal(usage.totalTokens, MILLION_TOKENS_USAGE.totalTokens);
-      assert.equal(usage.estimatedCostUsd, OFF_PEAK_COST);
       await h.pool.shutdown();
     },
   ));

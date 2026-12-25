@@ -72,6 +72,7 @@ describe("OpenRouter model list", () => {
       maxOutputTokens: 65536,
       efforts: ["high", "none"],
       defaultEffort: "high",
+      format: "chat",
       prices: { inputUsdPer1M: 0.035, cachedReadUsdPer1M: 0.0015, outputUsdPer1M: 0.1405 },
     });
     for (const part of [spec, spec.efforts, spec.prices]) assert.equal(Object.isFrozen(part), true);

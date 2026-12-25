@@ -33,7 +33,8 @@ import {
   revokeLocalConfig,
   trustLocalConfig,
 } from "./broker/trust.mjs";
-import { reviewChainNotices } from "./lib/review-chain.mjs";
+import { isProviderStep, reviewChainNotices } from "./lib/review-chain.mjs";
+import { checkProviderSteps } from "./workers/provider-models.mjs";
 
 const ENTRY_SCRIPT = fileURLToPath(import.meta.url);
 const BOOLEAN_FLAGS = new Set([
@@ -378,7 +379,15 @@ function readOnboardingInput(flags) {
   return null;
 }
 
-function cmdOnboarding({ home, dataDir, flags, cwd }) {
+function providerStepsOf(input) {
+  return ["reviewRouting", "planReview"]
+    .flatMap((section) =>
+      (input[section]?.fallbackChain ?? []).map((step, i) => ({ where: `${section}.fallbackChain[${i}]`, step }))
+    )
+    .filter(({ step }) => isProviderStep(step));
+}
+
+async function cmdOnboarding({ home, dataDir, flags, cwd }) {
   if (flags.get) {
     const { state, warnings } = loadOnboardingWithDiagnostics(dataDir);
     const out = warnings.length > 0 ? { ...state, warnings: warnings.map((w) => w.message) } : state;
@@ -393,11 +402,13 @@ function cmdOnboarding({ home, dataDir, flags, cwd }) {
   }
   const raw = readOnboardingInput(flags);
   if (raw !== null) {
-    const state = saveOnboardingInput(dataDir, parseOnboardingInput(raw));
-    const notices = reviewChainNotices([
-      ...(state.reviewRouting.fallbackChain ?? []),
-      ...(state.planReview.fallbackChain ?? []),
-    ]);
+    const input = parseOnboardingInput(raw);
+    const unchecked = await checkProviderSteps(providerStepsOf(input), { home });
+    const state = saveOnboardingInput(dataDir, input);
+    const notices = [
+      ...reviewChainNotices([...(state.reviewRouting.fallbackChain ?? []), ...(state.planReview.fallbackChain ?? [])]),
+      ...unchecked,
+    ];
     console.log(JSON.stringify(notices.length > 0 ? { ...state, notices } : state, null, 2));
     return;
   }

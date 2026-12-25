@@ -10,6 +10,7 @@ import {
   REVIEW_STATE_TTL_MS,
   SWARM_RESUME_MAX_AGE_MS,
   VALID_REVIEW_ROLES,
+  canPersistSwarmHandoff,
   isSwarmResumeAllowed,
   normalizeWorkspaceKey,
   readReviewState,
@@ -31,6 +32,12 @@ const HYBRID_STEPS = [
   { provider: "agy", model: MODEL_CLAUDE, effort: null },
   { provider: "codex", model: null, effort: null },
   { provider: "agy", model: MODEL_GEMINI, effort: null },
+];
+const PROVIDER_STEPS = [
+  { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash", effort: "max" },
+  { provider: "agy", model: MODEL_CLAUDE, effort: null },
+  { provider: "agy", model: MODEL_GEMINI, effort: null },
+  { provider: "claude", model: "opus", effort: "medium" },
 ];
 
 function setup(t) {
@@ -689,6 +696,62 @@ test("isSwarmResumeAllowed needs a matching swarm_handoff only when the start in
   assert.equal(allowed(), false, "a record without resume fields");
   s.record(repo, "reviewed");
   assert.equal(allowed(), false, "another status");
+});
+
+test("a start index after a provider step needs a fresh swarm_handoff that started or resumes there", (t) => {
+  const s = setup(t);
+  const repo = s.repo("a");
+  const allowed = (startIndex, extra = {}) =>
+    isSwarmResumeAllowed(s.dataDir, repo, {
+      role: "blind",
+      headSha: headSha(repo, { env: s.env }),
+      configuredSteps: PROVIDER_STEPS,
+      startIndex,
+      nowMs: NOW,
+      ...extra,
+    });
+  const record = (startIndex, nextResumeIndex) =>
+    s.record(repo, "swarm_handoff", { startIndex, nextResumeIndex, chainHash: reviewChainHash(PROVIDER_STEPS) });
+
+  assert.equal(allowed(0), true, "nothing skipped");
+  assert.equal(allowed(1), false, "no record");
+
+  record(0, 3);
+  assert.equal(allowed(1), false, "a handoff that neither started nor resumes there");
+  assert.equal(allowed(3), true, "the handoff resumes there");
+
+  record(1, 3);
+  assert.equal(allowed(1), true, "the handoff started there");
+  assert.equal(allowed(1, { headSha: "0".repeat(40) }), false, "another HEAD");
+  assert.equal(allowed(1, { nowMs: NOW + SWARM_RESUME_MAX_AGE_MS + 1 }), false, "too old");
+  assert.equal(
+    allowed(1, { configuredSteps: PROVIDER_STEPS.with(0, { ...PROVIDER_STEPS[0], effort: "high" }) }),
+    false,
+    "another effort of the provider step",
+  );
+});
+
+test("reviewChainHash depends on the provider and on the effort of a provider step", () => {
+  const [step, ...rest] = PROVIDER_STEPS;
+  const chains = [{}, { provider: "openrouter" }, { effort: "high" }, { effort: null }].map((patch) => [
+    { ...step, ...patch },
+    ...rest,
+  ]);
+  assert.equal(new Set(chains.map(reviewChainHash)).size, chains.length);
+});
+
+test("canPersistSwarmHandoff accepts a model of an agy step and never one that only a provider step has", () => {
+  const providerStep = { provider: "openrouter", model: MODEL_GEMINI, effort: null };
+  const agyStep = { provider: "agy", model: MODEL_GEMINI, effort: null };
+  const otherAgyStep = { provider: "agy", model: MODEL_CLAUDE, effort: null };
+  const can = (configuredSteps, swarmSteps) =>
+    canPersistSwarmHandoff({ backend: "auto", resumeAllowed: true, configuredSteps, swarmSteps });
+
+  assert.equal(can([providerStep, otherAgyStep], [otherAgyStep]), true);
+  assert.equal(can([providerStep, otherAgyStep], [agyStep]), false);
+  assert.equal(can([providerStep, otherAgyStep], [otherAgyStep, agyStep]), false);
+  assert.equal(can([providerStep], [agyStep]), false);
+  assert.equal(can([providerStep, agyStep], [agyStep]), true);
 });
 
 test("a rename that cannot succeed throws and leaves no temp file or in-place write", (t) => {

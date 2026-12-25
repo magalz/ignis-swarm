@@ -1983,7 +1983,7 @@ describe("AcpWorkerClient usage updates", () => {
     });
     try {
       await assert.rejects(
-        pool.spawn({ id: "w-usage", task: "__TURN__", cwd, isolation: "shared", wait: true }),
+        pool.spawn({ id: "w-usage", task: "__TURN__", cwd, isolation: "shared", sandbox: false, wait: true }),
         /turn failed/,
       );
       const { totals } = await pool.snapshot();

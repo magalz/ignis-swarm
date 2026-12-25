@@ -129,6 +129,13 @@ test("key set checks the key with the provider, saves it and never shows it", as
   assert.doesNotMatch(res.text, /warning|ignis-onboarding/i);
 });
 
+test("a key is checked with the authentication headers of its provider", async (t) => {
+  const { run, provider } = await setup(t);
+  const authHeaders = (key) => ({ Authorization: `Token ${key}` });
+  await run(["set", "deepseek"], { replies: [`${KEY}\r`], entryOf: fakeEntry({ authHeaders }) });
+  assert.deepEqual(provider.requests.map((r) => r.authorization), [`Token ${KEY}`, `Token ${KEY}`]);
+});
+
 test("a base address that ends in /v1 is checked at the same place", async (t) => {
   const provider = await standIn(t);
   const { run } = await setup(t, { env: { DEEPSEEK_BASE_URL: `${provider.url}/v1/` } });

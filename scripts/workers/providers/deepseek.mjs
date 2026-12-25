@@ -10,6 +10,7 @@ function builtinModel(id, name, prices) {
     maxOutputTokens: 384_000,
     efforts: Object.freeze(["low", "high", "max"]),
     defaultEffort: "high",
+    format: "chat",
     prices: Object.freeze(prices),
   });
 }
@@ -48,6 +49,7 @@ function readModel(entry) {
     maxOutputTokens: positiveInt(entry.max_output_tokens),
     efforts: efforts.length > 0 ? Object.freeze(efforts) : null,
     defaultEffort: efforts.includes(entry.effort?.default_level) ? entry.effort.default_level : null,
+    format: "chat",
     prices: BUILTIN_MODELS.find((spec) => spec.id === entry.id)?.prices ?? null,
   });
 }
@@ -176,6 +178,7 @@ export const provider = Object.freeze({
   readModels,
   chatPath: "/v1/chat/completions",
   headers: () => ({}),
+  authHeaders: (key) => ({ Authorization: `Bearer ${key}` }),
   adaptRequest,
   retryRequest,
   keepsReasoning: true,

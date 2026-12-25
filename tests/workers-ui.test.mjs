@@ -971,7 +971,8 @@ function makeUnifiedSnapshot(overrides = {}) {
           outputTokens: 500,
           cachedReadTokens: 0,
           totalTokens: 3500,
-          estimatedCostUsd: 0.5555,
+          estimatedCostUsd: null,
+          costIncomplete: false,
         },
         capabilities: {
           send: false,
@@ -1175,7 +1176,7 @@ test("renders 4 source filter pills with live counts, filters roster client-side
   assert.equal(pollCall.msg.params.arguments.swarmId, "swarm-beta");
 });
 
-test("enforces HARD COST RULE: only cards of plugin workers and the top Plugin Est. USD card show USD cost", async () => {
+test("shows no cost on the card of a native member or of a review on a subscription, and names the total Plugin Est. USD", async () => {
   const { html, document, deliverFromHost, completeHandshake } = bootPanelSandbox();
   completeHandshake();
   await Promise.resolve();
@@ -2271,7 +2272,7 @@ test("names the provider, the model and the effort of each plugin worker, as tex
 
 for (const [label, totals, value, sub] of [
   ["the sum when all prices are known", { estimatedCostUsd: 0.0042, costIncomplete: false }, "Est. $0.0042", "Plugin workers only"],
-  ["at least the known part when one is unknown", { estimatedCostUsd: 0.0042, costIncomplete: true }, "at least $0.0042", "Partial: a price is unknown"],
+  ["at least the known part when it is incomplete", { estimatedCostUsd: 0.0042, costIncomplete: true }, "at least $0.0042", "Partial: a price or a usage is unknown"],
   ["no estimate when no price is known", { estimatedCostUsd: null, costIncomplete: true }, "no estimate", "Plugin workers only"],
   ["zero without workers", { estimatedCostUsd: 0, costIncomplete: false }, "Est. $0.0000", "Plugin workers only"],
 ]) {
@@ -2281,12 +2282,72 @@ for (const [label, totals, value, sub] of [
   });
 }
 
-test("says no estimate for a worker without a known price, and no zero", async () => {
-  const board = await showBoard(({ workers }) => {
-    workers[0].usage.estimatedCostUsd = null;
+for (const costIncomplete of [false, true]) {
+  test(`says no estimate for a worker without a known price, and no zero, with costIncomplete ${costIncomplete}`, async () => {
+    const board = await showBoard(({ workers }) => {
+      Object.assign(workers[0].usage, { estimatedCostUsd: null, costIncomplete });
+    });
+    assert.match(board.card("w-ds-1").textContent, /no estimate/);
+    assert.equal(board.card("w-ds-1").textContent.includes("$"), false);
   });
-  assert.match(board.card("w-ds-1").textContent, /no estimate/);
-  assert.equal(board.card("w-ds-1").textContent.includes("$"), false);
+}
+
+for (const [costIncomplete, shown, hidden] of [
+  [false, "Est. $0.0042", "at least"],
+  [true, "at least $0.0042", "Est."],
+]) {
+  test(`the card of a worker says "${shown}" with costIncomplete ${costIncomplete}`, async () => {
+    const board = await showBoard(({ workers }) => {
+      Object.assign(workers[0].usage, { estimatedCostUsd: 0.0042, costIncomplete });
+    });
+    const text = board.card("w-ds-1").textContent;
+    assert.deepEqual([text.includes(shown), text.includes(hidden)], [true, false], text);
+  });
+}
+
+for (const [label, usage, shown] of [
+  ["a known cost", { estimatedCostUsd: 0.0238, costIncomplete: false }, " · Est. $0.0238"],
+  ["an incomplete cost", { estimatedCostUsd: 0.0238, costIncomplete: true }, " · at least $0.0238"],
+  ["a provider step without known prices", { estimatedCostUsd: null, costIncomplete: true }, " · no estimate"],
+  ["a subscription", { estimatedCostUsd: null, costIncomplete: false }, ""],
+  ["a snapshot of an older broker", { estimatedCostUsd: null, costIncomplete: undefined }, ""],
+]) {
+  test("the card of a reviewer ends with the tokens and the cost: " + label, async () => {
+    const board = await showBoard(({ workers }) => {
+      Object.assign(workers.find((w) => w.id === "reviewer:plan-2").usage, usage);
+    });
+    const [meta] = board.card("reviewer:plan-2").querySelectorAll(".worker-meta");
+    assert.equal(meta.textContent, "plan · verdict:PASS · 8.4s · 6.2k tok" + shown);
+    assert.deepEqual([board.text("metric-cost"), board.text("metric-cost-sub")], ["Est. $0.0042", "Plugin workers only"]);
+  });
+}
+
+test("the card of a reviewer names provider, model and effort, as text", async () => {
+  const model = "deepseek/deepseek-v4.1-flash";
+  const board = await showBoard(({ workers }) => {
+    const paid = workers.find((w) => w.id === "reviewer:blind-1");
+    Object.assign(paid, { provider: "commandcode", providerLabel: "Command Code", model, effort: "<b>max</b>" });
+    workers.find((w) => w.id === "reviewer:plan-2").effort = null;
+  });
+  assert.deepEqual(board.pills("reviewer:blind-1"), ["Reviewer", "commandcode/" + model, "effort <b>max</b>", "running"]);
+  assert.deepEqual(board.pills("reviewer:plan-2"), ["Reviewer", "claude/claude-opus-4-1", "passed"]);
+});
+
+test("the chain of a review names provider, model and effort of a provider step", async () => {
+  const board = await showBoard((snapshot) => {
+    const chain = [
+      { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash", effort: "max" },
+      { provider: "agy", model: "gemini-4-neon-high", effort: null },
+    ];
+    const worker = snapshot.workers.find((w) => w.id === "reviewer:blind-1");
+    snapshot.selectedId = worker.id;
+    snapshot.selected = { worker, events: [], diff: null, review: { runId: "blind-1", role: "blind", chain, currentStepIndex: 0, attempts: [] } };
+  });
+  const steps = board.document.getElementById("pane-feed").querySelectorAll(".chain-step");
+  assert.deepEqual(steps.map((step) => step.children[0].textContent), [
+    "1. commandcode / deepseek/deepseek-v4.1-flash (max)",
+    "2. agy / gemini-4-neon-high",
+  ]);
 });
 
 const OFF_TEXT = "Plugin workers are turned off. Turn them on with /ignis-onboarding.";

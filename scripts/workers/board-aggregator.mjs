@@ -15,7 +15,7 @@ import {
 } from "./constants.mjs";
 import { readNativeSwarmSnapshot } from "./native-swarm.mjs";
 import { PROVIDERS, READY_PROVIDER_IDS } from "./providers/index.mjs";
-import { readReviewRunsSnapshot } from "./review-runs.mjs";
+import { knownUsd, readReviewRunsSnapshot } from "./review-runs.mjs";
 
 const DEEPSEEK_ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
 const UNIFIED_ACTIVE_STATES = new Set(["starting", "working", "running", "waiting"]);
@@ -24,10 +24,6 @@ const UNIFIED_WORKING_STATES = new Set(["working", "running"]);
 function nonNegativeInt(value) {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
-}
-
-function knownUsd(value) {
-  return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function idleGateway() {
@@ -71,6 +67,7 @@ function normalizeDeepSeekWorker(worker) {
     outputTokens: nonNegativeInt(rawUsage.outputTokens),
     totalTokens: nonNegativeInt(rawUsage.totalTokens),
     estimatedCostUsd: knownUsd(rawUsage.estimatedCostUsd),
+    costIncomplete: Boolean(rawUsage.costIncomplete),
   };
   const baseCaps = deepSeekCapabilities(worker);
   const capabilities =
@@ -110,7 +107,8 @@ function normalizeNonDeepSeekWorker(worker, source) {
     outputTokens: nonNegativeInt(rawUsage.outputTokens),
     cachedReadTokens: nonNegativeInt(rawUsage.cachedReadTokens),
     totalTokens: nonNegativeInt(rawUsage.totalTokens),
-    estimatedCostUsd: null,
+    estimatedCostUsd: source === "reviewer" ? knownUsd(rawUsage.estimatedCostUsd) : null,
+    costIncomplete: source === "reviewer" && rawUsage.costIncomplete === true,
   };
   const rawCaps = worker?.capabilities && typeof worker.capabilities === "object" ? worker.capabilities : {};
   const capabilities =
@@ -176,7 +174,7 @@ function computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers) {
     cachedReadTokens,
     outputTokens,
     totalTokens,
-    ...sumWorkerCosts(deepseekWorkers.map((w) => w.usage.estimatedCostUsd)),
+    ...sumWorkerCosts(deepseekWorkers.map((w) => w.usage)),
     allActive,
     allWorking,
     allWaiting,

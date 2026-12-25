@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import http from "node:http";
+import { MessagesStream, readMessagesUsage, toChatAnswer, toMessagesRequest } from "./anthropic-format.mjs";
 import { DEEPSEEK_MODELS, redactSecretValues } from "./constants.mjs";
+import { ANTHROPIC_VERSION } from "./providers/anthropic.mjs";
 import { provider as deepseek, reasoningKeys } from "./providers/deepseek.mjs";
 import { providerOf as registeredProviderOf } from "./providers/index.mjs";
 
@@ -18,6 +20,8 @@ class PayloadTooLargeError extends Error {
     this.statusCode = 413;
   }
 }
+
+class UntranslatableRequestError extends Error {}
 
 class ReasoningCache {
   #entries = new Map();
@@ -55,6 +59,10 @@ class ReasoningCache {
       const oldestKey = this.#entries.keys().next().value;
       this.#entries.delete(oldestKey);
     }
+  }
+
+  clear() {
+    this.#entries.clear();
   }
 
   recordHit() {
@@ -114,15 +122,41 @@ export function translateChatRequest(body, reasoningCache = null) {
   });
 }
 
+function isSideCall({ tools, max_completion_tokens: limit }) {
+  const hasTools = Array.isArray(tools) && tools.length > 0;
+  return !hasTools || (typeof limit === "number" && limit <= SIDE_CALL_MAX_TOKENS);
+}
+
 function routeRequest(route, { reasoning_effort: _effort, ...body }) {
   const { spec } = route;
-  const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  const limit = body.max_completion_tokens;
-  const isSideCall = !hasTools || (typeof limit === "number" && limit <= SIDE_CALL_MAX_TOKENS);
   return route.entry.adaptRequest(
     { ...body, model: spec.id },
-    { spec, effort: isSideCall ? null : route.effort, reasoning: route.reasoning },
+    { spec, effort: isSideCall(body) ? null : route.effort, reasoning: route.reasoning },
   );
+}
+
+function prepareChat(route, body) {
+  const request = route.spec ? routeRequest(route, body) : translateChatRequest(body, route.reasoning);
+  const isKnownModel = Boolean(route.spec ?? builtinSpec(request.model));
+  return { request, retryAfter: (status) => (isKnownModel ? route.entry.retryRequest(request, { status }) : null) };
+}
+
+function prepareMessages(route, body) {
+  const { spec, effort } = route;
+  const translate = (reasoning) => {
+    try {
+      return toMessagesRequest(body, { spec, effort, isSideCall: isSideCall(body), reasoning });
+    } catch (err) {
+      throw new UntranslatableRequestError(err.message);
+    }
+  };
+  const { request, carriesThinking } = translate(route.reasoning);
+  const retryAfter = (status) => {
+    if (status !== 400 || !carriesThinking) return null;
+    route.reasoning.clear();
+    return translate(null).request;
+  };
+  return { request, retryAfter };
 }
 
 function requireKey(apiKey) {
@@ -132,9 +166,8 @@ function requireKey(apiKey) {
   return apiKey.trim();
 }
 
-function chatUrl(baseUrl, chatPath) {
-  const path = baseUrl.endsWith("/v1") && chatPath.startsWith("/v1/") ? chatPath.slice(3) : chatPath;
-  return `${baseUrl}${path}`;
+function endpointUrl(baseUrl, path) {
+  return `${baseUrl}${baseUrl.endsWith("/v1") && path.startsWith("/v1/") ? path.slice(3) : path}`;
 }
 
 function isAuthorized(authHeader, token) {
@@ -150,14 +183,26 @@ function isAuthorized(authHeader, token) {
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
-function sendJson(res, status, payload) {
+function sendText(res, status, contentType, text) {
   if (res.headersSent || res.writableEnded || res.destroyed) return;
-  const body = JSON.stringify(payload);
   res.writeHead(status, {
-    "Content-Type": "application/json",
-    "Content-Length": Buffer.byteLength(body),
+    "Content-Type": contentType,
+    "Content-Length": Buffer.byteLength(text),
   });
-  res.end(body);
+  res.end(text);
+}
+
+function sendJson(res, status, payload) {
+  sendText(res, status, "application/json", JSON.stringify(payload));
+}
+
+function startEventStream(res, status, contentType) {
+  res.writeHead(status, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  res.flushHeaders?.();
 }
 
 function readRequestBody(req, maxBytes) {
@@ -201,6 +246,42 @@ function parseJsonSafe(raw) {
   } catch {
     return null;
   }
+}
+
+function isTokenCount(value) {
+  return Number.isFinite(value) && value >= 0;
+}
+
+function readChatUsage(usage) {
+  const promptTokens = usage?.prompt_tokens;
+  const outputTokens = usage?.completion_tokens;
+  const cachedReadTokens = usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? 0;
+  if (![promptTokens, outputTokens, cachedReadTokens].every(isTokenCount)) return null;
+  return {
+    inputTokens: Math.max(0, promptTokens - cachedReadTokens),
+    cachedReadTokens,
+    cacheWriteTokens: 0,
+    outputTokens,
+  };
+}
+
+function trackUsage({ onUsage }, signal) {
+  let usage = null;
+  let reported = false;
+  const report = () => {
+    if (reported) return;
+    reported = true;
+    try {
+      onUsage?.({ usage });
+    } catch {}
+  };
+  signal.addEventListener("abort", report, { once: true });
+  return {
+    keep(latest) {
+      usage = latest ?? usage;
+    },
+    report,
+  };
 }
 
 function buildModelsPayload(route) {
@@ -263,7 +344,7 @@ export class DeepSeekGateway {
     this.setProviderKey(deepseek.id, apiKey);
   }
 
-  addRoute({ provider, spec, effort, apiKey, sessionId }) {
+  addRoute({ provider, spec, effort, apiKey, sessionId, onUsage }) {
     const { ready, label } = this.#providerOf(provider);
     if (!ready) {
       throw new Error(`The provider ${label} is not ready`);
@@ -274,7 +355,7 @@ export class DeepSeekGateway {
     if (effort !== null && !spec.efforts?.includes(effort)) {
       throw new Error(`The model ${spec.id} has no effort "${String(effort)}"`);
     }
-    const route = this.#makeRoute({ provider, spec, effort, apiKey, sessionId });
+    const route = this.#makeRoute({ provider, spec, effort, apiKey, sessionId, onUsage });
     const token = this.#newToken();
     this.#routes.set(token, route);
     return { token };
@@ -291,18 +372,21 @@ export class DeepSeekGateway {
     }
   }
 
-  #makeRoute({ provider, spec = null, effort = null, apiKey, sessionId }) {
+  #makeRoute({ provider, spec = null, effort = null, apiKey, sessionId, onUsage }) {
     const entry = this.#providerOf(provider);
     const baseUrl = provider === deepseek.id ? this.#upstreamBaseUrl : normalizeUpstreamBaseUrl(entry.baseUrl);
+    const usesMessages = spec?.format === "messages";
     return {
       provider,
       entry,
       spec,
       effort,
       sessionId,
-      url: chatUrl(baseUrl, entry.chatPath),
+      onUsage,
+      usesMessages,
+      url: endpointUrl(baseUrl, usesMessages ? entry.messagesPath : entry.chatPath),
       apiKey: this.#useKey(apiKey),
-      reasoning: entry.keepsReasoning
+      reasoning: usesMessages || entry.keepsReasoning
         ? new ReasoningCache({ ...this.#reasoningLimits, counters: this.#reasoningCounters })
         : null,
     };
@@ -423,8 +507,12 @@ export class DeepSeekGateway {
       res.destroy();
       return;
     }
-    sendJson(res, 500, {
-      error: { message: this.#redact(err instanceof Error ? err.message : err), type: "internal_error" },
+    const isRefused = err instanceof UntranslatableRequestError;
+    sendJson(res, isRefused ? 400 : 500, {
+      error: {
+        message: this.#redact(err instanceof Error ? err.message : err),
+        type: isRefused ? "invalid_request_error" : "internal_error",
+      },
     });
   }
 
@@ -515,10 +603,8 @@ export class DeepSeekGateway {
       return;
     }
 
-    const translated = route.spec
-      ? routeRequest(route, parsedBody)
-      : translateChatRequest(parsedBody, route.reasoning);
-    const requestedModel = typeof translated.model === "string" ? translated.model : undefined;
+    const { request, retryAfter } = (route.usesMessages ? prepareMessages : prepareChat)(route, parsedBody);
+    const requestedModel = typeof request.model === "string" ? request.model : undefined;
 
     const controller = new AbortController();
     this.#activeControllers.add(controller);
@@ -534,24 +620,23 @@ export class DeepSeekGateway {
       if (typeof req.headers.accept === "string" && req.headers.accept) {
         headers.Accept = req.headers.accept;
       }
+      if (route.usesMessages) headers["anthropic-version"] = ANTHROPIC_VERSION;
 
-      const callUpstream = (request) =>
+      const callUpstream = (upstreamRequest) =>
         this.#fetchImpl(route.url, {
           method: "POST",
           headers: {
             ...headers,
             ...route.entry.headers({ sessionId: route.sessionId }),
-            Authorization: `Bearer ${route.apiKey}`,
+            ...route.entry.authHeaders(route.apiKey),
           },
           redirect: "error",
-          body: JSON.stringify(request),
+          body: JSON.stringify(upstreamRequest),
           signal: controller.signal,
         });
 
-      let upstreamRes = await callUpstream(translated);
-      const fallback = (route.spec ?? builtinSpec(translated.model))
-        ? route.entry.retryRequest(translated, { status: upstreamRes.status })
-        : null;
+      let upstreamRes = await callUpstream(request);
+      const fallback = retryAfter(upstreamRes.status);
       if (fallback) {
         await upstreamRes.body?.cancel().catch(() => {});
         controller.signal.throwIfAborted();
@@ -565,25 +650,31 @@ export class DeepSeekGateway {
           sendJson(res, upstreamRes.status, { error: { message: sentence, type: "upstream_error" } });
           return;
         }
-        const redacted = this.#redact(errText);
         const contentType = upstreamRes.headers.get("content-type") || "application/json";
-        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-          res.writeHead(upstreamRes.status, {
-            "Content-Type": contentType,
-            "Content-Length": Buffer.byteLength(redacted),
-          });
-          res.end(redacted);
-        }
+        sendText(res, upstreamRes.status, contentType, this.#redact(errText));
         return;
       }
 
       const contentType = upstreamRes.headers.get("content-type") || "";
-      if (contentType.includes("text/event-stream") && upstreamRes.body) {
-        await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel);
-        return;
-      }
+      const isStream = contentType.includes("text/event-stream") && upstreamRes.body;
+      const routeUsage = trackUsage(route, controller.signal);
+      try {
+        if (route.usesMessages) {
+          await (isStream
+            ? this.#streamMessagesResponse(route, upstreamRes, res, routeUsage)
+            : this.#forwardMessagesResponse(route, upstreamRes, res, routeUsage));
+          return;
+        }
 
-      await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel);
+        if (isStream) {
+          await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
+          return;
+        }
+
+        await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
+      } finally {
+        routeUsage.report();
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         return;
@@ -602,13 +693,8 @@ export class DeepSeekGateway {
     }
   }
 
-  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel) {
-    res.writeHead(upstreamRes.status, {
-      "Content-Type": contentType,
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-    });
-    res.flushHeaders?.();
+  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
+    startEventStream(res, upstreamRes.status, contentType);
 
     const answer = { reasoning_content: "", content: "", tool_calls: [] };
     let pending = Buffer.alloc(0);
@@ -619,6 +705,7 @@ export class DeepSeekGateway {
     const handleSsePayload = (data) => {
       if (data === "[DONE]") {
         if (!failed) this.#rememberReasoning(route, answer);
+        routeUsage.report();
         return null;
       }
       const parsed = parseJsonSafe(data);
@@ -628,6 +715,7 @@ export class DeepSeekGateway {
       }
       if (parsed.usage && typeof parsed.usage === "object") {
         lastUsage = parsed.usage;
+        routeUsage.keep(readChatUsage(parsed.usage));
       }
       const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
       for (const choice of choices) {
@@ -676,6 +764,7 @@ export class DeepSeekGateway {
       forwardLines(pending);
     } finally {
       reader.releaseLock();
+      routeUsage.report();
     }
 
     this.#emitUsage(responseModel, lastUsage);
@@ -685,9 +774,11 @@ export class DeepSeekGateway {
     }
   }
 
-  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel) {
+  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
     const rawText = await upstreamRes.text();
     const parsed = parseJsonSafe(rawText);
+    routeUsage.keep(readChatUsage(parsed?.usage));
+    routeUsage.report();
     if (parsed && typeof parsed === "object") {
       const responseModel = typeof parsed.model === "string" ? parsed.model : requestedModel;
       const choices = Array.isArray(parsed.choices) && !parsed.error ? parsed.choices : [];
@@ -699,13 +790,49 @@ export class DeepSeekGateway {
       this.#emitUsage(responseModel, parsed.usage);
     }
 
-    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      const text = parsed?.error ? this.#safeFailure(route, upstreamRes.status, parsed) : rawText;
-      res.writeHead(upstreamRes.status, {
-        "Content-Type": contentType || "application/json",
-        "Content-Length": Buffer.byteLength(text),
-      });
-      res.end(text);
+    const text = parsed?.error ? this.#safeFailure(route, upstreamRes.status, parsed) : rawText;
+    sendText(res, upstreamRes.status, contentType || "application/json", text);
+  }
+
+  #answerText(route, status, answer) {
+    return answer.error ? this.#safeFailure(route, status, answer) : JSON.stringify(answer);
+  }
+
+  async #streamMessagesResponse(route, upstreamRes, res, routeUsage) {
+    startEventStream(res, upstreamRes.status, "text/event-stream");
+    const model = route.spec.id;
+    const stream = new MessagesStream({ model, reasoning: route.reasoning });
+    const decoder = new TextDecoder();
+
+    const forward = (chunks) => {
+      routeUsage.keep(stream.usage);
+      const lines = chunks.map((chunk) => `data: ${this.#answerText(route, upstreamRes.status, chunk)}\n\n`);
+      const isLast = chunks.some(({ error, choices }) => error || choices[0]?.finish_reason);
+      if (isLast) {
+        routeUsage.report();
+        this.#emitUsage(model, chunks.at(-1).usage);
+        lines.push("data: [DONE]\n\n");
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        if (lines.length > 0) res.write(lines.join(""));
+        if (isLast) res.end();
+      }
+      return isLast;
+    };
+
+    for await (const bytes of upstreamRes.body) {
+      if (forward(stream.push(decoder.decode(bytes, { stream: true })))) return;
     }
+    if (forward(stream.push(decoder.decode()))) return;
+    forward(stream.end());
+  }
+
+  async #forwardMessagesResponse(route, upstreamRes, res, routeUsage) {
+    const json = parseJsonSafe(await upstreamRes.text());
+    routeUsage.keep(readMessagesUsage(json?.usage));
+    routeUsage.report();
+    const answer = toChatAnswer(json, { reasoning: route.reasoning });
+    this.#emitUsage(answer.model, answer.usage);
+    sendText(res, upstreamRes.status, "application/json", this.#answerText(route, upstreamRes.status, answer));
   }
 }

@@ -5,7 +5,7 @@ import path from "node:path";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
 import { DEFAULT_WORKER_MODELS } from "../scripts/lib/review-chain.mjs";
-import { PROVIDERS } from "../scripts/workers/providers/index.mjs";
+import { MODEL_ID_RE, PROVIDERS, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { validateManifest } from "../scripts/lib/workspace-state.mjs";
 import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
 import { extractFencedBlocks } from "./helpers.mjs";
@@ -255,6 +255,31 @@ test("skills/ignis-onboarding asks for the worker provider, model and effort, an
     "API access",
   ]) {
     assert.ok(question.includes(anchor), `Q7 of skills/ignis-onboarding/SKILL.md must contain: ${anchor}`);
+  }
+});
+
+test("the skills say how a review step runs on every worker provider", () => {
+  const onboarding = readRepoFile("skills", "ignis-onboarding", "SKILL.md");
+  const question = onboarding.slice(onboarding.indexOf("**Q8"), onboarding.indexOf("## Step 3"));
+  for (const anchor of [
+    "`workers.keys`",
+    "`key set <id>`",
+    "never goes in the chat",
+    'ignis-workers.mjs" models --provider <id>',
+    "always ask for one",
+    "bills each review",
+    "`workers.enabled` can stay `false`",
+    "--backend <claude|codex|agy|provider id>",
+    "costs the user a little",
+  ]) {
+    assert.ok(question.includes(anchor), `Q8 and Q9 of skills/ignis-onboarding/SKILL.md must contain: ${anchor}`);
+  }
+  const fields = readRepoFile("skills", "ignis-onboarding", "references", "saved-fields.md");
+  assert.ok(fields.includes(String(MODEL_ID_RE)), "saved-fields.md must show the shape of a model id");
+  const review = readRepoFile("skills", "ignis-review", "SKILL.md");
+  const ids = READY_PROVIDER_IDS.map((id) => `\`${id}\``).join(", ");
+  for (const [label, content] of [["saved-fields.md", fields], ["skills/ignis-review/SKILL.md", review]]) {
+    assert.ok(content.includes(ids), `${label} must list the worker providers: ${ids}`);
   }
 });
 
@@ -722,7 +747,9 @@ test("hooks.json PreToolUse matcher includes swarm", () => {
   );
 });
 
-test("skills/ignis-swarm/SKILL.md Phase 1 requires unconditional worker_board auto-open and DeepSeek-only Est. USD", () => {
+const COST_SHOWN_FOR = /shown for plugin workers and for review steps on a worker provider/i;
+
+test("skills/ignis-swarm/SKILL.md Phase 1 requires unconditional worker_board auto-open and says where Est. USD is shown", () => {
   const skill = readRepoFile("skills", "ignis-swarm", "SKILL.md").replace(/\r\n/g, "\n");
   const phase1Start = skill.indexOf("## Phase 1");
   const phase2Start = skill.indexOf("## Phase 2");
@@ -750,8 +777,8 @@ test("skills/ignis-swarm/SKILL.md Phase 1 requires unconditional worker_board au
   }
   assert.match(
     skill,
-    /shown for plugin workers only/i,
-    "skills/ignis-swarm/SKILL.md must state that Est. USD is shown for plugin workers only"
+    COST_SHOWN_FOR,
+    "skills/ignis-swarm/SKILL.md must state where Est. USD is shown"
   );
 });
 
@@ -769,7 +796,7 @@ test("model-routing.md names the default model of each kind of swarm worker", ()
   }
 });
 
-test("model-routing.md and README.md document unified Mission Control and DeepSeek-only API cost", () => {
+test("model-routing.md and README.md document unified Mission Control and where the API cost is shown", () => {
   const files = [
     ["skills/ignis-swarm/references/model-routing.md", readRepoFile("skills", "ignis-swarm", "references", "model-routing.md")],
     ["README.md", readRepoFile("README.md")],
@@ -808,8 +835,8 @@ test("model-routing.md and README.md document unified Mission Control and DeepSe
     );
     assert.match(
       content,
-      /shown for plugin workers only/i,
-      `${label} must state that Est. USD is shown for plugin workers only`
+      label === "README.md" ? /shown for plugin workers (only|and for review steps on a worker provider)/i : COST_SHOWN_FOR,
+      `${label} must state where Est. USD is shown`
     );
   }
 });

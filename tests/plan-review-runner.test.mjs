@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   DEFAULT_MAX_PLAN_BYTES,
   PLAN_REVIEW_PROMPT,
@@ -10,7 +10,7 @@ import {
   readFdBounded,
   runPlanReview,
 } from "../scripts/run-plan-review.mjs";
-import { isolatedEnv, mkTemp, runNode, writeOnboardingState } from "./helpers.mjs";
+import { isolatedEnv, mkTemp, providerStandIn, runNode, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.resolve(__dirname, "..", "scripts", "run-plan-review.mjs");
@@ -1279,5 +1279,166 @@ process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCES
       assert.equal(out.verdict, "PASS");
       assertNoPhase4State(dataDir);
     });
+  });
+});
+
+describe("plan-review runner: a step on a provider", () => {
+  const DEEPSEEK_STEP = { provider: "deepseek", model: "deepseek-flash", effort: "max" };
+  const DEEPSEEK_PRO_STEP = { provider: "deepseek", model: "deepseek-v4-pro", effort: "low" };
+  const AGY_STEP = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+  const NO_CLI = { IGNIS_CLAUDE_CMD: MISSING_BINARY, IGNIS_CODEX_CMD: MISSING_BINARY, IGNIS_AGY_CMD: MISSING_BINARY };
+  const chainConfig = (fallbackChain) => planReviewConfig({ strategy: "chain", fallbackChain, headlessBackend: null });
+
+  async function withProvider(t, chain, fn, standInOptions) {
+    const standIn = await providerStandIn(t, standInOptions);
+    await withFixture(
+      (fixture) => {
+        const { iso, planPath, dataDir } = fixture;
+        const record = () => {
+          const dir = path.join(dataDir, "review-runs");
+          const files = fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
+          assert.equal(files.length, 1);
+          return JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8"));
+        };
+        const review = async (args = [], env = {}) => {
+          const res = await runNodeAsync(RUNNER_PATH, ["--plan", planPath, "--json", ...args], { env: { ...iso.env, ...standIn.env, ...env } });
+          assert.equal([res.stdout, res.stderr, JSON.stringify(record())].join("\n").includes(standIn.key), false);
+          return res;
+        };
+        return fn({ ...fixture, ...standIn, review, record });
+      },
+      { planReview: chainConfig(chain) }
+    );
+  }
+
+  it("runs the first step with the isolation, the prompt and the input of an agy step", async (t) => {
+    await withProvider(t, [DEEPSEEK_STEP, AGY_STEP], async ({ key, requests, runs, review, record, planText, dataDir }) => {
+      const out = parseOut(await review());
+      assert.deepEqual([out.completed, out.backend, out.model, out.effort, out.verdict], [true, "deepseek", "deepseek-flash", "max", "PASS"]);
+      assert.deepEqual(out.attempts, [{ ...DEEPSEEK_STEP, ok: true, reason: null }]);
+      assert.equal(requests.length, 1);
+      assert.deepEqual([requests[0].body.model, requests[0].body.reasoning_effort], ["deepseek-flash", "max"]);
+      const [seen] = runs();
+      assert.equal(JSON.stringify(seen).includes(key), false);
+      assert.deepEqual([seen.files, seen.settings.toolPermission], [[], "strict"]);
+      assert.ok(seen.content.includes(PLAN_REVIEW_PROMPT));
+      assert.ok(seen.content.includes(planText));
+      const { state, provider, model, attempts, usage } = record();
+      assert.deepEqual([state, provider, model, attempts[0].effort, usage.totalTokens], ["passed", "deepseek", "deepseek-flash", "max", 1200]);
+      assertNoPhase4State(dataDir);
+    });
+  });
+
+  for (const [label, { answers, env, reason, requested }] of [
+    ["a missing key", { env: { DEEPSEEK_API_KEY: "" }, reason: /^deepseek\/deepseek-flash\(max\): DEEPSEEK_API_KEY not configured/, requested: 0 }],
+    ["a refused key", { answers: [{ status: 401 }], reason: /^deepseek\/deepseek-flash\(max\): exited with status 1: .*DeepSeek refused the key/, requested: 1 }],
+    ["no verdict", { answers: [{ text: "nothing to say" }], reason: /^deepseek\/deepseek-flash\(max\): .*no verdict.*nothing to say/, requested: 1 }],
+  ]) {
+    it(`moves on to the agy step after ${label}`, async (t) => {
+      await withProvider(
+        t,
+        [DEEPSEEK_STEP, AGY_STEP],
+        async ({ requests, runs, review }) => {
+          const out = parseOut(await review([], env));
+          assert.deepEqual([out.completed, out.backend, out.verdict], [true, "agy", "PASS"]);
+          assert.equal(Object.hasOwn(out, "effort"), false);
+          assert.deepEqual([out.attempts[0].provider, out.attempts[0].model, out.attempts[0].ok], ["deepseek", "deepseek-flash", false]);
+          assert.match(out.attempts[0].reason, reason);
+          assert.deepEqual([requests.length, runs().length], [requested, requested + 1]);
+        },
+        { answers }
+      );
+    });
+  }
+
+  it("adds up the tokens of two provider steps in the record", async (t) => {
+    await withProvider(
+      t,
+      [DEEPSEEK_STEP, DEEPSEEK_PRO_STEP],
+      async ({ review, record }) => {
+        assert.equal(parseOut(await review()).model, "deepseek-v4-pro");
+        assert.equal(record().usage.totalTokens, 2400);
+      },
+      { answers: [{ text: "nothing to say" }, { text: "Status: PASS" }] }
+    );
+  });
+
+  for (const [label, args, model, effort, sent] of [
+    ["--effort with --backend auto leaves the effort of a provider step", ["--effort", "low"], "deepseek-flash", "max", "max"],
+    ["--model with --backend auto changes a chain of one provider step", ["--model", "deepseek-v4-pro"], "deepseek-v4-pro", "max", "max"],
+    ["--backend deepseek takes the only configured step", ["--backend", "deepseek"], "deepseek-flash", "max", "max"],
+    ["--backend deepseek takes --effort", ["--backend", "deepseek", "--effort", "low"], "deepseek-flash", "low", "low"],
+    ["--backend deepseek takes --model", ["--backend", "deepseek", "--model", "deepseek-v4-pro"], "deepseek-v4-pro", null, undefined],
+  ]) {
+    it(label, async (t) => {
+      await withProvider(t, [DEEPSEEK_STEP], async ({ requests, review }) => {
+        const out = parseOut(await review(args));
+        assert.deepEqual([out.backend, out.model, out.effort], ["deepseek", model, effort]);
+        assert.deepEqual([requests[0].body.model, requests[0].body.reasoning_effort], [model, sent]);
+      });
+    });
+  }
+
+  for (const [label, chain] of [
+    ["no", [AGY_STEP]],
+    ["more than one", [DEEPSEEK_STEP, DEEPSEEK_PRO_STEP]],
+  ]) {
+    it(`--backend deepseek without --model is refused with ${label} configured step of it`, async () => {
+      await withFixture(
+        async ({ planPath, run }) => {
+          const res = run(["--plan", planPath, "--backend", "deepseek"], NO_CLI);
+          assert.equal(res.status, 1);
+          assert.match(res.stderr, /--backend deepseek requires --model <id>/);
+        },
+        { planReview: chainConfig(chain) }
+      );
+    });
+  }
+
+  it("--model with a chain of several steps names the providers as backends", async () => {
+    await withFixture(
+      async ({ planPath, run }) => {
+        const res = run(["--plan", planPath, "--model", "opus"], NO_CLI);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /specify --backend <claude\|codex\|agy\|[^>]*commandcode/);
+      },
+      { planReview: chainConfig([DEEPSEEK_STEP, AGY_STEP]) }
+    );
+  });
+
+  it("takes the model id and the effort of a provider, and keeps the rules of the other backends", () => {
+    const parse = (backend, model, effort) => parseArgs(["--stdin", "--backend", backend, "--model", model, "--effort", effort]);
+    const longId = `~maker/${"m".repeat(90)}:free`;
+    const { backend, model, effort } = parse("commandcode", longId, "minimal");
+    assert.deepEqual([backend, model, effort], ["commandcode", longId, "minimal"]);
+    assert.throws(() => parse("commandcode", "a b", "max"), /invalid --model/);
+    assert.throws(() => parse("commandcode", "google/gemini-hydrogen", "max"), /disallowed/);
+    assert.throws(() => parse("commandcode", "maker/model", "very high"), /invalid --effort/);
+    for (const other of ["auto", "claude", "codex", "agy"]) {
+      assert.throws(() => parse(other, longId, "max"), /invalid --model/);
+      assert.throws(() => parse(other, "opus", "minimal"), /invalid --effort/);
+    }
+  });
+
+  it("the synchronous function refuses a provider step before any reviewer starts", async () => {
+    await withFixture(
+      async ({ iso, planPath, shimDir }) => {
+        const marker = path.join(shimDir, "started.txt");
+        const reviewer = writeShim(shimDir, "reviewer.mjs", `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+        const script = writeShim(
+          shimDir,
+          "sync.mjs",
+          `import { runPlanReview } from ${JSON.stringify(pathToFileURL(RUNNER_PATH).href)};
+process.stdout.write(JSON.stringify(runPlanReview({ plan: ${JSON.stringify(planPath)} })));
+`
+        );
+        const env = { ...iso.env, IGNIS_CLAUDE_CMD: reviewer, IGNIS_CODEX_CMD: reviewer, IGNIS_AGY_CMD: reviewer };
+        const res = runNode(script, [], { env, timeoutMs: 60_000 });
+        assert.equal(res.status, 1, res.stdout);
+        assert.match(res.stderr, /a deepseek step needs the asynchronous review/);
+        assert.equal(fs.existsSync(marker), false);
+      },
+      { planReview: chainConfig([{ provider: "claude", model: "opus", effort: "medium" }, DEEPSEEK_STEP]) }
+    );
   });
 });

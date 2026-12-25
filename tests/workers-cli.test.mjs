@@ -401,6 +401,23 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     }
   });
 
+  for (const [label, cost, shown] of [
+    ["the estimate when every request had usage", { estimatedCostUsd: 0.0012, costIncomplete: false }, " (~$0.0012)"],
+    ["at least the known part when a request had no usage", { estimatedCostUsd: 0.0012, costIncomplete: true }, " (at least $0.0012)"],
+    ["no cost when the price is unknown and a request had no usage", { estimatedCostUsd: null, costIncomplete: true }, ""],
+  ]) {
+    it(`shows with the tokens of a worker ${label}`, async () => {
+      const usage = { totalTokens: 1500, ...cost };
+      const daemon = await startMockBrokerDaemon(() => ({ payload: { workers: [{ id: "w1", model: "m", state: "waiting", usage }] } }));
+      try {
+        const res = await runCliSubprocess(["status"], { env: daemon.env });
+        assert.deepEqual([res.code, res.stdout.trim()], [0, `w1 state=waiting model=m tokens=1500${shown}`], res.stderr);
+      } finally {
+        await daemon.close();
+      }
+    });
+  }
+
   it("shows the tokens of a worker without a cost when the cost is unknown", async () => {
     const usage = { totalTokens: 1500, estimatedCostUsd: null };
     const daemon = await startMockBrokerDaemon(() => ({ payload: { workers: [{ id: "w1", model: "new-model", state: "waiting", usage }] } }));
@@ -650,7 +667,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       for (const [flag, value, pattern] of [
         ["--model", "a b", /Invalid worker model/],
         ["--effort", "a b", /Invalid effort/],
-        ["--provider", "nobody", /nknown provider.*deepseek, openrouter, opencode, commandcode/],
+        ["--provider", "nobody", /nknown provider.*deepseek, openrouter, opencode, commandcode, anthropic/],
       ]) {
         const res = await runCliSubprocess(["spawn", "--id", "w1", "--task", "x", flag, value], {
           env: daemon.env,
