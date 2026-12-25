@@ -9,9 +9,8 @@ import {
   MAX_SNAPSHOT_BYTES,
   VALID_DIFF_MODES,
   WorkerError,
-  addCostUsd,
   boundSnapshotPayload,
-  estimateCostUsd,
+  openRequestCosts,
   redactSecretValues,
   splitRedactedText,
   sumWorkerCosts,
@@ -26,7 +25,6 @@ import {
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import { DIFF_CACHE_TTL_MS } from "./native-swarm.mjs";
 import { chooseWorkerModel, findWorkerModel, listProviderModels, requireProviderKey } from "./provider-models.mjs";
-import { providerOf } from "./providers/index.mjs";
 import {
   applyWorktreeDiff,
   capNestedRepos,
@@ -238,13 +236,14 @@ export class WorkerPool {
     return this.#gatewayStartPromise;
   }
 
-  #openRoute({ provider, spec, effort }) {
+  #openRoute({ provider, spec, effort, costs }) {
     const { token } = this.#gateway.addRoute({
       provider,
       spec,
       effort,
       apiKey: this.#providerKeys.get(provider).apiKey,
       sessionId: crypto.randomUUID(),
+      onUsage: ({ usage }) => costs.add(usage),
     });
     this.#usedSecrets.add(token);
     return token;
@@ -317,22 +316,12 @@ export class WorkerPool {
     this.#pushEvent(worker, "error", { message });
   }
 
-  #turnCost(worker, turnUsage) {
-    const now = this.#now();
-    return estimateCostUsd(worker.spec, turnUsage, now, providerOf(worker.provider).priceFactor(now));
-  }
-
   #workerUsage(worker) {
-    const combined = addUsage(worker.committedUsage, worker.currentTurnUsage);
-    return {
-      ...combined,
-      estimatedCostUsd: addCostUsd(worker.committedCostUsd, this.#turnCost(worker, worker.currentTurnUsage)),
-    };
+    return { ...addUsage(worker.committedUsage, worker.currentTurnUsage), ...worker.costs.read() };
   }
 
   #commitTurnUsage(worker, turnUsage) {
     worker.committedUsage = addUsage(worker.committedUsage, turnUsage);
-    worker.committedCostUsd = addCostUsd(worker.committedCostUsd, this.#turnCost(worker, turnUsage));
     worker.currentTurnUsage = null;
   }
 
@@ -384,7 +373,7 @@ export class WorkerPool {
     let cachedReadTokens = 0;
     let outputTokens = 0;
     let totalTokens = 0;
-    const costs = [];
+    const usages = [];
 
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) active += 1;
@@ -395,7 +384,7 @@ export class WorkerPool {
       cachedReadTokens += usage.cachedReadTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
-      costs.push(usage.estimatedCostUsd);
+      usages.push(usage);
     }
 
     return {
@@ -406,7 +395,7 @@ export class WorkerPool {
       cachedReadTokens,
       outputTokens,
       totalTokens,
-      ...sumWorkerCosts(costs),
+      ...sumWorkerCosts(usages),
     };
   }
 
@@ -580,7 +569,8 @@ export class WorkerPool {
       const gwInfo = await this.#ensureGateway();
       this.#requireNotShuttingDown();
       this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider).apiKey);
-      routeToken = this.#openRoute({ provider, spec, effort });
+      const costs = openRequestCosts({ provider, spec, now: this.#now });
+      routeToken = this.#openRoute({ provider, spec, effort, costs });
       const targetCwd = path.resolve(cwd || process.cwd());
 
       let workerCwd = targetCwd;
@@ -605,7 +595,6 @@ export class WorkerPool {
         id,
         provider,
         model: spec.id,
-        spec,
         effort,
         state: "starting",
         isolation,
@@ -623,7 +612,7 @@ export class WorkerPool {
         filesChanged: 0,
         shownDiff: null,
         committedUsage: zeroUsage(),
-        committedCostUsd: 0,
+        costs,
         currentTurnUsage: null,
         lastError: null,
         lastResponsePreview: "",

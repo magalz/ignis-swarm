@@ -1,15 +1,13 @@
 import crypto from "node:crypto";
 import {
   WorkerError,
-  addCostUsd,
   buildWorkerChildEnv,
-  estimateCostUsd,
+  openRequestCosts,
   redactSecretValues,
   validateWorkerProvider,
 } from "./constants.mjs";
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import { findWorkerModel, listProviderModels, requireProviderKey } from "./provider-models.mjs";
-import { providerOf } from "./providers/index.mjs";
 
 export async function openReviewGateway({
   step,
@@ -22,30 +20,19 @@ export async function openReviewGateway({
   const provider = validateWorkerProvider(step.provider);
   const apiKey = requireProviderKey(provider, home, env);
   const choice = { provider, model: step.model, effort: step.effort ?? undefined };
-  const { priceFactor } = providerOf(provider);
 
   let gateway;
   try {
     const { spec, effort } = await findWorkerModel(choice, listModels, { apiKey, env });
-    const totals = {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedReadTokens: 0,
-      totalTokens: 0,
-      estimatedCostUsd: estimateCostUsd(spec, null),
-      costIncomplete: false,
-    };
+    const costs = openRequestCosts({ provider, spec, now });
+    const totals = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0 };
     const onUsage = ({ usage }) => {
-      if (!usage) {
-        totals.costIncomplete = true;
-        return;
-      }
-      const at = now();
+      costs.add(usage);
+      if (!usage) return;
       totals.inputTokens += usage.inputTokens;
       totals.outputTokens += usage.outputTokens;
       totals.cachedReadTokens += usage.cachedReadTokens;
       totals.totalTokens += usage.inputTokens + usage.cachedReadTokens + usage.cacheWriteTokens + usage.outputTokens;
-      totals.estimatedCostUsd = addCostUsd(totals.estimatedCostUsd, estimateCostUsd(spec, usage, at, priceFactor(at)));
     };
 
     gateway = createGateway({ upstreamBaseUrl: provider === "deepseek" ? env.DEEPSEEK_BASE_URL : undefined });
@@ -54,7 +41,7 @@ export async function openReviewGateway({
     return {
       env: buildWorkerChildEnv({ baseEnv: env, gatewayUrl: url, gatewayToken: token }),
       secrets: [token, apiKey],
-      usage: () => ({ ...totals }),
+      usage: () => ({ ...totals, ...costs.read() }),
       close: () => gateway.close(),
     };
   } catch (err) {

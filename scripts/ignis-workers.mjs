@@ -127,7 +127,7 @@ function formatWorkerLine(worker) {
   if (worker.usage && typeof worker.usage.totalTokens === "number") {
     const cost =
       typeof worker.usage.estimatedCostUsd === "number"
-        ? ` (~$${worker.usage.estimatedCostUsd.toFixed(4)})`
+        ? ` (${worker.usage.costIncomplete ? "at least " : "~"}$${worker.usage.estimatedCostUsd.toFixed(4)})`
         : "";
     parts.push(`tokens=${worker.usage.totalTokens}${cost}`);
   }
