@@ -71,6 +71,6 @@ Extends ADR-006's payload-only handoff convention across `/compact`, `/swarm`, `
 
 ## Refined in v1.2.1
 - **Configured model only for the configured backend:** `scripts/run-plan-review.mjs` applies the stored `planReview.headlessModel` only when the invoked backend equals `planReview.headlessBackend`; otherwise it uses the backend default (`opus` for Claude, none for Codex). An explicit `--model` still overrides.
-- **No `effort` for Codex:** a successful Codex result carries no `effort` field; the runner reports `effort` only for Claude.
+- **No `effort` for Codex:** *Superseded by ADR-062: a Codex step may have an effort, and its result reports it.* A successful Codex result carries no `effort` field; the runner reports `effort` only for Claude.
 - **Corrupt `onboarding.json` is named in `reason`:** when the config cannot be read, the `disabled` result's `reason` includes `onboarding.json unreadable: <message>` instead of only `strategy=disabled`.
 - **Unknown stored strategy loads as `disabled`:** `loadOnboardingState` maps an unrecognized `planReview.strategy` to the default instead of failing startup; `reviewRouting.strategy` keeps strict validation.
