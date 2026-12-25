@@ -257,7 +257,7 @@ function normalizeChain(chain) {
   return chain.map((step) => normalizeStep(step));
 }
 
-function normalizeReviewUsage(raw) {
+export function normalizeReviewUsage(raw) {
   if (!raw || typeof raw !== "object") {
     return {
       inputTokens: 0,

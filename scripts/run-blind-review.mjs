@@ -42,6 +42,7 @@ import {
   runSmokeTest,
   runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
+import { buildReviewUsage, refuseProviderSteps, resolveProviderStep } from "./lib/provider-steps.mjs";
 import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE4_EFFORT,
@@ -52,7 +53,6 @@ import {
   isProviderStep,
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
-import { sumWorkerCosts } from "./workers/constants.mjs";
 import { EFFORT_RE, MODEL_ID_RE } from "./workers/providers/index.mjs";
 import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
@@ -303,22 +303,6 @@ function blockedBeforeDiff(cwd, reason) {
   });
 }
 
-export function resolveProviderStep({ backend, model, effort }, configuredSteps) {
-  if (model) return { provider: backend, model, effort: effort ?? null };
-  const matching = configuredSteps.filter((step) => step.provider === backend);
-  if (matching.length !== 1) {
-    throw new Error(`--backend ${backend} requires --model <id> when the chain does not have exactly one ${backend} step`);
-  }
-  return { provider: backend, model: matching[0].model, effort: effort ?? matching[0].effort ?? null };
-}
-
-export function refuseProviderSteps(steps, { startIndex = 0, executionContext = "standalone" } = {}) {
-  const left = steps.slice(startIndex);
-  const handoffAt = executionContext === "swarm" ? left.findIndex((step) => step.provider === "agy") : -1;
-  const step = (handoffAt === -1 ? left : left.slice(0, handoffAt)).find(isProviderStep);
-  if (step) throw new Error(`a ${step.provider} step needs the asynchronous review`);
-}
-
 function resolveOverrideSteps(opts, configuredSteps) {
   if (isProviderStep({ provider: opts.backend })) return [resolveProviderStep(opts, configuredSteps)];
   if (opts.backend === "claude") {
@@ -399,38 +383,6 @@ function createSafeReviewRecorder(options) {
       return typeof stop === "function" ? () => safeRecorderCall(stop) : () => {};
     },
   };
-}
-
-function sumProviderUsage(usages) {
-  const sum = (field) => usages.reduce((total, usage) => total + usage[field], 0);
-  const { estimatedCostUsd, costIncomplete } = sumWorkerCosts(usages.map((usage) => usage.estimatedCostUsd));
-  return {
-    inputTokens: sum("inputTokens"),
-    outputTokens: sum("outputTokens"),
-    cachedReadTokens: sum("cachedReadTokens"),
-    totalTokens: sum("totalTokens"),
-    estimatedCostUsd,
-    costIncomplete: costIncomplete || usages.some((usage) => usage.costIncomplete),
-  };
-}
-
-export function buildReviewUsage(stepUsages) {
-  const last = stepUsages.at(-1);
-  if (!last) {
-    return {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedReadTokens: 0,
-      totalTokens: 0,
-      estimatedCostUsd: null,
-    };
-  }
-  const providerUsages = stepUsages.filter(({ step }) => isProviderStep(step)).map(({ usage }) => usage);
-  if (providerUsages.length === 0) return { ...last.usage, estimatedCostUsd: null };
-  const spent = sumProviderUsage(providerUsages);
-  if (isProviderStep(last.step)) return spent;
-  const { estimatedCostUsd, costIncomplete } = spent;
-  return { ...last.usage, estimatedCostUsd, costIncomplete };
 }
 
 function linkExternalSignal(externalSignal, abortController) {

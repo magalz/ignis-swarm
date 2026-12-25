@@ -42,6 +42,7 @@ import {
   runSmokeTest,
   runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
+import { buildReviewUsage, refuseProviderSteps, resolveProviderStep } from "./lib/provider-steps.mjs";
 import {
   DEFAULT_CLAUDE_CLI_MODEL,
   DEFAULT_PHASE4_EFFORT,
@@ -55,7 +56,6 @@ import {
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
 import { parseChecks } from "./lib/review-tools.mjs";
-import { sumWorkerCosts } from "./workers/constants.mjs";
 import { EFFORT_RE, MODEL_ID_RE, READY_PROVIDER_IDS } from "./workers/providers/index.mjs";
 import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
@@ -93,7 +93,6 @@ const MAX_TRACKED_LIST_BYTES = 256 * 1024 * 1024;
 const MERGE_BASE_TIMEOUT_MS = 10_000;
 const DIFF_TIMEOUT_MS = 30_000;
 const SMOKE_BACKENDS = [...VALID_CHAIN_PROVIDERS, ...READY_PROVIDER_IDS];
-const TOKEN_FIELDS = ["inputTokens", "outputTokens", "cachedReadTokens", "totalTokens"];
 
 const VALUE_FLAG_MAP = {
   "--base": "base",
@@ -562,13 +561,14 @@ function resolveEffectiveSteps(opts, configuredSteps) {
         },
       ];
     }
-    const ownSteps = configuredSteps.filter((step) => step.provider === opts.backend);
-    const chosen = opts.model !== null ? { model: opts.model } : ownSteps.length === 1 ? ownSteps[0] : null;
-    if (!chosen) {
-      throw new Error(`--backend ${opts.backend} requires --model <slug>`);
+    if (isProviderStep({ provider: opts.backend })) return [resolveProviderStep(opts, configuredSteps)];
+    const agySteps = configuredSteps.filter((step) => step.provider === "agy");
+    const singleConfiguredAgyModel = agySteps.length === 1 ? agySteps[0].model : null;
+    const agyModel = opts.model ?? singleConfiguredAgyModel;
+    if (!agyModel) {
+      throw new Error("--backend agy requires --model <slug>");
     }
-    const effort = opts.backend === "agy" ? null : opts.effort ?? chosen.effort ?? null;
-    return [{ provider: opts.backend, model: chosen.model, effort }];
+    return [{ provider: "agy", model: agyModel, effort: null }];
   }
 
   if (opts.model !== null && configuredSteps.length > 1) {
@@ -688,22 +688,6 @@ function createSafeReviewRecorder(options) {
       const stop = safeRecorderCall(() => raw.watchCancel(abortController, intervalMs));
       return typeof stop === "function" ? () => safeRecorderCall(stop) : () => {};
     },
-  };
-}
-
-export function buildReviewUsage(stepUsages) {
-  const usages = stepUsages.filter(({ step }) => isProviderStep(step)).map(({ usage }) => usage);
-  const tokens = Object.fromEntries(
-    TOKEN_FIELDS.map((field) => [field, usages.reduce((total, usage) => total + usage[field], 0)])
-  );
-  if (usages.length === 0) {
-    return { ...(stepUsages.at(-1)?.usage ?? tokens), estimatedCostUsd: null };
-  }
-  const { estimatedCostUsd, costIncomplete } = sumWorkerCosts(usages.map((usage) => usage.estimatedCostUsd));
-  return {
-    ...tokens,
-    estimatedCostUsd,
-    costIncomplete: costIncomplete || usages.some((usage) => usage.costIncomplete),
   };
 }
 
@@ -886,11 +870,7 @@ async function runAcceptanceStepAsync(
   return { ...parseAcceptanceStepResult(step, spec.model, spec.effort, res), ...providerUsage };
 }
 
-function formatAcceptanceChainResult(chainResult, opts, plan, extracted, effectiveSteps) {
-  const attempts = chainResult.attempts.map((attempt, index) => {
-    const step = effectiveSteps[opts.startIndex + index];
-    return isProviderStep(step) ? { ...attempt, effort: step.effort } : attempt;
-  });
+function formatAcceptanceChainResult(chainResult, opts, plan, extracted) {
   return {
     completed: chainResult.completed,
     blocked: chainResult.blocked,
@@ -906,7 +886,7 @@ function formatAcceptanceChainResult(chainResult, opts, plan, extracted, effecti
     planPath: plan.planPath,
     diffBytes: extracted.bytes,
     ...nestedReposField(extracted),
-    attempts,
+    attempts: chainResult.attempts,
     ...(chainResult.completed
       ? {
           backend: chainResult.backend,
@@ -930,10 +910,9 @@ function finalizeAcceptanceReview(
   resumeAllowed,
   extracted,
   plan,
-  chainResult,
-  effectiveSteps
+  chainResult
 ) {
-  const finalResult = formatAcceptanceChainResult(chainResult, opts, plan, extracted, effectiveSteps);
+  const finalResult = formatAcceptanceChainResult(chainResult, opts, plan, extracted);
   if (
     shouldPersist &&
     finalResult.swarmHandoff &&
@@ -1162,17 +1141,6 @@ function resolveAcceptanceExecution(rawOpts) {
   };
 }
 
-function refuseProviderSteps(steps, { startIndex, executionContext }) {
-  for (const step of steps.slice(startIndex)) {
-    if (executionContext === "swarm" && step.provider === "agy") return;
-    if (isProviderStep(step)) {
-      throw new Error(
-        `the step ${formatChainSummary([step])} needs the asynchronous review: use runAcceptanceReviewAsync`
-      );
-    }
-  }
-}
-
 export function runAcceptanceReview(rawOpts) {
   const resolved = resolveAcceptanceExecution(rawOpts);
   if (resolved.smokeOptions) return runSmokeTest(resolved.smokeOptions);
@@ -1213,8 +1181,7 @@ export function runAcceptanceReview(rawOpts) {
     resumeAllowed,
     extracted,
     plan,
-    chainResult,
-    effectiveSteps
+    chainResult
   );
 }
 
@@ -1348,8 +1315,7 @@ export async function runAcceptanceReviewAsync(rawOpts) {
     resumeAllowed,
     extracted,
     plan,
-    chainResult,
-    effectiveSteps
+    chainResult
   );
 }
 

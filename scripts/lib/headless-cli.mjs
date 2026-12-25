@@ -50,6 +50,7 @@ const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
+const AGY_TECHNICAL_LINE = /^AGY_ERROR: .*$/gm;
 const SMOKE_BACKENDS = ["claude", "codex", "agy", ...READY_PROVIDER_IDS];
 const MASKED_HELD_CHARS = 8;
 const gatewaySecrets = new Set();
@@ -916,7 +917,8 @@ export function failedCallReason(provider, res) {
   const isAgy = executionBackendOf({ provider }) === "agy";
   const agyError = isAgy && !res.parsedAgyResult?.ok ? res.parsedAgyResult?.error || "agy returned no result" : "";
   if (res.status !== 0) {
-    const detail = (res.stderr || "").trim() || agyError || (res.stdout || "").trim();
+    const stderr = (res.stderr || "").replace(isAgy ? AGY_TECHNICAL_LINE : "", "");
+    const detail = stderr.trim() || agyError || (res.stdout || "").trim();
     return `${provider} exited with status ${res.status}: ${redactCliText(detail).slice(0, FAILURE_DETAIL_CHARS)}`;
   }
   return agyError ? redactCliText(agyError).slice(0, FAILURE_DETAIL_CHARS) : null;
@@ -982,6 +984,11 @@ function readSmokeAnswer(shown, res) {
     : { ok, ...shown, output: redactCliText(output), stderr: redactCliText(stderr) };
 }
 
+function attemptOf(step, ok, reason) {
+  const { provider, model, effort } = step;
+  return { provider, model: model ?? null, ...(isProviderStep(step) ? { effort: effort ?? null } : {}), ok, reason };
+}
+
 export function executeFallbackChain({
   steps,
   executionContext = "standalone",
@@ -1044,7 +1051,7 @@ export function executeFallbackChain({
         ...(result.checks ? { checks: result.checks } : {}),
         attempts: [
           ...attempts,
-          { provider: step.provider, model: resolvedModel, ok: true, reason: null },
+          attemptOf({ ...step, model: resolvedModel }, true, null),
         ],
       };
     }
@@ -1060,7 +1067,7 @@ export function executeFallbackChain({
         nextResumeIndex: null,
         attempts: [
           ...attempts,
-          { provider: step.provider, model: step.model ?? null, ok: false, reason },
+          attemptOf(step, false, reason),
         ],
         reason,
         ...extra,
@@ -1068,7 +1075,7 @@ export function executeFallbackChain({
     }
 
     const reason = result?.reason || "step failed";
-    attempts.push({ provider: step.provider, model: step.model ?? null, ok: false, reason });
+    attempts.push(attemptOf(step, false, reason));
   }
 
   const lastReason = attempts.length > 0 ? attempts[attempts.length - 1].reason : null;
@@ -1166,12 +1173,7 @@ export async function executeFallbackChainAsync({
       if (signal?.aborted) {
         const cancelResult = { ok: false, cancelled: true, reason: CANCELLED_CHAIN_REASON };
         await onStepEnd?.(step, i, cancelResult, durationMs);
-        attempts.push({
-          provider: step.provider,
-          model: step.model ?? null,
-          ok: false,
-          reason: CANCELLED_CHAIN_REASON,
-        });
+        attempts.push(attemptOf(step, false, CANCELLED_CHAIN_REASON));
         return buildCancelledChainResult(attempts);
       }
       throw err;
@@ -1183,12 +1185,7 @@ export async function executeFallbackChainAsync({
     if (signal?.aborted || result?.cancelled) {
       const reason = result?.reason || CANCELLED_CHAIN_REASON;
       const extra = isPlainObject(result?.extra) ? result.extra : null;
-      attempts.push({
-        provider: step.provider,
-        model: step.model ?? null,
-        ok: false,
-        reason,
-      });
+      attempts.push(attemptOf(step, false, reason));
       return buildCancelledChainResult(
         attempts,
         extra,
@@ -1215,7 +1212,7 @@ export async function executeFallbackChainAsync({
         ...(result.checks ? { checks: result.checks } : {}),
         attempts: [
           ...attempts,
-          { provider: step.provider, model: resolvedModel, ok: true, reason: null },
+          attemptOf({ ...step, model: resolvedModel }, true, null),
         ],
       };
     }
@@ -1232,7 +1229,7 @@ export async function executeFallbackChainAsync({
         nextResumeIndex: null,
         attempts: [
           ...attempts,
-          { provider: step.provider, model: step.model ?? null, ok: false, reason },
+          attemptOf(step, false, reason),
         ],
         reason,
         ...extra,
@@ -1240,7 +1237,7 @@ export async function executeFallbackChainAsync({
     }
 
     const reason = result?.reason || "step failed";
-    attempts.push({ provider: step.provider, model: step.model ?? null, ok: false, reason });
+    attempts.push(attemptOf(step, false, reason));
   }
 
   const lastReason = attempts.length > 0 ? attempts[attempts.length - 1].reason : null;
