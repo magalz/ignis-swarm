@@ -26,6 +26,7 @@ import {
   workerToolsCatalog,
 } from "../workers/mcp-tools.mjs";
 import { WorkerPool } from "../workers/pool.mjs";
+import { createSettingsService } from "../workers/settings-service.mjs";
 
 const PROTOCOL_VERSION = "2025-06-18";
 const DEFAULT_WORKERS_APP_HTML = path.resolve(
@@ -237,7 +238,7 @@ async function readBodyJson(req) {
   }
 }
 
-async function handleMcpRpc(supervisor, workerPool, boardAggregator, dataDir, body, res) {
+async function handleMcpRpc(supervisor, workerPool, boardAggregator, settingsService, dataDir, body, res) {
   const method = typeof body.method === "string" ? body.method : "";
   const hasId = body.id !== undefined && body.id !== null;
   if (!hasId || method.startsWith("notifications/")) {
@@ -323,6 +324,7 @@ async function handleMcpRpc(supervisor, workerPool, boardAggregator, dataDir, bo
     if (WORKER_TOOL_NAMES.has(toolName)) {
       const out = await handleWorkerToolCall(workerPool, toolName, args, {
         boardAggregator,
+        settingsService,
         dataDir,
       });
       rpcOk(out);
@@ -415,6 +417,7 @@ export async function runDaemon(home, dataDir, port = 0) {
     home,
     dataDir,
   });
+  const settingsService = createSettingsService({ home, dataDir });
   let shuttingDown = false;
   let inFlight = 0;
   let lastActivity = Date.now();
@@ -442,7 +445,7 @@ export async function runDaemon(home, dataDir, port = 0) {
       }
       if (req.method === "POST" && url === "/mcp") {
         const body = await readBodyJson(req);
-        await handleMcpRpc(supervisor, workerPool, boardAggregator, dataDir, body, res);
+        await handleMcpRpc(supervisor, workerPool, boardAggregator, settingsService, dataDir, body, res);
         return;
       }
       if (req.method === "POST" && url === "/v1/list") {
