@@ -575,7 +575,7 @@ export async function runDaemon(home, dataDir, port = 0) {
     clearTimeout(idleTimer);
     try {
       await Promise.race([
-        Promise.allSettled([workerPool.shutdown(), supervisor.shutdown({ atOnce: true })]),
+        Promise.allSettled([workerPool.shutdown(), supervisor.shutdown({ atOnce: true }), settingsService.shutdown()]),
         new Promise((resolve) => setTimeout(resolve, CRASH_SHUTDOWN_MS)),
       ]);
     } catch {}
@@ -595,7 +595,7 @@ export async function runDaemon(home, dataDir, port = 0) {
       server.closeAllConnections();
     }
     await new Promise((r) => server.close(r));
-    await Promise.allSettled([workerPool.shutdown(), supervisor.shutdown()]);
+    await Promise.allSettled([workerPool.shutdown(), supervisor.shutdown(), settingsService.shutdown()]);
     removeDaemonInfoIfOwner(dataDir, process.pid);
     process.exit(0);
   }

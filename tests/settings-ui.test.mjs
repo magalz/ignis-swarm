@@ -660,7 +660,7 @@ test("a review step offers only the models that can review, and asks again for a
   button(review, "Edit the steps").click();
   button(review, "Change the model").click();
   await until("the list is there", () => review.querySelectorAll(".model-row").length > 0);
-  assert.deepEqual(review.querySelectorAll(".model-row code").map((node) => node.textContent), ["deepseek-flash"]);
+  assert.deepEqual(review.querySelectorAll(".model-row").map((node) => node.querySelector("code").textContent), ["deepseek-flash"]);
   assert.ok(review.querySelectorAll("p").some((node) => isShown(node) && node.textContent === "Choose an effort level."));
 });
 

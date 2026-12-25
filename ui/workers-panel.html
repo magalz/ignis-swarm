@@ -964,6 +964,7 @@
   </header>
 
   <div id="status-area" data-view="workers">
+    <div class="settings-notice" id="setup-notice" hidden></div>
     <div class="status-banner" id="status-banner" hidden></div>
   </div>
 
@@ -1032,7 +1033,6 @@
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
   let activeView = "workers";
-  let isSettingsOpened = false;
   let nextRpcId = 1;
   const pendingRpc = new Map();
   let hostReady = false;
@@ -1155,10 +1155,9 @@
       tab.setAttribute("aria-selected", String(name === activeView));
     }
     handleVisibilityChange();
-    if (activeView === "settings" && !isSettingsOpened) {
+    if (activeView === "settings") {
       if (window.IgnisSettings) {
-        isSettingsOpened = true;
-        window.IgnisSettings.open();
+        window.IgnisSettings.show();
       } else {
         document.getElementById("settings-root").textContent = "The settings could not be loaded.";
       }

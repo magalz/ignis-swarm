@@ -10,9 +10,10 @@ import {
   parseOnboardingInput,
   saveOnboardingState,
 } from "../broker/onboarding.mjs";
+import { endChildTree } from "../broker/adapters.mjs";
 import { isPlainObject, pluginScript, workersCommand } from "../lib/common.mjs";
 import { createKeyBoxes } from "../lib/key-box.mjs";
-import { MAX_FALLBACK_CHAIN_LENGTH, VALID_REVIEW_EFFORTS } from "../lib/review-chain.mjs";
+import { isDisallowedReviewModel, MAX_FALLBACK_CHAIN_LENGTH, VALID_REVIEW_EFFORTS } from "../lib/review-chain.mjs";
 import { MAX_WORKERS_LIMIT } from "./constants.mjs";
 import { isPanelToken } from "./panel-token.mjs";
 import { providerKeyStates, removeProviderKey, saveProviderKey } from "./provider-keys.mjs";
@@ -99,7 +100,7 @@ function requirePatch(patch) {
 function withoutFreeText(message, patch) {
   return fieldsOf(patch)
     .filter(([key, value]) => FREE_TEXT_FIELDS.has(key) && typeof value === "string")
-    .reduce((text, [, value]) => text.replaceAll(`"${value}"`, '"***"'), message);
+    .reduce((text, [, value]) => text.replaceAll(`"${value}"`, '"***"'), message.replace(/^invalid onboarding state: /, ""));
 }
 
 function requireNames(names, label) {
@@ -112,6 +113,7 @@ function requireNames(names, label) {
 function modelOf(model) {
   return {
     ...pick(model, ["id", "contextWindow", "maxOutputTokens", "efforts", "defaultEffort"]),
+    review: !isDisallowedReviewModel(model.id),
     prices: model.prices ? pick(model.prices, ["inputUsdPer1M", "cachedReadUsdPer1M", "outputUsdPer1M"]) : null,
   };
 }
@@ -138,6 +140,7 @@ function detectedOf({ clis, agy, codex, discoveredMcps }) {
 export function createSettingsService({ home, dataDir, env = process.env, mcpSourcePath = defaultMcpSourcePath() }) {
   const boxes = createKeyBoxes();
   let detection = null;
+  let child = null;
 
   const providers = () =>
     providerKeyStates({ home, env }).map((state) => ({ ...state, keyCommand: workersCommand(`key set ${state.id}`) }));
@@ -152,8 +155,9 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
         windowsHide: true,
       };
       const args = [BROKER_SCRIPT, "onboarding", "--probe", "--from", mcpSourcePath];
-      execFile(process.execPath, args, options, (err, stdout) => {
+      child = execFile(process.execPath, args, options, (err, stdout) => {
         try {
+          child = null;
           if (err) throw err;
           resolve(detectedOf(JSON.parse(stdout)));
         } catch {
@@ -287,5 +291,6 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
         return { content: [{ type: "text", text: err.message }], isError: true };
       }
     },
+    shutdown: () => endChildTree(child),
   };
 }

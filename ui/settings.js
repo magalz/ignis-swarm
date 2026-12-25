@@ -5,6 +5,7 @@
   const settingsRoot = document.getElementById("settings-root");
   const setupRoot = document.getElementById("setup-root");
   const settingsTitle = document.getElementById("settings-title");
+  const setupNotice = document.getElementById("setup-notice");
 
   const MAX_MODEL_ROWS = 50;
   const SAVE_TIMEOUT_MS = 90_000;
@@ -28,8 +29,9 @@
     if (className) node.className = className;
     if (text !== undefined && text !== null) node.textContent = String(text);
     for (const [name, value] of Object.entries(attrs || {})) {
-      if (value === false || value === null || value === undefined) continue;
-      node.setAttribute(name, value === true ? "" : String(value));
+      if (value === null || value === undefined) continue;
+      if (name.startsWith("aria-")) node.setAttribute(name, String(value));
+      else if (value !== false) node.setAttribute(name, value === true ? "" : String(value));
     }
     for (const [type, fn] of Object.entries(on || {})) node.addEventListener(type, fn);
     for (const child of children || []) {
@@ -78,21 +80,22 @@
     return { node, input };
   }
 
-  function selectField({ label, value, options, onChange }) {
-    const select = el(
-      "select",
-      { className: "settings-input", on: { change: () => onChange(select.value) } },
-      options.map((option) => el("option", { text: option.label, attrs: { value: option.value } })),
-    );
+  function fillOptions(select, options, value) {
+    select.replaceChildren(...options.map((option) => el("option", { text: option.label, attrs: { value: option.value } })));
     options.forEach((option, i) => {
       select.children[i].value = option.value;
     });
     select.value = value;
+  }
+
+  function selectField({ label, value, options, onChange }) {
+    const select = el("select", { className: "settings-input", on: { change: () => onChange(select.value) } });
+    fillOptions(select, options, value);
     return el("label", { className: "settings-field" }, [el("span", { className: "settings-label", text: label }), select]);
   }
 
-  function toggle({ label, hint, checked, onChange }) {
-    const input = el("input", { attrs: { type: "checkbox" }, on: { change: () => onChange(input.checked) } });
+  function toggle({ label, name, hint, checked, onChange }) {
+    const input = el("input", { attrs: { type: "checkbox", "aria-label": name }, on: { change: () => onChange(input.checked) } });
     input.checked = checked;
     return el("label", { className: "settings-toggle" }, [
       input,
@@ -139,13 +142,23 @@
 
   const modelLists = new Map();
   let detecting = null;
+  let reading = null;
 
   const store = {
     data: null,
     detected: null,
-    async load() {
-      store.data = await panel.callSettings("read", {});
-      return store.data;
+    load() {
+      reading ??= panel
+        .callSettings("read", {})
+        .then((answer) => {
+          store.data = answer;
+          renderSetupNotice();
+          return answer;
+        })
+        .finally(() => {
+          reading = null;
+        });
+      return reading;
     },
     detect() {
       detecting ??= panel
@@ -163,14 +176,16 @@
       if (!modelLists.has(providerId)) {
         const list = panel.callSettings("models", { provider: providerId }, SAVE_TIMEOUT_MS);
         modelLists.set(providerId, list);
-        list.catch(() => {
+        const forget = () => {
           if (modelLists.get(providerId) === list) modelLists.delete(providerId);
-        });
+        };
+        list.then((answer) => answer.models.length === 0 && forget(), forget);
       }
       return modelLists.get(providerId);
     },
     patchData(partial) {
       Object.assign(store.data, partial);
+      renderSetupNotice();
     },
   };
 
@@ -247,8 +262,10 @@
         needsAnswer = !answer.saved && answer.check === "unavailable";
         const question = needsAnswer && "Save it without a check? Type the key again and choose “Save without a check”.";
         say(result, [answer.message, ...answer.warnings, question], !answer.saved);
-        applyKeyChange(provider.id, answer.providers);
-        onChange(answer.providers);
+        if (answer.saved) {
+          applyKeyChange(provider.id, answer.providers);
+          onChange(answer.providers);
+        }
       } catch (err) {
         say(result, [changeErrorText(err)], true);
       } finally {
@@ -291,9 +308,10 @@
       .join(" · ");
   }
 
-  function modelPicker({ providerId, model, effort, needsEffort, onChange }) {
+  function modelPicker({ providerId, model, effort, needsEffort, forReview = false, onChange }) {
     let models = null;
     let isOpen = !model;
+    let request = 0;
     const summary = el("div", { className: "model-summary" });
     const status = live();
     const listArea = el("div", { className: "settings-stack" });
@@ -305,7 +323,7 @@
     }
 
     function renderSummary() {
-      const change = button(isOpen ? "Close" : model ? "Change" : "Choose", () => (isOpen ? close() : open()), {
+      const change = button(isOpen ? "Close" : model ? "Change" : "Choose", () => (isOpen ? close() : openByUser()), {
         label: isOpen ? "Close the list of models" : model ? "Change the model" : "Choose a model",
       });
       summary.replaceChildren(
@@ -348,7 +366,7 @@
         return;
       }
       const missing = hintLine("Choose an effort level.");
-      missing.hidden = !needsEffort || effort !== null;
+      missing.hidden = !needsEffort || spec.efforts.includes(effort);
       effortArea.replaceChildren(
         choice({
           name: "effort",
@@ -401,6 +419,8 @@
     }
 
     function renderFreeText(problem) {
+      models = null;
+      effortArea.replaceChildren();
       say(status, [problem], true);
       const change = () => {
         renderSummary();
@@ -425,25 +445,36 @@
             change();
           },
         }).node,
-        el("div", { className: "settings-actions" }, [button("Try again", open)]),
+        el("div", { className: "settings-actions" }, [button("Try again", openByUser)]),
       );
     }
 
+    function openByUser() {
+      open();
+      summary.querySelector("button").focus();
+    }
+
     async function open() {
+      const mine = ++request;
+      const isStale = () => !isOpen || mine !== request;
       isOpen = true;
       renderSummary();
       listArea.replaceChildren();
       say(status, ["Reading the list of models…"]);
       try {
         const answer = await store.models(providerId);
-        if (!isOpen) return;
-        models = answer.models;
+        if (isStale()) return;
+        if (answer.models.length === 0) {
+          renderFreeText(answer.error || "The provider gave no models.");
+          return;
+        }
+        models = answer.models.filter((spec) => !forReview || spec.review !== false);
         const part = answer.incomplete && "A part of the list could not be read: " + answer.incomplete;
         say(status, [answer.error, part], true);
         renderList();
         renderEfforts();
       } catch (err) {
-        if (isOpen) renderFreeText(errorText(err));
+        if (!isStale()) renderFreeText(errorText(err));
       }
     }
 
@@ -457,7 +488,8 @@
     return CLI_LABELS[id] ?? (entry ? entry.label : id);
   }
 
-  function chainEditor({ steps: given, providers, detected: known, onChange }) {
+  function chainEditor({ steps: given, providers: offeredFirst, detected: known, onChange }) {
+    let providers = offeredFirst;
     const steps = given.map((step) => ({ ...step }));
     const maxSteps = store.data.limits.chainSteps;
     const node = el("div", { className: "settings-stack" });
@@ -466,6 +498,12 @@
     const addButton = button("Add a step", () => change(() => steps.push({ provider: "agy", model: null, effort: null }), steps.length));
     let detected = known;
     let fillers = [];
+    let offers = [];
+
+    node.setProviders = (next) => {
+      providers = next;
+      for (const fill of offers) fill();
+    };
 
     function emit() {
       onChange(steps.map((step) => ({ ...step })));
@@ -491,14 +529,19 @@
         value: step.model,
         onInput: (typed) => {
           step.model = typed.trim() || null;
-          markChosen();
-          emit();
+          onModel();
         },
       });
       field.appendChild(hint);
 
       function markChosen() {
         for (const item of suggestions.children) item.setAttribute("aria-pressed", item.textContent === step.model);
+      }
+
+      function onModel() {
+        hint.textContent = hintOf();
+        markChosen();
+        emit();
       }
 
       onDetected(() => {
@@ -508,8 +551,7 @@
             button(id, () => {
               input.value = id;
               step.model = id;
-              markChosen();
-              emit();
+              onModel();
             }, { className: "chain-suggestion" }),
           ),
         );
@@ -533,7 +575,7 @@
     function stepFields(step) {
       if (step.provider === "agy") {
         const models = () => [...detected.agy.claudeModels, ...detected.agy.geminiNeonModels, ...detected.agy.geminiCarbonModels];
-        return [cliNote(step), ...modelField(step, () => "The step needs a model.", models)];
+        return [cliNote(step), ...modelField(step, () => (step.model ? "" : "The step needs a model."), models)];
       }
       if (step.provider === "claude") {
         return [
@@ -563,6 +605,7 @@
           model: step.model,
           effort: step.effort,
           needsEffort: true,
+          forReview: true,
           onChange: (chosen) => {
             Object.assign(step, chosen);
             emit();
@@ -573,8 +616,18 @@
 
     function renderStep(step, i) {
       const number = i + 1;
-      const usable = providers.filter(({ id, key }) => key !== "none" || id === step.provider).map(({ id }) => id);
-      const offered = [...new Set([...Object.keys(CLI_LABELS), ...usable, step.provider])];
+      const offered = () => {
+        const usable = providers.filter(({ id, key }) => key !== "none" || id === step.provider).map(({ id }) => id);
+        const ids = [...new Set([...Object.keys(CLI_LABELS), ...usable, step.provider])];
+        return ids.map((id) => ({ value: id, label: providerLabel(providers, id) }));
+      };
+      const provider = selectField({
+        label: "Provider",
+        value: step.provider,
+        options: offered(),
+        onChange: (id) => change(() => Object.assign(step, { provider: id, model: null, effort: null }), i),
+      });
+      offers.push(() => fillOptions(provider.querySelector("select"), offered(), step.provider));
       const moveTo = (place) => change(() => steps.splice(place, 0, ...steps.splice(i, 1)), place);
       const up = button("Up", () => moveTo(i - 1), { label: "Move step " + number + " up" });
       const down = button("Down", () => moveTo(i + 1), { label: "Move step " + number + " down" });
@@ -587,18 +640,14 @@
           el("h4", { text: "Step " + number, attrs: { tabindex: "-1" } }),
           el("div", { className: "settings-actions" }, [up, down, remove]),
         ]),
-        selectField({
-          label: "Provider",
-          value: step.provider,
-          options: offered.map((id) => ({ value: id, label: providerLabel(providers, id) })),
-          onChange: (id) => change(() => Object.assign(step, { provider: id, model: null, effort: null }), i),
-        }),
+        provider,
         ...stepFields(step),
       ]);
     }
 
     function renderSteps() {
       fillers = [];
+      offers = [];
       list.replaceChildren(...steps.map(renderStep));
       addButton.disabled = steps.length >= maxSteps;
     }
@@ -654,6 +703,7 @@
   let bodies = {};
   let errors = {};
   let keyRows = [];
+  let chains = {};
   let bar = null;
   let isSaving = false;
 
@@ -684,6 +734,11 @@
     return Object.fromEntries(keys.map((key) => [key, key === "workers" ? workersPatch() : draft[key]]));
   }
 
+  function closeBar() {
+    renderBar();
+    settingsTitle.focus();
+  }
+
   function renderBar({ lines = [], isError = false } = {}) {
     const count = changedSections().length;
     const result = live();
@@ -698,7 +753,7 @@
       result,
       el("div", { className: "settings-bar-row" }, [
         el("span", { text: count === 0 ? "" : count + (count === 1 ? " section changed" : " sections changed") }),
-        el("div", { className: "settings-actions" }, count > 0 ? [discardButton, saveButton] : [button("Close", () => renderBar())]),
+        el("div", { className: "settings-actions" }, count > 0 ? [discardButton, saveButton] : [button("Close", closeBar)]),
       ]),
     );
     return result;
@@ -750,7 +805,7 @@
 
   function onProvidersChange() {
     for (const update of keyRows) update();
-    for (const id of ["review", "plan"]) bodies[id].replaceChildren(...DRAFT_SECTIONS[id]());
+    for (const chain of Object.values(chains)) chain.setProviders(store.data.providers);
     updateWorkersKey();
   }
 
@@ -761,10 +816,11 @@
   function keyRow({ id, label }) {
     const state = el("span", { className: "settings-hint" });
     const actions = el("div", { className: "settings-actions" });
-    const environment = hintLine("The environment wins over a key that is saved here.");
+    const environment = hintLine("The environment wins over a key that is saved here. Change the key where it is set.");
     const area = el("div", { className: "settings-stack" });
     const result = live();
     let isOpen = false;
+    let isAsking = false;
 
     function showForm() {
       isOpen = !isOpen;
@@ -772,17 +828,20 @@
       const form = isOpen && keyForm({ provider: providerOf(id), onChange: onProvidersChange });
       area.replaceChildren(...(form ? [form] : []));
       update();
-      if (form) form.querySelector("input")?.focus();
+      (form ? form.querySelector("input") ?? form.querySelector("button") : actions.querySelector("button"))?.focus();
     }
 
     function ask() {
       isOpen = false;
+      isAsking = true;
       say(result, []);
-      const keep = button("Keep", () => {
+      const leave = () => {
+        isAsking = false;
         area.replaceChildren();
         update();
-        actions.querySelector("button").focus();
-      });
+        actions.querySelector("button")?.focus();
+      };
+      const keep = button("Keep", leave);
       const remove = button("Remove", async () => {
         keep.disabled = true;
         remove.disabled = true;
@@ -790,12 +849,11 @@
           const answer = await panel.callSettings("key_remove", { provider: id });
           say(result, [answer.message, ...answer.warnings]);
           applyKeyChange(id, answer.providers);
+          onProvidersChange();
         } catch (err) {
           say(result, [changeErrorText(err)], true);
         }
-        area.replaceChildren();
-        onProvidersChange();
-        actions.querySelector("button").focus();
+        leave();
       }, { className: "btn btn-danger" });
       actions.replaceChildren();
       area.replaceChildren(el("p", { text: "Remove the key?" }), el("div", { className: "settings-actions" }, [remove, keep]));
@@ -807,6 +865,11 @@
       const verb = key === "none" ? "Add" : "Replace";
       state.textContent = KEY_STATES[key];
       environment.hidden = key !== "environment";
+      if (isAsking) return;
+      if (key === "environment" && !isOpen) {
+        actions.replaceChildren();
+        return;
+      }
       const open = isOpen
         ? button("Close", showForm, { label: "Close the key of " + label })
         : button(verb, showForm, { label: verb + " the key of " + label });
@@ -919,7 +982,7 @@
   }
 
   function draftChain(key) {
-    return chainEditor({
+    chains[key] = chainEditor({
       steps: draft[key].fallbackChain ?? [],
       providers: store.data.providers,
       detected: null,
@@ -928,6 +991,7 @@
         onDraftChange();
       },
     });
+    return chains[key];
   }
 
   function reviewSection() {
@@ -1048,15 +1112,20 @@
         return;
       }
       const chosen = new Set();
+      let isRegistering = false;
+      const showRegister = () => {
+        register.disabled = isRegistering || chosen.size === 0;
+      };
       const perWorkspace = new Set(found.filter((server) => server.suggestedPerWorkspace).map(({ name }) => name));
       const mark = (set, name) => (isOn) => {
         if (isOn) set.add(name);
         else set.delete(name);
-        register.disabled = chosen.size === 0;
+        showRegister();
       };
       const register = button("Register", async () => {
         const servers = [...chosen];
-        register.disabled = true;
+        isRegistering = true;
+        showRegister();
         look.disabled = true;
         say(result, ["Registering…"]);
         try {
@@ -1069,11 +1138,12 @@
           look.focus();
         } catch (err) {
           say(result, [changeErrorText(err)], true);
-          register.disabled = false;
+          isRegistering = false;
+          showRegister();
         }
         look.disabled = false;
       });
-      register.disabled = true;
+      showRegister();
       list.replaceChildren(
         hintLine("“One per workspace” starts a copy of the server for each project. Register works at once, without Save."),
         ...found.map(({ name, transport, disabled }) =>
@@ -1084,7 +1154,12 @@
               checked: false,
               onChange: mark(chosen, name),
             }),
-            toggle({ label: "One per workspace", checked: perWorkspace.has(name), onChange: mark(perWorkspace, name) }),
+            toggle({
+              label: "One per workspace",
+              name: "One per workspace: " + name,
+              checked: perWorkspace.has(name),
+              onChange: mark(perWorkspace, name),
+            }),
           ]),
         ),
         el("div", { className: "settings-actions" }, [register]),
@@ -1113,11 +1188,25 @@
         renderBar({ lines: ["Save or discard your changes first."], isError: true }).focus();
         return;
       }
-      settingsRoot.hidden = true;
-      setupRoot.hidden = false;
-      window.IgnisSetup.start();
+      startSetup();
     };
     return button(text, start);
+  }
+
+  function startSetup() {
+    settingsRoot.hidden = true;
+    setupRoot.hidden = false;
+    panel.showView("settings");
+    window.IgnisSetup.start();
+  }
+
+  function renderSetupNotice() {
+    const settings = store.data.settings;
+    const isOffered = Boolean(window.IgnisSetup && settings && !settings.completed && !settings.skipped);
+    setupNotice.hidden = !isOffered;
+    setupNotice.replaceChildren(
+      ...(isOffered ? [el("p", { text: "Ignis Swarm is not set up yet." }), button("Start setup", startSetup)] : []),
+    );
   }
 
   function renderDamaged({ message, path, resetCommand }) {
@@ -1134,6 +1223,7 @@
   function renderPage() {
     const { settings, warnings, damaged, providers } = store.data;
     if (damaged) {
+      base = null;
       renderDamaged(damaged);
       return;
     }
@@ -1142,6 +1232,7 @@
     bodies = {};
     errors = {};
     keyRows = [];
+    chains = {};
     bar = el("div", { className: "settings-bar", attrs: { role: "region", "aria-label": "Unsaved changes" } });
     const again = settings.completed && setupButton("Run the setup again");
     settingsRoot.replaceChildren(
@@ -1170,7 +1261,11 @@
     } catch (err) {
       const result = live();
       say(result, ["The settings could not be read: " + errorText(err)], true);
-      settingsRoot.replaceChildren(result, el("div", { className: "settings-actions" }, [button("Try again", load)]));
+      const retry = () => {
+        load();
+        settingsTitle.focus();
+      };
+      settingsRoot.replaceChildren(result, el("div", { className: "settings-actions" }, [button("Try again", retry)]));
       return;
     }
     renderPage();
@@ -1188,5 +1283,32 @@
     panel.onReady(load);
   }
 
-  window.IgnisSettings = { open, parts: { el, choice, keyForm, modelPicker, chainEditor, store } };
+  function hasDraft() {
+    return isSaving || changedSections().length > 0;
+  }
+
+  async function refresh() {
+    if (hasDraft()) return;
+    const before = JSON.stringify(store.data);
+    const answer = await panel.callSettings("read", {}).catch(() => null);
+    if (!answer || !base || hasDraft() || !setupRoot.hidden) return;
+    if (JSON.stringify(store.data) !== before || JSON.stringify(answer) === before) return;
+    store.data = answer;
+    renderSetupNotice();
+    renderPage();
+  }
+
+  function show() {
+    if (!setupRoot.hidden) return;
+    if (base) {
+      refresh();
+      return;
+    }
+    settingsRoot.replaceChildren(hintLine("Reading the settings…"));
+    panel.onReady(load);
+  }
+
+  panel.onReady(() => store.load().catch(() => {}));
+
+  window.IgnisSettings = { open, show, parts: { el, choice, keyForm, modelPicker, chainEditor, store } };
 })();
