@@ -1121,9 +1121,12 @@
     return rpcRequest("tools/call", { name, arguments: args }, timeoutMs).then(rejectErrorResult);
   }
 
+  const READING_ACTIONS = ["read", "detect", "models"];
+
   async function callSettings(action, args, timeoutMs) {
     const token = document.querySelector('meta[name="ignis-panel-token"]').getAttribute("content");
-    const result = await callTool("worker_ui_settings", { ...args, action, token }, timeoutMs);
+    const sent = { ...args, action, ...(!READING_ACTIONS.includes(action) && { token }) };
+    const result = await callTool("worker_ui_settings", sent, timeoutMs);
     if (!result || !result.structuredContent) throw new Error("the answer has no content");
     return result.structuredContent;
   }

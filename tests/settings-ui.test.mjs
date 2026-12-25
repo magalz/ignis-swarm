@@ -279,8 +279,8 @@ test("the offer on the first screen goes back to a setup that is open, and does 
   const started = [];
   const panel = await openSettings({
     answers: { read: (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: { ...state.settings, completed: false } }) },
-    globals: { ...BROWSER, IgnisSetup: { start: () => started.push(true) } },
   });
+  panel.window.IgnisSetup = { start: () => started.push(true) };
   const offer = () => {
     panel.byId.get("nav-workers").click();
     button(panel.byId.get("setup-notice"), "Start setup").click();
@@ -925,6 +925,7 @@ test("another provider of a step clears its model and its effort, and offers onl
     steps: [{ provider: "openrouter", model: "vendor/a", effort: "high" }],
     providers: PROVIDERS,
     detected: DETECTED,
+    startsOpen: true,
     onChange: (next) => changes.push(structuredClone(next)),
   });
   const provider = () => labelled(steps(editor)[0], "Provider");

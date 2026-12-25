@@ -28,7 +28,7 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 - `worker_ui_settings` is marked for the panel only (`visibility: ["app"]`). Its actions are `read`, `detect`, `models`, `save`, `key_open`, `key_save`, `key_remove` and `register_mcps`. No answer holds a key or the token.
 
 ### A token for every change
-- `save`, `key_open`, `key_save`, `key_remove` and `register_mcps` need the token of the panel's page. `read`, `detect` and `models` change nothing and need none. The broker puts the token in the page when it serves it.
+- `save`, `key_open`, `key_save`, `key_remove` and `register_mcps` need the token of the panel's page. `read`, `detect` and `models` change nothing and need none, so the panel sends it only with a change. The broker puts the token in the page when it serves it.
 - The token is in the file `panel-token` of the broker data folder, because a host may keep the page longer than the broker lives.
 - It keeps a tool call of a model or of another MCP client from changing the settings by itself. It does not stop a program with the user's rights: that can read the file, or run the command line.
 
