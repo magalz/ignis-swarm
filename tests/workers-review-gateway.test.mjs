@@ -154,6 +154,20 @@ test("the cost follows the price factor of the provider at the time of the reque
   assert.equal(gateway.usage().estimatedCostUsd, 0.45);
 });
 
+test("what a request writes to the cache counts at its own price", async (t) => {
+  const usage = { input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 27_000, output_tokens: 100 };
+  const { gateway, ask } = await setup(t, {
+    spec: { ...SPEC, format: "messages", prices: { ...SPEC.prices, cacheWriteUsdPer1M: 1.25 } },
+    respond: (res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage }));
+    },
+  });
+  await ask();
+  const { totalTokens, estimatedCostUsd } = gateway.usage();
+  assert.deepEqual([totalTokens, estimatedCostUsd], [28_100, 0.03495]);
+});
+
 test("a request without usage makes the cost incomplete and keeps what is known", async (t) => {
   const { gateway, ask } = await setup(t, { respond: (res, count) => answer(count === 1 ? USAGE : undefined)(res) });
   await ask();

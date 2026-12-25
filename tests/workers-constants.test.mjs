@@ -391,6 +391,18 @@ describe("estimateCostUsd", () => {
     const spec = { ...FLASH, prices: { inputUsdPer1M: 2, cachedReadUsdPer1M: null, outputUsdPer1M: 5 } };
     assert.equal(estimateCostUsd(spec, { inputTokens: 1_000_000, cachedReadTokens: 1_000_000 }, OFF_PEAK), 4);
   });
+
+  for (const [label, cacheWriteUsdPer1M, expected] of [
+    ["at their own price", 2.5, 5],
+    ["at a price of 0", 0, 0],
+    ["at the input price when their own is null", null, 4],
+    ["at the input price when their own is missing", undefined, 4],
+  ]) {
+    it(`counts the tokens written to the cache ${label}, with the price factor`, () => {
+      const spec = { ...FLASH, prices: { inputUsdPer1M: 2, cachedReadUsdPer1M: 0.2, cacheWriteUsdPer1M, outputUsdPer1M: 10 } };
+      assert.equal(estimateCostUsd(spec, { cacheWriteTokens: 1_000_000 }, PEAK, 2), expected);
+    });
+  }
 });
 
 describe("keys of the providers", () => {

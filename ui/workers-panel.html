@@ -1182,8 +1182,9 @@
     return String(Math.round(num));
   }
 
-  function formatEstUsd(usd) {
-    return Number.isFinite(usd) ? "Est. $" + usd.toFixed(4) : "no estimate";
+  function formatEstUsd(usd, isIncomplete) {
+    if (!Number.isFinite(usd)) return "no estimate";
+    return (isIncomplete ? "at least $" : "Est. $") + usd.toFixed(4);
   }
 
   function formatDuration(ms) {
@@ -1537,10 +1538,10 @@
     const totalCost = totals ? totals.estimatedCostUsd : 0;
     const isPartial = Boolean(totals && totals.costIncomplete) && Number.isFinite(totalCost);
     if (elMetricCost) {
-      elMetricCost.textContent = isPartial ? "at least $" + totalCost.toFixed(4) : formatEstUsd(totalCost);
+      elMetricCost.textContent = formatEstUsd(totalCost, isPartial);
     }
     if (elMetricCostSub) {
-      elMetricCostSub.textContent = isPartial ? "Partial: a price is unknown" : "Plugin workers only";
+      elMetricCostSub.textContent = isPartial ? "Partial: a price or a usage is unknown" : "Plugin workers only";
     }
     if (elSnapshotUpdated) {
       elSnapshotUpdated.textContent = snapshot && snapshot.generatedAt ? shortTime(snapshot.generatedAt) : "";
@@ -1669,7 +1670,7 @@
         metaParts.push("turns:" + String(worker.turns || 0));
         metaParts.push("files:" + String(worker.filesChanged || 0));
         metaParts.push(formatNumber(usage.totalTokens) + " tok");
-        metaParts.push(formatEstUsd(usage.estimatedCostUsd));
+        metaParts.push(formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete));
       } else if (source === "native") {
         if (worker.role) metaParts.push(String(worker.role));
         if (worker.workspaceMode) metaParts.push(String(worker.workspaceMode));

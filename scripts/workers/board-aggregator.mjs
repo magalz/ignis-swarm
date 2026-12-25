@@ -71,6 +71,7 @@ function normalizeDeepSeekWorker(worker) {
     outputTokens: nonNegativeInt(rawUsage.outputTokens),
     totalTokens: nonNegativeInt(rawUsage.totalTokens),
     estimatedCostUsd: knownUsd(rawUsage.estimatedCostUsd),
+    costIncomplete: Boolean(rawUsage.costIncomplete),
   };
   const baseCaps = deepSeekCapabilities(worker);
   const capabilities =
@@ -176,7 +177,7 @@ function computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers) {
     cachedReadTokens,
     outputTokens,
     totalTokens,
-    ...sumWorkerCosts(deepseekWorkers.map((w) => w.usage.estimatedCostUsd)),
+    ...sumWorkerCosts(deepseekWorkers.map((w) => w.usage)),
     allActive,
     allWorking,
     allWaiting,

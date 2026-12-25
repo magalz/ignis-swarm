@@ -514,10 +514,10 @@ describe("BoardAggregator", () => {
 });
 
 describe("BoardAggregator worker costs", () => {
-  const boardOf = (...costs) =>
+  const boardOf = (...usages) =>
     new BoardAggregator({
       workerPool: createFakeWorkerPool({
-        workers: costs.map((estimatedCostUsd, n) => ({ id: `w${n}`, state: "waiting", usage: { totalTokens: 10, estimatedCostUsd } })),
+        workers: usages.map((usage, n) => ({ id: `w${n}`, state: "waiting", usage: { totalTokens: 10, ...usage } })),
       }),
       home: os.tmpdir(),
       dataDir: os.tmpdir(),
@@ -533,11 +533,20 @@ describe("BoardAggregator worker costs", () => {
     ["null and incomplete when none is known", [null, null], null, true],
   ]) {
     it(`totals are ${label}`, async () => {
-      const { totals, workers } = await boardOf(...costs);
+      const { totals, workers } = await boardOf(...costs.map((estimatedCostUsd) => ({ estimatedCostUsd, costIncomplete: false })));
       assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [total, costIncomplete]);
       assert.deepEqual(workers.slice(0, costs.length).map((w) => w.usage.estimatedCostUsd), costs);
     });
   }
+
+  it("keeps the mark of a worker with a request without usage, and marks the totals", async () => {
+    const { totals, workers } = await boardOf(
+      { estimatedCostUsd: 0.25, costIncomplete: true },
+      { estimatedCostUsd: 0.5, costIncomplete: false },
+    );
+    assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [0.75, true]);
+    assert.deepEqual(workers.slice(0, 2).map((w) => w.usage.costIncomplete), [true, false]);
+  });
 });
 
 describe("BoardAggregator worker setup", () => {
