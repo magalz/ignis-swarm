@@ -416,8 +416,13 @@ test("the welcome step can be left while this computer is looked at, and the ser
   assert.match(textOf(panel), /Looking for programs and MCP servers/);
   await until("detect is asked", () => panel.calls("detect").length === 1);
   panel.answerLate("detect", DETECTED);
+  const spoken = () => rootOf(panel).querySelectorAll(".settings-live").map((node) => node.textContent);
+  assert.ok(spoken().some((text) => /Looking for programs/.test(text)));
   await until("the servers are listed", () => /serena/.test(textOf(panel)));
   onStep(panel, "MCP servers");
+  assert.ok(spoken().includes("2 MCP servers to add."));
+  const rows = rootOf(panel).querySelectorAll(".mcp-row");
+  assert.deepEqual(rows.map((row) => [row.getAttribute("role"), row.getAttribute("aria-label")]), [["group", "serena"], ["group", "notion"]]);
 });
 
 test("programs that are found during the code review add their options and keep the choice", async () => {
@@ -430,6 +435,24 @@ test("programs that are found during the code review add their options and keep 
   await until("the options are there", () => /Gemini Neon in Antigravity only/.test(textOf(panel)));
   assert.equal(option(panel, "My own steps").checked, true);
   assert.equal(panel.document.activeElement, option(panel, "My own steps"));
+});
+
+test("programs that are found during the code review keep the focus on an option that is not chosen yet", async () => {
+  const panel = await startSetup({ answers: { detect: () => undefined } });
+  await toReview(panel);
+  option(panel, "My own steps").focus();
+  panel.answerLate("detect", DETECTED);
+  await until("the options are there", () => /Gemini Neon in Antigravity only/.test(textOf(panel)));
+  assert.equal(option(panel, "My own steps").checked, false);
+  assert.equal(panel.document.activeElement, option(panel, "My own steps"));
+});
+
+test("a look without an answer does not speak of a change", async () => {
+  const panel = await startSetup({ answers: { detect: () => undefined } });
+  await until("detect is asked", () => panel.calls("detect").length === 1);
+  panel.advanceTime(120_000);
+  await until("the end is reported", () => /no answer within/.test(textOf(panel)));
+  assert.doesNotMatch(textOf(panel), /may still have/);
 });
 
 test("a look that fails is shown, does not stop the setup and can be repeated", async () => {
@@ -524,6 +547,45 @@ test("a key that is typed in the setup is in no message, no text and no answer",
     node.children.forEach(walk);
   };
   walk(panel.document.documentElement);
+});
+
+test("the step of the key stays until the answer about the key is there", async () => {
+  const panel = await startFound({ answers: { key_save: () => undefined } });
+  await toReview(panel, { workers: "Yes" });
+  answer(panel, "Provider", "OpenRouter");
+  type(panel, "Key for OpenRouter", SECRET);
+  press(panel, "Save key");
+  const isOff = (name) => button(rootOf(panel), name).disabled;
+  assert.deepEqual(["Later", "Back", "Skip setup"].map(isOff), [true, true, true]);
+  await until("the key is sent", () => panel.calls("key_save").length === 1);
+  const providers = panel.state.providers;
+  panel.answerLate("key_save", { saved: false, check: "unavailable", message: "The provider did not answer.", warnings: [], providers });
+  await until("the answer is shown", () => /The provider did not answer\./.test(textOf(panel)));
+  assert.deepEqual(["Later", "Back", "Skip setup"].map(isOff), [false, false, false]);
+  assert.match(textOf(panel), /No worker can start until a key is saved\./);
+});
+
+test("the step of the key does not ask for a key that is saved", async () => {
+  const panel = await startFound();
+  await toReview(panel, { workers: "Yes" });
+  answer(panel, "Provider", "OpenRouter");
+  type(panel, "Key for OpenRouter", SECRET);
+  press(panel, "Save key");
+  await until("the key is saved", () => /The key is saved\./.test(textOf(panel)));
+  assert.doesNotMatch(textOf(panel), /No worker can start/);
+  press(panel, "Next");
+  press(panel, "Back");
+  assert.doesNotMatch(textOf(panel), /No worker can start/);
+});
+
+test("Back from a step that was opened with Change goes on step by step", async () => {
+  const panel = await startFound();
+  await toSummary(panel);
+  press(panel, "Change Memtrace");
+  press(panel, "Back");
+  onStep(panel, "MCP servers");
+  press(panel, "Next");
+  onStep(panel, "Memtrace");
 });
 
 test("the presets of the code review need the programs and models that were found", async () => {
@@ -663,6 +725,9 @@ test("Skip setup asks once and saves only that", async () => {
   assert.equal(buttonNames(panel).includes("Close"), false);
   press(panel, "Skip setup");
   assert.match(textOf(panel), /Skip the setup\?/);
+  const keep = button(rootOf(panel), "Keep going");
+  assert.equal(panel.document.activeElement, keep);
+  assert.match(panel.byId.get(keep.getAttribute("aria-describedby"))?.textContent ?? "", /Skip the setup\?/);
   press(panel, "Keep going");
   assert.doesNotMatch(textOf(panel), /Skip the setup\?/);
   assert.equal(panel.document.activeElement, button(rootOf(panel), "Skip setup"));
