@@ -147,7 +147,8 @@ export function toMessagesRequest(body, { spec, effort, isSideCall, reasoning })
   }
   if (body.stop?.length > 0) request.stop_sequences = [body.stop].flat();
   if (spec.efforts) {
-    const level = isSideCall ? SIDE_CALL_EFFORT : effort;
+    const lowest = spec.efforts.includes(SIDE_CALL_EFFORT) ? SIDE_CALL_EFFORT : spec.efforts[0];
+    const level = isSideCall ? lowest : effort;
     if (!isSideCall) request.thinking = { type: "adaptive", display: "summarized" };
     if (level) request.output_config = { effort: level };
   }
