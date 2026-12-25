@@ -318,6 +318,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
     "worker_stop",
     "worker_ui_snapshot",
     "worker_ui_action",
+    "worker_ui_settings",
   ]) {
     assert.ok(toolMap.has(name), `missing MCP tool: ${name}`);
   }
@@ -326,6 +327,12 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.equal(toolMap.get("worker_spawn")._meta?.ui?.resourceUri, WORKERS_UI_URI);
   assert.deepEqual(toolMap.get("worker_ui_snapshot")._meta?.ui?.visibility, ["app"]);
   assert.deepEqual(toolMap.get("worker_ui_action")._meta?.ui?.visibility, ["app"]);
+  const settingsTool = toolMap.get("worker_ui_settings");
+  assert.deepEqual(settingsTool._meta, { ui: { visibility: ["app"] } });
+  assert.equal(settingsTool.description, "App-only settings of the Ignis Workers UI.");
+  for (const property of Object.values(settingsTool.inputSchema.properties)) {
+    assert.deepEqual(Object.keys(property).filter((key) => !["type", "items"].includes(key)), []);
+  }
 
   const resList = await mcpRpc(info, 3, "resources/list");
   const uiResource = resList.result.resources.find((r) => r.uri === WORKERS_UI_URI);
