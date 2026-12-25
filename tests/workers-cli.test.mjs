@@ -667,7 +667,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       for (const [flag, value, pattern] of [
         ["--model", "a b", /Invalid worker model/],
         ["--effort", "a b", /Invalid effort/],
-        ["--provider", "nobody", /nknown provider.*deepseek, openrouter, opencode, commandcode/],
+        ["--provider", "nobody", /nknown provider.*deepseek, openrouter, opencode, commandcode, anthropic/],
       ]) {
         const res = await runCliSubprocess(["spawn", "--id", "w1", "--task", "x", flag, value], {
           env: daemon.env,

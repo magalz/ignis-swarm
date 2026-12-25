@@ -537,7 +537,7 @@ const REJECTED = [
   ["updateAlerts unknown nested key", { updateAlerts: { enabled: true, extra: 1 } }, /unknown key.*updateAlerts\.extra/],
   ["workers not an object", { workers: true }, /workers.*object/],
   ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
-  ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode/],
+  ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode, anthropic/],
   ["workers.defaultModel not a model id", { workers: { defaultModel: "a b" } }, /workers\.defaultModel must be a model id/],
   ["workers.defaultModel null", { workers: { defaultModel: null } }, /workers\.defaultModel must be a model id/],
   ["workers.defaultModel a retired model", { workers: { defaultModel: "deepseek-chat" } }, /workers\.defaultModel "deepseek-chat" is retired.*deepseek-flash, deepseek-v4-pro/],
@@ -1630,7 +1630,7 @@ test("onboarding --probe reports clis.agy and workers.deepseekKeySet false when 
     assert.deepEqual(probed.clis.agy, { available: false, path: null });
     assert.deepEqual(probed.workers, {
       deepseekKeySet: false,
-      keys: { deepseek: false, openrouter: false, opencode: false, commandcode: false },
+      keys: { deepseek: false, openrouter: false, opencode: false, commandcode: false, anthropic: false },
     });
   });
 });
@@ -1648,7 +1648,7 @@ test("onboarding --probe reports workers.deepseekKeySet true from env without le
     const probed = JSON.parse(res.stdout);
     assert.deepEqual(probed.workers, {
       deepseekKeySet: true,
-      keys: { deepseek: true, openrouter: false, opencode: true, commandcode: false },
+      keys: { deepseek: true, openrouter: false, opencode: true, commandcode: false, anthropic: false },
     });
     assert.equal(typeof probed.clis.agy.available, "boolean");
   });
@@ -1667,7 +1667,7 @@ test("onboarding --probe reports workers.deepseekKeySet true from brokerHome .en
     const probed = JSON.parse(res.stdout);
     assert.deepEqual(probed.workers, {
       deepseekKeySet: true,
-      keys: { deepseek: true, openrouter: false, opencode: false, commandcode: false },
+      keys: { deepseek: true, openrouter: false, opencode: false, commandcode: false, anthropic: false },
     });
   });
 });
@@ -2130,7 +2130,7 @@ for (const value of [5, null, [], "x"]) {
 }
 
 const DAMAGED_CHAIN_CASES = [
-  ["an unknown provider", [NEON_STEP, { provider: "cluade" }, NEON_STEP], "[1].provider must be one of claude, codex, agy, deepseek, openrouter, opencode, commandcode"],
+  ["an unknown provider", [NEON_STEP, { provider: "cluade" }, NEON_STEP], "[1].provider must be one of claude, codex, agy, deepseek, openrouter, opencode, commandcode, anthropic"],
   ["agy without a model", [{ provider: "agy" }, NEON_STEP], "[0].model must be a non-empty model slug"],
   ["a step that is not an object", [NEON_STEP, NEON_STEP, "s3cret-marker"], "[2] must be a plain object"],
   [

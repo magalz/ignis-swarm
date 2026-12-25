@@ -630,7 +630,7 @@ describe("BoardAggregator worker setup", () => {
 });
 
 describe("BoardAggregator masking", () => {
-  for (const name of ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY"]) {
+  for (const name of ["DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "COMMANDCODE_API_KEY", "ANTHROPIC_API_KEY"]) {
     it(`masks ${name} when only the environment has it`, async (t) => {
       const tmp = makeTempDir();
       t.after(() => removeTree(tmp));

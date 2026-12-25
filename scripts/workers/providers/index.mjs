@@ -1,3 +1,4 @@
+import { provider as anthropic } from "./anthropic.mjs";
 import { provider as commandcode } from "./commandcode.mjs";
 import { provider as deepseek } from "./deepseek.mjs";
 import { provider as opencode } from "./opencode.mjs";
@@ -10,7 +11,7 @@ function refuseChange() {
   throw new TypeError("The provider registry cannot be changed");
 }
 
-const ENTRIES = [deepseek, openrouter, opencode, commandcode];
+const ENTRIES = [deepseek, openrouter, opencode, commandcode, anthropic];
 
 export const PROVIDERS = Object.freeze(
   Object.assign(new Map(ENTRIES.map((entry) => [entry.id, entry])), {
