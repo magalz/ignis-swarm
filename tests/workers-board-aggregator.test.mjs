@@ -153,7 +153,7 @@ function createFakeWorkerPool({
 }
 
 describe("BoardAggregator", () => {
-  it("merges DeepSeek, Native /swarm, and Reviewer sources with strictly DeepSeek-only Est. USD and bounded payload", async (t) => {
+  it("merges DeepSeek, Native /swarm, and Reviewer sources with no cost for a native member or a review on a subscription, and a bounded payload", async (t) => {
     const tmp = makeTempDir();
     t.after(() => removeTree(tmp));
     const home = path.join(tmp, "broker-home");
@@ -470,7 +470,7 @@ describe("BoardAggregator", () => {
     assert.ok(Buffer.byteLength(serialized, "utf8") <= MAX_SNAPSHOT_BYTES);
   });
 
-  it("enforces DeepSeek-only estimatedCostUsd even if native/reviewer stubs return numeric cost", async () => {
+  it("keeps the cost of a review, never that of a native member, and leaves both out of the totals", async () => {
     const dsPool = createFakeWorkerPool({ workers: [] });
     const aggregator = new BoardAggregator({
       workerPool: dsPool,
@@ -497,7 +497,7 @@ describe("BoardAggregator", () => {
             displayName: "blind-edge-hunter",
             source: "reviewer",
             state: "running",
-            usage: { inputTokens: 200, outputTokens: 80, cachedReadTokens: 0, totalTokens: 280, estimatedCostUsd: 42.5 },
+            usage: { inputTokens: 200, outputTokens: 80, cachedReadTokens: 0, totalTokens: 280, estimatedCostUsd: 42.5, costIncomplete: true },
             capabilities: { send: false, cancel: true, stop: false, applyDiff: false, openFiles: false },
           },
         ],
@@ -506,11 +506,25 @@ describe("BoardAggregator", () => {
     });
 
     const snap = await aggregator.snapshot({});
-    assert.equal(snap.totals.estimatedCostUsd, 0);
-    for (const w of snap.workers) {
-      assert.equal(w.usage.estimatedCostUsd, null);
-    }
+    assert.deepEqual([snap.totals.totalTokens, snap.totals.estimatedCostUsd, snap.totals.costIncomplete], [0, 0, false]);
+    const [native, reviewer] = snap.workers;
+    assert.equal(native.usage.estimatedCostUsd, null);
+    assert.deepEqual([reviewer.usage.estimatedCostUsd, reviewer.usage.costIncomplete], [42.5, true]);
   });
+
+  for (const usage of [undefined, { estimatedCostUsd: -1 }, { estimatedCostUsd: Number.NaN }, { estimatedCostUsd: "1" }]) {
+    it(`gives a review no cost for ${usage ? `the cost ${JSON.stringify(String(usage.estimatedCostUsd))}` : "a missing usage"}`, async () => {
+      const snap = await new BoardAggregator({
+        home: os.tmpdir(),
+        dataDir: os.tmpdir(),
+        env: {},
+        readNativeSwarm: () => ({ workers: [] }),
+        readReviewRuns: () => ({ workers: [{ id: "reviewer:r1", state: "passed", usage }] }),
+      }).snapshot({});
+      const { estimatedCostUsd, costIncomplete } = snap.workers[0].usage;
+      assert.deepEqual([estimatedCostUsd, costIncomplete], [null, false]);
+    });
+  }
 });
 
 describe("BoardAggregator worker costs", () => {

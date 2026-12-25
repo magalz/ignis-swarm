@@ -1642,7 +1642,7 @@
         source === "reviewer" && worker.provider && worker.model
           ? String(worker.provider) + "/" + String(worker.model)
           : String(worker.model || worker.provider || "");
-      const effortText = source === "deepseek" && worker.effort ? "effort " + String(worker.effort) : "";
+      const effortText = source !== "native" && worker.effort ? "effort " + String(worker.effort) : "";
       for (const text of [modelText, effortText].filter(Boolean)) {
         const pill = document.createElement("span");
         pill.className = "pill";
@@ -1682,6 +1682,9 @@
         const dur = formatDuration(worker.durationMs);
         if (dur) metaParts.push(dur);
         if (Number(usage.totalTokens) > 0) metaParts.push(formatNumber(usage.totalTokens) + " tok");
+        if (Number.isFinite(usage.estimatedCostUsd) || usage.costIncomplete) {
+          metaParts.push(formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete));
+        }
       }
 
       meta.textContent = metaParts.filter(Boolean).join(" · ");

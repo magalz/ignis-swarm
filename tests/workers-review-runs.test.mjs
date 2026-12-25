@@ -104,6 +104,7 @@ describe("workers/review-runs lifecycle, persistence, redaction, and snapshot", 
         cachedReadTokens: 400,
         totalTokens: 1550,
         estimatedCostUsd: 1.23,
+        costIncomplete: true,
       },
       durationMs: 3456,
     });
@@ -131,6 +132,7 @@ describe("workers/review-runs lifecycle, persistence, redaction, and snapshot", 
       cachedReadTokens: 400,
       totalTokens: 1550,
       estimatedCostUsd: null,
+      costIncomplete: false,
     });
 
     const snapshot = readReviewRunsSnapshot({
@@ -154,6 +156,7 @@ describe("workers/review-runs lifecycle, persistence, redaction, and snapshot", 
       cachedReadTokens: 400,
       totalTokens: 1550,
       estimatedCostUsd: null,
+      costIncomplete: false,
     });
     assert.deepEqual(worker.capabilities, {
       send: false,
@@ -251,6 +254,100 @@ describe("workers/review-runs lifecycle, persistence, redaction, and snapshot", 
     const flushed = JSON.parse(fs.readFileSync(runFile, "utf8"));
     assert.equal(flushed.events.length, beforeCount + 3);
     recorder.finish({ state: "passed", verdict: "PASS", durationMs: 500 });
+  });
+});
+
+describe("workers/review-runs cost, effort and provider label of a review", () => {
+  const CLAUDE = { provider: "claude", model: "opus", effort: "medium" };
+  const AGY = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+  const PAID = { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash", effort: "max" };
+  const TOKENS = { inputTokens: 600, outputTokens: 200, cachedReadTokens: 400, totalTokens: 1200 };
+  const costOf = ({ estimatedCostUsd, costIncomplete }) => [estimatedCostUsd, costIncomplete];
+
+  function shownWorker(record) {
+    const dataDir = makeTempDir();
+    const runsDir = path.join(dataDir, "review-runs");
+    fs.mkdirSync(runsDir);
+    const at = new Date().toISOString();
+    const base = { runId: "blind-cost-1", role: "blind", state: "passed", startedAt: at, updatedAt: at, finishedAt: at };
+    const text = typeof record === "string" ? record : JSON.stringify({ ...base, ...record });
+    fs.writeFileSync(path.join(runsDir, "blind-cost-1.json"), text);
+    const { workers } = readReviewRunsSnapshot({ dataDir });
+    assert.equal(workers.length, 1);
+    return workers[0];
+  }
+
+  for (const [label, chain, cost, expected] of [
+    ["keeps the cost of a provider step", [PAID], [0.0238, false], [0.0238, false]],
+    ["keeps the cost when another step of the chain answered", [CLAUDE, PAID, AGY], [0.0238, false], [0.0238, false]],
+    ["keeps the mark of an incomplete cost", [PAID, AGY], [0.0238, true], [0.0238, true]],
+    ["keeps the mark of a provider step without known prices", [PAID], [null, true], [null, true]],
+    ["keeps a cost of zero", [PAID], [0, false], [0, false]],
+    ["has no cost and no mark in a chain of claude, codex and agy", [CLAUDE, { provider: "codex" }, AGY], [0.0238, true], [null, false]],
+  ]) {
+    it(`the record of a review ${label}`, () => {
+      const dataDir = makeTempDir();
+      const recorder = createReviewRunRecorder({ dataDir, role: "blind", chain, runnerPid: 44444 });
+      recorder.stepStart(0, chain[0]);
+      const [estimatedCostUsd, costIncomplete] = cost;
+      recorder.finish({ verdict: "PASS", usage: { ...TOKENS, estimatedCostUsd, costIncomplete } });
+      const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${recorder.runId}.json`), "utf8"));
+      const [worker] = readReviewRunsSnapshot({ dataDir }).workers;
+      const usage = { ...TOKENS, estimatedCostUsd: expected[0], costIncomplete: expected[1] };
+      assert.deepEqual([stored.usage, worker.usage], [usage, usage]);
+      assert.deepEqual(costOf(shownWorker({ chain, usage: { ...TOKENS, estimatedCostUsd, costIncomplete } }).usage), expected);
+    });
+  }
+
+  for (const [label, usage, expected] of [
+    ["a negative cost", { estimatedCostUsd: -1, costIncomplete: true }, [null, true]],
+    ["a cost as text", { estimatedCostUsd: "0.5", costIncomplete: false }, [null, false]],
+    ["a mark that is no boolean", { estimatedCostUsd: 0.5, costIncomplete: "true" }, [0.5, false]],
+    ["a record of an older version", { estimatedCostUsd: null }, [null, false]],
+    ["no usage", undefined, [null, false]],
+  ]) {
+    it(`${label} in the file of a provider step gives ${JSON.stringify(expected)}`, () => {
+      assert.deepEqual(costOf(shownWorker({ chain: [PAID], usage }).usage), expected);
+    });
+  }
+
+  it("a cost that is not finite is no cost, from the runner and from the file", () => {
+    for (const estimatedCostUsd of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const dataDir = makeTempDir();
+      const recorder = createReviewRunRecorder({ dataDir, role: "plan", chain: [PAID] });
+      recorder.finish({ verdict: "PASS", usage: { ...TOKENS, estimatedCostUsd, costIncomplete: false } });
+      assert.deepEqual(costOf(readReviewRunsSnapshot({ dataDir }).workers[0].usage), [null, false]);
+    }
+    const at = new Date().toISOString();
+    const text = JSON.stringify({ runId: "blind-cost-1", role: "blind", state: "passed", finishedAt: at, chain: [PAID], usage: { estimatedCostUsd: "BIG" } });
+    assert.deepEqual(costOf(shownWorker(text.replace('"BIG"', "1e999")).usage), [null, false]);
+  });
+
+  it("names the effort and the provider label of the step that runs", () => {
+    const dataDir = makeTempDir();
+    const chain = [CLAUDE, PAID, AGY];
+    const recorder = createReviewRunRecorder({ dataDir, role: "blind", chain });
+    const shown = () => {
+      const [{ provider, providerLabel, model, effort }] = readReviewRunsSnapshot({ dataDir }).workers;
+      return [provider, providerLabel, model, effort];
+    };
+    assert.deepEqual(shown(), ["claude", "claude", "opus", "medium"]);
+    recorder.stepStart(0, CLAUDE);
+    recorder.stepFailed(0, CLAUDE, "no quota", 5);
+    recorder.stepStart(1, { ...PAID, effort: "low" });
+    assert.deepEqual(shown(), ["commandcode", "Command Code", PAID.model, "low"]);
+    recorder.stepFailed(1, PAID, "no balance", 5);
+    recorder.stepStart(2, AGY);
+    assert.deepEqual(shown(), ["agy", "agy", AGY.model, null]);
+    recorder.finish({ verdict: "PASS" });
+    assert.deepEqual(shown(), ["agy", "agy", AGY.model, null]);
+  });
+
+  it("shows a record without a chain, and one with a damaged attempt", () => {
+    const bare = shownWorker({});
+    assert.deepEqual([bare.provider, bare.providerLabel, bare.effort], [null, null, null]);
+    const damaged = shownWorker({ chain: [PAID], attempts: [null, { stepIndex: 0, effort: 7 }] });
+    assert.deepEqual([damaged.providerLabel, damaged.effort], ["Command Code", "max"]);
   });
 });
 
