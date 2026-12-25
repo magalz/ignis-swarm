@@ -379,7 +379,10 @@ test("damaged settings show only the message, the path and the command, with Cop
   assert.deepEqual(copied, [damaged.resetCommand]);
 });
 
-test("the setup is offered at the top before it is done and at the end after it, only when its script is there", async () => {
+test("the setup is offered at the top before it is done and at the end after it, only when its script is there", async (t) => {
+  const { default: fs } = await import("node:fs");
+  const { existsSync } = fs;
+  t.mock.method(fs, "existsSync", (file) => !String(file).endsWith("setup.js") && existsSync(file));
   const unfinished = { read: (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: { ...state.settings, completed: false } }) };
   const without = await openSettings({ answers: unfinished });
   assert.match(textOf(without), /Ignis Swarm is not set up yet\./);

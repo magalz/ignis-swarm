@@ -360,3 +360,59 @@
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
 }
+
+.setup-top,
+.setup-nav,
+.setup-answer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.setup-nav .btn {
+  min-height: 32px;
+  padding: 6px 14px;
+}
+
+.setup-nav .btn-primary {
+  margin-left: auto;
+}
+
+.setup-step h3 {
+  font-size: 16px;
+  line-height: 1.3;
+  scroll-margin-top: 140px;
+}
+
+.setup-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.setup-step .settings-choice-cards {
+  flex-direction: column;
+}
+
+.setup-answer {
+  align-items: flex-start;
+  padding: 10px 0;
+}
+
+.setup-answer + .setup-answer {
+  border-top: 1px solid var(--border-primary);
+}
+
+.setup-answer .btn {
+  flex-shrink: 0;
+}
+
+.setup-question:empty {
+  display: none;
+}
+
+.setup-step > .settings-live {
+  padding-bottom: 0;
+}
