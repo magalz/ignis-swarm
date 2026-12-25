@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildReviewUsage, nameStepReason, refuseProviderSteps, resolveProviderStep } from "../scripts/lib/provider-steps.mjs";
+import { buildReviewUsage, nameStepReason, refuseProviderSteps, resolveProviderStep, verdictUsageField } from "../scripts/lib/provider-steps.mjs";
 
 const FLASH = { provider: "deepseek", model: "deepseek-flash", effort: "max" };
 const PRO = { provider: "deepseek", model: "deepseek-v4-pro", effort: "low" };
@@ -41,6 +41,18 @@ describe("the usage of a review", () => {
     const cut = { step: FLASH, usage: { ...NONE, estimatedCostUsd: 0, costIncomplete: true } };
     assert.deepEqual(buildReviewUsage([cut]), { ...NONE, estimatedCostUsd: 0, costIncomplete: true });
   });
+});
+
+describe("the usage in the result of a review", () => {
+  const usage = { inputTokens: 600, outputTokens: 200, cachedReadTokens: 400, totalTokens: 1200, estimatedCostUsd: 0.001, costIncomplete: false };
+
+  for (const [label, chainResult, expected] of [
+    ["is there when a provider step gave the verdict", { completed: true, backend: "deepseek" }, { usage }],
+    ["is not there when a subscription step gave it", { completed: true, backend: "agy" }, {}],
+    ["is not there without a verdict", { completed: false }, {}],
+  ]) {
+    it(label, () => assert.deepEqual(verdictUsageField(chainResult, usage), expected));
+  }
 });
 
 describe("the step of --backend <provider>", () => {

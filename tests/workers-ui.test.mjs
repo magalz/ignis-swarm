@@ -1919,6 +1919,29 @@ test("the chain of a review names provider, model and effort of a provider step"
   ]);
 });
 
+for (const [state, expected] of [
+  ["running", ["failed", "current", "pending"]],
+  ["starting", ["failed", "current", "pending"]],
+  ...["passed", "issues", "blocked", "handoff", "cancelled"].map((ended) => [ended, ["failed", "not run", "not run"]]),
+]) {
+  test("the steps without an attempt in a review that is " + state, async () => {
+    const board = await showBoard((snapshot) => {
+      const step = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+      const worker = snapshot.workers.find((w) => w.id === "reviewer:blind-1");
+      worker.state = state;
+      snapshot.selectedId = worker.id;
+      snapshot.selected = {
+        worker,
+        events: [],
+        diff: null,
+        review: { runId: "blind-1", role: "blind", chain: [step, step, step], currentStepIndex: 1, attempts: [{ stepIndex: 0, status: "failed" }] },
+      };
+    });
+    const steps = board.document.getElementById("pane-feed").querySelectorAll(".chain-step");
+    assert.deepEqual(steps.map((step) => step.children[1].textContent), expected);
+  });
+}
+
 const OFF_TEXT = "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
 for (const [label, setup, expected] of [
   ["the workers are off", { workersSetup: "off", workersProvider: "openrouter" }, OFF_TEXT],
