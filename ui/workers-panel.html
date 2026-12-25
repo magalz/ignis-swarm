@@ -1842,6 +1842,7 @@
     if (chain.length > 0) {
       const stepsWrap = document.createElement("div");
       stepsWrap.className = "chain-steps";
+      const isActive = worker.state === "running" || worker.state === "starting";
       for (let i = 0; i < chain.length; i += 1) {
         const step = chain[i] || {};
         const att = attemptByStep.get(i) || null;
@@ -1863,7 +1864,8 @@
         stepEl.appendChild(left);
 
         const right = document.createElement("span");
-        const stepStatus = att && att.status ? String(att.status) : isCurrent ? "current" : "pending";
+        const waiting = isCurrent ? "current" : "pending";
+        const stepStatus = att && att.status ? String(att.status) : isActive ? waiting : "not run";
         const rightParts = [stepStatus];
         if (att && att.durationMs != null) {
           const attDur = formatDuration(att.durationMs);

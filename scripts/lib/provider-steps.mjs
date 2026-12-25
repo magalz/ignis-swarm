@@ -37,6 +37,6 @@ export function buildReviewUsage(stepUsages) {
   return { ...Object.fromEntries(tokens), ...cost };
 }
 
-export function verdictUsageField() {
-  return {};
+export function verdictUsageField(chainResult, usage) {
+  return chainResult.completed && isProviderStep({ provider: chainResult.backend }) ? { usage } : {};
 }
