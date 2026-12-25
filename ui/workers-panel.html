@@ -1419,12 +1419,12 @@
 
   function emptyRosterText(hasOtherWorkers) {
     const setup = activeSourceFilter === "all" || activeSourceFilter === "deepseek" ? snapshot && snapshot.workersSetup : null;
-    if (setup === "off") return "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
+    if (setup === "off") return "Plugin workers are turned off. Turn them on in Settings, or with /ignis-onboarding.";
     if (setup === "missing_key") {
       const provider = snapshot.workersProvider;
       return (
         (provider ? "No key is saved for " + provider + ". Save it" : "No provider has a key. Save one") +
-        " in a terminal of your own with: " + snapshot.workersKeyCommand
+        " in Settings, or in a terminal of your own with: " + snapshot.workersKeyCommand
       );
     }
     return hasOtherWorkers ? "No workers match the selected filter." : "No active workers.";
