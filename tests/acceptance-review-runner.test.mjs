@@ -1865,8 +1865,12 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
         const { iso, repo, shimDir, dataDir } = fixture;
         const provider = await startProvider(t, answers);
         const callsFile = path.join(iso.dirs.root, "agy-calls.jsonl");
+        const otherStarted = path.join(iso.dirs.root, "other-reviewer-started.txt");
+        const otherShim = createMarkerShim(shimDir, "other-reviewer", otherStarted);
         const reviewEnv = {
           IGNIS_AGY_CMD: createProviderAgyShim(shimDir, callsFile, mutation),
+          IGNIS_CLAUDE_CMD: otherShim,
+          IGNIS_CODEX_CMD: otherShim,
           DEEPSEEK_BASE_URL: provider.url,
           DEEPSEEK_API_KEY: KEY,
           COMMANDCODE_API_KEY: "",
@@ -1887,7 +1891,8 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
           assert.equal(files.length, 1);
           return JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8"));
         };
-        return fn({ ...fixture, provider, reviewEnv, review, reviewSync, calls, record });
+        await fn({ ...fixture, provider, reviewEnv, review, reviewSync, calls, record });
+        assert.equal(fs.existsSync(otherStarted), false, "claude or codex was started");
       },
       { routing: chainRouting(chain) }
     );
@@ -2143,15 +2148,11 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
       ["--backend names one", [AGY_STEP], { backend: "deepseek", model: FLASH.model, effort: "max" }],
     ]) {
       it(`refuses a provider step before any reviewer starts when ${label}`, async (t) => {
-        await withProvider(t, { chain }, async ({ shimDir, reviewSync, calls, readAcceptanceState }) => {
-          const marker = path.join(shimDir, "codex-started.txt");
-          process.env.IGNIS_CODEX_CMD = createMarkerShim(shimDir, "codex-started", marker);
-          t.after(() => delete process.env.IGNIS_CODEX_CMD);
+        await withProvider(t, { chain }, async ({ reviewSync, calls, readAcceptanceState }) => {
           await assert.rejects(reviewSync(options), {
             message: `the step ${FLASH_NAME} needs the asynchronous review: use runAcceptanceReviewAsync`,
           });
           assert.equal(calls().length, 0);
-          assert.equal(fs.existsSync(marker), false);
           assert.equal(readAcceptanceState(), null);
         });
       });
