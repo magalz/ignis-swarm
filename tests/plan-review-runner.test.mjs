@@ -1325,6 +1325,7 @@ describe("plan-review runner: a step on a provider", () => {
       assert.ok(seen.content.includes(planText));
       const { state, provider, model, attempts, usage } = record();
       assert.deepEqual([state, provider, model, attempts[0].effort, usage.totalTokens], ["passed", "deepseek", "deepseek-flash", "max", 1200]);
+      assert.deepEqual(out.usage, usage);
       assertNoPhase4State(dataDir);
     });
   });
@@ -1342,6 +1343,7 @@ describe("plan-review runner: a step on a provider", () => {
           const out = parseOut(await review([], env));
           assert.deepEqual([out.completed, out.backend, out.verdict], [true, "agy", "PASS"]);
           assert.equal(Object.hasOwn(out, "effort"), false);
+          assert.equal(Object.hasOwn(out, "usage"), false);
           assert.deepEqual([out.attempts[0].provider, out.attempts[0].model, out.attempts[0].ok], ["deepseek", "deepseek-flash", false]);
           assert.match(out.attempts[0].reason, reason);
           assert.deepEqual([requests.length, runs().length], [requested, requested + 1]);
@@ -1351,13 +1353,15 @@ describe("plan-review runner: a step on a provider", () => {
     });
   }
 
-  it("adds up the tokens of two provider steps in the record", async (t) => {
+  it("adds up the tokens of two provider steps in the record and in the result", async (t) => {
     await withProvider(
       t,
       [DEEPSEEK_STEP, DEEPSEEK_PRO_STEP],
       async ({ review, record }) => {
-        assert.equal(parseOut(await review()).model, "deepseek-v4-pro");
+        const out = parseOut(await review());
+        assert.equal(out.model, "deepseek-v4-pro");
         assert.equal(record().usage.totalTokens, 2400);
+        assert.deepEqual(out.usage, record().usage);
       },
       { answers: [{ text: "nothing to say" }, { text: "Status: PASS" }] }
     );

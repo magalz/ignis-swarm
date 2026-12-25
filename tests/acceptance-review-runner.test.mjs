@@ -1926,6 +1926,7 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
         [usage.inputTokens, usage.cachedReadTokens, usage.outputTokens, usage.totalTokens],
         [600, 400, 200, 1200]
       );
+      assert.deepEqual(out.usage, usage);
       assertState("reviewed");
     });
   });
@@ -1965,6 +1966,7 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
         const out = await review();
         assert.deepEqual([out.completed, out.backend, out.verdict], [true, "agy", "PASS"], String(out.reason));
         assert.equal(Object.hasOwn(out, "effort"), false);
+        assert.equal(Object.hasOwn(out, "usage"), false);
         const [failed, passed] = out.attempts;
         assert.deepEqual({ ...failed, reason: null }, { ...step, ok: false, reason: null });
         assert.ok(failed.reason.startsWith(`${name}: `), failed.reason);
@@ -2029,8 +2031,10 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
 
   it("the tokens of two provider steps are added", async (t) => {
     await withProvider(t, { chain: [FLASH, PRO], answers: [NO_VERDICT, PASS] }, async ({ review, record }) => {
-      assert.equal((await review()).model, PRO.model);
+      const out = await review();
+      assert.equal(out.model, PRO.model);
       assert.equal(record().usage.totalTokens, 2400);
+      assert.deepEqual(out.usage, record().usage);
     });
   });
 
