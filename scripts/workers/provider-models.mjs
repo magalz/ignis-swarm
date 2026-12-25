@@ -83,7 +83,7 @@ export async function listProviderModels(
 ) {
   const entry = entryOf(providerId);
   const baseUrl = providerBaseUrl(entry, env);
-  const keptAs = JSON.stringify([providerId, baseUrl, apiKey]);
+  const keptAs = JSON.stringify([providerId, baseUrl, crypto.createHash("sha256").update(apiKey).digest("hex")]);
   const kept = keptLists.get(keptAs);
   if (kept && Number(now()) < kept.expiresAt) return kept.list;
 
