@@ -165,8 +165,33 @@ export function requireProviderKey(provider, home, env) {
   return apiKey;
 }
 
-export async function checkProviderSteps() {
-  return [];
+async function checkProviderStep({ where, step }, listModels, { home, env }) {
+  const { provider, model } = step;
+  const effort = step.effort ?? undefined;
+  try {
+    const apiKey = requireProviderKey(provider, home, env);
+    const { spec } = await findWorkerModel({ provider, model, effort }, listModels, { apiKey, env });
+    if (effort === undefined && spec.efforts) {
+      const preset = spec.defaultEffort ? `; default: ${spec.defaultEffort}` : "";
+      throw new WorkerError("validation", `The model "${model}" needs an effort (accepted levels: ${spec.efforts.join(", ")}${preset})`);
+    }
+    return null;
+  } catch (err) {
+    if (err.kind === "validation") throw new WorkerError("validation", `${where}: ${err.message}`);
+    return `${where} was not checked: ${err.message}`;
+  }
+}
+
+export async function checkProviderSteps(steps, { home, env = process.env, listModels = listProviderModels }) {
+  const lists = new Map();
+  const listOnce = (provider, options) => {
+    if (!lists.has(provider)) lists.set(provider, listModels(provider, options));
+    return lists.get(provider);
+  };
+  const results = await Promise.allSettled(steps.map((step) => checkProviderStep(step, listOnce, { home, env })));
+  const refused = results.find(({ status }) => status === "rejected");
+  if (refused) throw refused.reason;
+  return results.map(({ value }) => value).filter(Boolean);
 }
 
 export async function readProviderModels({ home, env, provider, listModels = listProviderModels }) {
