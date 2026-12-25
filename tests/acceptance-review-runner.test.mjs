@@ -1957,7 +1957,7 @@ process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
         tokens: 0,
       },
     ],
-    ["has a key that the provider refuses", { answers: [REFUSED], reason: /DeepSeek refused the key/, tokens: 0 }],
+    ["has a key that the provider refuses", { answers: [REFUSED], reason: /\): exited with status 1: .*DeepSeek refused the key/, tokens: 0 }],
     ["gives no verdict", { answers: [NO_VERDICT], reason: /returned no verdict.*nothing to say/, tokens: 1200 }],
   ]) {
     it(`a provider step that ${label} fails with its name and without the key, and the agy step runs`, async (t) => {

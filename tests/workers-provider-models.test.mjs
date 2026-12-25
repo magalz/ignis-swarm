@@ -100,6 +100,16 @@ for (const [label, answer, reason] of [
   });
 }
 
+test("a second list without models counts as missing, and the rest is not kept", async (t) => {
+  const { server, list } = await setup(t, {
+    answerOf: (url) => ({ json: url === "/list" ? { data: [SPEC] } : { error: { message: "later" } } }),
+    listRequests: [{ name: "models", path: "/list" }, { name: "plan", path: "/plan" }],
+  });
+  assert.equal((await list()).incomplete, "the answer has no model list");
+  await list();
+  assert.equal(server.requests.length, 4);
+});
+
 test("the key never follows a redirect", async (t) => {
   const other = await listServer(t, () => ({ json: { data: [SPEC] } }));
   const { list } = await setup(t, { answerOf: () => ({ status: 302, headers: { Location: `${other.url}/list` } }) });
