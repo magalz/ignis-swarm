@@ -226,19 +226,47 @@ test("onboarding --probe lists the visible Sol models of the Codex models cache,
   });
 });
 
-test("onboarding --probe offers the newest two versions of each visible Codex model, Sol first", () => {
+const RELEASED_CODEX_MODELS = [
+  "gpt-6.3-astra",
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
+  "gpt-6.1-sol",
+  "gpt-6.1-terra",
+  "gpt-5.6-terra",
+  "gpt-6-luna",
+  "gpt-5.6-luna",
+];
+
+function probeWithCodexCache(iso, cache) {
+  fs.writeFileSync(path.join(iso.dirs.codexHome, "models_cache.json"), JSON.stringify(cache));
+  return probeWithPath(iso, iso.dirs.root).codex.models;
+}
+
+test("onboarding --probe offers the Codex models of this release when the Codex list is older or missing", () => {
+  withIso((iso) => {
+    const models = ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"].map((slug) => ({ slug, visibility: "list" }));
+    assert.deepEqual(probeWithPath(iso, iso.dirs.root).codex.models, RELEASED_CODEX_MODELS);
+    for (const fetched_at of ["2026-11-20T11:58:47.009484300Z", "soon", undefined]) {
+      assert.deepEqual(probeWithCodexCache(iso, { fetched_at, models }), RELEASED_CODEX_MODELS, fetched_at);
+    }
+    const newer = [...models, { slug: "gpt-6.4-astra", visibility: "list" }];
+    assert.deepEqual(probeWithCodexCache(iso, { models: newer }).slice(0, 2), ["gpt-6.4-astra", "gpt-6.3-astra"]);
+    assert.deepEqual(probeWithCodexCache(iso, { fetched_at: "2027-01-01T00:00:00Z", models: [] }), RELEASED_CODEX_MODELS);
+  });
+});
+
+test("onboarding --probe offers the newest two versions of each visible model of a current Codex list, and no other", () => {
   withIso((iso) => {
     const names = ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5-luna", "gpt-5.10-sol", "gpt-6-sol", "gpt-5.9-sol"];
     const refused = ["", " ", "gpt 7", "g".repeat(65), "pro", "gemini-4-helium"];
     const visible = [...names, ...refused].map((slug) => ({ slug, visibility: "list" }));
     const models = [...visible, { slug: "gpt-7-sol", visibility: "hide" }];
-    fs.writeFileSync(path.join(iso.dirs.codexHome, "models_cache.json"), JSON.stringify({ models }));
-    assert.deepEqual(probeWithPath(iso, iso.dirs.root).codex.models, [
+    assert.deepEqual(probeWithCodexCache(iso, { fetched_at: "2027-01-01T00:00:00Z", models }), [
       "gpt-6-sol",
       "gpt-5.10-sol",
+      "gpt-5.6-terra",
       "gpt-6-luna",
       "gpt-5.6-luna",
-      "gpt-5.6-terra",
     ]);
   });
 });

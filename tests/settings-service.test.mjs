@@ -303,6 +303,24 @@ test("models gives the list of one provider with the fields of the contract", as
   assert.match((await ask("models", { provider: "openrouter" })).error ?? "", /OPENROUTER_API_KEY not configured/);
 });
 
+test("models puts the newer version of the same model first and keeps the other places", async (t) => {
+  const listed = ["v-pro", "ds-v4-flash", "ds-v4-flash-fast", "ds-v4.1-flash", "claude-opus-5-5", "other", "ds-v4.10-flash", "claude-opus-5-6", "ds-v4.1-flash-fast"];
+  const answerOf = () => ({ json: { data: listed.map((id) => ({ id })) } });
+  const { ask } = await setup(t, { dotenv: `DEEPSEEK_API_KEY="${OLD}"\n`, answerOf });
+  const { data } = await ask("models", { provider: "deepseek" });
+  assert.deepEqual(data.models.map(({ id }) => id), [
+    "v-pro",
+    "ds-v4.10-flash",
+    "ds-v4.1-flash",
+    "ds-v4-flash",
+    "ds-v4.1-flash-fast",
+    "ds-v4-flash-fast",
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "other",
+  ]);
+});
+
 test("a sealed key is opened once, checked and saved", async (t) => {
   const { change, dotenvText, dataDir } = await setup(t);
   writeOnboardingState(dataDir, { workers: { enabled: true } });
@@ -454,7 +472,9 @@ test("detect runs one child for two calls, and another call is answered while it
     geminiCarbonModels: [],
   });
   assert.match(found.workerNotice, /no Gemini Helium/);
-  assert.deepEqual(codex, { models: [], configDefaultModel: null });
+  assert.deepEqual(Object.keys(codex), ["models", "configDefaultModel"]);
+  assert.equal(codex.models[0], "gpt-6.3-astra");
+  assert.equal(codex.configDefaultModel, null);
   assert.deepEqual(Object.keys(claude), ["models"]);
   assert.equal(claude.models[0], "claude-opus-5-6");
   assert.deepEqual(mcps, [

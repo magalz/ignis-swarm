@@ -599,6 +599,8 @@ test("a refusal is in the bar and in the section that it names, and the draft st
   check(labelled(section(panel, "more"), "Memtrace"));
   await save(panel);
   assert.ok(bar(panel).textContent.includes(refusal));
+  panel.advanceTime(SAVED_BAR_MS * 2);
+  assert.ok(bar(panel).textContent.includes(refusal), "a refusal stays in the bar");
   assert.ok(section(panel, "workers").textContent.includes(refusal));
   assert.equal(section(panel, "more").textContent.includes(refusal), false);
   assert.equal(labelled(section(panel, "workers"), "Workers at once").value, "7");
@@ -976,6 +978,47 @@ test("a chain is edited step by step, and looks for models only when it is opene
       ],
     },
   });
+});
+
+const SAVED_BAR_MS = 5000;
+
+async function changeWorkers(panel, count) {
+  pick(labelled(section(panel, "workers"), "Workers at once"), count);
+}
+
+test("the bar of a save goes away by itself after some seconds", async () => {
+  const panel = await openSettings();
+  await changeWorkers(panel, "2");
+  await save(panel);
+  assert.match(bar(panel).textContent, /Saved\./);
+  panel.advanceTime(SAVED_BAR_MS - 1);
+  assert.equal(bar(panel).hidden, false);
+  panel.advanceTime(1);
+  assert.equal(bar(panel).hidden, true);
+  assert.equal(panel.document.activeElement.tagName, "H2", "the focus does not stay in a hidden bar");
+});
+
+test("a save with a notice keeps the bar until it is closed", async () => {
+  const panel = await openSettings({
+    answers: { save: ({ patch }, state) => ({ settings: { ...state.settings, ...patch }, notices: ["The step was not checked."] }) },
+  });
+  check(labelled(section(panel, "more"), "Memtrace"));
+  await save(panel);
+  panel.advanceTime(SAVED_BAR_MS * 2);
+  assert.equal(bar(panel).hidden, false);
+  assert.match(bar(panel).textContent, /The step was not checked\./);
+  button(bar(panel), "Close").click();
+  assert.equal(bar(panel).hidden, true);
+});
+
+test("a change made after a save keeps the bar", async () => {
+  const panel = await openSettings();
+  await changeWorkers(panel, "2");
+  await save(panel);
+  await changeWorkers(panel, "3");
+  panel.advanceTime(SAVED_BAR_MS * 2);
+  assert.equal(bar(panel).hidden, false);
+  assert.match(bar(panel).textContent, /1 section changed/);
 });
 
 test("a step on Claude Code offers its models, and an empty field means the latest Opus", async () => {

@@ -203,6 +203,9 @@ export function createMockDom(html) {
     focus() {
       document.activeElement = this;
     }
+    contains(node) {
+      return node === this || Boolean(node?.parentNode && this.contains(node.parentNode));
+    }
     click() {
       if (this.disabled) return;
       this.dispatchEvent({ type: "click" });
