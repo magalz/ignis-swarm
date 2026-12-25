@@ -225,18 +225,54 @@ async function save(panel) {
   await until("the save is answered", () => panel.calls("save").length > before && !/Saving/.test(bar(panel).textContent));
 }
 
-test("the page asks for the settings only when the view is opened, once, with the token", async () => {
+test("the page reads the settings once at the start, with the token, and again when the view is opened again", async () => {
   const panel = bootSettings();
-  panel.completeHandshake();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(panel.calls().length, 0);
-  assert.ok(panel.byId.get("nav-settings"), "the header has a Settings tab");
-
+  assert.equal(panel.calls().length, 0, "nothing before the host has answered");
+  panel.completeHandshake();
   panel.byId.get("nav-settings").click();
   await until("the settings are read", () => /Provider keys/.test(textOf(panel)));
-  panel.byId.get("nav-workers").click();
-  panel.byId.get("nav-settings").click();
   assert.deepEqual(panel.calls(), [{ action: "read", token: TOKEN }]);
+
+  check(labelled(section(panel, "more"), "Memtrace"));
+  panel.broker.state.settings = sampleSettings({ compaction: { transcriptThresholdKb: 900 } });
+  const visit = async () => {
+    panel.byId.get("nav-workers").click();
+    panel.byId.get("nav-settings").click();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  };
+  await visit();
+  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true, "a draft stays");
+  button(bar(panel), "Discard").click();
+  const before = section(panel, "more");
+  await visit();
+  assert.equal(labelled(section(panel, "more"), "Transcript size").value, "900", "a change from outside is shown");
+  assert.notEqual(section(panel, "more"), before);
+  const shown = section(panel, "more");
+  await visit();
+  assert.equal(section(panel, "more"), shown, "without a change the page stays as it is");
+});
+
+test("the first screen offers the setup until it is done or skipped", async () => {
+  for (const [changes, isOffered] of [[{ completed: false }, true], [{ completed: false, skipped: true }, false], [{}, false]]) {
+    const started = [];
+    const panel = bootSettings({
+      answers: { read: (_, state) => ({ ...fakeBroker().answer({ action: "read" }), settings: { ...state.settings, ...changes } }) },
+      globals: { ...BROWSER, IgnisSetup: { start: () => started.push(true) } },
+    });
+    panel.window.IgnisSetup = { start: () => started.push(true) };
+    panel.completeHandshake();
+    await until("the settings are read", () => panel.calls("read").length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const notice = panel.byId.get("setup-notice");
+    assert.equal(notice.hidden, !isOffered);
+    if (!isOffered) continue;
+    button(notice, "Start setup").click();
+    assert.equal(started.length, 1);
+    assert.equal(panel.byId.get("view-settings").hidden, false);
+    assert.equal(panel.byId.get("setup-root").hidden, false);
+    assert.equal(rootOf(panel).hidden, true);
+  }
 });
 
 test("a view opened before the host has answered is read after the handshake", async () => {
@@ -568,6 +604,100 @@ test("a list that cannot be read leaves a free field for the model and the effor
   assert.deepEqual(lastPatch(panel), { workers: { provider: "deepseek", defaultModel: "my-model", defaultEffort: null } });
 });
 
+test("a list that the provider did not give leaves the free fields, and is asked again", async () => {
+  let isDown = true;
+  const panel = await openSettings({
+    answers: {
+      models: ({ provider }) =>
+        isDown
+          ? { id: provider, label: provider, source: null, error: "The provider did not answer.", incomplete: null, models: [] }
+          : { id: provider, label: provider, source: "live", error: null, incomplete: null, models: [model("deepseek-flash")] },
+    },
+  });
+  const workers = section(panel, "workers");
+  button(workers, "Change the model").click();
+  await until("the failure is shown", () => /The provider did not answer\./.test(workers.textContent));
+  assert.equal(labelled(workers, "Model id").value, "deepseek-flash");
+  isDown = false;
+  button(workers, "Try again").click();
+  await until("the list is there", () => workers.querySelectorAll(".model-row").length === 1);
+  assert.equal(workers.querySelector(".model-row").getAttribute("aria-pressed"), "true");
+});
+
+test("a list that comes after a newer one is not shown", async () => {
+  const panel = await openSettings();
+  const { store, modelPicker } = panel.window.IgnisSettings.parts;
+  const waiting = [];
+  store.models = () => new Promise((resolve) => waiting.push(resolve));
+  const picker = modelPicker({ providerId: "deepseek", model: "old", effort: null, needsEffort: false, onChange() {} });
+  button(picker, "Change the model").click();
+  assert.equal(panel.document.activeElement, button(picker, "Close the list of models"));
+  button(picker, "Close the list of models").click();
+  button(picker, "Change the model").click();
+  waiting[1]({ error: null, incomplete: null, models: [model("new-list")] });
+  await until("the new list is there", () => /new-list/.test(picker.textContent));
+  waiting[0]({ error: null, incomplete: null, models: [model("old-list")] });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(picker.textContent, /new-list/);
+  assert.doesNotMatch(picker.textContent, /old-list/);
+});
+
+test("a review step offers only the models that can review, and asks again for a level that is gone", async () => {
+  const step = { provider: "deepseek", model: "deepseek-flash", effort: "gone" };
+  const panel = await openSettings({
+    answers: {
+      read: (_, state) => ({
+        ...fakeBroker().answer({ action: "read" }),
+        settings: { ...state.settings, reviewRouting: { ...state.settings.reviewRouting, fallbackChain: [step] } },
+      }),
+      models: ({ provider }) => ({
+        id: provider, label: provider, source: "live", error: null, incomplete: null,
+        models: [model("deepseek-flash", { review: true }), model("gemini-helium-high", { review: false })],
+      }),
+    },
+  });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  button(review, "Change the model").click();
+  await until("the list is there", () => review.querySelectorAll(".model-row").length > 0);
+  assert.deepEqual(review.querySelectorAll(".model-row code").map((node) => node.textContent), ["deepseek-flash"]);
+  assert.ok(review.querySelectorAll("p").some((node) => isShown(node) && node.textContent === "Choose an effort level."));
+});
+
+test("a step of Antigravity says that it needs a model only while it has none", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  await until("the models are there", () => review.querySelectorAll(".chain-suggestion").length > 0);
+  assert.doesNotMatch(review.textContent, /The step needs a model\./);
+  const field = review.querySelectorAll("input").find((node) => node.value === "gemini-4-neon-high");
+  type(field, "");
+  assert.match(review.textContent, /The step needs a model\./);
+  button(review, "gemini-4-neon-high").click();
+  assert.doesNotMatch(review.textContent, /The step needs a model\./);
+});
+
+test("a new key leaves an open editor and an open question alone, and offers its provider there", async () => {
+  const panel = await openSettings();
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  const heading = review.querySelector("h4");
+  const deepseek = row(panel, "deepseek");
+  button(deepseek, "Remove the key of DeepSeek").click();
+  const openrouter = row(panel, "openrouter");
+  button(openrouter, "Add the key of OpenRouter").click();
+  type(labelled(openrouter, "Key for OpenRouter"), SECRET);
+  button(openrouter, "Save key").click();
+  await until("the key is saved", () => /The key is saved\./.test(openrouter.textContent));
+  assert.equal(review.querySelector("h4"), heading);
+  const offered = labelled(review, "Provider").children.map((node) => node.textContent);
+  assert.ok(offered.includes("OpenRouter"), offered.join(", "));
+  assert.equal(labelled(review, "Provider").value, "claude");
+  assert.deepEqual(buttons(deepseek).map((node) => node.textContent), ["Remove", "Keep"]);
+  button(openrouter, "Close the key of OpenRouter").click();
+  assert.equal(panel.document.activeElement, button(openrouter, "Replace the key of OpenRouter"));
+});
+
 function assertNoSecret(panel) {
   assert.equal(JSON.stringify(panel.postedMessages).includes(SECRET), false, "the key is in no message");
   assert.equal(JSON.stringify(panel.postedMessages).includes(Buffer.from(SECRET).toString("base64")), false, "nor as base64");
@@ -669,7 +799,8 @@ test("without crypto.subtle there is no field but the command", async () => {
 test("a key is removed after one question, and a key of the environment cannot be removed", async () => {
   const panel = await openSettings();
   assert.equal(buttons(row(panel, "anthropic")).some((node) => /Remove/.test(node.textContent)), false);
-  assert.match(row(panel, "anthropic").textContent, /The environment wins over a key that is saved here\./);
+  assert.match(row(panel, "anthropic").textContent, /The environment wins over a key that is saved here\. Change the key where it is set\./);
+  assert.deepEqual(buttons(row(panel, "anthropic")), [], "a key saved here would have no effect");
   const deepseek = row(panel, "deepseek");
   button(deepseek, "Remove the key of DeepSeek").click();
   assert.match(deepseek.textContent, /Remove the key\?/);
@@ -804,10 +935,13 @@ test("servers are looked for on request, and Register acts at once and leaves th
   await until("the servers are listed", () => /serena/.test(mcp.textContent));
   const rows = mcp.querySelectorAll(".mcp-row");
   assert.deepEqual(rows.map((node) => node.getAttribute("data-server")), ["serena", "notion"]);
+  assert.equal(labelled(rows[0], "One per workspace").getAttribute("aria-label"), "One per workspace: serena");
   assert.deepEqual(rows.map((node) => labelled(node, "One per workspace").checked), [true, false]);
   assert.equal(button(mcp, "Register").disabled, true);
   check(labelled(rows[0], "serena"));
   button(mcp, "Register").click();
+  check(labelled(rows[1], "notion"));
+  assert.equal(button(mcp, "Register").disabled, true, "one registration at a time");
   await until("the server is managed", () => /Registered: serena/.test(mcp.textContent));
   assert.deepEqual(panel.calls("register_mcps"), [{ action: "register_mcps", token: TOKEN, servers: ["serena"], perWorkspace: ["serena"] }]);
   assert.deepEqual(mcp.querySelectorAll(".mcp-row").map((node) => node.getAttribute("data-server")), ["notion"]);

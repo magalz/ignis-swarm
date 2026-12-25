@@ -101,7 +101,7 @@ async function setup(t, { answerOf = working, dotenv, mcps, env = {} } = {}) {
   const state = () =>
     Object.fromEntries([home, dataDir].flatMap(filesUnder).map((file) => [path.relative(root, file), fs.readFileSync(file, "utf8")]));
   const dotenvText = () => state()[path.join("broker-home", ".env")] ?? null;
-  return { iso, home, dataDir, provider, mcpSourcePath, token, ask, change, state, dotenvText };
+  return { service, iso, home, dataDir, provider, mcpSourcePath, token, ask, change, state, dotenvText };
 }
 
 test("read gives the settings, the providers and the limits, and no part of them in the text", async (t) => {
@@ -270,6 +270,7 @@ test("a refused save says where the problem is and changes nothing", async (t) =
   ]) {
     const { error } = await change("save", { patch });
     assert.match(error ?? "", said);
+    assert.doesNotMatch(error, /invalid onboarding state/);
   }
   assert.deepEqual(state(), before);
 });
@@ -285,8 +286,12 @@ test("models gives the list of one provider with the fields of the contract", as
     ["deepseek-next", ["low", "max"], "low"],
     ["deepseek-plain", null, null],
   ]);
-  const fields = ["contextWindow", "defaultEffort", "efforts", "id", "maxOutputTokens", "prices"];
+  const fields = ["contextWindow", "defaultEffort", "efforts", "id", "maxOutputTokens", "prices", "review"];
   assert.deepEqual(Object.keys(data.models[0]).sort(), fields);
+  assert.equal(data.models[0].review, true);
+  answer = () => ({ json: { data: [{ id: "deepseek-flash" }, { id: "gemini-helium-high" }] } });
+  const mixed = (await (await setup(t, { dotenv: `DEEPSEEK_API_KEY="${OLD}"\n`, answerOf: answer })).ask("models", { provider: "deepseek" })).data;
+  assert.deepEqual(mixed.models.map(({ id, review }) => [id, review]), [["deepseek-flash", true], ["gemini-helium-high", false]]);
 
   answer = () => ({ status: 503 });
   const down = await setup(t, { dotenv: `DEEPSEEK_API_KEY="${OLD}"\n`, answerOf: answer });
@@ -459,6 +464,20 @@ test("detect runs one child for two calls, and another call is answered while it
 
   assert.equal((await ask("detect")).error, null);
   assert.equal(agy.runs(), 2, "a later call looks again");
+});
+
+test("shutdown ends a detection that still runs", async (t) => {
+  const holder = isolatedEnv();
+  t.after(() => holder.cleanup());
+  const agy = slowAgy(holder.dirs.root, 20_000);
+  const { ask, service } = await setup(t, { env: { IGNIS_AGY_CMD: agy.command } });
+  await service.shutdown();
+  const running = ask("detect");
+  await waitUntil("the start of agy", () => agy.runs() > 0);
+  const before = Date.now();
+  await service.shutdown();
+  assert.match((await running).error ?? "", /could not be looked up/);
+  assert.ok(Date.now() - before < 10_000, "the detection was not ended");
 });
 
 test("detect that fails says so without the output of the child, and the next call can work", async (t) => {
