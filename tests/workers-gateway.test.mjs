@@ -1835,3 +1835,316 @@ describe("DeepSeekGateway usage of a route", () => {
     });
   });
 });
+
+describe("DeepSeekGateway routes of the messages format", () => {
+  const CLAUDE = Object.freeze({ ...OTHER_SPEC, id: "claude-test", format: "messages" });
+  const NEXT = { role: "user", content: "more" };
+  const USAGE = { input_tokens: 10, cache_read_input_tokens: 30, cache_creation_input_tokens: 5, output_tokens: 20 };
+  const READ = { inputTokens: 10, cachedReadTokens: 30, cacheWriteTokens: 5, outputTokens: 20 };
+  const CHAT_USAGE = {
+    prompt_tokens: 45,
+    prompt_tokens_details: { cached_tokens: 30 },
+    completion_tokens: 20,
+    total_tokens: 65,
+  };
+  const REJECTED = { type: "error", error: { type: "invalid_request_error", message: "The provider rejected this request" } };
+
+  const thinking = (name) => ({ type: "thinking", thinking: `about ${name}`, signature: `sig-${name}` });
+  const toolUse = (id) => ({ type: "tool_use", id, name: "read", input: { path: "Ação ✓" } });
+  const calls = (id) => ({
+    role: "assistant",
+    content: "",
+    tool_calls: [{ id, type: "function", function: { name: "read", arguments: '{"path":"Ação ✓"}' } }],
+  });
+  const result = (id) => ({ role: "tool", tool_call_id: id, content: "file text" });
+
+  const event = (data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
+  const deltasOf = (block) =>
+    ({
+      thinking: [
+        { type: "thinking_delta", thinking: block.thinking },
+        { type: "signature_delta", signature: block.signature },
+      ],
+      text: [{ type: "text_delta", text: block.text }],
+      tool_use: [{ type: "input_json_delta", partial_json: JSON.stringify(block.input) }],
+    })[block.type];
+  const emptyBlock = ({ type, id, name }) =>
+    ({ thinking: { type, thinking: "", signature: "" }, text: { type, text: "" }, tool_use: { type, id, name, input: {} } })[type];
+  const startOf = (blocks) =>
+    [
+      { type: "message_start", message: { id: "msg_1", model: "claude-test", usage: { ...USAGE, output_tokens: 1 } } },
+      ...blocks.flatMap((block, index) => [
+        { type: "content_block_start", index, content_block: emptyBlock(block) },
+        ...deltasOf(block).map((delta) => ({ type: "content_block_delta", index, delta })),
+        { type: "content_block_stop", index },
+      ]),
+    ].map(event).join("");
+  const stopReason = (blocks) => (blocks.some(({ type }) => type === "tool_use") ? "tool_use" : "end_turn");
+  const endOf = (blocks) =>
+    [{ type: "message_delta", delta: { stop_reason: stopReason(blocks) }, usage: USAGE }, { type: "message_stop" }].map(event).join("");
+  const openStream = (res) => res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+  const answerStream = (res, blocks) => {
+    openStream(res);
+    res.end(startOf(blocks) + endOf(blocks));
+  };
+  const answerWith = (res, status, json) => {
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(json));
+  };
+  const answerBlocks = (res, blocks) =>
+    answerWith(res, 200, { id: "msg_1", model: "claude-test", content: blocks, stop_reason: stopReason(blocks), usage: USAGE });
+  const answerAny = (res, body, blocks) => (body.stream ? answerStream : answerBlocks)(res, blocks);
+  const hasThinking = (body) => body.messages.some(({ content }) => content.some(({ type }) => type === "thinking"));
+  const chunksOf = (text) =>
+    text.split("\n").filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
+
+  const withClaude = ({ respond, standIn, options }, run) =>
+    withRoutes({ respond, options, standIn: { messagesPath: "/api/v1/messages", ...standIn } }, (tools) => {
+      const reports = [];
+      const onUsage = (report) => reports.push(report);
+      return run({ ...tools, reports, sent: tools.seen.openrouter, addClaude: (extra) => tools.addOther({ spec: CLAUDE, onUsage, ...extra }) });
+    });
+
+  it("sends the key, the version and the session to the messages address", async () => {
+    const standIn = { headers: ({ sessionId }) => ({ "X-Session": sessionId }) };
+    const respond = (res) => answerBlocks(res, [{ type: "text", text: "ok" }]);
+    await withClaude({ respond, standIn }, async ({ sent, send, addClaude }) => {
+      assert.equal((await send(addClaude({ sessionId: "session-1" }))).status, 200);
+      const [{ url, headers, body }] = sent;
+      assert.equal(url, "/api/v1/messages");
+      assert.deepEqual(
+        [headers.authorization, headers["anthropic-version"], headers["x-session"], headers["x-api-key"]],
+        ["Bearer sk-other-2222", "2026-10-21", "session-1", undefined],
+      );
+      assert.equal(body.model, "claude-test");
+      assert.deepEqual(body.messages[0].content.map(({ type, text }) => [type, text]), [["text", "go"]]);
+    });
+  });
+
+  for (const [label, effort, body, expected] of [
+    ["the effort of the route", "high", { tools: TOOLS, reasoning_effort: "low" }, { effort: "high" }],
+    ["no effort for a route without one", null, { tools: TOOLS, reasoning_effort: "high" }, undefined],
+    ["the lowest effort with a call without tools", "high", {}, { effort: "low" }],
+    ["the lowest effort with a call of a small limit", "high", { tools: TOOLS, max_completion_tokens: 1024 }, { effort: "low" }],
+  ]) {
+    it(`sends ${label}`, async () => {
+      const respond = (res) => answerBlocks(res, [{ type: "text", text: "ok" }]);
+      await withClaude({ respond }, async ({ sent, send, addClaude }) => {
+        await send(addClaude({ effort }), body);
+        assert.deepEqual(sent[0].body.output_config, expected);
+        assert.equal("reasoning_effort" in sent[0].body, false);
+      });
+    });
+  }
+
+  for (const stream of [true, false]) {
+    it(`sends the blocks of ${stream ? "a stream" : "a JSON answer"} back with the results of the tools, whatever keepsReasoning says`, async () => {
+      const blocks = [thinking("a"), toolUse("call_a")];
+      const respond = (res, body) => answerAny(res, body, blocks);
+      await withClaude({ respond, standIn: { keepsReasoning: false } }, async ({ sent, send, addClaude }) => {
+        const token = addClaude();
+        const first = await send(token, { stream, tools: TOOLS });
+        assert.match(first.headers.get("content-type"), stream ? /^text\/event-stream/ : /^application\/json/);
+        const text = await first.text();
+        assert.match(text, /"tool_calls"/);
+        assert.equal(text.endsWith("data: [DONE]\n\n"), stream);
+        await (await send(token, { stream, tools: TOOLS, messages: [...FIRST_TURN, calls("call_a"), result("call_a")] })).text();
+        const [, assistant, results] = sent[1].body.messages;
+        assert.deepEqual(assistant, { role: "assistant", content: blocks });
+        assert.deepEqual([results.role, results.content[0].tool_use_id], ["user", "call_a"]);
+      });
+    });
+  }
+
+  it("keeps the characters of a stream that comes byte by byte", async () => {
+    const respond = async (res) => {
+      openStream(res);
+      const blocks = [{ type: "text", text: "Ação ✓ 😀" }];
+      res.write(startOf([]));
+      const bytes = Buffer.from(startOf(blocks).slice(startOf([]).length) + endOf(blocks));
+      for (const byte of bytes) {
+        res.write(Buffer.from([byte]));
+        await new Promise(setImmediate);
+      }
+      res.end();
+    };
+    await withClaude({ respond }, async ({ send, addClaude }) => {
+      const chunks = chunksOf(await (await send(addClaude(), { stream: true })).text());
+      assert.equal(chunks.map(({ choices }) => choices[0]?.delta.content ?? "").join(""), "Ação ✓ 😀");
+    });
+  });
+
+  it("does not bring the blocks of one route into another", async () => {
+    const respond = (res, body) => answerAny(res, body, [thinking("a"), { type: "text", text: "ok" }]);
+    await withClaude({ respond }, async ({ sent, send, addClaude }) => {
+      const [first, second] = [addClaude(), addClaude()];
+      await send(first);
+      const messages = [...FIRST_TURN, { role: "assistant", content: "ok" }, NEXT];
+      for (const token of [first, second]) await send(token, { messages });
+      assert.deepEqual(sent.slice(1).map(({ body }) => hasThinking(body)), [true, false]);
+    });
+  });
+
+  it("asks once more without thinking after a 400, then sends only the blocks of newer answers", async () => {
+    const answers = [
+      [thinking("a"), toolUse("call_a")],
+      REJECTED,
+      [thinking("b"), toolUse("call_b")],
+      [{ type: "text", text: "ok" }],
+    ];
+    const respond = (res, body) => {
+      const answer = answers.shift();
+      if (Array.isArray(answer)) return answerAny(res, body, answer);
+      answerWith(res, 400, answer);
+    };
+    const all = [];
+    const options = { onUsage: (report) => all.push(report) };
+    await withClaude({ respond, options }, async ({ sent, send, addClaude, reports }) => {
+      const token = addClaude();
+      const messages = [...FIRST_TURN];
+      for (const id of ["call_a", "call_b", null]) {
+        const res = await send(token, { stream: true, tools: TOOLS, messages });
+        assert.equal(res.status, 200);
+        await res.text();
+        messages.push(calls(id), result(id));
+      }
+      assert.deepEqual(sent.map(({ body }) => hasThinking(body)), [false, true, false, true]);
+      const [, old, , newer] = sent[3].body.messages;
+      assert.deepEqual(old.content, [toolUse("call_a")]);
+      assert.deepEqual(newer.content, [thinking("b"), toolUse("call_b")]);
+      assert.deepEqual(reports, Array(3).fill({ usage: READ }));
+      assert.deepEqual(all, Array(3).fill({ model: "claude-test", usage: CHAT_USAGE }));
+    });
+  });
+
+  it("gives the second 400 as it is, without a third request", async () => {
+    const respond = (res, body) =>
+      body.messages.length === 1 ? answerBlocks(res, [thinking("a"), toolUse("call_a")]) : answerWith(res, 400, REJECTED);
+    await withClaude({ respond }, async ({ sent, send, addClaude, reports }) => {
+      const token = addClaude();
+      await send(token, { tools: TOOLS });
+      const res = await send(token, { tools: TOOLS, messages: [...FIRST_TURN, calls("call_a"), result("call_a")] });
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), REJECTED);
+      assert.equal(sent.length, 3);
+      assert.equal(reports.length, 1);
+    });
+  });
+
+  for (const [label, status, message, expected] of [
+    ["a 400 without old blocks as it is", 400, "Invalid option", { type: "error", error: { type: "invalid_request_error", message: "Invalid option" } }],
+    ["a known 400 explained", 400, "known", { error: { message: "Do something else.", type: "upstream_error" } }],
+    ["another status as it is and masked", 500, "raw sk-other-2222", { type: "error", error: { type: "invalid_request_error", message: "raw ***" } }],
+  ]) {
+    it(`gives ${label}, after one request`, async () => {
+      const respond = (res) => answerWith(res, status, { type: "error", error: { type: "invalid_request_error", message } });
+      const standIn = { explainError: ({ json }) => (json?.error?.message === "known" ? "Do something else." : null) };
+      await withClaude({ respond, standIn }, async ({ sent, send, addClaude, reports }) => {
+        const res = await send(addClaude(), { tools: TOOLS });
+        assert.equal(res.status, status);
+        assert.deepEqual(await res.json(), expected);
+        assert.equal(sent.length, 1);
+        assert.deepEqual(reports, []);
+      });
+    });
+  }
+
+  for (const stream of [true, false]) {
+    for (const [type, shown] of [["overloaded_error", "raw *** for acc-77"], ["rate_limit_error", "Wait and try again."]]) {
+      it(`shows "${shown}" for the error ${type} inside ${stream ? "a stream" : "a JSON answer"}`, async () => {
+        const failure = { type: "error", error: { type, message: "raw sk-other-2222 for acc-77" } };
+        const respond = (res) => {
+          if (!stream) return answerWith(res, 200, failure);
+          openStream(res);
+          res.end(startOf([{ type: "text", text: "Half" }]) + event(failure));
+        };
+        const standIn = { explainError: ({ json }) => (json?.error?.code === "rate_limit_error" ? "Wait and try again." : null) };
+        await withClaude({ respond, standIn }, async ({ send, addClaude, reports }) => {
+          const text = await (await send(addClaude(), { stream })).text();
+          const answer = stream ? chunksOf(text).at(-1) : JSON.parse(text);
+          assert.deepEqual(answer, { error: { code: type, message: shown } });
+          assert.equal(text.endsWith("data: [DONE]\n\n"), stream);
+          assert.deepEqual(reports, [{ usage: null }]);
+        });
+      });
+    }
+  }
+
+  it("gives an error for a stream that ends in the middle", async () => {
+    const respond = (res) => {
+      openStream(res);
+      res.end(startOf([{ type: "text", text: "Half" }]));
+    };
+    await withClaude({ respond }, async ({ send, addClaude, reports }) => {
+      const text = await (await send(addClaude(), { stream: true })).text();
+      assert.equal(chunksOf(text).at(-1)?.error?.code, "incomplete_answer");
+      assert.ok(text.endsWith("data: [DONE]\n\n"));
+      assert.deepEqual(reports, [{ usage: null }]);
+    });
+  });
+
+  it("fails the read of agy when the connection of a stream breaks", async () => {
+    const respond = (res) => {
+      openStream(res);
+      res.write(startOf([{ type: "text", text: "Half" }]));
+      setTimeout(() => res.destroy(), 50);
+    };
+    await withClaude({ respond }, async ({ send, addClaude, reports }) => {
+      const res = await send(addClaude(), { stream: true });
+      await assert.rejects(res.text(), { name: "TypeError" });
+      assert.deepEqual(reports, [{ usage: null }]);
+    });
+  });
+
+  it("ends a complete answer, reports it and closes a call that the provider leaves open", async () => {
+    let isClosed = false;
+    const respond = (res) => {
+      res.on("close", () => {
+        isClosed = true;
+      });
+      openStream(res);
+      const blocks = [{ type: "text", text: "ok" }];
+      res.write(startOf(blocks) + endOf(blocks));
+    };
+    await withClaude({ respond }, async ({ send, addClaude, reports }) => {
+      const text = await (await send(addClaude(), { stream: true })).text();
+      assert.ok(text.endsWith("data: [DONE]\n\n"));
+      assert.deepEqual(chunksOf(text).at(-1).usage, CHAT_USAGE);
+      assert.deepEqual(reports, [{ usage: READ }]);
+      for (let tries = 0; tries < 100 && !isClosed; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.ok(isClosed, "the call to the provider stayed open");
+    });
+  });
+
+  it("stops the call to the provider when agy leaves, and reports once without usage", { timeout: 10_000 }, async () => {
+    let markClosed;
+    const closed = new Promise((resolve) => {
+      markClosed = resolve;
+    });
+    const respond = (res) => {
+      res.on("close", markClosed);
+      openStream(res);
+      res.write(startOf([{ type: "text", text: "Half" }]));
+    };
+    await withClaude({ respond }, async ({ send, addClaude, reports }) => {
+      const res = await send(addClaude(), { stream: true });
+      const reader = res.body.getReader();
+      await reader.read();
+      await reader.cancel();
+      await closed;
+      assert.deepEqual(reports, [{ usage: null }]);
+    });
+  });
+
+  it("refuses a part that it cannot translate with a 400 and sends nothing", async () => {
+    await withClaude({}, async ({ sent, send, addClaude }) => {
+      const messages = [{ role: "user", content: [{ type: "input_audio", input_audio: {} }] }];
+      const res = await send(addClaude(), { messages });
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), {
+        error: { message: "A message has a part that cannot be sent to this model: input_audio", type: "invalid_request_error" },
+      });
+      assert.equal(sent.length, 0);
+    });
+  });
+});
