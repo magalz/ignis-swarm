@@ -165,6 +165,10 @@ export function requireProviderKey(provider, home, env) {
   return apiKey;
 }
 
+export async function checkProviderSteps() {
+  return [];
+}
+
 export async function readProviderModels({ home, env, provider, listModels = listProviderModels }) {
   if (provider !== undefined) requireProviderKey(validateWorkerProvider(provider), home, env);
   const asked = (provider === undefined ? READY_PROVIDER_IDS : [provider])
