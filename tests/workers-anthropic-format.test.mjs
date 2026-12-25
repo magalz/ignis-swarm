@@ -232,6 +232,7 @@ describe("anthropic-format: the request", () => {
     ["a chosen effort", {}, { thinking: { type: "adaptive", display: "summarized" }, output_config: { effort: "high" } }],
     ["no effort", { effort: null }, { thinking: { type: "adaptive", display: "summarized" } }],
     ["a side call", { isSideCall: true }, { output_config: { effort: "low" } }],
+    ["a side call of a model without the level low", { spec: { ...SPEC, efforts: ["high", "max"] }, isSideCall: true }, { output_config: { effort: "high" } }],
     ["a model without levels", { spec: PLAIN_SPEC, effort: null }, {}],
     ["a side call of a model without levels", { spec: PLAIN_SPEC, effort: null, isSideCall: true }, {}],
   ]) {

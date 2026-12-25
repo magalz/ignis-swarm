@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { listServer, mk } from "./helpers.mjs";
-import { checkProviderSteps, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
+import { checkProviderSteps, findWorkerModel, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
 
 const KEY = "sk-list-key-0123456789";
@@ -198,6 +198,37 @@ test("steps that their provider can run give no notice, and each provider is ask
   ]);
   assert.deepEqual(notices, []);
   assert.deepEqual(asked, [["openrouter", KEY], ["opencode", "sk-other"]]);
+});
+
+const HALF_LIST = { ...listOf(BARE_SPEC), incomplete: "HTTP 500" };
+
+for (const [name, model, effort] of [
+  ["an effort that a half list cannot confirm", BARE_SPEC.id, "low"],
+  ["a model that a half list does not have", "maker/none", undefined],
+]) {
+  test(`${name} is refused because of the list, not of the model`, async () => {
+    await assert.rejects(findWorkerModel({ provider: "openrouter", model, effort }, async () => HALF_LIST, {}), (err) => {
+      assert.equal(err.kind, "config");
+      assert.match(err.message, /A part of the model list of OpenRouter could not be read: HTTP 500/);
+      assert.ok(err.message.includes(model));
+      return true;
+    });
+  });
+}
+
+test("a model of a half list runs when no effort is asked for", async () => {
+  const found = await findWorkerModel({ provider: "openrouter", model: BARE_SPEC.id }, async () => HALF_LIST, {});
+  assert.deepEqual(found, { spec: BARE_SPEC, effort: null });
+});
+
+test("the report says that a part of a list is missing", async (t) => {
+  const report = await readProviderModels({
+    home: mk(t, "ignis-models-"),
+    env: { OPENROUTER_API_KEY: KEY },
+    listModels: async () => HALF_LIST,
+  });
+  assert.equal(report[0].incomplete, "HTTP 500");
+  assert.match(modelLines(report)[0], /1 models\. A part of the model list of OpenRouter could not be read: HTTP 500$/);
 });
 
 test("a step is not checked against a list with a part missing", async (t) => {
