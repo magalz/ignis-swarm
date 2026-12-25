@@ -98,7 +98,12 @@ export async function listProviderModels(
     if (entry.builtinModels.length === 0) throw new WorkerError("config", error);
     return { models: entry.builtinModels, source: "builtin", error };
   }
-  const list = Object.freeze({ models: Object.freeze(models), source: "live", error: null });
+  const list = Object.freeze({
+    models: Object.freeze(models),
+    source: "live",
+    error: null,
+    ...(problem && { incomplete: problem }),
+  });
   if (!problem) keptLists.set(keptAs, { list, expiresAt: Number(now()) + LIST_TTL_MS });
   return list;
 }
@@ -184,9 +189,16 @@ async function checkProviderStep({ where, step }, listModels, { home, env }) {
 
 export async function checkProviderSteps(steps, { home, env = process.env, listModels = listProviderModels }) {
   const lists = new Map();
-  const listOnce = (provider, options) => {
+  const listOnce = async (provider, options) => {
     if (!lists.has(provider)) lists.set(provider, listModels(provider, options));
-    return lists.get(provider);
+    const list = await lists.get(provider);
+    if (list.incomplete) {
+      throw new WorkerError(
+        "config",
+        `A part of the model list of ${providerOf(provider).label} could not be read: ${list.incomplete}`,
+      );
+    }
+    return list;
   };
   const results = await Promise.allSettled(steps.map((step) => checkProviderStep(step, listOnce, { home, env })));
   const refused = results.find(({ status }) => status === "rejected");
