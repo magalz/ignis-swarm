@@ -2271,7 +2271,7 @@ test("names the provider, the model and the effort of each plugin worker, as tex
 
 for (const [label, totals, value, sub] of [
   ["the sum when all prices are known", { estimatedCostUsd: 0.0042, costIncomplete: false }, "Est. $0.0042", "Plugin workers only"],
-  ["at least the known part when one is unknown", { estimatedCostUsd: 0.0042, costIncomplete: true }, "at least $0.0042", "Partial: a price is unknown"],
+  ["at least the known part when it is incomplete", { estimatedCostUsd: 0.0042, costIncomplete: true }, "at least $0.0042", "Partial: a price or a usage is unknown"],
   ["no estimate when no price is known", { estimatedCostUsd: null, costIncomplete: true }, "no estimate", "Plugin workers only"],
   ["zero without workers", { estimatedCostUsd: 0, costIncomplete: false }, "Est. $0.0000", "Plugin workers only"],
 ]) {
@@ -2281,13 +2281,28 @@ for (const [label, totals, value, sub] of [
   });
 }
 
-test("says no estimate for a worker without a known price, and no zero", async () => {
-  const board = await showBoard(({ workers }) => {
-    workers[0].usage.estimatedCostUsd = null;
+for (const costIncomplete of [false, true]) {
+  test(`says no estimate for a worker without a known price, and no zero, with costIncomplete ${costIncomplete}`, async () => {
+    const board = await showBoard(({ workers }) => {
+      Object.assign(workers[0].usage, { estimatedCostUsd: null, costIncomplete });
+    });
+    assert.match(board.card("w-ds-1").textContent, /no estimate/);
+    assert.equal(board.card("w-ds-1").textContent.includes("$"), false);
   });
-  assert.match(board.card("w-ds-1").textContent, /no estimate/);
-  assert.equal(board.card("w-ds-1").textContent.includes("$"), false);
-});
+}
+
+for (const [costIncomplete, shown, hidden] of [
+  [false, "Est. $0.0042", "at least"],
+  [true, "at least $0.0042", "Est."],
+]) {
+  test(`the card of a worker says "${shown}" with costIncomplete ${costIncomplete}`, async () => {
+    const board = await showBoard(({ workers }) => {
+      Object.assign(workers[0].usage, { estimatedCostUsd: 0.0042, costIncomplete });
+    });
+    const text = board.card("w-ds-1").textContent;
+    assert.deepEqual([text.includes(shown), text.includes(hidden)], [true, false], text);
+  });
+}
 
 const OFF_TEXT = "Plugin workers are turned off. Turn them on with /ignis-onboarding.";
 for (const [label, setup, expected] of [
