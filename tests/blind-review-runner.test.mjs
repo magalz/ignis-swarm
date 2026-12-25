@@ -3,15 +3,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   readReviewState,
   reviewChainHash,
   reviewGateDecision,
   reviewStatePath,
 } from "../scripts/broker/review-state.mjs";
-import { buildClaudeArgs, buildCodexArgs } from "../scripts/run-blind-review.mjs";
-import { addNestedRepo, countGit, initGitRepo, isolatedEnv, runGit, runNode, writeOnboardingState } from "./helpers.mjs";
+import { buildClaudeArgs, buildCodexArgs, buildReviewUsage, parseArgs } from "../scripts/run-blind-review.mjs";
+import { readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
+import {
+  addNestedRepo,
+  countGit,
+  initGitRepo,
+  isolatedEnv,
+  providerStandIn,
+  runGit,
+  runNode,
+  runNodeAsync,
+  writeOnboardingState,
+} from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
@@ -1756,6 +1767,248 @@ describe("blind-review runner: a new folder that is a repository of its own", ()
         assert.deepEqual(out.nestedRepos, ["vendored"]);
       },
       { routing: chainRouting([{ provider: "agy", model: "gemini-4-neon-high", effort: null }]) }
+    );
+  });
+});
+
+describe("blind-review runner: a step on a provider", () => {
+  const DEEPSEEK_STEP = { provider: "deepseek", model: "deepseek-flash", effort: "max" };
+  const DEEPSEEK_PRO_STEP = { provider: "deepseek", model: "deepseek-v4-pro", effort: "low" };
+  const AGY_STEP = { provider: "agy", model: "gemini-4-neon-high", effort: null };
+  const NO_CLI = { IGNIS_CLAUDE_CMD: MISSING_BINARY, IGNIS_CODEX_CMD: MISSING_BINARY, IGNIS_AGY_CMD: MISSING_BINARY };
+
+  async function withProvider(t, chain, fn, standInOptions) {
+    const standIn = await providerStandIn(t, standInOptions);
+    await withFixture(
+      (fixture) => {
+        const { iso, repo, dataDir } = fixture;
+        const review = async (options, env) => {
+          const res = await runNodeAsync(RUNNER_PATH, jsonArgs(repo, options), { env: { ...iso.env, ...standIn.env, ...env } });
+          const kept = fs.readdirSync(dataDir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+          const texts = kept.map((entry) => fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8"));
+          assert.equal([res.stdout, res.stderr, ...texts].join("\n").includes(standIn.key), false);
+          return res;
+        };
+        const record = () => readReviewRunsSnapshot({ dataDir })[0];
+        return fn({ ...fixture, ...standIn, review, record });
+      },
+      { routing: chainRouting(chain) }
+    );
+  }
+
+  it("runs the first step with the isolation, the prompt and the input of an agy step", async (t) => {
+    await withProvider(t, [DEEPSEEK_STEP, AGY_STEP], async ({ key, requests, runs, review, record, repo, assertState }) => {
+      const out = parseOut(await review());
+      assert.deepEqual(
+        [out.completed, out.backend, out.model, out.effort, out.verdict, out.output],
+        [true, "deepseek", "deepseek-flash", "max", "PASS", "Looks fine.\nStatus: PASS"]
+      );
+      assert.deepEqual(out.attempts, [{ provider: "deepseek", model: "deepseek-flash", ok: true, reason: null }]);
+
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].authorization, `Bearer ${key}`);
+      assert.deepEqual([requests[0].body.model, requests[0].body.reasoning_effort], ["deepseek-flash", "max"]);
+
+      const [seen, ...others] = runs();
+      assert.equal(others.length, 0);
+      assert.equal(JSON.stringify(seen).includes(key), false);
+      assert.notEqual(normalizePath(seen.cwd), normalizePath(repo));
+      assert.deepEqual([seen.files, seen.settings.toolPermission], [[], "strict"]);
+      assert.match(seen.content, /You are an independent blind code reviewer[\s\S]*BEGIN UNTRUSTED INPUT/);
+      assert.match(seen.content, /^\+export const value = 2;$/m);
+
+      assertState("reviewed");
+      const { state, provider, model, attempts, usage } = record();
+      assert.deepEqual([state, provider, model, attempts[0].effort, usage.totalTokens], ["passed", "deepseek", "deepseek-flash", "max", 1200]);
+    });
+  });
+
+  for (const [label, { answers, env, reason, requested }] of [
+    ["a missing key", { env: { DEEPSEEK_API_KEY: "" }, reason: /^DEEPSEEK_API_KEY not configured/, requested: 0 }],
+    ["a refused key", { answers: [{ status: 401 }], reason: /^deepseek exited with status 1: .*DeepSeek refused the key/, requested: 1 }],
+    ["no verdict", { answers: [{ text: "nothing to say" }], reason: /no verdict.*nothing to say/, requested: 1 }],
+  ]) {
+    it(`moves on to the agy step after ${label}`, async (t) => {
+      await withProvider(
+        t,
+        [DEEPSEEK_STEP, AGY_STEP],
+        async ({ requests, runs, review, assertState }) => {
+          const out = parseOut(await review({}, env));
+          assert.deepEqual([out.completed, out.backend, out.verdict], [true, "agy", "PASS"]);
+          assert.equal(Object.hasOwn(out, "effort"), false);
+          assert.deepEqual([out.attempts[0].provider, out.attempts[0].model, out.attempts[0].ok], ["deepseek", "deepseek-flash", false]);
+          assert.match(out.attempts[0].reason, reason);
+          assert.deepEqual([requests.length, runs().length], [requested, requested + 1]);
+          assertState("reviewed");
+        },
+        { answers }
+      );
+    });
+  }
+
+  it("runs in a swarm, then hands the agy step over, and a resume runs the provider step after it", async (t) => {
+    const chain = [DEEPSEEK_STEP, AGY_STEP, DEEPSEEK_PRO_STEP];
+    await withProvider(
+      t,
+      chain,
+      async ({ requests, runs, review, assertState, gateAllows }) => {
+        const swarm = (extra = []) => review({ extra: ["--execution-context", "swarm", ...extra] });
+        const first = parseOut(await swarm());
+        assert.deepEqual([first.swarmHandoff, first.swarmSteps, first.nextResumeIndex], [true, [AGY_STEP], 2]);
+        assert.deepEqual([first.attempts.length, first.attempts[0].provider, first.stateError], [1, "deepseek", undefined]);
+        assert.deepEqual([requests.length, runs().length], [1, 1]);
+        const state = assertState("swarm_handoff");
+        assert.deepEqual([state.allowedSwarmModels, state.nextResumeIndex], [[AGY_STEP.model], 2]);
+        assert.equal(state.chainHash, reviewChainHash(chain));
+        assert.equal(gateAllows(AGY_STEP.model), true);
+
+        const second = parseOut(await swarm(["--start-index", "2"]));
+        assert.deepEqual([second.completed, second.backend, second.model, second.effort], [true, "deepseek", "deepseek-v4-pro", "low"]);
+        assertState("reviewed");
+      },
+      { answers: [{ text: "nothing to say" }, { text: "Status: PASS" }] }
+    );
+  });
+
+  it("--effort with --backend auto leaves the effort of a provider step", async (t) => {
+    await withProvider(t, [DEEPSEEK_STEP], async ({ requests, review }) => {
+      assert.equal(parseOut(await review({ extra: ["--effort", "low"] })).effort, "max");
+      assert.equal(requests[0]?.body.reasoning_effort, "max");
+    });
+  });
+
+  for (const [label, extra, model, effort, sent] of [
+    ["takes the model and the effort of the only configured step", [], "deepseek-flash", "max", "max"],
+    ["takes --effort over the effort of that step", ["--effort", "low"], "deepseek-flash", "low", "low"],
+    ["with --model does not take the effort of that step", ["--model", "deepseek-v4-pro"], "deepseek-v4-pro", null, "high"],
+  ]) {
+    it(`--backend deepseek ${label}`, async (t) => {
+      await withProvider(t, [AGY_STEP, DEEPSEEK_STEP], async ({ requests, review, assertState }) => {
+        const out = parseOut(await review({ backend: "deepseek", extra }));
+        assert.deepEqual([out.backend, out.model, out.effort], ["deepseek", model, effort]);
+        assert.deepEqual([requests[0].body.model, requests[0].body.reasoning_effort], [model, sent]);
+        assertState("reviewed");
+      });
+    });
+  }
+
+  for (const [label, chain] of [
+    ["no", [AGY_STEP]],
+    ["more than one", [DEEPSEEK_STEP, DEEPSEEK_PRO_STEP]],
+  ]) {
+    it(`--backend deepseek without --model is refused with ${label} configured step of it`, async () => {
+      await withFixture(
+        async ({ repo, dataDir, run }) => {
+          const res = run(jsonArgs(repo, { backend: "deepseek" }), NO_CLI);
+          assert.equal(res.status, 1);
+          assert.match(res.stderr, /--backend deepseek requires --model <id>/);
+          assert.equal(fs.existsSync(stateDir(dataDir)), false);
+        },
+        { routing: chainRouting(chain) }
+      );
+    });
+  }
+
+  it("takes the model id and the effort of a provider, and keeps the rules of the other backends", () => {
+    const parse = (backend, model, effort) => parseArgs(["--backend", backend, "--model", model, "--effort", effort]);
+    const longId = `~maker/${"m".repeat(90)}:free`;
+    const { backend, model, effort } = parse("commandcode", longId, "minimal");
+    assert.deepEqual([backend, model, effort], ["commandcode", longId, "minimal"]);
+    assert.throws(() => parse("commandcode", "a b", "max"), /invalid --model/);
+    assert.throws(() => parse("commandcode", "google/gemini-hydrogen", "max"), /disallowed/);
+    assert.throws(() => parse("commandcode", "maker/model", "very high"), /invalid --effort/);
+    for (const other of ["auto", "claude", "codex", "agy"]) {
+      assert.throws(() => parse(other, longId, "max"), /invalid --model/);
+      assert.throws(() => parse(other, "opus", "minimal"), /invalid --effort/);
+    }
+  });
+
+  it("adds up the tokens of two provider steps in the record", async (t) => {
+    await withProvider(
+      t,
+      [DEEPSEEK_STEP, DEEPSEEK_PRO_STEP],
+      async ({ review, record }) => {
+        assert.equal(parseOut(await review()).model, "deepseek-v4-pro");
+        const { inputTokens, cachedReadTokens, outputTokens, totalTokens } = record().usage;
+        assert.deepEqual([inputTokens, cachedReadTokens, outputTokens, totalTokens], [1200, 800, 400, 2400]);
+      },
+      { answers: [{ text: "nothing to say" }, { text: "Status: PASS" }] }
+    );
+  });
+
+  describe("usage and cost of a review", () => {
+    const spent = (estimatedCostUsd, costIncomplete = false) => ({
+      step: DEEPSEEK_STEP,
+      usage: { inputTokens: 600, outputTokens: 200, cachedReadTokens: 400, totalTokens: 1200, estimatedCostUsd, costIncomplete },
+    });
+    const agy = { step: AGY_STEP, usage: { input_tokens: 5, output_tokens: 2, estimatedCostUsd: 9 } };
+    const doubled = { inputTokens: 1200, outputTokens: 400, cachedReadTokens: 800, totalTokens: 2400 };
+
+    for (const [label, steps, expected] of [
+      ["no usage has zero tokens and no cost", [], { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0, estimatedCostUsd: null }],
+      ["an agy step has no cost", [agy], { input_tokens: 5, output_tokens: 2, estimatedCostUsd: null }],
+      ["one provider step keeps its cost", [spent(0.001)], spent(0.001).usage],
+      ["two provider steps are added up", [spent(0.001), spent(0.002)], { ...doubled, estimatedCostUsd: 0.003, costIncomplete: false }],
+      ["an incomplete step makes the sum incomplete", [spent(0.001, true), spent(0.002)], { ...doubled, estimatedCostUsd: 0.003, costIncomplete: true }],
+      ["a step without prices makes the sum incomplete", [spent(null), spent(0.002)], { ...doubled, estimatedCostUsd: 0.002, costIncomplete: true }],
+      ["an agy step after a provider step keeps the cost", [spent(0.001), agy], { input_tokens: 5, output_tokens: 2, estimatedCostUsd: 0.001, costIncomplete: false }],
+    ]) {
+      it(label, () => assert.deepEqual(buildReviewUsage(steps), expected));
+    }
+  });
+
+  it("the synchronous function refuses a provider step that could run, before any reviewer starts", async () => {
+    await withFixture(
+      async ({ iso, dataDir, repo, shimDir }) => {
+        const marker = path.join(shimDir, "started.txt");
+        const reviewer = writeShim(shimDir, "reviewer.mjs", `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+        const script = writeShim(
+          shimDir,
+          "sync.mjs",
+          `import { runBlindReview } from ${JSON.stringify(pathToFileURL(RUNNER_PATH).href)};
+const result = runBlindReview({ base: "base-ref", cwd: ${JSON.stringify(repo)}, ...JSON.parse(process.argv[2]) });
+process.stdout.write(JSON.stringify(result));
+`
+        );
+        const env = { ...iso.env, IGNIS_CLAUDE_CMD: reviewer, IGNIS_CODEX_CMD: reviewer, IGNIS_AGY_CMD: reviewer };
+        const sync = (options) => runNode(script, [JSON.stringify(options)], { env, timeoutMs: 60_000 });
+        for (const options of [{}, { executionContext: "swarm" }, { startIndex: 2 }, { backend: "deepseek", model: "deepseek-flash" }]) {
+          const res = sync(options);
+          assert.equal(res.status, 1, res.stdout);
+          assert.match(res.stderr, /a deepseek step needs the asynchronous review/);
+        }
+        assert.equal(fs.existsSync(marker), false);
+        assert.equal(fs.existsSync(stateDir(dataDir)), false);
+        assert.equal(parseOut(sync({ executionContext: "swarm", startIndex: 1 })).swarmHandoff, true);
+        const smoke = parseOut(sync({ smokeTest: true, backend: "deepseek", model: "deepseek-flash" }));
+        assert.equal(smoke.ok, false);
+        assert.match(smoke.stderr, /asynchronous review/);
+      },
+      { routing: chainRouting([DEEPSEEK_STEP, AGY_STEP, { provider: "claude", model: "opus", effort: "medium" }, DEEPSEEK_STEP]) }
+    );
+  });
+
+  it("--smoke-test asks the provider, and needs --model", async (t) => {
+    await withProvider(
+      t,
+      [AGY_STEP],
+      async ({ iso, env, requests, dataDir }) => {
+        const smoke = (extra) => runNodeAsync(RUNNER_PATH, ["--smoke-test", "--backend", "deepseek", ...extra], { env: { ...iso.env, ...env } });
+        assert.deepEqual(parseOut(await smoke(["--model", "deepseek-flash", "--effort", "max"])), {
+          ok: true,
+          backend: "deepseek",
+          model: "deepseek-flash",
+          effort: "max",
+          output: "OK",
+          stderr: "",
+        });
+        assert.equal(requests.length, 1);
+        assert.equal(fs.existsSync(stateDir(dataDir)), false);
+        const refused = await smoke([]);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /--smoke-test with --backend deepseek requires --model/);
+      },
+      { answers: [{ text: "OK" }] }
     );
   });
 });
