@@ -33,12 +33,18 @@ const MESSAGES = {
 
 export const CLOSED_MESSAGE = "Claude Code was closed.";
 
+function defaultMessage(reason, resetsAt) {
+  return reason === "quota" && resetsAt
+    ? `The Claude plan limit is reached. It resets at ${resetsAt}; try again after that.`
+    : MESSAGES[reason];
+}
+
 export class ClaudeCodeError extends WorkerError {
   constructor(reason, message = null, resetsAt = null) {
     if (!REASONS.has(reason)) {
       throw new Error(`Invalid Claude Code error reason: ${String(reason)}`);
     }
-    const text = typeof message === "string" && message.trim() ? message : MESSAGES[reason];
+    const text = typeof message === "string" && message.trim() ? message : defaultMessage(reason, resetsAt);
     super("config", text);
     this.name = "ClaudeCodeError";
     this.reason = reason;
@@ -209,11 +215,12 @@ class ClaudeCodeSession {
   _finish(code, signal, error) {
     if (this._ended) return;
     this._ended = true;
-    const closing = this._closing;
+    const unasked = !this._closing && this.hello !== null;
     this._failAnswer(error);
     const report = () => {
+      if (!unasked) return;
       try {
-        this.onExit({ code, signal, error: closing ? null : error });
+        this.onExit({ code, signal, error });
       } catch {}
     };
     this.close().then(report, report);

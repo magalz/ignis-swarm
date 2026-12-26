@@ -88,7 +88,7 @@ const OPEN_TURN = { lines: [initLine(), textDelta("Working.")] };
 const CLAUDE_WITH_EDIT = `import fs from "node:fs";
 import "./fake-claude.mjs";
 process.stdin.prependListener("data", (chunk) => {
-  if (String(chunk).includes('"type":"user"')) fs.writeFileSync("app.txt", "two\n");
+  if (String(chunk).includes('"type":"user"')) fs.writeFileSync("app.txt", "two\\n");
 });
 `;
 
@@ -119,6 +119,8 @@ function keyWorkerParts(usage) {
 }
 
 function setup(t, config = {}, options = {}) {
+  let pool = null;
+  t.after(() => pool?.shutdown());
   const iso = withIsolatedEnv(t);
   const bin = mk(t, "ignis-pool-claude-bin-");
   fs.copyFileSync(FAKE_CLAUDE, path.join(bin, "fake-claude.mjs"));
@@ -132,7 +134,7 @@ function setup(t, config = {}, options = {}) {
   const dataDir = iso.dirs.brokerData;
   saveOnboardingState(dataDir, { workers: { enabled: true } });
   const gateways = [];
-  const pool = new WorkerPool({
+  pool = new WorkerPool({
     home: iso.dirs.brokerHome,
     dataDir,
     env: {},
@@ -142,7 +144,6 @@ function setup(t, config = {}, options = {}) {
     },
     ...options,
   });
-  t.after(() => pool.shutdown());
 
   return {
     pool,

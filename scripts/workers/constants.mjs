@@ -49,6 +49,7 @@ export const MAX_REVIEW_OUTPUT_PREVIEW_CHARS = 8000;
 export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 export const MAX_POSTS_PER_WORKER = 40;
 export const MAX_POST_BYTES = 16 * 1024;
+export const MASKED_HELD_CHARS = 8;
 export const COORDINATOR_ID = "native:coordinator";
 export const PANEL_USER_ID = "user";
 export const REVIEW_RUN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -437,6 +438,10 @@ export function heldSuffixLength(text, secrets) {
 export function splitRedactedText(text, secrets) {
   const cut = text.length - heldSuffixLength(text, secrets);
   return { shown: hideMarked(text.slice(0, cut), markSecrets(text, secrets)), held: text.slice(cut) };
+}
+
+export function endHeldText(held, secrets) {
+  return held.length >= MASKED_HELD_CHARS ? "***" : redactSecretValues(held, secrets);
 }
 
 function jsonByteLength(obj) {

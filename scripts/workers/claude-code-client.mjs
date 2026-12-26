@@ -1,7 +1,7 @@
 import path from "node:path";
 import { extractText } from "./acp-client.mjs";
 import { checkInit, ClaudeCodeError, CLOSED_MESSAGE, openClaudeCode } from "./claude-code-cli.mjs";
-import { WorkerError } from "./constants.mjs";
+import { endHeldText, WorkerError } from "./constants.mjs";
 
 const TOOL_KINDS = {
   Read: "read",
@@ -10,7 +10,6 @@ const TOOL_KINDS = {
   Edit: "edit",
   Write: "edit",
 };
-const MASKED_HELD_CHARS = 8;
 
 function toCount(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -130,7 +129,7 @@ export class ClaudeCodeWorkerClient {
   _releaseText() {
     const { type, text } = this._held;
     this._held = { type: null, text: "" };
-    if (text) this._emit(type, { text: text.length >= MASKED_HELD_CHARS ? "***" : text });
+    if (text) this._emit(type, { text: endHeldText(text) });
   }
 
   _handleStream(event) {

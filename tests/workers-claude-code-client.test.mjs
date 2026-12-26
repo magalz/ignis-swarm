@@ -525,6 +525,7 @@ describe("ClaudeCodeWorkerClient", () => {
       assert.equal(err.reason, reason, String(error));
       assert.equal(err.resetsAt, resetsAt, String(error));
       if (reason === "failed") assert.equal(err.message, text);
+      if (resetsAt) assert.ok(err.message.includes(resetsAt), err.message);
       if (reason === "signed_out") assert.match(err.message, /not signed in/i);
     }
   });
