@@ -88,6 +88,10 @@ export function createMockDom(html) {
       this.type = "";
       this.title = "";
       this.placeholder = "";
+      this.scrollTop = 0;
+      this.scrollHeight = 0;
+      this.clientHeight = 0;
+      this.clientWidth = 0;
     }
     get options() {
       return this.children.filter((c) => c.tagName === "OPTION");
@@ -281,6 +285,7 @@ export function createMockDom(html) {
     body,
     readyState: "complete",
     createElement: (tag) => new MockElement(tag),
+    createElementNS: (_namespace, tag) => new MockElement(tag),
     createTextNode: (text) => {
       const node = new MockElement("#text");
       node._textContent = String(text);

@@ -1,0 +1,237 @@
+#swarm-graph-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.swarm-graph-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.swarm-graph-button {
+  display: inline-flex;
+  padding: 5px;
+}
+
+.swarm-graph-button svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.swarm-graph-button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.swarm-graph-slider {
+  flex: 1 1 80px;
+  min-width: 0;
+  accent-color: var(--ignis-ember-start);
+}
+
+.swarm-graph-live[aria-pressed="true"] {
+  border-color: var(--ignis-ember-border);
+  background: var(--ignis-ember-soft);
+}
+
+.swarm-graph-status {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.swarm-graph-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.swarm-graph-switch input {
+  margin: 0;
+  accent-color: var(--ignis-ember-start);
+}
+
+.swarm-graph-stage {
+  position: relative;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.swarm-graph-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.swarm-edge-line {
+  fill: none;
+  stroke: var(--text-tertiary);
+}
+
+.swarm-edge-head {
+  fill: var(--text-tertiary);
+}
+
+.swarm-edge-count {
+  font-size: 10px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+  fill: var(--text-secondary);
+  stroke: var(--bg-primary);
+  stroke-width: 3px;
+  paint-order: stroke;
+}
+
+.swarm-edge.is-broadcast .swarm-edge-line {
+  stroke-dasharray: 4 3;
+}
+
+.swarm-edge.is-lit .swarm-edge-line {
+  stroke: var(--text-primary);
+}
+
+.swarm-edge.is-lit .swarm-edge-head {
+  fill: var(--text-primary);
+}
+
+.swarm-edge.is-current .swarm-edge-line {
+  stroke: var(--ignis-ember-start);
+}
+
+.swarm-edge.is-current .swarm-edge-head,
+.swarm-edge.is-current .swarm-edge-count {
+  fill: var(--ignis-ember-start);
+}
+
+.swarm-edge.is-dim {
+  opacity: 0.15;
+}
+
+.swarm-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 14px;
+  cursor: pointer;
+}
+
+.swarm-node[hidden],
+.swarm-node-badge[hidden],
+.swarm-graph-post[hidden] {
+  display: none;
+}
+
+.swarm-node:hover,
+.swarm-node[aria-pressed="true"] {
+  background: var(--bg-tertiary);
+}
+
+.swarm-node:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
+.swarm-node.is-dim {
+  opacity: 0.3;
+}
+
+.swarm-node.is-compact {
+  gap: 0;
+  font-size: 10px;
+}
+
+.swarm-node-bee {
+  display: flex;
+  border-radius: var(--radius-sm);
+}
+
+.swarm-node.has-aside .swarm-node-bee {
+  outline: 1.5px dashed var(--text-secondary);
+  outline-offset: 1px;
+}
+
+.swarm-node-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-node-badge {
+  position: absolute;
+  top: -5px;
+  right: 0;
+  padding: 0 4px;
+  border: 1px solid var(--ignis-ember-border);
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 12px;
+}
+
+.swarm-dot {
+  display: block;
+  margin: 4px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.swarm-flight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+.swarm-graph-detail {
+  margin: 6px 0 0;
+  min-height: 32px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.swarm-graph-post {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+.swarm-graph-post-author {
+  font-weight: 700;
+}
+
+.swarm-graph-post-to {
+  color: var(--text-secondary);
+}
+
+.swarm-graph-post-text {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
