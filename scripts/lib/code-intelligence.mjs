@@ -8,6 +8,7 @@ import "./program-lookup.mjs";
 import { redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { detectCli, endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
 import { collectBrokerSecrets, redactSecretValues } from "../workers/constants.mjs";
+import { secretVariableValues } from "./cli-credentials.mjs";
 import { boundedEcho, isPlainObject } from "./common.mjs";
 
 const WINDOWS = process.platform === "win32";
@@ -21,6 +22,10 @@ const REMOVE_RETRY_MS = 100;
 
 const EXIT_PREFIX = /^LSP server '[^']*' exited during initialization with [^;]*; /;
 const STDERR_BEFORE_ERROR = /(^|; )stderr: (?:.*? \| (?=\w*Error(?: \[\w+\])?: ))?/;
+
+const NOT_IN_NAME = String.raw`(?<![\p{L}\p{N}_.-])`;
+const PATH_START = String.raw`(?:${NOT_IN_NAME}|(?<=${NOT_IN_NAME}-[A-Za-z]))`;
+const PATH_END = String.raw`(?!\.*[\p{L}\p{N}_-])`;
 
 const npmProgram = (name) => (WINDOWS ? `${name}.cmd` : name);
 
@@ -129,15 +134,19 @@ export function findPrograms(ids) {
 
 export function hideHome(text, home) {
   if (home === path.parse(home).root) return text;
-  const pattern = home
+  const [separators] = home.match(/^[\\/]*/);
+  const start = separators.length > 1 ? String.raw`[\\/]{2}` : PATH_START + (separators && String.raw`[\\/]`);
+  const folders = home
     .split(/[\\/]+/)
+    .filter(Boolean)
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("[\\\\/]+");
-  return text.replace(new RegExp(`${pattern}(?![\\w.-])`, WINDOWS ? "gi" : "g"), "~");
+    .join(String.raw`[\\/]+`);
+  return text.replace(new RegExp(start + folders + PATH_END, WINDOWS ? "giu" : "gu"), "~");
 }
 
 function reasonLine(text) {
-  const withoutSecrets = redactSecrets(redactSecretValues(stripVTControlCharacters(text), collectBrokerSecrets(null)));
+  const secrets = [...collectBrokerSecrets(null), ...secretVariableValues()];
+  const withoutSecrets = redactSecrets(redactSecretValues(stripVTControlCharacters(text), secrets));
   const safe = hideHome(withoutSecrets, path.resolve(os.homedir()));
   return safe.replace(/\s+/g, " ").trim().replace(EXIT_PREFIX, "").replace(STDERR_BEFORE_ERROR, "$1").slice(0, MAX_REASON_CHARS).trim();
 }
@@ -181,7 +190,7 @@ async function runProgram(program, args, { cwd, timeoutMs }) {
     });
     return await new Promise((resolve, reject) => {
       child.on("error", reject);
-      child.once("close", (exitCode) => resolve({ stdout, exitCode }));
+      child.once("close", (exitCode, signal) => resolve({ stdout, ending: signal ? `signal ${signal}` : `exit code ${exitCode}` }));
       timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
     });
   } catch (error) {
@@ -202,11 +211,11 @@ async function runDoctor(ids, timeoutMs) {
     const configFile = path.join(root, "mcpls.toml");
     fs.mkdirSync(cwd);
     fs.writeFileSync(configFile, mcplsConfigText(ids));
-    const { stdout, exitCode, error, timedOut } = await runProgram(mcpls.path, ["--config", configFile, "doctor"], { cwd, timeoutMs });
+    const { stdout, ending, error, timedOut } = await runProgram(mcpls.path, ["--config", configFile, "doctor"], { cwd, timeoutMs });
     if (timedOut) return { problem: `mcpls did not answer in ${timeoutMs / 1000} s.` };
     if (error) return { problem: reasonLine(`mcpls did not start: ${error.message}`) };
     const servers = readServers(stdout);
-    return servers ? { servers } : { problem: `mcpls gave no usable answer (exit code ${exitCode}).` };
+    return servers ? { servers } : { problem: `mcpls gave no usable answer (${ending}).` };
   } finally {
     await removeFolder(root);
   }

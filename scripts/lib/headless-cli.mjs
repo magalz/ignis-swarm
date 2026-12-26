@@ -6,11 +6,10 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import "./program-lookup.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../../hooks/lib.mjs";
-import { redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { detectCli, loadOnboardingState } from "../broker/onboarding.mjs";
-import { keyVariableField, withKeyVariable, withoutKeyVariables } from "./cli-credentials.mjs";
+import { keyVariableField, secretVariableValues, withKeyVariable, withoutKeyVariables } from "./cli-credentials.mjs";
 import { isPlainObject } from "./common.mjs";
 import {
   executionBackendOf,
@@ -46,8 +45,6 @@ const FAILURE_DETAIL_CHARS = 400;
 const NO_VERDICT_DETAIL_CHARS = 200;
 const NO_VERDICT_SCAN_CHARS = 4096;
 const NO_VERDICT_READ_CHARS = 65_536;
-const WORKING_DIR_VARIABLES = new Set(["PWD", "OLDPWD"]);
-const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
@@ -906,17 +903,8 @@ export function parseVerdict(output) {
   return verdicts.includes("ISSUES") ? "ISSUES" : null;
 }
 
-function hasSecretName(name) {
-  const assignment = `${name}=x`;
-  return !WORKING_DIR_VARIABLES.has(name.toUpperCase()) && redactSecrets(assignment) !== assignment;
-}
-
 export function collectReviewSecrets(extraSecrets = null) {
-  const fromEnv = Object.entries(process.env)
-    .filter(([name]) => hasSecretName(name))
-    .map(([, value]) => value.trim())
-    .filter((value) => value && !PLAIN_VALUE.test(value));
-  return [...new Set([...collectBrokerSecrets(brokerHome(), process.env, extraSecrets), ...fromEnv, ...gatewaySecrets])];
+  return [...new Set([...collectBrokerSecrets(brokerHome(), process.env, extraSecrets), ...secretVariableValues(), ...gatewaySecrets])];
 }
 
 function redactCliText(text) {
