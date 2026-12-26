@@ -60,10 +60,11 @@ process.stdout.write(JSON.stringify({ servers }));
   const config = isOwn ? path.join(root, "own.toml") : path.join(brokerHome, "mcpls.toml");
   const mcpls = { transport: "stdio", command: path.join(pc.bin, "mcpls"), args: ["--config", config], perWorkspace: true, enabled: true };
   fs.writeFileSync(path.join(brokerHome, "servers.json"), JSON.stringify({ version: 1, servers: { mcpls } }));
-  initGitRepo(pc.project, { files });
+  initGitRepo(pc.project, { env: pc.env, files });
   if (setup) writeProjectState(pc.project, { setup });
 
   const stateFile = path.join(pc.project, ".ignis-swarm", "project.json");
+  pc.stateFile = stateFile;
   pc.stateText = () => (fs.existsSync(stateFile) ? fs.readFileSync(stateFile, "utf8") : null);
   pc.answers = () => JSON.parse(pc.stateText()).codeIntelligence;
   pc.run = (...args) => runNode(CLI, ["languages", "--cwd", pc.project, ...args], { env: pc.env, cwd: root, timeoutMs: 60_000 });
@@ -199,7 +200,7 @@ test("a wrong answer is a usage error, and an answer needs a project setup", (t)
 test("a state file that git tracks is not read, not written and gives no notice", (t) => {
   const pc = computer(t, { files: sources("go", 3) });
   writeProjectState(pc.project, { codeIntelligence: { never: true, answered: [] } });
-  runGit(pc.project, ["add", "-f", ".ignis-swarm/project.json"]);
+  runGit(pc.project, ["add", "-f", ".ignis-swarm/project.json"], { env: pc.env });
   assert.equal(pc.json().never, false);
   const res = pc.run("--answer", "shown");
   assert.equal(res.status, 1, describeRun(res));
@@ -223,7 +224,7 @@ test("session-start names a new language without a program once, and starts no l
   assert.equal(pc.hook(), null);
 
   for (const name of ["a.ts", "b.ts", "c.ts"]) fs.writeFileSync(path.join(pc.project, name), "\n");
-  runGit(pc.project, ["add", "-A"]);
+  runGit(pc.project, ["add", "-A"], { env: pc.env });
   let later = null;
   for (let tries = HOOK_TRIES; tries > 0 && !later; tries -= 1) later = pc.hook();
   assert.match(later ?? "", /TypeScript/);
@@ -260,6 +261,68 @@ for (const [name, answer] of [
     pc.env = withGitPreload(pc, `${name}-git`, answer).env;
     assert.equal(pc.hook(), null);
     assert.equal(pc.stateText(), before);
+  });
+}
+
+/** From now on each detection of the languages, which lists all files of git, first runs `action`. */
+function beforeDetection(pc, action) {
+  pc.env = withGitPreload(pc, "detection", `if (args[0] === "ls-files") { ${action} } return native(command, args, options);`).env;
+}
+
+for (const [name, change] of [
+  ["never", { codeIntelligence: { never: true, answered: [] } }],
+  ["an answer for the only language", { codeIntelligence: { never: false, answered: ["go"] } }],
+  ["a skipped setup", { setup: "skipped" }],
+]) {
+  test(`session-start keeps ${name}, saved while git runs, and says nothing`, (t) => {
+    const pc = computer(t, { files: sources("go", 3) });
+    const saved = JSON.stringify({ ...JSON.parse(pc.stateText()), ...change });
+    beforeDetection(pc, `fs.writeFileSync(${JSON.stringify(pc.stateFile)}, ${JSON.stringify(saved)});`);
+    assert.equal(pc.hook(), null);
+    assert.equal(pc.stateText(), saved);
+  });
+}
+
+test("session-start names only the languages that were not answered while git ran", (t) => {
+  const pc = computer(t, { files: { ...sources("go", 3), ...sources("rs", 3) } });
+  const saved = JSON.stringify({ ...JSON.parse(pc.stateText()), codeIntelligence: { never: false, answered: ["go"] } });
+  beforeDetection(pc, `fs.writeFileSync(${JSON.stringify(pc.stateFile)}, ${JSON.stringify(saved)});`);
+  let notice = null;
+  for (let tries = HOOK_TRIES; tries > 0 && !notice; tries -= 1) notice = pc.hook();
+  assert.match(notice ?? "", /--stack rust /);
+  assert.doesNotMatch(notice, /Go/);
+  assert.deepEqual(pc.answers(), { never: false, answered: ["go", "rust"] });
+});
+
+test("languages lists the files of git only when it uses them", (t) => {
+  const pc = computer(t, { files: sources("go", 3) });
+  const listed = path.join(pc.root, "files.listed");
+  beforeDetection(pc, `fs.writeFileSync(${JSON.stringify(listed)}, "");`);
+  pc.text("--answer", "never");
+  assert.equal(fs.existsSync(listed), false, "--answer never");
+  writeOnboardingState(pc.brokerData, { codeIntelligence: { server: null } });
+  pc.text();
+  assert.equal(fs.existsSync(listed), false, "not enabled");
+  pc.text("--answer", "shown");
+  assert.equal(fs.existsSync(listed), true, "--answer shown");
+});
+
+for (const [name, isStarted, prepare, setup = "done"] of [
+  ["starts the check of the languages when the setup is done", true],
+  ["starts no check of the languages without a project setup", false, null, null],
+  ["starts no check of the languages after a skipped setup", false, null, "skipped"],
+  ["starts no check of the languages after never", false, (pc) => writeProjectState(pc.project, { codeIntelligence: { never: true, answered: [] } })],
+  ["starts no check of the languages with an invalid project.json", false, (pc) => fs.writeFileSync(pc.stateFile, "{ broken")],
+  ["starts no check of the languages when git tracks the state", false, (pc) => runGit(pc.project, ["add", "-f", ".ignis-swarm/project.json"], { env: pc.env })],
+]) {
+  test(`session-start ${name}`, (t) => {
+    const pc = computer(t, { files: sources("go", 3), setup });
+    prepare?.(pc);
+    const started = path.join(pc.root, "check.started");
+    const setupText = `if (process.argv.includes("language-notice")) fs.writeFileSync(${JSON.stringify(started)}, "");`;
+    pc.env = withGitPreload(pc, "start", "return native(command, args, options);", setupText).env;
+    pc.hook();
+    assert.equal(fs.existsSync(started), isStarted);
   });
 }
 

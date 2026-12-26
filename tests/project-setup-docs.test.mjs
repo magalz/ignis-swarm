@@ -170,4 +170,5 @@ test("skills/ignis-project-setup checks the language servers after the detection
   ].map((command) => content.indexOf(command));
   assert.ok(places.every((place, index) => place > (places[index - 1] ?? -1)), `missing or in another order: ${places}`);
   assert.ok(content.includes("Never install a language server yourself"));
+  assert.ok(content.includes("the ids of the `missing` or `broken` languages you asked about, never the `unknown` ones"));
 });

@@ -918,7 +918,8 @@ test("skills/ignis-plan checks the languages of the approved stack in Phase 0.5 
   const project = 'node "<plugin-root>/scripts/ignis-project.mjs"';
   for (const text of [
     `${project} languages --stack "<approved stack>" --json --cwd "<repo root>"`,
-    `${project} languages --stack "<approved stack>" --answer shown --cwd "<repo root>"`,
+    `${project} languages --stack <ids> --answer shown --cwd "<repo root>"`,
+    "the ids of the `missing` or `broken` languages you showed, never the `unknown` ones",
     "never wait for an installation",
   ]) {
     assert.ok(phase.includes(text), `Step 5 must contain: ${text}`);
