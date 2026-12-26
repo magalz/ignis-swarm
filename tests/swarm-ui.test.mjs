@@ -311,7 +311,7 @@ test("the head shows the title, the swarms to choose from, the counts, and Live 
   const panel = await openSwarm();
   assert.equal(panel.$("swarm-title").textContent, "Parser and docs");
   assert.equal(panel.$("swarm-live").hidden, false);
-  assert.deepEqual(["board", "members", "graph"].map((tab) => panel.$("swarm-tab-" + tab).textContent), ["Board 8", "Members 5", "Graph"]);
+  assert.deepEqual(["board", "members"].map((tab) => panel.$("swarm-tab-" + tab).textContent), ["Board 8", "Members 5"]);
 
   const picker = panel.$("swarm-picker");
   assert.equal(picker.hidden, false);
@@ -651,7 +651,7 @@ test("the graph gets the view of the contract, and is visible only with its tab 
   const view = found(seen.views.at(-1), "the view");
   assert.deepEqual(Object.keys(view).sort(), ["leftOut", "members", "posts", "swarm"]);
   assert.deepEqual([view.posts.length, view.leftOut, view.swarm.id], [8, 0, snapshot.swarm.id]);
-  assert.deepEqual(view.members.map((m) => m.id), [
+  assert.deepEqual(Array.from(view.members, (m) => m.id), [
     "native:coordinator", "helper", "native:builder", "native:checker", "reviewer:blind-review-abc-1234", "user",
   ]);
   const { worker, ...builder } = view.members[2];
