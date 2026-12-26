@@ -416,7 +416,7 @@ function codeIntelligenceLines({ server, managed, mcpls, found }) {
     `mcpls set up by the plugin: ${managed ? registration : "no"}`,
     `mcpls program: ${mcpls.path ?? "not found"}`,
   ];
-  if (!mcpls.available) lines.push(`to install mcpls: ${mcpls.install.command}`);
+  if (!mcpls.available) lines.push(`to install mcpls: ${mcpls.install.command}`, mcpls.install.note);
   return lines;
 }
 
