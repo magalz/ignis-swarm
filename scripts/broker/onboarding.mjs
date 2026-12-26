@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import "../lib/program-lookup.mjs";
-import { resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
+import { detectCli, resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
 import { boundedEcho, isPlainObject, parseJsonObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import {
   DEFAULT_AGY_GEMINI_MODEL,
@@ -54,7 +54,7 @@ export const VALID_PLAN_REVIEW_STRATEGIES = new Set([
   "native_subagent",
   "headless_always",
 ]);
-export { MODEL_SLUG_RE, VALID_REVIEW_EFFORTS };
+export { MODEL_SLUG_RE, VALID_REVIEW_EFFORTS, detectCli };
 export const VALID_PLAN_REVIEW_EFFORTS = VALID_REVIEW_EFFORTS;
 const MAX_CHAIN_PROBLEM_LENGTH = 160;
 const AGY_MODELS_TIMEOUT_MS = 15_000;
@@ -869,38 +869,6 @@ export function resetOnboarding(dataDir) {
   const next = defaultOnboardingState();
   writePrivateFileAtomic(onboardingPath(dataDir), JSON.stringify(next, null, 2));
   return next;
-}
-
-export function detectCli(cmd) {
-  if (process.platform === "win32") {
-    const resolved = resolveWindowsExecutable(cmd, process.env);
-    const ext = path.extname(resolved).toLowerCase();
-    const rawExts = (process.env.PATHEXT || ".EXE;.COM;.CMD;.BAT")
-      .split(";")
-      .map((e) => e.trim().toLowerCase())
-      .filter(Boolean);
-    const validExt = rawExts.includes(ext) || [".exe", ".com", ".cmd", ".bat"].includes(ext);
-    try {
-      if (validExt && path.basename(resolved) !== resolved && fs.statSync(resolved).isFile()) {
-        return { available: true, path: resolved };
-      }
-    } catch {}
-    return { available: false, path: null };
-  }
-
-  const res = spawnSync("which", [cmd], {
-    encoding: "utf8",
-    timeout: 2000,
-    windowsHide: true,
-  });
-  if (res.status !== 0 || !res.stdout) {
-    return { available: false, path: null };
-  }
-  const firstLine = res.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find(Boolean);
-  return { available: Boolean(firstLine), path: firstLine || null };
 }
 
 function compareModelSlugsDesc(a, b) {
