@@ -144,7 +144,7 @@ export function hideHome(text, home) {
   return text.replace(new RegExp(start + folders + PATH_END, WINDOWS ? "giu" : "gu"), "~");
 }
 
-export function cleanText(text, brokerFolder = null) {
+export function cleanText(text, brokerFolder) {
   const secrets = [...collectBrokerSecrets(brokerFolder), ...secretVariableValues()];
   const withoutSecrets = redactSecrets(redactSecretValues(stripVTControlCharacters(text), secrets));
   return hideHome(withoutSecrets, path.resolve(os.homedir())).replace(/\s+/g, " ").trim();
