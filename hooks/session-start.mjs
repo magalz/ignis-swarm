@@ -127,7 +127,7 @@ function buildProjectNotices(cwd, onboardingDone) {
     tracked = listTrackedStateFiles(root, { timeoutMs: 1500 });
   }
   if (Array.isArray(tracked) && tracked.length > 0) {
-    return [`[ignis-swarm][Project State Alert] git tracks files under ${shownDir}/; project state is ignored.`];
+    return { notices: [`[ignis-swarm][Project State Alert] git tracks files under ${shownDir}/; project state is ignored.`], canAskLanguages: false };
   }
 
   let state = null;
@@ -186,7 +186,8 @@ function buildProjectNotices(cwd, onboardingDone) {
     }
   }
 
-  return notices;
+  const canAskLanguages = state?.setup === "done" && !state.codeIntelligence?.never && tracked?.length === 0;
+  return { notices, canAskLanguages };
 }
 
 function killChild(child) {
@@ -574,11 +575,12 @@ async function main() {
   }
 
   let projectNotices = [];
+  let canAskLanguages = false;
   if (interactive) {
     try {
-      projectNotices = buildProjectNotices(cwd, onboardingDone);
+      ({ notices: projectNotices, canAskLanguages } = buildProjectNotices(cwd, onboardingDone));
     } catch {}
-    if (onboardingDone && onboarding.codeIntelligence?.server === "mcpls") {
+    if (canAskLanguages && onboardingDone && onboarding.codeIntelligence?.server === "mcpls") {
       checks.push(track("languages", checkLanguageNotice(cwd)));
     }
   }

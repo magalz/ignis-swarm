@@ -258,8 +258,13 @@ for (const [name, answer] of [
   test(`a ${name} git gives no notice and no error at session start`, (t) => {
     const pc = computer(t, { files: sources("go", 3) });
     const before = pc.stateText();
-    pc.env = withGitPreload(pc, `${name}-git`, answer).env;
+    const asked = path.join(pc.root, "git.asked");
+    const onlyInCheck = `if (!process.argv.includes("language-notice")) return native(command, args, options);
+  fs.writeFileSync(${JSON.stringify(asked)}, "");
+  ${answer}`;
+    pc.env = withGitPreload(pc, `${name}-git`, onlyInCheck).env;
     assert.equal(pc.hook(), null);
+    assert.equal(fs.existsSync(asked), true, "the check never asked git");
     assert.equal(pc.stateText(), before);
   });
 }

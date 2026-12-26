@@ -247,13 +247,15 @@ function parseStack(text) {
   };
 }
 
-function recordAnswer(cwd, state, { never = false, ids = [] }) {
+function recordAnswer(cwd, { never = false, ids = [], isAllowed = () => true }) {
+  const { state } = readProjectState(cwd);
+  if (state === null) throw new Error("project setup has not run here, so the answer was not saved");
   const current = state.codeIntelligence ?? NO_ANSWERS;
-  const next = { never: current.never || never, answered: [...new Set([...current.answered, ...ids])] };
-  if (next.never !== current.never || next.answered.length !== current.answered.length) {
-    writeProjectState(cwd, { codeIntelligence: next });
-  }
-  return next;
+  if (!isAllowed(state)) return { answers: current, added: [] };
+  const added = ids.filter((id) => !current.answered.includes(id));
+  const answers = { never: current.never || never, answered: [...current.answered, ...added] };
+  if (answers.never !== current.never || added.length > 0) writeProjectState(cwd, { codeIntelligence: answers });
+  return { answers, added };
 }
 
 function languageServerChoice() {
@@ -276,15 +278,13 @@ async function cmdLanguages(flags, positional) {
   }
   const cwd = resolveCwd(flags);
   const root = resolveWorkspaceRoot(cwd);
-  const { ids, unknown } =
-    flags.stack === undefined ? { ids: detectLanguageIds(root, DETECT_TIMEOUT_MS), unknown: [] } : parseStack(flags.stack);
+  const { ids, unknown } = flags.stack === undefined ? { ids: null, unknown: [] } : parseStack(flags.stack);
+  const languageIds = () => ids ?? detectLanguageIds(root, DETECT_TIMEOUT_MS);
   const unknownLines = unknown.length === 0 ? [] : [`Not in the list, so not checked: ${unknown.map((name) => boundedEcho(name)).join(", ")}`];
 
   if (flags.answer !== undefined) {
     assertStateWritable(root);
-    const { state } = readProjectState(cwd);
-    if (state === null) throw new Error("project setup has not run here, so the answer was not saved");
-    const answers = recordAnswer(cwd, state, flags.answer === "never" ? { never: true } : { ids });
+    const { answers } = recordAnswer(cwd, flags.answer === "never" ? { never: true } : { ids: languageIds() });
     output(Boolean(flags.json), answers, [
       `answered: ${listOrNone(answers.answered)}`,
       `never ask: ${answers.never ? "yes" : "no"}`,
@@ -296,7 +296,7 @@ async function cmdLanguages(flags, positional) {
   const state = listTrackedStateFiles(root)?.length === 0 ? readProjectState(cwd).state : null;
   const { never } = state?.codeIntelligence ?? NO_ANSWERS;
   const { enabled, reason } = languageServerChoice();
-  const languages = enabled ? await checkLanguages(ids) : [];
+  const languages = enabled ? await checkLanguages(languageIds()) : [];
   const found = languages.length === 0 ? ["No language of the list was found."] : languages.flatMap(languageLines);
   const lines = enabled ? [...found, ...unknownLines] : [`Nothing was checked: ${reason}`];
   output(Boolean(flags.json), { enabled, never, languages }, lines);
@@ -304,17 +304,19 @@ async function cmdLanguages(flags, positional) {
 }
 
 function languageNotice(cwd) {
-  const timeLeft = () => Math.floor(NOTICE_BUDGET_MS - performance.now());
+  const inTime = (run) => {
+    const timeoutMs = Math.floor(NOTICE_BUDGET_MS - performance.now());
+    return timeoutMs > 0 ? run(timeoutMs) : null;
+  };
+  const isAllowed = (state) => state?.setup === "done" && !state.codeIntelligence?.never;
   const { root, state } = readProjectState(cwd);
-  const { never, answered } = state?.codeIntelligence ?? NO_ANSWERS;
-  if (state?.setup !== "done" || never || !languageServerChoice().enabled || timeLeft() <= 0) return null;
-  if (listTrackedStateFiles(root, { timeoutMs: timeLeft() })?.length !== 0 || timeLeft() <= 0) return null;
+  if (!isAllowed(state) || !languageServerChoice().enabled) return null;
+  if (inTime((timeoutMs) => listTrackedStateFiles(root, { timeoutMs }))?.length !== 0) return null;
 
-  const newIds = detectLanguageIds(root, timeLeft()).filter((id) => !answered.includes(id));
-  const missing = findPrograms(newIds).filter(({ found }) => !found);
-  if (missing.length === 0 || timeLeft() <= 0) return null;
-  const ids = missing.map(({ id }) => id);
-  recordAnswer(cwd, state, { ids });
+  const programs = findPrograms(inTime((timeoutMs) => detectLanguageIds(root, timeoutMs)) ?? []).filter(({ found }) => !found);
+  const ids = inTime(() => recordAnswer(cwd, { ids: programs.map(({ id }) => id), isAllowed }).added) ?? [];
+  if (ids.length === 0) return null;
+  const missing = programs.filter(({ id }) => ids.includes(id));
 
   const names = new Intl.ListFormat("en").format(missing.map(({ label }) => label));
   const installs = missing

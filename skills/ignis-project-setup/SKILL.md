@@ -160,7 +160,7 @@ For example:
 
 The tracker entry shape and the local-backlog form are in step 6, choice 2.
 
-When step 3 asked about language servers, record the answer now. `<ids>` are the `id` values you showed, separated by commas, and `<answer>` is `shown`, `later` or `never`:
+When step 3 asked about language servers, record the answer now. `<ids>` are the ids of the `missing` or `broken` languages you asked about, never the `unknown` ones, separated by commas, and `<answer>` is `shown`, `later` or `never`:
 
 ```bash
 node "<cli>" languages --stack <ids> --answer <answer> --cwd "<root>"
