@@ -7,6 +7,7 @@ import {
   defaultOnboardingState,
   loadOnboardingWithDiagnostics,
 } from "./broker/onboarding.mjs";
+import { keyNotices, withKeyVariable } from "./lib/cli-credentials.mjs";
 import { isMainModule, pause } from "./lib/common.mjs";
 import {
   DEFAULT_TIMEOUT_MS,
@@ -370,6 +371,7 @@ function buildPlanStepInvocation(step, opts, planText) {
       cwd: opts.cwd,
       input: stdinPayload,
       timeoutMs: opts.timeoutMs,
+      planOnly: opts.planOnly,
       isolateCwd: provider === "codex" || executionBackendOf(step) === "agy",
     },
   };
@@ -555,7 +557,13 @@ function resolvePlanExecution(rawOpts) {
     steps = [buildExplicitStep(opts, planReview)];
   }
 
-  return { opts, planText, planBytes, steps };
+  const { planOnly } = onboarding.externalCli;
+  return {
+    opts: { ...opts, planOnly },
+    planText,
+    planBytes,
+    steps: steps.map((step) => withKeyVariable(step, planOnly)),
+  };
 }
 
 export function runPlanReview(rawOpts) {
@@ -684,6 +692,7 @@ async function main() {
   } finally {
     process.off("SIGTERM", onSigterm);
   }
+  if (!opts.json) process.stderr.write(keyNotices(result.attempts));
   process.stdout.write(formatPlanCliOutput(opts, result));
 }
 

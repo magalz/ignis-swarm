@@ -406,6 +406,7 @@ test("onboarding --get on a fresh install returns the defaults", () => {
     });
     assert.deepEqual(initial.executionModes, { paidPlan: null });
     assert.deepEqual(initial.updateAlerts, { enabled: false });
+    assert.deepEqual(initial.externalCli, { planOnly: false });
     assert.deepEqual(initial.workers, {
       enabled: false,
       provider: "deepseek",
@@ -654,6 +655,10 @@ const REJECTED = [
   ["updateAlerts not an object", { updateAlerts: true }, /updateAlerts.*object/],
   ["updateAlerts.enabled not a boolean", { updateAlerts: { enabled: "yes" } }, /updateAlerts\.enabled.*boolean/],
   ["updateAlerts unknown nested key", { updateAlerts: { enabled: true, extra: 1 } }, /unknown key.*updateAlerts\.extra/],
+  ["externalCli not an object", { externalCli: true }, /externalCli.*object/],
+  ["externalCli null", { externalCli: null }, /externalCli.*object/],
+  ["externalCli.planOnly not a boolean", { externalCli: { planOnly: "yes" } }, /externalCli\.planOnly.*boolean/],
+  ["externalCli unknown nested key", { externalCli: { planOnly: true, extra: 1 } }, /unknown key.*externalCli\.extra/],
   ["workers not an object", { workers: true }, /workers.*object/],
   ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
   ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode, anthropic/],
@@ -1948,6 +1953,36 @@ test("loadOnboardingState requires strict boolean true for updateAlerts.enabled"
     fs.mkdirSync(iso.dirs.brokerData, { recursive: true });
     fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, updateAlerts: { enabled: true } }));
     assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).updateAlerts, { enabled: true });
+  });
+});
+
+test("loadOnboardingState reads externalCli.planOnly as true only when it is the boolean true", () => {
+  for (const [stored, planOnly] of [
+    [{ externalCli: { planOnly: true } }, true],
+    [{ externalCli: { planOnly: false } }, false],
+    [{ externalCli: { planOnly: "true" } }, false],
+    [{ externalCli: { planOnly: 1 } }, false],
+    [{ externalCli: {} }, false],
+    [{ externalCli: null }, false],
+    [{ externalCli: "planOnly" }, false],
+    [{}, false],
+  ]) {
+    withIso((iso) => {
+      fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, ...stored }));
+      assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).externalCli, { planOnly }, JSON.stringify(stored));
+    });
+  }
+});
+
+test("a saved externalCli.planOnly stays when other answers are saved, and can be turned off", () => {
+  withIso((iso) => {
+    const dataDir = iso.dirs.brokerData;
+    saveOnboardingState(dataDir, { externalCli: { planOnly: true } });
+    for (const patch of [{ memtrace: { enabled: true } }, { externalCli: {} }, { externalCli: null }, { externalCli: [] }]) {
+      assert.deepEqual(saveOnboardingState(dataDir, patch).externalCli, { planOnly: true }, JSON.stringify(patch));
+    }
+    assert.deepEqual(saveOnboardingState(dataDir, { externalCli: { planOnly: false } }).externalCli, { planOnly: false });
+    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile(iso), "utf8")).externalCli, { planOnly: false });
   });
 });
 

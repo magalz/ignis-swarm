@@ -74,6 +74,7 @@ const STATE_KEYS = new Set([
   "planReview",
   "executionModes",
   "updateAlerts",
+  "externalCli",
   "workers",
 ]);
 
@@ -111,6 +112,9 @@ export function defaultOnboardingState() {
     },
     updateAlerts: {
       enabled: false,
+    },
+    externalCli: {
+      planOnly: false,
     },
     workers: {
       enabled: false,
@@ -472,6 +476,9 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
     updateAlerts: {
       enabled: raw.updateAlerts?.enabled === true,
     },
+    externalCli: {
+      planOnly: raw.externalCli?.planOnly === true,
+    },
     workers: {
       enabled:
         typeof raw.workers?.enabled === "boolean"
@@ -666,6 +673,10 @@ export function saveOnboardingState(dataDir, patch = {}) {
       ...current.updateAlerts,
       ...(isPlainObject(patch.updateAlerts) ? patch.updateAlerts : {}),
     },
+    externalCli: {
+      ...current.externalCli,
+      ...(isPlainObject(patch.externalCli) ? patch.externalCli : {}),
+    },
     workers: mergeWorkers(current.workers, patch.workers),
   };
 
@@ -815,6 +826,7 @@ function firstInputError(input) {
       [["enabled", isBoolean, "a boolean"]],
       true
     ) ||
+    validateSection(input.externalCli, "externalCli", [["planOnly", isBoolean, "a boolean"]], true) ||
     validateSection(
       input.workers,
       "workers",

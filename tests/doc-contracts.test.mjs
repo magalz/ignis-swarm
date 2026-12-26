@@ -224,6 +224,7 @@ test("skills/ignis-onboarding has neutral option lines and a valid JSON save exa
       }
     }
     assert.equal(typeof parsed.updateAlerts?.enabled, "boolean");
+    assert.equal(typeof parsed.externalCli?.planOnly, "boolean");
     assert.equal(typeof parsed.workers?.enabled, "boolean");
     assert.equal(parsed.workers?.provider, "deepseek");
     assert.equal(parsed.workers?.defaultModel, "deepseek-flash");

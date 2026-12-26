@@ -8,8 +8,9 @@ import "./program-lookup.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../../hooks/lib.mjs";
 import { redactSecrets } from "../../hooks/post-tool-use.mjs";
 import { endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
-import { brokerHome } from "../broker/config.mjs";
-import { detectCli } from "../broker/onboarding.mjs";
+import { brokerDataDir, brokerHome } from "../broker/config.mjs";
+import { detectCli, loadOnboardingState } from "../broker/onboarding.mjs";
+import { keyVariableField, withKeyVariable, withoutKeyVariables } from "./cli-credentials.mjs";
 import { isPlainObject } from "./common.mjs";
 import {
   executionBackendOf,
@@ -602,6 +603,14 @@ function agyNotStarted(error) {
   };
 }
 
+export function readPlanOnly() {
+  try {
+    return loadOnboardingState(brokerDataDir(brokerHome())).externalCli.planOnly;
+  } catch {
+    return false;
+  }
+}
+
 function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOptions, cleanupDirs) {
   const mode = invokeOptions?.mode || "blind";
   const isAcceptance = mode === "acceptance";
@@ -634,8 +643,9 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
     };
   }
 
+  const planEnv = invokeOptions?.planOnly ? { env: withoutKeyVariables(backend) } : {};
   if (backend === "codex") {
-    const cliOptions = { ...invokeOptions, input: formatCodexStdin(prompt, invokeOptions?.input) };
+    const cliOptions = { ...invokeOptions, ...planEnv, input: formatCodexStdin(prompt, invokeOptions?.input) };
     if (isAcceptance || !invokeOptions?.isolateCwd) {
       return {
         cmd,
@@ -657,14 +667,14 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
 
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-mcp-"));
   cleanupDirs.push(configDir);
-  const cliOptions = { ...invokeOptions, input: wrapUntrustedInput(invokeOptions?.input) };
+  const cliOptions = { ...invokeOptions, ...planEnv, input: wrapUntrustedInput(invokeOptions?.input) };
   if (isAcceptance) {
     const checks = invokeOptions.checks ?? [];
     const { mcpConfigPath, reportPath } = writeReviewToolsFiles(configDir, { root: invokeOptions.cwd, checks });
     return {
       cmd,
       args: buildClaudeAcceptanceArgs(prompt, model, effort, mcpConfigPath, checks),
-      cliOptions: { ...cliOptions, env: { ...process.env, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0" } },
+      cliOptions: { ...cliOptions, env: { ...(planEnv.env ?? process.env), CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0" } },
       reportPath,
     };
   }
@@ -953,7 +963,7 @@ export async function runSmokeTestAsync(options) {
   return readSmokeAnswer(shown, await invokeBackendAsync(...call));
 }
 
-function smokeTestCall({ backend, model = null, effort = null, cwd = process.cwd(), timeoutMs, openGateway } = {}) {
+function smokeTestCall({ backend, model = null, effort = null, cwd = process.cwd(), timeoutMs, planOnly = false, openGateway } = {}) {
   if (!SMOKE_BACKENDS.includes(backend)) {
     throw new Error(`--smoke-test requires --backend ${SMOKE_BACKENDS.join("|")}`);
   }
@@ -964,10 +974,16 @@ function smokeTestCall({ backend, model = null, effort = null, cwd = process.cwd
     cwd,
     input: "",
     timeoutMs: timeoutMs ?? DEFAULT_SMOKE_TIMEOUT_MS,
+    planOnly,
     ...(openGateway ? { openGateway } : {}),
   };
   return {
-    shown: { backend, model: usedModel, ...(backend === "claude" ? {} : effortField({ provider: backend }, effort)) },
+    shown: {
+      backend,
+      model: usedModel,
+      ...(backend === "claude" ? {} : effortField({ provider: backend }, effort)),
+      ...keyVariableField(withKeyVariable({ provider: backend }, planOnly)),
+    },
     call: [backend, SMOKE_PROMPT, usedModel, usedEffort, invokeOptions],
   };
 }
@@ -991,7 +1007,14 @@ function effortField({ provider }, effort) {
 
 function attemptOf(step, ok, reason) {
   const { provider, model, effort } = step;
-  return { provider, model: model ?? null, ...(isProviderStep(step) ? { effort: effort ?? null } : {}), ok, reason };
+  return {
+    provider,
+    model: model ?? null,
+    ...(isProviderStep(step) ? { effort: effort ?? null } : {}),
+    ok,
+    reason,
+    ...keyVariableField(step),
+  };
 }
 
 export function executeFallbackChain({

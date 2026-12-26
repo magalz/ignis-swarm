@@ -35,6 +35,7 @@ function sampleSettings(changes = {}) {
     planReview: { strategy: "disabled", fallbackChain: null, headlessBackend: null, headlessModel: null, effort: "medium" },
     executionModes: { paidPlan: null },
     updateAlerts: { enabled: false },
+    externalCli: { planOnly: false },
     workers: { enabled: true, provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: "high", maxWorkers: 4, sandbox: true },
     ...changes,
   };
@@ -467,6 +468,38 @@ test("only the changed sections are sent, and the answer is the new base", async
   check(labelled(section(panel, "more"), "Update alerts"));
   await save(panel);
   assert.deepEqual(lastPatch(panel), { updateAlerts: { enabled: true } });
+});
+
+test("the code review has a toggle to use the plan only, saved with its section", async () => {
+  const panel = await openSettings();
+  const planOnly = () => labelled(section(panel, "review"), "Use my plan only");
+  assert.equal(planOnly().checked, false);
+  assert.ok(
+    section(panel, "review").textContent.includes(
+      "Claude Code and Codex steps ignore API keys set on this computer, so a review never bills them.",
+    ),
+  );
+  check(planOnly());
+  assert.match(bar(panel).textContent, /1 section changed/);
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { externalCli: { planOnly: true } });
+  assert.equal(planOnly().checked, true);
+  check(planOnly(), false);
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { externalCli: { planOnly: false } });
+});
+
+test("a refused externalCli value is shown in the section of the code review", async () => {
+  const panel = await openSettings({
+    answers: {
+      save: () => {
+        throw new Error("externalCli.planOnly must be a boolean");
+      },
+    },
+  });
+  check(labelled(section(panel, "review"), "Use my plan only"));
+  await save(panel);
+  assert.match(section(panel, "review").textContent, /externalCli\.planOnly must be a boolean/);
 });
 
 test("Discard brings back what was read, and a change taken back is no change", async () => {

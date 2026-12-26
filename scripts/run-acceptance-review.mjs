@@ -14,6 +14,7 @@ import {
   reviewChainHash,
   reviewStatePath,
 } from "./broker/review-state.mjs";
+import { keyNotices, withKeyVariable } from "./lib/cli-credentials.mjs";
 import { isMainModule } from "./lib/common.mjs";
 import {
   collectChanges,
@@ -40,6 +41,7 @@ import {
   noVerdictReason,
   parseTimeoutMs,
   parseVerdict,
+  readPlanOnly,
   runSmokeTest,
   runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
@@ -706,7 +708,7 @@ function linkExternalSignal(externalSignal, abortController) {
   return () => externalSignal.removeEventListener("abort", onAbort);
 }
 
-function buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs, checks }) {
+function buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs, checks, planOnly }) {
   const isClaude = step.provider === "claude";
   const resolvedModel = isClaude ? step.model || DEFAULT_CLAUDE_CLI_MODEL : step.model || null;
   const resolvedEffort = isClaude ? step.effort || DEFAULT_PHASE4_EFFORT : step.effort ?? null;
@@ -723,6 +725,7 @@ function buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs, c
       cwd: root,
       input: stdinPayload,
       timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS + checksMs,
+      planOnly,
       ...(isClaude ? { checks } : {}),
     },
   };
@@ -832,10 +835,10 @@ function parseAcceptanceStepResult(step, resolvedModel, resolvedEffort, res) {
   };
 }
 
-function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, checks, snapshot }) {
+function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, checks, planOnly, snapshot }) {
   const pre = snapshotBeforeAcceptanceStep(root, env);
   if (!pre.ok) return pre.result;
-  const spec = buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs, checks });
+  const spec = buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs, checks, planOnly });
   const res = invokeBackend(spec.provider, spec.prompt, spec.model, spec.effort, spec.invokeOptions);
   const mutation = verifyAcceptanceWorkingTree(pre.before, { root, env, snapshot });
   if (mutation) return mutation;
@@ -844,11 +847,11 @@ function runAcceptanceStep(step, { root, env, reviewPayload, timeoutMs, checks, 
 
 async function runAcceptanceStepAsync(
   step,
-  { root, env, reviewPayload, timeoutMs, checks, snapshot, signal, onSpawn, onChunk }
+  { root, env, reviewPayload, timeoutMs, checks, planOnly, snapshot, signal, onSpawn, onChunk }
 ) {
   const pre = snapshotBeforeAcceptanceStep(root, env);
   if (!pre.ok) return pre.result;
-  const spec = buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs, checks });
+  const spec = buildAcceptanceStepInvocation(step, { root, reviewPayload, timeoutMs, checks, planOnly });
   const res = await invokeBackendAsync(spec.provider, spec.prompt, spec.model, spec.effort, {
     ...spec.invokeOptions,
     signal,
@@ -958,6 +961,7 @@ function resolveAcceptanceExecution(rawOpts) {
         effort: opts.effort ?? (opts.backend === "claude" ? DEFAULT_PHASE4_EFFORT : null),
         cwd: opts.cwd,
         timeoutMs: opts.timeoutMs ?? DEFAULT_SMOKE_TIMEOUT_MS,
+        planOnly: readPlanOnly(),
       },
     };
   }
@@ -993,10 +997,11 @@ function resolveAcceptanceExecution(rawOpts) {
   const configuredSteps = resolved.steps;
   const shouldPersist =
     opts.backend === "auto" || configuredSteps.some((step) => step.provider === opts.backend);
+  const { planOnly } = onboarding.externalCli;
   const effectiveSteps =
     opts.backend === "auto" && resolved.mode === "unconfigured"
       ? []
-      : resolveEffectiveSteps(opts, configuredSteps);
+      : resolveEffectiveSteps(opts, configuredSteps).map((step) => withKeyVariable(step, planOnly));
 
   let explicitPlan = null;
   if (opts.plan !== null) {
@@ -1140,6 +1145,7 @@ function resolveAcceptanceExecution(rawOpts) {
     extracted,
     plan,
     checks,
+    planOnly,
     reviewPayload,
   };
 }
@@ -1158,6 +1164,7 @@ export function runAcceptanceReview(rawOpts) {
     extracted,
     plan,
     checks,
+    planOnly,
     reviewPayload,
   } = resolved;
 
@@ -1173,6 +1180,7 @@ export function runAcceptanceReview(rawOpts) {
         reviewPayload,
         timeoutMs: opts.timeoutMs,
         checks,
+        planOnly,
         snapshot: extracted.snapshot,
       }),
   });
@@ -1202,6 +1210,7 @@ export async function runAcceptanceReviewAsync(rawOpts) {
     extracted,
     plan,
     checks,
+    planOnly,
     reviewPayload,
   } = resolved;
 
@@ -1245,6 +1254,7 @@ export async function runAcceptanceReviewAsync(rawOpts) {
           reviewPayload,
           timeoutMs: opts.timeoutMs,
           checks,
+          planOnly,
           snapshot: extracted.snapshot,
           signal,
           onSpawn: (pid) => recorder.setChildPid(pid),
@@ -1339,6 +1349,7 @@ async function main() {
   } finally {
     process.off("SIGTERM", onSigterm);
   }
+  if (!opts.json) process.stderr.write(keyNotices(result.attempts));
   process.stdout.write(formatAcceptanceCliOutput(opts, result));
   if (result.stateError) {
     process.stderr.write(

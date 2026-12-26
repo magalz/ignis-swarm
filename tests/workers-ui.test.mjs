@@ -1919,6 +1919,34 @@ test("the chain of a review names provider, model and effort of a provider step"
   ]);
 });
 
+test("a review says which key it may bill, only with a name of the fixed list", async () => {
+  const names = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY", "<b>x</b>", ["CODEX_API_KEY"], undefined];
+  const board = await showBoard((snapshot) => {
+    const step = { provider: "claude", model: "opus", effort: null };
+    const worker = snapshot.workers.find((w) => w.id === "reviewer:blind-1");
+    Object.assign(worker, { state: "passed", keyVariable: "ANTHROPIC_API_KEY" });
+    snapshot.workers.find((w) => w.id === "reviewer:plan-2").keyVariable = "<b>x</b>";
+    snapshot.selectedId = worker.id;
+    const attempts = names.map((keyVariable, stepIndex) => ({ stepIndex, status: "failed", reason: "no answer", keyVariable }));
+    snapshot.selected = {
+      worker,
+      events: [],
+      diff: null,
+      review: { runId: "blind-1", role: "blind", chain: names.map(() => step), currentStepIndex: 0, attempts },
+    };
+  });
+  const steps = board.document.getElementById("pane-feed").querySelectorAll(".chain-step");
+  assert.deepEqual(steps.map((step) => step.children[1].textContent), [
+    "failed · may bill ANTHROPIC_AUTH_TOKEN · no answer",
+    "failed · may bill ANTHROPIC_API_KEY · no answer",
+    "failed · may bill CODEX_API_KEY · no answer",
+    ...names.slice(3).map(() => "failed · no answer"),
+  ]);
+  const meta = (id) => board.card(id).querySelector(".worker-meta").textContent;
+  assert.match(meta("reviewer:blind-1"), / · may bill ANTHROPIC_API_KEY$/);
+  assert.doesNotMatch(meta("reviewer:plan-2"), /may bill|<b>/);
+});
+
 for (const [state, expected] of [
   ["running", ["failed", "current", "pending"]],
   ["starting", ["failed", "current", "pending"]],

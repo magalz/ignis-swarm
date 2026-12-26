@@ -42,6 +42,8 @@ import { READY_PROVIDER_IDS, providerOf } from "../scripts/workers/providers/ind
 import { openReviewGateway } from "../scripts/workers/review-gateway.mjs";
 import { killIfOwn, mk, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
 
+for (const name of ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CODEX_API_KEY"]) delete process.env[name];
+
 const REVIEW_TOOLS_URL = new URL("../scripts/lib/review-tools.mjs", import.meta.url).href;
 
 function withTempDir(fn) {
