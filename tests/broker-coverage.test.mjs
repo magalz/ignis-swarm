@@ -167,6 +167,24 @@ test("describe, call, status and restart work over the HTTP API against a mock s
   assert.equal(ctx.callCount(), 2);
 });
 
+test("the text and the JSON of status show how often each tool was called", { timeout: 120_000 }, (t) => {
+  const { cli } = setup(t);
+  const callLines = () => cli("status").stdout.split(/\r?\n/).filter((line) => line.includes("calls="));
+  startDaemon({ cli, readInfo: () => null });
+  assert.deepEqual(callLines(), []);
+
+  assert.equal(cli("call", "demo", "missing").status, 1);
+  assert.equal(cli("call", "demo", "echo").status, 0);
+  assert.equal(cli("call", "demo", "echo").status, 0);
+
+  assert.deepEqual(JSON.parse(cli("status", "--json").stdout).calls, [
+    { server: "demo", tool: "echo", count: 2 },
+    { server: "demo", tool: "missing", count: 1 },
+  ]);
+  assert.deepEqual(callLines(), ["  demo/echo calls=2", "  demo/missing calls=1"]);
+  assert.match(cli("status").stdout, /state=\w+ active=\d+\r?\n {2}demo\/echo calls=2/);
+});
+
 test("a daemon killed hard is replaced on the next CLI call, which succeeds exactly once", { timeout: 150_000 }, async (t) => {
   const ctx = setup(t);
   const first = ctx.cli("call", "demo", "echo");
