@@ -239,7 +239,7 @@ test("a reason hides the value of a variable with a secret name, also when the t
 });
 
 const POSIX_HOME = "/home/alice";
-const UNC_HOME = String.raw`\server\share\alice`;
+const UNC_HOME = String.raw`\\server\share\alice`;
 const DRIVE_HOME = String.raw`C:\Users\alice`;
 const HOME_CASES = [
   [POSIX_HOME, "open '/home/alice/x'", "open '~/x'"],
@@ -250,10 +250,10 @@ const HOME_CASES = [
   [POSIX_HOME, "/var/backups/home/alice/x", "/var/backups/home/alice/x"],
   [POSIX_HOME, "/srv/caf\u00e9/home/alice/x", "/srv/caf\u00e9/home/alice/x"],
   [POSIX_HOME, "/home/alice2 /home/alice.bak /home/alice-old", "/home/alice2 /home/alice.bak /home/alice-old"],
-  [UNC_HOME, String.raw`open '\server\share\alice\x'`, String.raw`open '~\x'`],
+  [UNC_HOME, String.raw`open '\\server\share\alice\x'`, String.raw`open '~\x'`],
   [UNC_HOME, "file://server/share/alice/x", "file:~/x"],
   [UNC_HOME, String.raw`D:\server\share\alice\x`, String.raw`D:\server\share\alice\x`],
-  [DRIVE_HOME, String.raw`'C:\Users\alice\x' 'C:\Users\alice\x' file:///C:/Users/alice/x`, String.raw`'~\x' '~\x' file:///~/x`],
+  [DRIVE_HOME, String.raw`'C:\Users\alice\x' 'C:\\Users\\alice\\x' file:///C:/Users/alice/x`, String.raw`'~\x' '~\\x' file:///~/x`],
   ["/", "/usr/bin", "/usr/bin"],
 ];
 
