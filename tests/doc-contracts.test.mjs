@@ -911,3 +911,16 @@ test("the skills and the worker brief point to the code-intelligence reference, 
     assert.ok(readRepoFile(...file.split("/")).includes(pointer), `${file} must point to ${pointer}`);
   }
 });
+
+test("skills/ignis-plan checks the languages of the approved stack in Phase 0.5 and does not wait", () => {
+  const skill = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  const phase = skill.slice(skill.indexOf("## Step 5"), skill.indexOf("## Step 6"));
+  const project = 'node "<plugin-root>/scripts/ignis-project.mjs"';
+  for (const text of [
+    `${project} languages --stack "<approved stack>" --json --cwd "<repo root>"`,
+    `${project} languages --stack "<approved stack>" --answer shown --cwd "<repo root>"`,
+    "never wait for an installation",
+  ]) {
+    assert.ok(phase.includes(text), `Step 5 must contain: ${text}`);
+  }
+});
