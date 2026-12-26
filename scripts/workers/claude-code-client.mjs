@@ -1,7 +1,7 @@
 import path from "node:path";
-import { checkInit, ClaudeCodeError, openClaudeCode } from "./claude-code-cli.mjs";
-import { redactSecretValues, WorkerError } from "./constants.mjs";
-import { PROVIDER_KEY_NAMES } from "./providers/index.mjs";
+import { extractText } from "./acp-client.mjs";
+import { checkInit, ClaudeCodeError, CLOSED_MESSAGE, openClaudeCode } from "./claude-code-cli.mjs";
+import { WorkerError } from "./constants.mjs";
 
 const TOOL_KINDS = {
   Read: "read",
@@ -10,31 +10,18 @@ const TOOL_KINDS = {
   Edit: "edit",
   Write: "edit",
 };
-const SECRET_ENV_NAMES = new Set([...PROVIDER_KEY_NAMES, "ANTHROPIC_AUTH_TOKEN"]);
-const LIMIT_RE = /\blimit\b|\bquota\b/i;
-const MAX_CONTENT_DEPTH = 100;
+const MASKED_HELD_CHARS = 8;
 
 function toCount(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function extractText(content, depth = 0) {
-  if (typeof content === "string") return content;
-  if (!content || typeof content !== "object" || depth >= MAX_CONTENT_DEPTH) return "";
-  if (Array.isArray(content)) {
-    return content.map((item) => extractText(item, depth + 1)).join("");
-  }
-  if (typeof content.text === "string") return content.text;
-  if (content.content !== undefined) return extractText(content.content, depth + 1);
-  return "";
-}
-
 function resultUsage(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const input = toCount(raw.input_tokens ?? raw.inputTokens);
-  const cacheCreation = toCount(raw.cache_creation_input_tokens ?? raw.cacheCreationInputTokens);
-  const cacheRead = toCount(raw.cache_read_input_tokens ?? raw.cacheReadInputTokens);
-  const output = toCount(raw.output_tokens ?? raw.outputTokens);
+  const input = toCount(raw.input_tokens);
+  const cacheCreation = toCount(raw.cache_creation_input_tokens);
+  const cacheRead = toCount(raw.cache_read_input_tokens);
+  const output = toCount(raw.output_tokens);
   const inputTokens = input + cacheCreation + cacheRead;
   return {
     inputTokens,
@@ -57,14 +44,6 @@ function isoFromSeconds(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
   const date = new Date(value * 1000);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
-function secretValues(env = process.env) {
-  const values = [];
-  for (const [name, value] of Object.entries(env || {})) {
-    if (typeof value === "string" && value && SECRET_ENV_NAMES.has(name.toUpperCase())) values.push(value);
-  }
-  return values;
 }
 
 export class ClaudeCodeWorkerClient {
@@ -95,20 +74,17 @@ export class ClaudeCodeWorkerClient {
     this.onExit = typeof onExit === "function" ? onExit : () => {};
     this.hello = null;
     this._client = null;
+    this._opening = null;
+    this._abort = new AbortController();
     this._started = false;
     this._closing = false;
     this._closed = null;
     this._seq = 0;
     this._turn = null;
     this._messageId = null;
-    this._streamedText = new Set();
-    this._unidentifiedText = false;
-    this._lastResetsAt = null;
-    this._secrets = secretValues(process.env);
-  }
-
-  _redact(text) {
-    return redactSecretValues(String(text ?? ""), this._secrets);
+    this._streamedId = null;
+    this._held = { type: null, text: "" };
+    this._rejectedUntil = null;
   }
 
   _emit(type, data) {
@@ -116,7 +92,11 @@ export class ClaudeCodeWorkerClient {
       seq: ++this._seq,
       ts: new Date().toISOString(),
       type,
-      data,
+      data: JSON.parse(
+        JSON.stringify(data, (_, value) =>
+          typeof value === "string" ? this._client.redact(value) : value,
+        ),
+      ),
     };
     try {
       this.onEvent(event);
@@ -126,6 +106,7 @@ export class ClaudeCodeWorkerClient {
   _finishTurn(finish) {
     const turn = this._turn;
     if (!turn) return;
+    this._releaseText();
     this._turn = null;
     finish(turn);
   }
@@ -139,31 +120,42 @@ export class ClaudeCodeWorkerClient {
     }
   }
 
+  _showText(type, text) {
+    if (this._held.type !== type) this._releaseText();
+    const { shown, held } = this._client.splitText(this._held.text + text);
+    this._held = { type, text: held };
+    if (shown) this._emit(type, { text: shown });
+  }
+
+  _releaseText() {
+    const { type, text } = this._held;
+    this._held = { type: null, text: "" };
+    if (text) this._emit(type, { text: text.length >= MASKED_HELD_CHARS ? "***" : text });
+  }
+
   _handleStream(event) {
     if (!event || typeof event !== "object") return;
     if (event.type === "message_start") {
-      const id = event.message && typeof event.message.id === "string" ? event.message.id : null;
-      this._messageId = id || null;
+      this._messageId = event.message?.id ?? null;
       return;
     }
     if (event.type !== "content_block_delta") return;
     const delta = event.delta;
     if (!delta || typeof delta !== "object") return;
     if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
-      if (this._messageId) this._streamedText.add(this._messageId);
-      else this._unidentifiedText = true;
-      this._emit("message", { text: delta.text });
+      this._streamedId = this._messageId;
+      this._showText("message", delta.text);
       return;
     }
     if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
-      this._emit("thought", { text: delta.thinking });
+      this._showText("thought", delta.thinking);
     }
   }
 
   _handleToolUse(block) {
     const name = typeof block.name === "string" ? block.name : "";
     const rawInput = block.input && typeof block.input === "object" ? block.input : null;
-    const candidate = rawInput ? (rawInput.file_path ?? rawInput.path ?? rawInput.notebook_path) : null;
+    const candidate = rawInput ? (rawInput.file_path ?? rawInput.path) : null;
     this._emit("tool_call", {
       toolCallId: typeof block.id === "string" ? block.id : null,
       title: name,
@@ -174,23 +166,20 @@ export class ClaudeCodeWorkerClient {
     });
   }
 
-  _handleAssistant(message) {
+  _handleAssistant({ message, error }) {
+    this._releaseText();
+    if (this._turn && typeof error === "string") this._turn.error = error;
     if (!message || typeof message !== "object") return;
-    const id = typeof message.id === "string" ? message.id : this._messageId;
-    const streamed = Boolean((id && this._streamedText.has(id)) || this._unidentifiedText);
+    const streamed = message.id === this._streamedId;
+    this._streamedId = null;
     const content = Array.isArray(message.content) ? message.content : [];
     for (const block of content) {
       if (!block || typeof block !== "object") continue;
-      if (block.type === "text") {
-        if (!streamed && typeof block.text === "string" && block.text) {
-          this._emit("message", { text: block.text });
-        }
-        continue;
+      if (block.type === "text" && !streamed && typeof block.text === "string" && block.text) {
+        this._emit("message", { text: block.text });
       }
       if (block.type === "tool_use") this._handleToolUse(block);
     }
-    if (id) this._streamedText.delete(id);
-    this._unidentifiedText = false;
   }
 
   _handleToolResults(message) {
@@ -222,23 +211,27 @@ export class ClaudeCodeWorkerClient {
       });
     }
     const extraUsage = Boolean(rate.isUsingOverage);
-    this._lastResetsAt = isoFromSeconds(rate.resetsAt);
+    this._rejectedUntil = rate.status === "rejected" ? isoFromSeconds(rate.resetsAt) : null;
+    if (this._turn) this._turn.errorCode = rate.errorCode;
     this._emit("info", { event: "plan_quota", windows, extraUsage });
     if (extraUsage && !this.allowExtraUsage) {
       this._finishTurn((turn) => turn.reject(new ClaudeCodeError("credits")));
-      this._client?.interrupt();
+      this._client.interrupt();
       void this.close();
-      return;
     }
-    if (rate.status === "rejected") {
-      this._finishTurn((turn) =>
-        turn.reject(new ClaudeCodeError("quota", null, this._lastResetsAt)),
-      );
-    }
+  }
+
+  _turnError(text) {
+    const { error, errorCode } = this._turn;
+    if (error === "authentication_failed") return new ClaudeCodeError("signed_out");
+    if (error === "billing_error" || errorCode === "credits_required") return new ClaudeCodeError("credits");
+    if (error === "rate_limit") return new ClaudeCodeError("quota", null, this._rejectedUntil);
+    return new ClaudeCodeError("failed", this._client.redact(text) || "Claude Code stopped with an error.");
   }
 
   _handleResult(result) {
     if (!this._turn) return;
+    this._releaseText();
     const usage = resultUsage(result.usage);
     if (usage) this._emit("usage", usage);
     if (result.is_error) {
@@ -246,30 +239,16 @@ export class ClaudeCodeWorkerClient {
         this._finishTurn((turn) => turn.resolve({ stopReason: "cancelled", usage, text: "" }));
         return;
       }
-      const text = this._redact(resultText(result));
-      if (/not logged in/i.test(text)) {
-        this._finishTurn((turn) => turn.reject(new ClaudeCodeError("signed_out")));
-        return;
-      }
-      if (LIMIT_RE.test(text)) {
-        this._finishTurn((turn) =>
-          turn.reject(new ClaudeCodeError("quota", null, this._lastResetsAt)),
-        );
-        return;
-      }
-      this._finishTurn((turn) =>
-        turn.reject(
-          new ClaudeCodeError("failed", text || "Claude Code stopped with an error."),
-        ),
-      );
+      const error = this._turnError(resultText(result));
+      this._finishTurn((turn) => turn.reject(error));
       return;
     }
-    const text = typeof result.result === "string" ? result.result : "";
+    const text = typeof result.result === "string" ? this._client.redact(result.result) : "";
     this._finishTurn((turn) => turn.resolve({ stopReason: "end_turn", usage, text }));
   }
 
   _handleMessage(message) {
-    if (!message || typeof message !== "object") return;
+    if (!this._client || this._closing) return;
     switch (message.type) {
       case "system":
         if (message.subtype === "init") this._handleInit(message);
@@ -278,7 +257,7 @@ export class ClaudeCodeWorkerClient {
         this._handleStream(message.event);
         return;
       case "assistant":
-        this._handleAssistant(message.message);
+        this._handleAssistant(message);
         return;
       case "user":
         this._handleToolResults(message.message);
@@ -295,11 +274,7 @@ export class ClaudeCodeWorkerClient {
   }
 
   _handleExit(info) {
-    const error =
-      info && info.error instanceof Error
-        ? info.error
-        : new ClaudeCodeError("failed", "Claude Code ended during the turn.");
-    this._finishTurn((turn) => turn.reject(error));
+    this._finishTurn((turn) => turn.reject(info.error));
     try {
       this.onExit(info);
     } catch {}
@@ -314,7 +289,7 @@ export class ClaudeCodeWorkerClient {
         'Claude Code workers only run with the permission mode "accept-edits".',
       );
     }
-    const client = await openClaudeCode({
+    this._opening = openClaudeCode({
       cwd: this.cwd,
       model: this.model,
       effort: this.effort,
@@ -322,14 +297,17 @@ export class ClaudeCodeWorkerClient {
       startupTimeoutMs: this.startupTimeoutMs,
       onEvent: (message) => this._handleMessage(message),
       onExit: (info) => this._handleExit(info),
+      signal: this._abort.signal,
     });
+    const client = await this._opening;
+    if (this._closing) throw new ClaudeCodeError("failed", CLOSED_MESSAGE);
     this._client = client;
     this.hello = client.hello;
     const offered = this.hello.models.find((entry) => entry.id === this.model);
     if (!offered) {
       await this.close();
       throw new ClaudeCodeError(
-        "credits",
+        "failed",
         "Claude Code does not offer this model. Choose another model.",
       );
     }
@@ -345,7 +323,7 @@ export class ClaudeCodeWorkerClient {
     }
     if (this._turn) throw new Error("Claude Code prompt already in flight");
     const promise = new Promise((resolve, reject) => {
-      this._turn = { resolve, reject, interrupted: false };
+      this._turn = { resolve, reject, interrupted: false, error: null, errorCode: null };
     });
     try {
       this._client.send(String(text ?? ""));
@@ -358,7 +336,7 @@ export class ClaudeCodeWorkerClient {
 
   async cancel() {
     const turn = this._turn;
-    if (!turn || !this._client) return;
+    if (!turn) return;
     turn.interrupted = true;
     this._client.interrupt();
   }
@@ -370,12 +348,10 @@ export class ClaudeCodeWorkerClient {
   }
 
   async _end() {
-    this._finishTurn((turn) =>
-      turn.reject(new ClaudeCodeError("failed", "Claude Code was closed.")),
-    );
-    const client = this._client;
-    this._client = null;
+    this._finishTurn((turn) => turn.reject(new ClaudeCodeError("failed", CLOSED_MESSAGE)));
+    this._abort.abort();
     try {
+      const client = await this._opening;
       await client?.close();
     } catch {}
   }
