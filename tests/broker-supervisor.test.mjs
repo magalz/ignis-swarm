@@ -917,8 +917,12 @@ test("a server request that reuses the id of a call does not hide its answer", a
 for (const stays of [false, true]) {
   test(`the CLI fallback times out on time when the program ${stays ? "still runs" : "has exited and its child holds the output"}`, async (t) => {
     const dir = mkTemp("ignis-cli-timeout-");
-    setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(dir));
     const pidFile = path.join(dir, "child.pid");
+    t.after(() => {
+      if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), dir);
+      removeTree(dir);
+    });
+    setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(dir));
     fs.writeFileSync(
       path.join(dir, "fake-memtrace.mjs"),
       `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
@@ -933,10 +937,6 @@ for (const stays of [false, true]) {
     t.after(() => {
       mock.restore();
       syncBuiltinESMExports();
-    });
-    t.after(() => {
-      if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), dir);
-      removeTree(dir);
     });
 
     const startedAt = performance.now();

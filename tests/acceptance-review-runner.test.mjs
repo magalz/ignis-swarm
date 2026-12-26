@@ -1433,7 +1433,7 @@ setInterval(() => {}, 1000);
     );
   });
 
-  it("a check that still ran when claude ended is in the result as not finished, and is stopped", async (t) => {
+  it("a check that still ran when claude ended is in the result as not finished, and is stopped", async () => {
     await withFixture(
       async ({ iso, repo, shimDir }) => {
         const pidFile = path.join(iso.dirs.root, "check.pid");
@@ -1457,14 +1457,17 @@ fs.writeSync(1, "Status: PASS\\n");
 process.exit(0);
 `
         );
-        const out = await inProcess(iso, { IGNIS_CLAUDE_CMD: claude }, () =>
-          runAcceptanceReviewAsync({ base: "base-ref", cwd: repo, checks })
-        );
-        const pid = Number.parseInt(fs.readFileSync(pidFile, "utf8"), 10);
-        t.after(() => killIfOwn(pid, pidFile));
-        assert.equal(out.verdict, "PASS", out.reason);
-        assert.deepEqual(out.checks, [{ name: "slow", exitCode: null, timedOut: false, durationMs: null }]);
-        await waitUntil("the check to end", () => !isPidAlive(pid), 5000);
+        const readPid = () => Number.parseInt(fs.readFileSync(pidFile, "utf8"), 10);
+        try {
+          const out = await inProcess(iso, { IGNIS_CLAUDE_CMD: claude }, () =>
+            runAcceptanceReviewAsync({ base: "base-ref", cwd: repo, checks })
+          );
+          assert.equal(out.verdict, "PASS", out.reason);
+          assert.deepEqual(out.checks, [{ name: "slow", exitCode: null, timedOut: false, durationMs: null }]);
+          await waitUntil("the check to end", () => !isPidAlive(readPid()), 5000);
+        } finally {
+          if (fs.existsSync(pidFile)) killIfOwn(readPid(), pidFile);
+        }
       },
       { routing: chainRouting([CLAUDE_STEP]) }
     );
