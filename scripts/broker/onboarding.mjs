@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import "../lib/program-lookup.mjs";
 import { detectCli, resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
+import { serverKindOf } from "../lib/code-intelligence.mjs";
 import { boundedEcho, isPlainObject, parseJsonObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import {
   DEFAULT_AGY_GEMINI_MODEL,
@@ -75,6 +76,7 @@ const STATE_KEYS = new Set([
   "executionModes",
   "updateAlerts",
   "externalCli",
+  "codeIntelligence",
   "workers",
 ]);
 
@@ -116,6 +118,9 @@ export function defaultOnboardingState() {
     externalCli: {
       planOnly: false,
     },
+    codeIntelligence: {
+      server: null,
+    },
     workers: {
       enabled: false,
       provider: "deepseek",
@@ -145,6 +150,16 @@ function isValidHeadlessModel(value) {
     value === null ||
     (typeof value === "string" && MODEL_SLUG_RE.test(value) && !isDisallowedReviewModel(value))
   );
+}
+
+function isServerChoice(value) {
+  return value === null || (typeof value === "string" && value.trim() !== "");
+}
+
+function normalizeCodeIntelligence({ codeIntelligence, memtrace }) {
+  if (codeIntelligence === undefined) return { server: memtrace?.enabled ? "memtrace" : null };
+  const server = codeIntelligence?.server ?? null;
+  return { server: isServerChoice(server) ? server : null };
 }
 
 function matches(value, pattern) {
@@ -479,6 +494,7 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
     externalCli: {
       planOnly: raw.externalCli?.planOnly === true,
     },
+    codeIntelligence: normalizeCodeIntelligence(raw),
     workers: {
       enabled:
         typeof raw.workers?.enabled === "boolean"
@@ -643,6 +659,12 @@ export function saveOnboardingState(dataDir, patch = {}) {
     mergedPlanReview.fallbackChain = null;
   }
 
+  const codeIntelligencePatch = isPlainObject(patch.codeIntelligence) ? patch.codeIntelligence : {};
+  const namesServer = codeIntelligencePatch.server !== undefined;
+  const { server } = current.codeIntelligence;
+  const turnsMemtrace = !namesServer && isBoolean(patch.memtrace?.enabled);
+  const followsMemtrace = turnsMemtrace && (patch.memtrace.enabled ? server === null : serverKindOf(server) === "memtrace");
+
   const merged = {
     ...current,
     ...patch,
@@ -650,6 +672,7 @@ export function saveOnboardingState(dataDir, patch = {}) {
     trackers: nextTrackers,
     memtrace: {
       ...current.memtrace,
+      ...(namesServer && patch.memtrace === undefined ? { enabled: serverKindOf(codeIntelligencePatch.server) === "memtrace" } : {}),
       ...(patch.memtrace && typeof patch.memtrace === "object" ? patch.memtrace : {}),
     },
     reviewRouting: {
@@ -677,6 +700,7 @@ export function saveOnboardingState(dataDir, patch = {}) {
       ...current.externalCli,
       ...(isPlainObject(patch.externalCli) ? patch.externalCli : {}),
     },
+    codeIntelligence: followsMemtrace ? undefined : { ...current.codeIntelligence, ...codeIntelligencePatch },
     workers: mergeWorkers(current.workers, patch.workers),
   };
 
@@ -827,6 +851,7 @@ function firstInputError(input) {
       true
     ) ||
     validateSection(input.externalCli, "externalCli", [["planOnly", isBoolean, "a boolean"]], true) ||
+    validateSection(input.codeIntelligence, "codeIntelligence", [["server", isServerChoice, "a server name or null"]], true) ||
     validateSection(
       input.workers,
       "workers",

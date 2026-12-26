@@ -228,6 +228,23 @@ How the broker behaves:
 - **Lifecycle.** `stop` ends the daemon, also one that hangs, waits for it and fails, naming its pid, if it survives. It also fails when it cannot confirm that the registered process is the daemon, and then leaves that process running and says what to do. The daemon is started with `--data-dir <dir>`, and the broker hard-kills only a daemon that serves the same data dir. Every `ignis-broker` command takes `--data-dir <dir>` (or `--data-dir=<dir>`), which wins over `IGNIS_BROKER_DATA`: `stop --data-dir <dir>` stops the daemon of that folder. The folder must be an absolute path; otherwise the command is refused, and nothing is started or stopped. A daemon started by an older version has no `--data-dir`: it is asked to shut down, and if it ignores that, end it by hand once. An explicit `restart` stops busy servers at once. A config change lets in-flight calls finish first. The daemon exits after `idleTimeoutSecs` (default 900) without traffic.
 - **Errors mask known secrets.** In errors the broker returns, including fallback errors, expanded `${VAR}` values, header values, URL credentials and query values, and every stdio `env` value are replaced with `***` when they are 4 or more characters long. `import-mcp --dry-run`, `trust` and `onboarding --probe` print server configs with every `env` and header value as `***REDACTED***` and URLs without credentials or query; `discover-mcp` prints only server names and flags.
 
+### Code Intelligence
+
+A code-intelligence server tells the agents which code uses a function, where text search only finds words. You choose once per computer:
+
+- **A server you already have**, such as Memtrace, Serena or your own `mcpls`. It is used as you configured it. When it is only in your MCP settings, it is first registered in the broker, with one instance per workspace.
+- **[mcpls](https://github.com/bug-ops/mcpls), set up by the plugin.** It connects the agents to the language servers of your computer. The plugin writes `~/.ignis-broker/mcpls.toml` (a file that differs is copied to `mcpls.toml.bak` first), registers the program and checks that it answers.
+- **None.** The agents search text. Registered servers stay registered.
+
+| Command | What it does |
+| :--- | :--- |
+| `node scripts/ignis-broker.mjs code-intelligence [--json]` | Shows the choice, the servers that were found, and how to install mcpls when it is missing |
+| `node scripts/ignis-broker.mjs code-intelligence --use <server>` | Uses a server you already have |
+| `node scripts/ignis-broker.mjs code-intelligence --set-up-mcpls` | Sets up mcpls, checks it and uses it |
+| `node scripts/ignis-broker.mjs code-intelligence --none` | Uses no server |
+
+The plugin installs nothing, neither mcpls nor a language server: it shows the command, and you run it. The choice is saved in `onboarding.json` (`codeIntelligence.server`). Language servers can run code of the project they open: see [SECURITY.md](SECURITY.md) and [ADR-065](docs/adr/ADR-065-code-intelligence-by-a-language-server.md).
+
 ### Unified Ignis Workers Mission Control & Opt-In ACP Workers
 The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`), opened automatically via `worker_board` in `/swarm` Phase 1 (also when plugin workers are off or no provider key is set). It brings three execution sources into one zero-external-URL, zero-`innerHTML` `aux_pane`:
 
@@ -323,7 +340,7 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 | **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)** | Adaptive `/plan` (3 archetypes plus Split Gate, mode selection, Phase 0.5 `.ignis-swarm/`), 5-field nuclear briefs, cache-preserving escalation, compaction checkpoints |
 | **[TDD/BDD & Audit Documentation](https://github.com/magalz/ignis-swarm/wiki/TDD-BDD-and-Audit-Documentation)** | BDD+TDD loop, anti-Goodhart rules, mutation testing, ADR/BDR templates, tracker profiles |
 | **[Blind Review & Final Audit](https://github.com/magalz/ignis-swarm/wiki/Blind-Review-and-Final-Audit)** | `@verifier`, `blind-edge-hunter`, `@acceptance-auditor`, `run-blind-review.mjs`, `run-acceptance-review.mjs` & `run-plan-review.mjs` (fallback chains across Claude, Codex, `agy` & worker providers) |
-| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, the Ignis Workers panel, all 15 CLI commands, config precedence, `.env` secrets, spill-to-file |
+| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, the Ignis Workers panel, all 16 CLI commands, config precedence, `.env` secrets, spill-to-file |
 | **[Lifecycle Hooks & Guardrails](https://github.com/magalz/ignis-swarm/wiki/Lifecycle-Hooks-and-Guardrails)** | Exact rules for all 5 hooks, audit logs, and all environment variables |
 | **[Architecture, Troubleshooting & FAQ](https://github.com/magalz/ignis-swarm/wiki/Architecture-Troubleshooting-and-FAQ)** | 8 engineering principles, ADR index, common issues & fixes, FAQ |
 

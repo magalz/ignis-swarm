@@ -2012,6 +2012,13 @@ test("a saved codeIntelligence.server sets memtrace.enabled, unless the same pat
       [{ codeIntelligence: { server: "my-memtrace" } }, "my-memtrace", true],
       [{ codeIntelligence: null }, "my-memtrace", true],
       [{ codeIntelligence: { server: null } }, null, false],
+      [{ memtrace: { enabled: true } }, "memtrace", true],
+      [{ memtrace: { enabled: false } }, null, false],
+      [{ codeIntelligence: { server: "my-memtrace" } }, "my-memtrace", true],
+      [{ memtrace: { enabled: true } }, "my-memtrace", true],
+      [{ codeIntelligence: { server: "serena" } }, "serena", false],
+      [{ memtrace: { enabled: true } }, "serena", true],
+      [{ memtrace: { enabled: false } }, "serena", false],
       [{ codeIntelligence: { server: "serena" }, memtrace: { enabled: true } }, "serena", true],
       [{ codeIntelligence: { server: "memtrace" }, memtrace: { enabled: false } }, "memtrace", false],
     ]) {
