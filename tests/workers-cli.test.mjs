@@ -380,6 +380,29 @@ describe("ignis-workers CLI — daemon subcommands", () => {
     }
   });
 
+  it("names the nested repositories in the text of a status with its diff, before the patch", async () => {
+    const [stat, patch] = [" a.txt | 1 +", "diff --git a/a.txt b/a.txt\n+x"];
+    const nestedRepos = ["own"];
+    const note = nestedReposNote(nestedRepos);
+    const answers = {
+      "w-both": [{ stat, patch, nestedRepos }, [stat, note, patch]],
+      "w-only": [{ stat: "", patch: "", nestedRepos }, [note]],
+      "w-none": [{ stat, patch }, [stat, patch]],
+      "w-shared": [null, []],
+    };
+    const daemon = await startMockBrokerDaemon(({ body }) => ({ payload: { id: body.id, state: "waiting", diff: answers[body.id][0] } }));
+    try {
+      for (const [id, [, lines]] of Object.entries(answers)) {
+        const res = await runCliSubprocess(["status", "--id", id, "--diff"], { env: daemon.env });
+        const [worker, ...rest] = res.stdout.trimEnd().split("\n");
+        assert.ok(worker.includes(id), worker);
+        assert.deepEqual([res.code, rest.join("\n")], [0, lines.join("\n")], res.stderr);
+      }
+    } finally {
+      await daemon.close();
+    }
+  });
+
   it("names the nested repositories in the text of a diff before its patch", async () => {
     const [stat, patch] = [" a.txt | 1 +", "diff --git a/a.txt b/a.txt\n+x"];
     const nestedRepos = ["own"];
