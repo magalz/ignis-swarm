@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -83,7 +85,17 @@ function replay(lines) {
 
 function stopWith(exitSpec) {
   if (!exitSpec) return;
-  if (exitSpec.stderr) process.stderr.write(`${exitSpec.stderr}\n`);
+  if (exitSpec.stderr) fs.writeSync(2, `${exitSpec.stderr}\n`);
+  if (exitSpec.childHoldsOutput) {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+      cwd: os.tmpdir(),
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    record.childPid = child.pid;
+    saveRecord();
+  }
   process.exit(Number(exitSpec.code) || 1);
 }
 

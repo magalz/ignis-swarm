@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import {
   checkInit,
@@ -13,35 +11,17 @@ import {
   readClaudeStatus,
 } from "../scripts/workers/claude-code-cli.mjs";
 import { WorkerError } from "../scripts/workers/constants.mjs";
-import { isolatedEnv, mk, waitUntil } from "./helpers.mjs";
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_CLAUDE = path.join(HERE, "helpers", "fake-claude.mjs");
-
-function withIsolatedEnv(t, overrides = {}) {
-  const iso = isolatedEnv(overrides);
-  const saved = { ...process.env };
-  for (const key of Object.keys(process.env)) {
-    if (!(key in iso.env)) delete process.env[key];
-  }
-  Object.assign(process.env, iso.env);
-  t.after(() => {
-    for (const key of Object.keys(process.env)) {
-      if (!(key in saved)) delete process.env[key];
-    }
-    Object.assign(process.env, saved);
-    iso.cleanup();
-  });
-  return iso;
-}
-
-function writeConfig(dir, config) {
-  fs.writeFileSync(path.join(dir, ".fake-claude.json"), JSON.stringify(config));
-}
-
-function readRecord(dir) {
-  return JSON.parse(fs.readFileSync(path.join(dir, ".fake-claude-record.json"), "utf8"));
-}
+import { mk, waitUntil } from "./helpers.mjs";
+import {
+  FAKE_CLAUDE,
+  mcpDirOf,
+  ownTemp,
+  readRecord,
+  recordPath,
+  rejectionOf,
+  withIsolatedEnv,
+  writeConfig,
+} from "./helpers/claude-setup.mjs";
 
 function fixture(t, config) {
   const dir = mk(t, "ignis-claude-fixture-");
@@ -49,21 +29,6 @@ function fixture(t, config) {
   fs.copyFileSync(FAKE_CLAUDE, script);
   writeConfig(dir, config);
   return { dir, script, record: () => readRecord(dir) };
-}
-
-async function rejectionOf(promise) {
-  let caught = null;
-  try {
-    await promise;
-  } catch (err) {
-    caught = err;
-  }
-  assert.ok(caught, "expected the call to fail");
-  return caught;
-}
-
-function mcpPathOf(args) {
-  return args[args.indexOf("--mcp-config") + 1];
 }
 
 const CORE_ARGS = [
@@ -156,7 +121,7 @@ describe("openClaudeCode", () => {
       effort: "high",
     });
     const record = readRecord(cwd);
-    const mcpFile = mcpPathOf(record.args);
+    const mcpFile = path.join(mcpDirOf(record), "mcp.json");
     assert.deepEqual(record.args, [
       ...CORE_ARGS.map((arg) => (arg === null ? mcpFile : arg)),
       "--model",
@@ -181,7 +146,7 @@ describe("openClaudeCode", () => {
     writeConfig(otherCwd, {});
     const plain = await openClaudeCode({ cwd: otherCwd, claudeCmd: FAKE_CLAUDE });
     const plainRecord = readRecord(otherCwd);
-    const plainMcp = mcpPathOf(plainRecord.args);
+    const plainMcp = path.join(mcpDirOf(plainRecord), "mcp.json");
     assert.deepEqual(
       plainRecord.args,
       CORE_ARGS.map((arg) => (arg === null ? plainMcp : arg)),
@@ -210,27 +175,78 @@ describe("openClaudeCode", () => {
   });
 
   it("removes the temp folder after a failed start and leaves no process", async (t) => {
-    withIsolatedEnv(t);
+    const temp = ownTemp(t);
+    withIsolatedEnv(t, temp.env);
     const cwd = mk(t, "ignis-claude-work-");
     writeConfig(cwd, { version: "2.0.0" });
     const err = await rejectionOf(openClaudeCode({ cwd, claudeCmd: FAKE_CLAUDE }));
     assert.ok(err instanceof ClaudeCodeError);
     assert.equal(err.reason, "too_old");
     const record = readRecord(cwd);
-    assert.equal(fs.existsSync(path.dirname(mcpPathOf(record.args))), false);
+    assert.equal(fs.existsSync(mcpDirOf(record)), false);
     await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
 
-    const before = new Set(
-      fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ignis-claude-mcp-")),
+    for (const claudeCmd of [path.join(cwd, "absent-claude"), "ignis-absent-claude"]) {
+      const missing = await rejectionOf(openClaudeCode({ cwd, claudeCmd }));
+      assert.equal(missing.reason, "missing");
+    }
+    assert.deepEqual(temp.names().filter((name) => name.startsWith("ignis-claude-mcp-")), []);
+  });
+
+  it("ends a start in progress when its signal aborts, and leaves no process and no temp folder", async (t) => {
+    withIsolatedEnv(t);
+    const cwd = mk(t, "ignis-claude-work-");
+    writeConfig(cwd, { hangInitialize: true });
+    const abort = new AbortController();
+    const opening = rejectionOf(
+      openClaudeCode({ cwd, claudeCmd: FAKE_CLAUDE, startupTimeoutMs: 5000, signal: abort.signal }),
     );
-    const missing = await rejectionOf(
-      openClaudeCode({ cwd, claudeCmd: path.join(cwd, "absent-claude") }),
+    await waitUntil("the fake claude to start", () => fs.existsSync(recordPath(cwd)), 5000);
+    abort.abort();
+    const err = await opening;
+    assert.equal(err.message, "Claude Code was closed.");
+    const record = readRecord(cwd);
+    assert.equal(fs.existsSync(mcpDirOf(record)), false);
+    await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
+
+    const unused = mk(t, "ignis-claude-work-");
+    const late = await rejectionOf(
+      openClaudeCode({ cwd: unused, claudeCmd: FAKE_CLAUDE, signal: abort.signal }),
     );
-    assert.equal(missing.reason, "missing");
-    const leaked = fs
-      .readdirSync(os.tmpdir())
-      .filter((name) => name.startsWith("ignis-claude-mcp-") && !before.has(name));
-    assert.deepEqual(leaked, []);
+    assert.equal(late.message, "Claude Code was closed.");
+    assert.equal(fs.existsSync(recordPath(unused)), false);
+  });
+
+  it("removes the temp folder when the program ends by itself, before it reports the end", async (t) => {
+    withIsolatedEnv(t);
+    const cwd = mk(t, "ignis-claude-work-");
+    writeConfig(cwd, { turns: [{ exit: { code: 3, stderr: "last words" } }] });
+    const exits = [];
+    const session = await openClaudeCode({
+      cwd,
+      claudeCmd: FAKE_CLAUDE,
+      onExit: (info) => exits.push({ ...info, folder: fs.existsSync(mcpDirOf(readRecord(cwd))) }),
+    });
+    session.send("hello");
+    await waitUntil("the end of the program", () => exits.length > 0, 5000);
+    assert.equal(exits[0].code, 3);
+    assert.equal(exits[0].error.message, "last words");
+    assert.equal(exits[0].folder, false);
+    await session.close();
+    assert.equal(exits.length, 1);
+  });
+
+  it("says that the folder does not exist, instead of a missing program", async (t) => {
+    withIsolatedEnv(t);
+    const root = mk(t, "ignis-claude-work-");
+    const file = path.join(root, "file.txt");
+    fs.writeFileSync(file, "");
+    for (const cwd of [path.join(root, "absent-folder"), file]) {
+      const err = await rejectionOf(openClaudeCode({ cwd, claudeCmd: FAKE_CLAUDE }));
+      assert.ok(err instanceof ClaudeCodeError);
+      assert.equal(err.reason, "failed");
+      assert.equal(err.message, `The folder of the worker does not exist: ${cwd}`);
+    }
   });
 
   it("reports version, plan and models, and drops the e-mail and organisation of the account", async (t) => {
@@ -278,6 +294,12 @@ describe("openClaudeCode", () => {
       },
       { reason: "too_old", cwd: work({ version: "2.1.357" }), opts: {} },
       { reason: "signed_out", cwd: work({ account: null }), opts: {} },
+      { reason: "signed_out", cwd: work({ account: {} }), opts: {} },
+      {
+        reason: "signed_out",
+        cwd: work({ account: { tokenSource: "none", apiProvider: "firstParty" } }),
+        opts: {},
+      },
       {
         reason: "not_plan",
         cwd: work({
@@ -352,6 +374,29 @@ describe("openClaudeCode", () => {
     assert.equal(err.message.includes("invented-secret-value"), false);
     assert.equal(err.message, "stop: *** is not accepted");
   });
+
+  it("redacts the account from the last line of stderr", async (t) => {
+    withIsolatedEnv(t);
+    const cwd = mk(t, "ignis-claude-work-");
+    writeConfig(cwd, {
+      account: {
+        email: "person@example.invalid",
+        organization: "Example Organisation",
+        subscriptionType: "Example Plan",
+        apiProvider: "firstParty",
+      },
+      turns: [{ exit: { code: 1, stderr: "no access: person@example.invalid of Example Organisation" } }],
+    });
+    const exits = [];
+    const session = await openClaudeCode({
+      cwd,
+      claudeCmd: FAKE_CLAUDE,
+      onExit: (info) => exits.push(info),
+    });
+    session.send("hello");
+    await waitUntil("the end of the program", () => exits.length > 0, 5000);
+    assert.equal(exits[0].error.message, "no access: *** of ***");
+  });
 });
 
 describe("checkInit", () => {
@@ -402,7 +447,8 @@ describe("checkInit", () => {
 
 describe("readClaudeStatus", () => {
   it("reads the handshake, never sends a message and never throws for an unhealthy CLI", async (t) => {
-    withIsolatedEnv(t);
+    const temp = ownTemp(t);
+    withIsolatedEnv(t, temp.env);
     const healthy = fixture(t, {
       account: {
         email: "person@example.invalid",
@@ -469,5 +515,6 @@ describe("readClaudeStatus", () => {
     assert.equal(missing.reason, "missing");
     assert.equal(missing.version, null);
     assert.deepEqual(missing.models, []);
+    assert.deepEqual(temp.names().filter((name) => /^ignis-claude-(status|mcp)-/.test(name)), []);
   });
 });
