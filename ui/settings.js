@@ -388,7 +388,7 @@
     result.setAttribute("tabindex", "-1");
     let isBusy = false;
 
-    async function run(text, work) {
+    async function run(text, work, problemText = changeErrorText) {
       if (isBusy) return;
       isBusy = true;
       const controls = [...options.querySelectorAll("input"), ...details.querySelectorAll("button")];
@@ -401,7 +401,7 @@
         say(result, [message]);
       } catch (err) {
         for (const control of controls) control.disabled = false;
-        say(result, [changeErrorText(err)], true);
+        say(result, [problemText(err)], true);
       }
       isBusy = false;
       onBusy(false);
@@ -410,7 +410,18 @@
 
     async function lookAgain() {
       answer.status = await panel.callSettings("code_status", {});
-      return answer.status.mcpls.available ? null : "mcpls was not found yet.";
+      const values = codeOptions(answer).map(({ value }) => value);
+      if (values.includes(INSTALL_MCPLS)) return answer.status.mcpls.available ? null : "mcpls was not found yet.";
+      const name = values.find((value) => value?.toLowerCase() === "mcpls");
+      pick(name ?? answer.saved);
+      return answer.status.managed ? "mcpls was found on this computer." : "Your own server " + name + " was found.";
+    }
+
+    function pick(picked) {
+      answer.picked = picked;
+      say(result, []);
+      renderDetails();
+      onPick();
     }
 
     async function change(action, args) {
@@ -434,7 +445,7 @@
         el("p", { text: "Run this command in a terminal of your own. Then choose “Check again”." }),
         commandLine(install.command),
         hintLine(install.note),
-        button("Check again", () => run("Looking for mcpls…", lookAgain)),
+        button("Check again", () => run("Looking for mcpls…", lookAgain, errorText)),
       ];
     }
 
@@ -452,14 +463,8 @@
     }
 
     function render() {
-      const onChange = (picked) => {
-        answer.picked = picked;
-        say(result, []);
-        renderDetails();
-        onPick();
-      };
       options.replaceChildren(
-        choice({ name: "code", legend: "What do your agents use?", options: codeOptions(answer), value: answer.picked, onChange }),
+        choice({ name: "code", legend: "What do your agents use?", options: codeOptions(answer), value: answer.picked, onChange: pick }),
       );
       renderDetails();
     }
@@ -1434,20 +1439,26 @@
     const state = el("p");
     const area = el("div", { className: "settings-stack" });
     const result = live();
+    result.setAttribute("tabindex", "-1");
     const change = button("Change", async () => {
       say(result, []);
       if (area.firstChild) {
         area.replaceChildren();
         renderState();
+        change.focus();
         return;
       }
       change.disabled = true;
       try {
         const answer = await store.codeAnswer(true);
+        store.patchData({ settings: { ...store.data.settings, codeIntelligence: { server: answer.saved } } });
         area.replaceChildren(codeChoice({ answer, hasUse: true, onSaved, onBusy }));
         renderState();
+        const inputs = [...area.querySelectorAll("input")];
+        (inputs.find(({ checked }) => checked) ?? inputs[0]).focus();
       } catch (err) {
         say(result, [errorText(err)], true);
+        result.focus();
       }
       change.disabled = false;
     });

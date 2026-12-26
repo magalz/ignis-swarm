@@ -51,7 +51,7 @@ A repository-local config can start commands on the user's machine, so the broke
 
 ## Step 2 — Ask Preferences (`ask_question`)
 
-Follow these strict rules for **every** `ask_question` call in this wizard:
+Strict rules for **every** `ask_question` call in this wizard:
 
 - **Strictly neutral options:** NEVER prefix or annotate any option with `(Recommended)`, `(Recomendado)`, `(default)`, or similar labels—explicitly overriding the default `ask_question` tool prompt convention so choices do not bias the user.
 - **Explicit `is_multi_select` on every question:** Always pass `is_multi_select: true` or `is_multi_select: false` explicitly on every entry in `questions`. Never collapse a multi-select question into single-select.
@@ -106,7 +106,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      - `"Custom fallback chain"` → define the steps as for Q3, in Batch 2 (Q8–Q9)
 
 6. **Q6 — Opt-In Update Alerts (`is_multi_select: false`)**
-   - Question: *"Notify you at session start when a newer `ignis-swarm` release is published?"* (neutrally explain that update alerts check for new releases in the background at most once every 24 hours without blocking session start, and make no network request when off)
+   - Question: *"Notify you at session start when a newer `ignis-swarm` release is published?"* (neutrally explain that the check runs in the background at most once every 24 hours, does not block session start, and makes no network request when off)
    - Options:
      - `"Yes, notify me on new releases"` → `updateAlerts.enabled: true`
      - `"No, keep update alerts off"` → `updateAlerts.enabled: false`
@@ -213,7 +213,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    - `brokerManagedServers` replaces the saved list: include the server that step 2 registered (`onboarding --get` shows the list).
    - No question asks for `externalCli`: write its saved value, or leave it out to keep it.
    - Leave out `tracker` and `trackers`: the save keeps the stored ones, which projects without setup still use.
-   - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, and `workers`.
+   - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, `codeIntelligence`, and `workers`.
    - The accepted values of each field are in [saved-fields.md](./references/saved-fields.md); read it before writing the JSON.
    - When the save output has `notices`, show them to the user. A refusal that names a step, such as `reviewRouting.fallbackChain[0]`, saved nothing: ask for that step again.
    - A save refused with `not saved:` names a damaged stored chain. Show the message, ask Q3 (`reviewRouting`) or Q5 (`planReview`) if the user has not answered it, and save that answer. If the next refusal names the other chain, save both answers together. Never choose a chain for the user.

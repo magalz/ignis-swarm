@@ -147,6 +147,7 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
   const boxes = createKeyBoxes();
   let detection = null;
   let child = null;
+  let isSettingUp = false;
 
   const providers = () =>
     providerKeyStates({ home, env }).map((state) => ({ ...state, keyCommand: workersCommand(`key set ${state.id}`) }));
@@ -264,14 +265,27 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
 
   const withSettings = (answer) => ({ ...answer, settings: settingsOf(loadOnboardingState(dataDir)) });
 
+  const refuseDuringSetUp = () => {
+    if (isSettingUp) throw new Error("mcpls is already being set up. Wait until it finishes.");
+  };
+
   const codeUse = ({ server }) => {
+    refuseDuringSetUp();
     if (server !== null && typeof server !== "string") {
       throw new Error("The server must be a name or null. Nothing was changed.");
     }
     return withSettings(useServer({ home, dataDir, server }));
   };
 
-  const codeSetUp = async () => withSettings(await setUpMcpls({ home, dataDir }));
+  const codeSetUp = async () => {
+    refuseDuringSetUp();
+    isSettingUp = true;
+    try {
+      return withSettings(await setUpMcpls({ home, dataDir }));
+    } finally {
+      isSettingUp = false;
+    }
+  };
 
   const ACTIONS = {
     read: { run: read, said: "The settings were read." },

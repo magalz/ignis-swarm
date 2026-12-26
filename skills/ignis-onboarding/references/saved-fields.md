@@ -23,6 +23,7 @@ Accepted values when `onboarding --save-file` or `--stdin` saves the answers.
 - `executionModes.paidPlan` is `true`, `false`, or `null`.
 - `updateAlerts.enabled` is a boolean.
 - `externalCli.planOnly` is a boolean. `true` starts Claude Code and Codex reviews without the API keys of the environment, so only the user's plan pays. No question asks for it: keep the saved value.
+- `codeIntelligence.server` is a server name, or `null` for none. The code-intelligence step of the panel and `ignis-broker code-intelligence` write it: leave it out of the JSON.
 - `workers.enabled` is a boolean.
 - `workers.provider` is `deepseek`, `openrouter`, `opencode`, `commandcode`, or `anthropic`, and a new one needs `workers.defaultModel` in the same save.
 - `workers.defaultModel` is a model id of that provider.

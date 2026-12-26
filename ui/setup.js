@@ -122,7 +122,6 @@
     let lookProblem = null;
     let code = null;
     let codeProblem = null;
-    let showCode = () => {};
     let hasSuggested = false;
     let isEditing = false;
     let isBusy = false;
@@ -151,7 +150,8 @@
       } catch (err) {
         codeProblem = err.message;
       }
-      showCode();
+      if (!screen) return;
+      screen.onCode();
       refresh();
     }
 
@@ -337,7 +337,8 @@
 
     function welcomeBody() {
       const { node, fill } = foundArea(({ clis, agy }) => {
-        const names = (isFound) => Object.keys(PROGRAMS).filter((id) => clis[id] === isFound).map((id) => PROGRAMS[id]).join(", ");
+        const ids = Object.keys(PROGRAMS).filter((id) => clis[id] || id !== "memtrace");
+        const names = (isFound) => ids.filter((id) => clis[id] === isFound).map((id) => PROGRAMS[id]).join(", ");
         const servers = otherServers().length;
         return [
           names(true) && "Found: " + names(true) + ".",
@@ -411,7 +412,7 @@
         refresh();
         screen.heading.focus();
       };
-      showCode = () => {
+      const showCode = () => {
         const problem = codeProblem && [
           errorLine(codeProblem),
           paragraph("You can go on, and choose later in Settings."),
@@ -421,7 +422,7 @@
         area.replaceChildren(...(code ? [codeChoice({ answer: code, onPick: refresh, onBusy: setBusy })] : []));
       };
       showCode();
-      return { nodes: [status, area] };
+      return { nodes: [status, area], onCode: showCode };
     }
 
     function workersBody() {
@@ -823,14 +824,14 @@
       const next = button("", goNext, { className: "btn btn-primary" });
       const result = live();
       back.hidden = id === "welcome";
-      const { nodes, onShown = () => {}, onFound = () => {} } = step.body();
+      const { nodes, onShown = () => {}, onFound = () => {}, onCode = () => {} } = step.body();
       const body = el("section", { className: "settings-card settings-stack setup-step", attrs: { "aria-labelledby": "setup-heading" } }, [
         heading,
         lines,
         problem && errorLine(problem),
         ...nodes,
       ]);
-      screen = { step, heading, count, lines, question, corner, back, next, result, body, onFound };
+      screen = { step, heading, count, lines, question, corner, back, next, result, body, onFound, onCode };
       root.replaceChildren(
         el("div", { className: "settings-page" }, [
           el("div", { className: "setup-top" }, [count, corner]),
