@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import "../lib/program-lookup.mjs";
 import { detectCli, resolvePlatformCommand, resolveWindowsExecutable } from "./adapters.mjs";
-import { serverKindOf } from "../lib/code-intelligence.mjs";
 import { boundedEcho, isPlainObject, parseJsonObject, stripBom, writePrivateFileAtomic } from "../lib/common.mjs";
 import {
   DEFAULT_AGY_GEMINI_MODEL,
@@ -154,6 +153,10 @@ function isValidHeadlessModel(value) {
 
 function isServerChoice(value) {
   return value === null || (typeof value === "string" && value.trim() !== "");
+}
+
+function isMemtraceServer(name) {
+  return /memtrace/i.test(name ?? "");
 }
 
 function normalizeCodeIntelligence({ codeIntelligence, memtrace }) {
@@ -663,7 +666,7 @@ export function saveOnboardingState(dataDir, patch = {}) {
   const namesServer = codeIntelligencePatch.server !== undefined;
   const { server } = current.codeIntelligence;
   const turnsMemtrace = !namesServer && isBoolean(patch.memtrace?.enabled);
-  const followsMemtrace = turnsMemtrace && (patch.memtrace.enabled ? server === null : serverKindOf(server) === "memtrace");
+  const followsMemtrace = turnsMemtrace && (patch.memtrace.enabled ? server === null : isMemtraceServer(server));
 
   const merged = {
     ...current,
@@ -672,7 +675,7 @@ export function saveOnboardingState(dataDir, patch = {}) {
     trackers: nextTrackers,
     memtrace: {
       ...current.memtrace,
-      ...(namesServer && patch.memtrace === undefined ? { enabled: serverKindOf(codeIntelligencePatch.server) === "memtrace" } : {}),
+      ...(namesServer && patch.memtrace === undefined ? { enabled: isMemtraceServer(codeIntelligencePatch.server) } : {}),
       ...(patch.memtrace && typeof patch.memtrace === "object" ? patch.memtrace : {}),
     },
     reviewRouting: {
