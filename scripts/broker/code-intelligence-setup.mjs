@@ -2,8 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { redactSecrets } from "../../hooks/post-tool-use.mjs";
-import { findMcpls, hideHome, mcplsConfigText, mcplsInstall, serverKindOf } from "../lib/code-intelligence.mjs";
+import { MCPLS_TOOLS, cleanText, findMcpls, mcplsConfigText, mcplsInstall, serverKindOf } from "../lib/code-intelligence.mjs";
 import { boundedEcho, writePrivateFileAtomic } from "../lib/common.mjs";
 import { postToDaemon } from "./bridge.mjs";
 import { discoverMcpConfig, mergeServersConfig, readServersFile, removeServer, resolveRepoRoot, storeImportedServers } from "./config.mjs";
@@ -13,7 +12,6 @@ import { defaultMcpSourcePath, loadOnboardingState, saveOnboardingState } from "
 
 const BROKER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "ignis-broker.mjs");
 const MCPLS = "mcpls";
-const MCPLS_TOOLS = ["get_definition", "get_diagnostics", "get_references", "go_to_implementation", "workspace_symbol_search"];
 const MAX_REASON_CHARS = 300;
 
 function mcplsConfigPath(home) {
@@ -28,7 +26,7 @@ function isManaged(home) {
   const args = registeredServers(home)[MCPLS]?.args;
   if (!Array.isArray(args)) return false;
   const file = args[args.indexOf("--config") + 1];
-  return args.includes("--config") && typeof file === "string" && path.relative(file, mcplsConfigPath(home)) === "";
+  return args.includes("--config") && typeof file === "string" && path.isAbsolute(file) && path.relative(file, mcplsConfigPath(home)) === "";
 }
 
 function findServers(home) {
@@ -95,46 +93,45 @@ export function useServer({ home, dataDir, server }) {
   return { ...codeIntelligenceStatus({ home, dataDir }), message: `Agents use ${server} for code intelligence now.` };
 }
 
-function writeMcplsConfig(file) {
-  const text = Buffer.from(mcplsConfigText());
-  const previous = fs.existsSync(file) ? fs.readFileSync(file) : null;
-  if (previous?.equals(text)) return false;
-  if (previous) writePrivateFileAtomic(`${file}.bak`, previous);
-  writePrivateFileAtomic(file, text);
-  return previous !== null;
+function readBytes(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file) : null;
 }
 
-function reasonOf(error) {
+function putBytes(file, bytes) {
+  if (bytes === null) fs.rmSync(file, { force: true });
+  else if (!readBytes(file)?.equals(bytes)) writePrivateFileAtomic(file, bytes);
+}
+
+function reasonOf(error, home) {
   const [, body] = /^HTTP \d+: (.*)$/s.exec(error.message) ?? [];
   let text = error.message;
   try {
-    text = JSON.parse(body).error;
+    text = JSON.parse(body).error ?? text;
   } catch {}
-  return hideHome(redactSecrets(String(text)), path.resolve(os.homedir())).replace(/\s+/g, " ").slice(0, MAX_REASON_CHARS).trim();
+  return cleanText(String(text), home).slice(0, MAX_REASON_CHARS).trim();
 }
 
 async function proveMcpls(home, dataDir) {
-  const post = async (endpoint, body) => {
-    const response = await postToDaemon({ ensure: () => ensureDaemon(home, dataDir, BROKER_SCRIPT), path: endpoint, body });
-    return response.json();
-  };
+  const daemon = await ensureDaemon(home, dataDir, BROKER_SCRIPT);
+  const post = async (endpoint, body) => (await postToDaemon({ ensure: () => daemon, path: endpoint, body })).json();
   const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ignis-mcpls-")));
   try {
     if (resolveRepoRoot(cwd) !== cwd) fs.mkdirSync(path.join(cwd, ".git"));
     const { tools } = await post("/v1/list", { server: MCPLS, cwd });
     const names = tools.map(({ name }) => name).sort();
-    if (names.join() !== MCPLS_TOOLS.join()) {
+    if (names.join() !== [...MCPLS_TOOLS].sort().join()) {
       throw new Error("mcpls did not offer exactly the five tools of the configuration. Update mcpls and try again.");
     }
   } finally {
-    await post("/v1/restart", { server: MCPLS }).catch(() => {});
+    await post("/v1/restart", { server: MCPLS, cwd }).catch(() => {});
     await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
   }
 }
 
 export async function setUpMcpls({ home, dataDir }) {
-  if (!isManaged(home) && findServers(home).some(({ name }) => name === MCPLS)) {
-    throw new Error("You already have a server named mcpls, and it is not changed. To use it as it is: ignis-broker code-intelligence --use mcpls");
+  const own = isManaged(home) ? undefined : findServers(home).find(({ name }) => name.toLowerCase() === MCPLS);
+  if (own) {
+    throw new Error(`You already have a server named ${own.name}, and it is not changed. To use it as it is: ignis-broker code-intelligence --use ${own.name}`);
   }
   const program = findMcpls();
   if (!program.available) {
@@ -144,19 +141,26 @@ export async function setUpMcpls({ home, dataDir }) {
 
   saveOnboardingState(dataDir, {});
   const file = mcplsConfigPath(home);
-  const wasCopied = writeMcplsConfig(file);
+  const copy = `${file}.bak`;
+  const text = Buffer.from(mcplsConfigText());
+  const [fileBefore, copyBefore] = [file, copy].map(readBytes);
+  const isReplaced = fileBefore !== null && !fileBefore.equals(text);
   const previous = registeredServers(home)[MCPLS];
-  storeImportedServers(home, {
-    [MCPLS]: { transport: "stdio", command: path.resolve(program.path), args: ["--config", file], perWorkspace: true, enabled: true },
-  });
   try {
+    putBytes(file, text);
+    storeImportedServers(home, {
+      [MCPLS]: { transport: "stdio", command: path.resolve(program.path), args: ["--config", file], perWorkspace: true, enabled: true },
+    });
     await proveMcpls(home, dataDir);
+    if (isReplaced) writePrivateFileAtomic(copy, fileBefore);
+    saveChoice(dataDir, MCPLS);
   } catch (error) {
+    putBytes(file, fileBefore);
+    putBytes(copy, copyBefore);
     if (previous) mergeServersConfig(home, { [MCPLS]: previous });
     else removeServer(home, MCPLS);
-    throw new Error(`mcpls did not work, so your choice stays as it was. Reason: ${reasonOf(error)}`);
+    throw new Error(`mcpls could not be set up, so your choice stays as it was. Reason: ${reasonOf(error, home)}`);
   }
-  saveChoice(dataDir, MCPLS);
-  const copied = wasCopied ? ` Your earlier file was copied to ${file}.bak.` : "";
+  const copied = isReplaced ? ` Your earlier file was copied to ${copy}.` : "";
   return { ...codeIntelligenceStatus({ home, dataDir }), message: `mcpls works, and agents use it for code intelligence now. Its configuration is ${file}.${copied}` };
 }

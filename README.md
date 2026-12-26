@@ -233,7 +233,7 @@ How the broker behaves:
 A code-intelligence server tells the agents which code uses a function, where text search only finds words. You choose once per computer:
 
 - **A server you already have**, such as Memtrace, Serena or your own `mcpls`. It is used as you configured it. When it is only in your MCP settings, it is first registered in the broker, with one instance per workspace.
-- **[mcpls](https://github.com/bug-ops/mcpls), set up by the plugin.** It connects the agents to the language servers of your computer. The plugin writes `~/.ignis-broker/mcpls.toml` (a file that differs is copied to `mcpls.toml.bak` first), registers the program and checks that it answers.
+- **[mcpls](https://github.com/bug-ops/mcpls), set up by the plugin.** It connects the agents to the language servers of your computer. The plugin writes `~/.ignis-broker/mcpls.toml` (a file that differs is kept as `mcpls.toml.bak`), registers the program and checks that it answers. When the check fails, everything is put back.
 - **None.** The agents search text. Registered servers stay registered.
 
 | Command | What it does |

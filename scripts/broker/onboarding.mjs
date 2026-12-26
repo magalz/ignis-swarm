@@ -665,8 +665,8 @@ export function saveOnboardingState(dataDir, patch = {}) {
   const codeIntelligencePatch = isPlainObject(patch.codeIntelligence) ? patch.codeIntelligence : {};
   const namesServer = codeIntelligencePatch.server !== undefined;
   const { server } = current.codeIntelligence;
-  const turnsMemtrace = !namesServer && isBoolean(patch.memtrace?.enabled);
-  const followsMemtrace = turnsMemtrace && (patch.memtrace.enabled ? server === null : isMemtraceServer(server));
+  const isMemtraceSwitch = isBoolean(patch.memtrace?.enabled) && patch.memtrace.enabled !== current.memtrace.enabled;
+  const followsMemtrace = !namesServer && isMemtraceSwitch && (patch.memtrace.enabled ? server === null : isMemtraceServer(server));
 
   const merged = {
     ...current,
