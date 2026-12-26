@@ -244,6 +244,8 @@ A code-intelligence server tells the agents which code uses a function, where te
 | `node scripts/ignis-broker.mjs code-intelligence --set-up-mcpls` | Sets up mcpls, checks it and uses it |
 | `node scripts/ignis-broker.mjs code-intelligence --none` | Uses no server |
 
+With mcpls set up by the plugin, each project is checked for the language servers it needs: in `/ignis-project-setup`, after the plan of a new project is approved, and once at session start when a new language appears. To check by hand: `node <plugin-root>/scripts/ignis-project.mjs languages [--stack TypeScript,Go] [--json]`. To stop the question in one project, add `--answer never`.
+
 The plugin installs nothing, neither mcpls nor a language server: it shows the command, and you run it. The choice is saved in `onboarding.json` (`codeIntelligence.server`). Language servers can run code of the project they open: see [SECURITY.md](SECURITY.md) and [ADR-065](docs/adr/ADR-065-code-intelligence-by-a-language-server.md).
 
 ### Unified Ignis Workers Mission Control & Opt-In ACP Workers
