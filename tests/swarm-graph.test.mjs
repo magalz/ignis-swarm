@@ -499,6 +499,13 @@ test("no two nodes overlap for 1 to 40 members, and each member keeps its place"
   }
 });
 
+test("a crowd on a stage that is too narrow still gets a place for everyone", () => {
+  const { layout } = openGraph().parts;
+  const members = Array.from({ length: 80 }, (_, i) => memberOf(i === 0 ? COORDINATOR : `native:worker-${i}`));
+  const { positions } = layout(members, 200);
+  assert.equal(new Set([...positions.values()].map(({ x, y }) => `${x},${y}`)).size, 80);
+});
+
 test("nodes have the size of the layout, and short names when there are many", () => {
   const graph = openGraph({ view: viewOf(makeLargeSnapshot()) });
   assert.equal(graph.nodes().length, 37);
