@@ -925,6 +925,7 @@ export function probeCodexModels(codexHome) {
     codexHome || (process.env.CODEX_HOME || "").trim() || path.join(os.homedir(), ".codex");
   const solModels = [];
   const otherModels = [];
+  let fetchedAt = null;
   let configDefaultModel = null;
 
   const cachePath = path.join(resolvedHome, "models_cache.json");
@@ -932,6 +933,7 @@ export function probeCodexModels(codexHome) {
     try {
       const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
       const models = Array.isArray(parsed.models) ? parsed.models : [];
+      fetchedAt = parsed.fetched_at;
       for (const m of models) {
         if (!m || typeof m.slug !== "string" || m.visibility === "hide") continue;
         if (/sol/i.test(m.slug)) {
@@ -956,7 +958,7 @@ export function probeCodexModels(codexHome) {
     codexHome: resolvedHome,
     solModels,
     otherModels,
-    models: newestCodexModels([...solModels, ...otherModels]),
+    models: newestCodexModels([...solModels, ...otherModels], fetchedAt),
     configDefaultModel,
   };
 }

@@ -454,7 +454,9 @@ test("detect runs one child for two calls, and another call is answered while it
     geminiCarbonModels: [],
   });
   assert.match(found.workerNotice, /no Gemini Helium/);
-  assert.deepEqual(codex, { models: [], configDefaultModel: null });
+  assert.deepEqual(Object.keys(codex), ["models", "configDefaultModel"]);
+  assert.equal(codex.models[0], "gpt-6.3-astra");
+  assert.equal(codex.configDefaultModel, null);
   assert.deepEqual(Object.keys(claude), ["models"]);
   assert.equal(claude.models[0], "claude-opus-5-6");
   assert.deepEqual(mcps, [

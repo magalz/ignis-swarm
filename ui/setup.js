@@ -2,7 +2,7 @@
   "use strict";
 
   const panel = window.IgnisPanel;
-  const { el, choice, keyForm, modelPicker, chainEditor, store } = window.IgnisSettings.parts;
+  const { el, choice, modelOptions, keyForm, modelPicker, chainEditor, store } = window.IgnisSettings.parts;
   const root = document.getElementById("setup-root");
   const viewTitle = document.getElementById("settings-title");
 
@@ -230,7 +230,10 @@
         return choice({
           name: slot,
           legend,
-          options: options.map((id) => ({ value: id, label: labelOf(id) })),
+          options: [
+            ...options.filter((id) => id === null).map((id) => ({ value: id, label: labelOf(id) })),
+            ...modelOptions(options.filter((id) => id !== null), labelOf),
+          ],
           value: pickOf(slot),
           onChange: (id) => {
             review.picks[slot] = id;
@@ -447,7 +450,7 @@
       const pick = (id) => change({ model: id, effort: null });
       if (provider === "deepseek") {
         const ids = [...new Set([...DEEPSEEK_MODELS, model].filter(Boolean))];
-        const options = ids.map((id) => ({ value: id, label: id }));
+        const options = modelOptions(ids, (id) => id);
         return { nodes: [choice({ name: "model", legend: "Which model?", options, value: model, onChange: pick })] };
       }
       const input = el("input", {

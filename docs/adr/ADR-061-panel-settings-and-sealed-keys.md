@@ -4,7 +4,7 @@ title: "The Panel Changes Settings, and Receives Keys Only Sealed"
 status: accepted
 date: 2026-12-25
 superseded_by: null
-issues: [AGYSWM-320, AGYSWM-338, AGYSWM-339, AGYSWM-340, AGYSWM-341, AGYSWM-342, AGYSWM-343]
+issues: [AGYSWM-320, AGYSWM-338, AGYSWM-339, AGYSWM-340, AGYSWM-341, AGYSWM-342, AGYSWM-343, AGYSWM-344]
 scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scripts/lib/key-box.mjs, scripts/workers/panel-token.mjs, scripts/workers/panel-html.mjs, scripts/workers/settings-service.mjs, scripts/workers/provider-keys.mjs, scripts/broker/onboarding-save.mjs, scripts/broker/cli-models.mjs, scripts/broker/server.mjs, scripts/workers/mcp-tools.mjs, scripts/ignis-broker.mjs]
 ---
 
@@ -51,7 +51,8 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 ### The models of a review step
 - Antigravity: what `agy models` lists.
 - Claude Code and Codex: the newest two versions of each model. Neither program has a command that lists its models, so `detect` reads the names from the files they keep: `additionalModelCostsCache` in `.claude.json`, and `models_cache.json`. Only the names leave the Claude file.
-- These files are not documented. Without the Claude file, the panel offers the models known at the release. An empty field stays the latest Opus, and a name can always be typed.
+- These files are not documented. The plugin also has a list of its own, read at each release: it completes the Claude file, and it completes a Codex file that is older than it. A newer Codex file is used alone, because it holds what the account can use. An empty field stays the latest Opus, and a name can always be typed.
+- Every list has two groups, "Latest" and "Older versions". A model is latest until a newer version of the same name exists, whatever its age. The providers do not say this, so the panel reads the version in the name: a date or a size (`-20260514`, `-08-2024`, `-70b`) is not a version. A name without a version, or that it cannot compare, stays in "Latest".
 
 ### Drafts and polling
 - Settings keeps the changes in the panel until Save. Keys and MCP servers are saved at once.
