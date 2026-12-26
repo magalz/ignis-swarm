@@ -926,9 +926,10 @@
       </div>
       <div class="tabs" role="tablist" aria-label="Views">
         <button type="button" class="tab-btn active" id="nav-workers" role="tab" aria-selected="true">Workers</button>
+        <button type="button" class="tab-btn" id="nav-swarm" role="tab" aria-selected="false" aria-controls="view-swarm">Swarm</button>
         <button type="button" class="tab-btn" id="nav-settings" role="tab" aria-selected="false" aria-controls="view-settings">Settings</button>
       </div>
-      <div class="header-controls" id="header-controls" data-view="workers">
+      <div class="header-controls" id="header-controls" data-view="workers swarm">
         <label class="poll-toggle">
           <input type="checkbox" id="toggle-poll" checked>
           <span>Auto-poll</span>
@@ -966,7 +967,7 @@
     </div>
   </header>
 
-  <div id="status-area" data-view="workers">
+  <div id="status-area" data-view="workers swarm">
     <div class="settings-notice" id="setup-notice" hidden></div>
     <div class="status-banner" id="status-banner" hidden></div>
   </div>
@@ -1003,6 +1004,29 @@
     </section>
   </main>
 
+  <section class="main swarm-view" id="view-swarm" role="tabpanel" aria-labelledby="nav-swarm" data-view="swarm" hidden>
+    <div class="swarm-head">
+      <h2 class="section-title" id="swarm-title" tabindex="-1">Swarm</h2>
+      <select class="swarm-select" id="swarm-picker" aria-label="Choose a swarm" hidden></select>
+      <span class="swarm-live" id="swarm-live" hidden>Live</span>
+    </div>
+    <div class="tabs swarm-tabs" role="tablist" aria-label="Swarm">
+      <button type="button" class="tab-btn active" id="swarm-tab-board" role="tab" aria-selected="true" aria-controls="swarm-pane-board">Board</button>
+      <button type="button" class="tab-btn" id="swarm-tab-members" role="tab" aria-selected="false" aria-controls="swarm-pane-members">Members</button>
+      <button type="button" class="tab-btn" id="swarm-tab-graph" role="tab" aria-selected="false" aria-controls="swarm-pane-graph">Graph</button>
+    </div>
+    <div class="swarm-pane" id="swarm-pane-board" role="tabpanel" aria-labelledby="swarm-tab-board"></div>
+    <div class="swarm-pane" id="swarm-pane-members" role="tabpanel" aria-labelledby="swarm-tab-members" hidden></div>
+    <div class="swarm-pane" id="swarm-pane-graph" role="tabpanel" aria-labelledby="swarm-tab-graph" hidden>
+      <div id="swarm-graph-controls"></div>
+      <div class="swarm-graph-stage" id="swarm-graph-stage">
+        <svg id="swarm-graph-svg" class="swarm-graph-svg" aria-hidden="true"></svg>
+        <div id="swarm-graph-nodes"></div>
+      </div>
+      <div id="swarm-graph-legend"></div>
+    </div>
+  </section>
+
   <section class="main settings-view" id="view-settings" role="tabpanel" aria-labelledby="nav-settings" data-view="settings" hidden>
     <h2 class="section-title" id="settings-title" tabindex="-1">Settings</h2>
     <div id="settings-root"></div>
@@ -1035,7 +1059,10 @@
   const MAX_LINK_CHARS = 2048;
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
+  const VIEWS = ["workers", "swarm", "settings"];
+
   let activeView = "workers";
+  const snapshotListeners = [];
   let nextRpcId = 1;
   const pendingRpc = new Map();
   let hostReady = false;
@@ -1153,9 +1180,9 @@
   }
 
   function showView(view) {
-    activeView = view === "settings" ? "settings" : "workers";
-    for (const part of document.querySelectorAll("[data-view]")) part.hidden = part.dataset.view !== activeView;
-    for (const name of ["workers", "settings"]) {
+    activeView = VIEWS.includes(view) ? view : "workers";
+    for (const part of document.querySelectorAll("[data-view]")) part.hidden = !part.dataset.view.split(" ").includes(activeView);
+    for (const name of VIEWS) {
       const tab = document.getElementById("nav-" + name);
       tab.classList.toggle("active", name === activeView);
       tab.setAttribute("aria-selected", String(name === activeView));
@@ -1168,6 +1195,7 @@
         document.getElementById("settings-root").textContent = "The settings could not be loaded.";
       }
     }
+    if (window.IgnisSwarm) window.IgnisSwarm.setVisible(activeView === "swarm");
     document.getElementById(activeView + "-title").focus();
   }
 
@@ -2310,7 +2338,7 @@
   function applySnapshot(nextSnapshot, expectedGeneration) {
     if (!nextSnapshot || typeof nextSnapshot !== "object") return;
     if (expectedGeneration !== undefined && expectedGeneration !== viewGeneration) return;
-    snapshot = nextSnapshot;
+    snapshot = nextSnapshot.feed ? withWorkersView(nextSnapshot) : nextSnapshot;
     const workers = getAllWorkers();
     if (snapshot.swarm && Array.isArray(snapshot.swarm.availableSwarms)) {
       if (activeSwarmId && !snapshot.swarm.availableSwarms.some((s) => s && s.id === activeSwarmId)) {
@@ -2326,6 +2354,23 @@
       selectedId = first ? first.id : null;
     }
     renderAll();
+    for (const listen of snapshotListeners) listen(snapshot);
+  }
+
+  function withWorkersView(next) {
+    const swarm = next.swarm && {
+      ...next.swarm,
+      boardMessages: next.feed.posts
+        .filter((post) => post.source === "native")
+        .map((post) => ({ seq: post.seq, agent: post.from.slice("native:".length), text: post.text, time: post.at || "" })),
+    };
+    return { ...next, swarm, selected: next.selected || (snapshot && snapshot.selected) || null };
+  }
+
+  function setSwarm(id) {
+    activeSwarmId = id || null;
+    viewGeneration += 1;
+    requestSnapshot({ userInitiated: true });
   }
 
   async function requestSnapshot(options) {
@@ -2351,6 +2396,7 @@
     const args = { sourceFilter: activeSourceFilter };
     if (targetId) args.selectedId = targetId;
     if (activeSwarmId) args.swarmId = activeSwarmId;
+    if (activeView === "swarm") args.posts = true;
     try {
       const result = await callTool("worker_ui_snapshot", args);
       if (result && result.structuredContent) {
@@ -2369,8 +2415,7 @@
     }
   }
 
-  async function runWorkerAction(action, extraArgs) {
-    const worker = getSelectedWorker();
+  async function runWorkerAction(action, extraArgs, worker = getSelectedWorker()) {
     if (!worker) return false;
     if (action !== "cancel" && action !== "stop" && action !== "send") return false;
     const caps = getWorkerCapabilities(worker);
@@ -2383,6 +2428,7 @@
     if (activeSwarmId) {
       args.swarmId = activeSwarmId;
     }
+    if (activeView === "swarm") args.posts = true;
     try {
       const result = await callTool("worker_ui_action", args);
       if (result && result.structuredContent) {
@@ -2421,17 +2467,38 @@
     updateActionButtons();
   }
 
+  function canMessageChat() {
+    return Boolean(hostCapabilities && hostCapabilities.message);
+  }
+
+  function sendToChat(text) {
+    return rpcRequest("ui/message", { role: "user", content: [{ type: "text", text }] }, MESSAGE_TIMEOUT_MS).then(rejectErrorResult);
+  }
+
+  async function messageChat(workerId, text) {
+    const note = String(text || "").trim();
+    const worker = getAllWorkers().find((w) => w.id === workerId);
+    if (!canMessageChat() || !note || !worker || getWorkerSource(worker) !== "native") return false;
+    const name = sanitizeMetaField(worker.displayName);
+    try {
+      await sendToChat(
+        ["[ignis-swarm note from the user]", "worker: " + name, "Pass this note to the worker on the swarm board:", note].join("\n"),
+      );
+      showStatus("Note for " + name + " sent to this chat", false);
+      return true;
+    } catch (err) {
+      showStatus("The note for " + name + " was not sent: " + actionErrorText(err), true);
+      return false;
+    }
+  }
+
   function notifyCoordinator() {
-    if (!hostCapabilities || !hostCapabilities.message) return;
+    if (!canMessageChat()) return;
     const worker = getSelectedWorker();
     if (!worker) return;
     const selected = getSelectedDetail();
     const metadataText = buildCoordinatorMetadataMessage(worker, selected);
-    rpcRequest("ui/message", {
-      role: "user",
-      content: [{ type: "text", text: metadataText }],
-    }, MESSAGE_TIMEOUT_MS)
-      .then(rejectErrorResult)
+    sendToChat(metadataText)
       .then(() => {
         showStatus("Notified Coordinator with metadata for " + worker.id, false);
       })
@@ -2453,7 +2520,7 @@
   }
 
   function isPollingWanted() {
-    return Boolean(elTogglePoll && elTogglePoll.checked && !document.hidden && activeView === "workers");
+    return Boolean(elTogglePoll && elTogglePoll.checked && !document.hidden && activeView !== "settings");
   }
 
   function handleVisibilityChange() {
@@ -2536,11 +2603,7 @@
   if (elFilterDeepSeek) elFilterDeepSeek.addEventListener("click", () => setSourceFilter("deepseek"));
   if (elFilterReviewer) elFilterReviewer.addEventListener("click", () => setSourceFilter("reviewer"));
   if (elSwarmSelect) {
-    elSwarmSelect.addEventListener("change", () => {
-      activeSwarmId = elSwarmSelect.value || null;
-      viewGeneration += 1;
-      requestSnapshot({ userInitiated: true });
-    });
+    elSwarmSelect.addEventListener("change", () => setSwarm(elSwarmSelect.value));
   }
   if (elTabFeed) elTabFeed.addEventListener("click", () => setActiveTab("feed"));
   if (elTabBoard) elTabBoard.addEventListener("click", () => setActiveTab("board"));
@@ -2552,7 +2615,7 @@
   if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
-  for (const name of ["workers", "settings"]) {
+  for (const name of VIEWS) {
     document.getElementById("nav-" + name).addEventListener("click", () => showView(name));
   }
 
@@ -2582,7 +2645,23 @@
       showStatus("Initialize failed: " + errorText(err), true);
     });
 
-  window.IgnisPanel = { callSettings, onReady: (fn) => hostAnswered.then(fn), showView, copy: copyText };
+  window.IgnisPanel = {
+    callSettings,
+    onReady: (fn) => hostAnswered.then(fn),
+    showView,
+    copy: copyText,
+    snapshot: () => snapshot,
+    onSnapshot: (fn) => snapshotListeners.push(fn),
+    setSwarm,
+    runAction: (workerId, action, extraArgs) =>
+      runWorkerAction(action, extraArgs, getAllWorkers().find((w) => w.id === workerId) || null),
+    capabilities: getWorkerCapabilities,
+    sourceLabel: (worker) => getSourceLabel(getWorkerSource(worker)),
+    providerLabel: getProviderLabel,
+    canMessageChat,
+    messageChat,
+    setText: setAnswerText,
+  };
 })();
 </script>
 <!-- ignis:scripts -->
