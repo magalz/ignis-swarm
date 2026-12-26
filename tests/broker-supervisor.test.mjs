@@ -9,7 +9,7 @@ import { McpHttpAdapter, McpStdioAdapter, tryCliFallback } from "../scripts/brok
 import { isDaemonVersionAcceptable, isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { Supervisor } from "../scripts/broker/supervisor.mjs";
 import { trustLocalConfig } from "../scripts/broker/trust.mjs";
-import { killIfOwn, mk, waitUntil, writeMockStdioServer } from "./helpers.mjs";
+import { killIfOwn, mk, mkTemp, removeTree, waitUntil, writeMockStdioServer } from "./helpers.mjs";
 
 const WAIT_MS = 30_000;
 
@@ -916,7 +916,7 @@ test("a server request that reuses the id of a call does not hide its answer", a
 
 for (const stays of [false, true]) {
   test(`the CLI fallback times out on time when the program ${stays ? "still runs" : "has exited and its child holds the output"}`, async (t) => {
-    const dir = mk(t, "ignis-cli-timeout-");
+    const dir = mkTemp("ignis-cli-timeout-");
     setEnv(t, "IGNIS_MEMTRACE_CMD", writeFakeMemtraceShim(dir));
     const pidFile = path.join(dir, "child.pid");
     fs.writeFileSync(
@@ -936,6 +936,7 @@ for (const stays of [false, true]) {
     });
     t.after(() => {
       if (fs.existsSync(pidFile)) killIfOwn(Number(fs.readFileSync(pidFile, "utf8")), dir);
+      removeTree(dir);
     });
 
     const startedAt = performance.now();

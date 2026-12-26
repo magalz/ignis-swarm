@@ -771,9 +771,10 @@ test("when stdin closes after a check has exited while its child holds the outpu
   const server = start(t, ctx, [script("unit", source)]);
   const answer = assert.rejects(server.call("run_check", { name: "unit" }), /server closed/);
   answer.catch(() => {});
-  t.after(() => killIfOwn(readPids(ctx.repo)[1], dir));
-  await waitUntil("the check to exit", () => readPids(ctx.repo).length === 2 && !isPidAlive(readPids(ctx.repo)[0]), 15_000);
-  const [, left] = readPids(ctx.repo);
+  await waitUntil("the check to write its pids", () => readPids(ctx.repo).length === 2, 15_000);
+  const [check, left] = readPids(ctx.repo);
+  t.after(() => killIfOwn(left, dir));
+  await waitUntil("the check to exit", () => !isPidAlive(check), 15_000);
   await new Promise((resolve) => setTimeout(resolve, 200));
   server.child.stdin.end();
   assert.equal(await server.exited, 0);
