@@ -47,6 +47,10 @@ export const MAX_REVIEW_EVENTS = 100;
 export const MAX_REVIEW_EVENT_BYTES = 4096;
 export const MAX_REVIEW_OUTPUT_PREVIEW_CHARS = 8000;
 export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+export const MAX_POSTS_PER_WORKER = 40;
+export const MAX_POST_BYTES = 16 * 1024;
+export const COORDINATOR_ID = "native:coordinator";
+export const PANEL_USER_ID = "user";
 export const REVIEW_RUN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const WORKERS_UI_URI = "ui://ignis-swarm/workers.html";
@@ -459,6 +463,16 @@ export function trimArrayTailToFit(payload, container, key, limit) {
   return jsonByteLength(payload) <= limit;
 }
 
+function trimFeedToFit(payload, limit) {
+  const { feed } = payload;
+  if (!feed) return false;
+  const total = feed.posts.length;
+  feed.leftOut = total;
+  const fits = trimArrayTailToFit(payload, feed, "posts", limit);
+  feed.leftOut = total - feed.posts.length;
+  return fits;
+}
+
 function trimStringFieldToFit(payload, container, key, limit, onTruncate) {
   if (!container || typeof container[key] !== "string" || container[key].length === 0) {
     return false;
@@ -489,6 +503,10 @@ export function boundSnapshotPayload(payload, maxBytes = MAX_SNAPSHOT_BYTES) {
   }
 
   if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
+    return payload;
+  }
+
+  if (trimFeedToFit(payload, limit)) {
     return payload;
   }
 

@@ -5,6 +5,7 @@ import { MAX_SCANNED_CHARS, redactSecrets } from "../../hooks/post-tool-use.mjs"
 import { isPlainObject, pause } from "../lib/common.mjs";
 import { isProviderStep } from "../lib/review-chain.mjs";
 import {
+  COORDINATOR_ID,
   MAX_REVIEW_EVENTS,
   MAX_REVIEW_EVENT_BYTES,
   MAX_REVIEW_OUTPUT_PREVIEW_CHARS,
@@ -41,6 +42,14 @@ const ROLE_DISPLAY_NAMES = Object.freeze({
   plan: "plan-reviewer",
   blind: "blind-edge-hunter",
   acceptance: "acceptance-auditor",
+});
+
+const END_TEXTS = Object.freeze({
+  passed: "The review passed",
+  issues: "The review found issues",
+  blocked: "The review was blocked",
+  handoff: "The review was handed off",
+  cancelled: "The review was cancelled",
 });
 
 function requireDataDir(dataDir) {
@@ -404,6 +413,56 @@ function toWorkerSummary(record) {
       openFiles: false,
     },
   };
+}
+
+function isoOrNull(value) {
+  const ms = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function describeStep(step) {
+  const { provider, model } = normalizeStep(step);
+  const label = PROVIDERS.get(provider)?.label ?? provider ?? "an unknown program";
+  return model ? `${label} (${model})` : label;
+}
+
+function toReviewPosts(record) {
+  const reviewer = `reviewer:${record.runId}`;
+  const key = (part) => `r:${record.runId}:${part}`;
+  const said = { from: reviewer, to: [COORDINATOR_ID] };
+  const posts = [
+    {
+      key: key("start"),
+      from: COORDINATOR_ID,
+      to: [reviewer],
+      at: isoOrNull(record.startedAt),
+      kind: "review",
+      text: `Review started on ${describeStep(record.chain[0] ?? record.attempts[0])}.`,
+    },
+  ];
+  for (const [index, attempt] of record.attempts.entries()) {
+    if (index === 0) continue;
+    const before = record.attempts[index - 1];
+    const failed = before?.reason ? `${describeStep(before)} gave no result: ${before.reason}` : "";
+    posts.push({
+      key: key(`step:${index}`),
+      ...said,
+      at: isoOrNull(attempt?.startedAt),
+      kind: "step",
+      text: `The review goes on with ${describeStep(attempt)}.\n\n${failed}`.trim(),
+    });
+  }
+  if (record.state !== "running") {
+    const result = `${END_TEXTS[record.state]}${record.verdict ? ` (${record.verdict})` : ""}.`;
+    posts.push({
+      key: key("end"),
+      ...said,
+      at: isoOrNull(record.finishedAt ?? record.updatedAt),
+      kind: "verdict",
+      text: [result, record.reason, record.outputPreview].filter(Boolean).join("\n\n"),
+    });
+  }
+  return posts;
 }
 
 export function createReviewRunRecorder({
@@ -832,9 +891,11 @@ export function readReviewRunsSnapshot({
   nowMs = Date.now(),
   isPidAlive = defaultIsPidAlive,
   secrets = [],
+  posts = false,
 } = {}) {
+  const emptyResult = { workers: [], selected: null, ...(posts ? { posts: [] } : {}) };
   if (typeof dataDir !== "string" || !dataDir.trim()) {
-    return { workers: [], selected: null };
+    return emptyResult;
   }
 
   const secretList = normalizeSecrets(secrets);
@@ -843,7 +904,7 @@ export function readReviewRunsSnapshot({
   try {
     entries = withIoRetry(() => fs.readdirSync(dir));
   } catch {
-    return { workers: [], selected: null };
+    return emptyResult;
   }
 
   const runningRecords = [];
@@ -955,7 +1016,7 @@ export function readReviewRunsSnapshot({
     }
   }
 
-  return { workers, selected };
+  return { workers, selected, ...(posts ? { posts: keptRecords.flatMap(toReviewPosts) } : {}) };
 }
 
 export function removeOldReviewRuns(dataDir) {

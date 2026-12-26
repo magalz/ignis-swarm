@@ -4,6 +4,7 @@ import { BrokerError } from "../broker/adapters.mjs";
 import { brokerDataDir } from "../broker/config.mjs";
 import { gitToplevel } from "../lib/git-changes.mjs";
 import {
+  PANEL_USER_ID,
   VALID_DIFF_MODES,
   VALID_ISOLATION_MODES,
   VALID_PERMISSION_MODES,
@@ -23,6 +24,9 @@ import {
 } from "./constants.mjs";
 import { READY_PROVIDER_IDS } from "./providers/index.mjs";
 import { cancelReviewRun } from "./review-runs.mjs";
+
+const POSTS_DESCRIPTION =
+  "Give the posts of all workers, in place of the selected detail and the board messages.";
 
 function badInput(message) {
   return new BrokerError("protocol", message);
@@ -191,6 +195,7 @@ export function validateUiActionInput(rawArgs) {
     args.cwd === undefined || args.cwd === null
       ? null
       : requireNonEmptyString(args, "cwd").trim();
+  const posts = optionalBoolean(args, "posts", false);
 
   if (parsed.source === "native") {
     throw new WorkerError("validation", "Native swarm workers are read-only");
@@ -210,6 +215,7 @@ export function validateUiActionInput(rawArgs) {
       swarmId,
       sourceFilter,
       cwd,
+      posts,
     };
   }
   return {
@@ -221,6 +227,7 @@ export function validateUiActionInput(rawArgs) {
     swarmId,
     sourceFilter,
     cwd,
+    posts,
   };
 }
 
@@ -404,6 +411,7 @@ export function workerToolsCatalog() {
             type: "string",
             description: "Optional workspace directory path used to prefer matching native swarms.",
           },
+          posts: { type: "boolean", description: POSTS_DESCRIPTION },
         },
       },
       _meta: {
@@ -443,6 +451,7 @@ export function workerToolsCatalog() {
             type: "string",
             description: "Optional workspace directory path preserved in the returned snapshot.",
           },
+          posts: { type: "boolean", description: POSTS_DESCRIPTION },
         },
         required: ["action", "id"],
       },
@@ -551,7 +560,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
   }
 
   if (toolName === "worker_ui_snapshot") {
-    const validated = validateUiSnapshotInput(args);
+    const validated = { ...validateUiSnapshotInput(args), posts: optionalBoolean(asObject(args), "posts", false) };
     const snap = await snapshotProvider.snapshot(validated);
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
@@ -568,7 +577,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
       } else if (validated.action === "stop") {
         await workerPool.stop({ id: validated.rawId, removeWorktree: validated.removeWorktree });
       } else if (validated.action === "send") {
-        await workerPool.send({ id: validated.rawId, message: validated.message, wait: false });
+        await workerPool.send({ id: validated.rawId, message: validated.message, wait: false, sender: PANEL_USER_ID });
       }
     } else if (validated.source === "reviewer") {
       cancelReview({ dataDir: resolvedDataDir, runId: validated.rawId });
@@ -578,6 +587,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
       swarmId: validated.swarmId,
       sourceFilter: validated.sourceFilter,
       cwd: validated.cwd,
+      posts: validated.posts,
     });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],

@@ -29,6 +29,7 @@ const ANNOTATION_ESCAPES = new Map([
   ["'", "'"],
   ["\\", "\\"],
 ]);
+const BOARD_TIME_RE = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(Z|[+-]\d\d:?\d\d)?$/i;
 const SHARE_WORKSPACE_MODES = new Set(["share", "branch"]);
 const STOPPED_TOKENS = new Set(["KILLED", "STOPPED", "DEAD", "EXITED", "TERMINATED"]);
 const WORKING_TOKENS = new Set(["WORKING", "BUSY"]);
@@ -455,7 +456,13 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function mentionsMember(text, memberName) {
+function boardTimeToUtc(time) {
+  const [, day, clock, zone = ""] = BOARD_TIME_RE.exec(time.trim()) ?? [];
+  const ms = Date.parse(`${day}T${clock}${zone}`);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+export function mentionsMember(text, memberName) {
   if (typeof text !== "string" || !text || !memberName) return false;
   const re = new RegExp(`(?:^|[^A-Za-z0-9_-])@${escapeRegExp(memberName)}(?![A-Za-z0-9_-])`);
   return re.test(text);
@@ -817,8 +824,9 @@ export function readNativeSwarmSnapshot({
   secrets,
   platform = process.platform,
   now = Date.now,
+  posts = false,
 } = {}) {
-  const emptyResult = { swarm: null, workers: [], selected: null };
+  const emptyResult = { swarm: null, workers: [], selected: null, ...(posts ? { posts: [] } : {}) };
   const resolvedDir = resolveBrainDir({ brainDir, env });
   if (!resolvedDir) return emptyResult;
 
@@ -924,6 +932,19 @@ export function readNativeSwarmSnapshot({
     }
   }
 
+  let feedSwarm = {};
+  let feedPosts = {};
+  if (posts) {
+    const list = board.allMessages.map(({ seq, agent, text, time }) => ({ seq, agent, text, at: boardTimeToUtc(time) }));
+    const times = list.map((post) => post.at).filter((at) => at !== null).sort();
+    feedSwarm = {
+      isCurrent: selectActiveCandidate(candidates, { cwd, platform }) === active,
+      startedAt: times[0] ?? null,
+      updatedAt: times.at(-1) ?? null,
+    };
+    feedPosts = { posts: list };
+  }
+
   return {
     swarm: {
       id: active.id,
@@ -932,8 +953,10 @@ export function readNativeSwarmSnapshot({
       head: board.head,
       boardMessages: board.boardMessages,
       availableSwarms,
+      ...feedSwarm,
     },
     workers,
     selected,
+    ...feedPosts,
   };
 }
