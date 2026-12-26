@@ -3,17 +3,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { detectCli, endChildTree, resolvePlatformCommand } from "../broker/adapters.mjs";
+import { endChildTree } from "../broker/adapters.mjs";
+import { isPlainObject } from "../lib/common.mjs";
 import { jsonLine, readLines } from "../lib/json-lines.mjs";
-import "../lib/program-lookup.mjs";
 import { compareSemver, parseStableSemver } from "../lib/update-check.mjs";
-import { buildWorkerChildEnv, redactSecretValues, WorkerError } from "./constants.mjs";
-import { PROVIDER_KEY_NAMES } from "./providers/index.mjs";
+import { EXIT_GRACE_MS, resolveSpawnTarget, waitForExit } from "./acp-client.mjs";
+import {
+  buildWorkerChildEnv,
+  collectBrokerSecrets,
+  redactSecretValues,
+  splitRedactedText,
+  WorkerError,
+} from "./constants.mjs";
 
 export const MIN_CLAUDE_VERSION = "2.1.358";
 
 const CLAUDE_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"];
-const SECRET_ENV_NAMES = new Set([...PROVIDER_KEY_NAMES, "ANTHROPIC_AUTH_TOKEN"]);
 const REASONS = new Set(["missing", "too_old", "signed_out", "not_plan", "credits", "quota", "limits", "failed"]);
 const MESSAGES = {
   missing: "Claude Code was not found. Install Claude Code and run `claude` in a terminal to sign in.",
@@ -25,8 +30,8 @@ const MESSAGES = {
   limits: "Claude Code reported wider permissions than allowed. Stop it and check the Claude Code setup.",
   failed: "Claude Code could not be started.",
 };
-const STDERR_LIMIT = 20;
-const CLOSE_WAIT_MS = 1000;
+
+export const CLOSED_MESSAGE = "Claude Code was closed.";
 
 export class ClaudeCodeError extends WorkerError {
   constructor(reason, message = null, resetsAt = null) {
@@ -41,19 +46,10 @@ export class ClaudeCodeError extends WorkerError {
   }
 }
 
-function secretValues(env = process.env) {
-  const values = [];
-  for (const [name, value] of Object.entries(env || {})) {
-    if (typeof value === "string" && value && SECRET_ENV_NAMES.has(name.toUpperCase())) values.push(value);
-  }
-  return values;
-}
-
 function childEnvironment(env = process.env) {
   const child = buildWorkerChildEnv({ baseEnv: env });
   for (const name of Object.keys(child)) {
-    const upper = name.toUpperCase();
-    if (upper.startsWith("AGY_") || SECRET_ENV_NAMES.has(upper)) delete child[name];
+    if (name.toUpperCase().startsWith("AGY_")) delete child[name];
   }
   const configDir = env.CLAUDE_CONFIG_DIR;
   if (typeof configDir === "string" && configDir.trim()) child.CLAUDE_CONFIG_DIR = configDir;
@@ -89,42 +85,11 @@ function claudeArgs(mcpFile, model, effort) {
   return args;
 }
 
-function resolveSpawnTarget(rawCmd, cliArgs, env) {
-  if (/\.(mjs|cjs|js)$/i.test(rawCmd)) {
-    return { command: process.execPath, args: [rawCmd, ...cliArgs], options: { shell: false } };
-  }
-  const hasPathSep = rawCmd.includes("/") || rawCmd.includes("\\");
-  let resolvedCmd = rawCmd;
-  if (!hasPathSep) {
-    const detected = detectCli(rawCmd);
-    if (!detected.available) {
-      const err = new Error(`Claude Code not found: ${rawCmd}`);
-      err.code = "ENOENT";
-      throw err;
-    }
-    resolvedCmd = detected.path || rawCmd;
-  }
-  return resolvePlatformCommand(resolvedCmd, cliArgs, env);
-}
-
 function removeDir(dir) {
   if (!dir) return;
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch {}
-}
-
-async function waitForExit(proc) {
-  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
-  await new Promise((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      proc.off("exit", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, CLOSE_WAIT_MS);
-    proc.once("exit", finish);
-  });
 }
 
 function buildModels(raw) {
@@ -169,33 +134,29 @@ class ClaudeCodeSession {
     this._alive = false;
     this._closing = false;
     this._closed = null;
-    this._exitNotified = false;
     this._ended = false;
-    this._stderr = [];
+    this._lastStderr = "";
+    this._exitTimer = null;
     this._stopStdout = null;
     this._errRl = null;
     this._nextId = 1;
     this._answer = null;
     this._answerId = null;
     this._timer = null;
-    this._secrets = secretValues(process.env);
+    this._secrets = collectBrokerSecrets(undefined, process.env, process.env.ANTHROPIC_AUTH_TOKEN);
   }
 
   _redact(text) {
     return redactSecretValues(String(text ?? ""), this._secrets);
   }
 
+  _splitText(text) {
+    return splitRedactedText(text, this._secrets);
+  }
+
   _emit(message) {
     try {
       this.onEvent(message);
-    } catch {}
-  }
-
-  _notifyExit(info) {
-    if (this._exitNotified) return;
-    this._exitNotified = true;
-    try {
-      this.onExit(info);
     } catch {}
   }
 
@@ -241,71 +202,82 @@ class ClaudeCodeSession {
   }
 
   _spawnError(err) {
-    if (err && err.code === "ENOENT") return new ClaudeCodeError("missing");
+    if (err.code === "ENOENT") return new ClaudeCodeError("missing");
+    return new ClaudeCodeError("failed", this._redact(err.message));
+  }
+
+  _finish(code, signal, error) {
+    if (this._ended) return;
+    this._ended = true;
+    const closing = this._closing;
+    this._failAnswer(error);
+    void this.close();
+    try {
+      this.onExit({ code, signal, error: closing ? null : error });
+    } catch {}
+  }
+
+  _finishLater(code, signal, error = null) {
+    if (this._closing) return;
+    clearTimeout(this._exitTimer);
+    this._exitTimer = setTimeout(
+      () => this._finish(code, signal, error ?? this._endError()),
+      EXIT_GRACE_MS,
+    );
+    this._exitTimer.unref();
+  }
+
+  _endError() {
     return new ClaudeCodeError(
       "failed",
-      this._redact(err && err.message ? err.message : "Claude Code could not be started."),
+      this._redact(this._lastStderr) || "Claude Code stopped before it answered.",
     );
   }
 
-  _endedEvent(code, signal) {
-    if (this._ended) return;
-    this._ended = true;
-    this._alive = false;
-    const last = this._stderr.at(-1);
-    const err = new ClaudeCodeError("failed", last || "Claude Code stopped before it answered.");
-    this._failAnswer(err);
-    this._notifyExit({ code, signal, error: this._closing ? null : err });
-  }
-
   async _start() {
+    if (!fs.statSync(this.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new ClaudeCodeError("failed", this._redact(`The folder of the worker does not exist: ${this.cwd}`));
+    }
     this._mcpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-claude-mcp-"));
     const mcpFile = path.join(this._mcpDir, "mcp.json");
     fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: {} }));
     const args = claudeArgs(mcpFile, this.model, this.effort);
     const env = childEnvironment(process.env);
-    let target;
     try {
-      target = resolveSpawnTarget(this.claudeCmd, args, process.env);
+      const target = resolveSpawnTarget(this.claudeCmd, args, process.env);
+      this.proc = spawn(target.command, target.args, {
+        cwd: this.cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        detached: process.platform !== "win32",
+        ...target.options,
+      });
     } catch (err) {
       throw this._spawnError(err);
     }
-    this.proc = spawn(target.command, target.args, {
-      cwd: this.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      detached: process.platform !== "win32",
-      ...target.options,
-    });
     this._alive = true;
-    this.proc.on("error", (err) => {
-      this._alive = false;
-      const wrapped = this._spawnError(err);
-      this._failAnswer(wrapped);
-      if (!this._closing) this._notifyExit({ code: null, signal: null, error: wrapped });
-    });
+    this.proc.on("error", (err) => this._finish(null, null, this._spawnError(err)));
     this.proc.stdin?.on("error", () => {
       this._alive = false;
-      if (!this._closing) {
-        this._failAnswer(
-          new ClaudeCodeError("failed", "Claude Code could not be written to. Restart the worker."),
-        );
-      }
+      if (this._exitTimer) return;
+      this._finishLater(
+        null,
+        null,
+        new ClaudeCodeError("failed", "Claude Code could not be written to. Restart the worker."),
+      );
     });
     if (this.proc.stderr) {
       this._errRl = readline.createInterface({ input: this.proc.stderr });
       this._errRl.on("line", (line) => {
-        const clean = this._redact(line).trim();
-        if (!clean) return;
-        this._stderr.push(clean);
-        if (this._stderr.length > STDERR_LIMIT) this._stderr.shift();
+        this._lastStderr = line.trim() || this._lastStderr;
       });
     }
     if (this.proc.stdout) {
       this._stopStdout = readLines(this.proc.stdout, (line) => this._handleLine(line));
     }
-    this.proc.on("close", (code, signal) => this._endedEvent(code, signal));
+    this.proc.on("exit", (code, signal) => this._finishLater(code, signal));
+    this.proc.on("close", (code, signal) => this._finish(code, signal, this._endError()));
 
     const answer = new Promise((resolve, reject) => {
       this._answer = { resolve, reject };
@@ -350,10 +322,10 @@ class ClaudeCodeSession {
       throw new ClaudeCodeError("too_old");
     }
     const account = info.account;
-    if (!account || typeof account !== "object") throw new ClaudeCodeError("signed_out");
-    for (const value of [account.email, account.organization]) {
-      if (typeof value === "string" && value.length >= 4) this._secrets.push(value);
+    if (!isPlainObject(account) || Object.keys(account).length === 0 || account.tokenSource === "none") {
+      throw new ClaudeCodeError("signed_out");
     }
+    this._secrets.push(account.email, account.organization);
     if (
       account.apiProvider !== "firstParty" ||
       typeof account.subscriptionType !== "string" ||
@@ -392,8 +364,8 @@ class ClaudeCodeSession {
   async _endProcess() {
     this._closing = true;
     this._alive = false;
-    clearTimeout(this._timer);
-    this._failAnswer(new ClaudeCodeError("failed", "Claude Code was closed."));
+    clearTimeout(this._exitTimer);
+    this._failAnswer(new ClaudeCodeError("failed", CLOSED_MESSAGE));
     const proc = this.proc;
     this.proc = null;
     this._stopStdout?.();
@@ -425,7 +397,9 @@ export async function openClaudeCode({
   onEvent = () => {},
   onExit = () => {},
   startupTimeoutMs = 30_000,
+  signal = null,
 } = {}) {
+  if (signal?.aborted) throw new ClaudeCodeError("failed", CLOSED_MESSAGE);
   const session = new ClaudeCodeSession({
     cwd,
     model,
@@ -435,17 +409,20 @@ export async function openClaudeCode({
     onExit,
     startupTimeoutMs,
   });
+  signal?.addEventListener("abort", () => void session.close(), { once: true });
   try {
     await session._start();
   } catch (err) {
     await session.close();
-    throw err;
+    throw err instanceof ClaudeCodeError ? err : new ClaudeCodeError("failed", session._redact(err.message));
   }
   return {
     hello: session.hello,
     send: (text) => session.send(text),
     interrupt: () => session.interrupt(),
     close: () => session.close(),
+    redact: (text) => session._redact(text),
+    splitText: (text) => session._splitText(text),
   };
 }
 
@@ -482,13 +459,10 @@ export async function readClaudeStatus({ claudeCmd = null, timeoutMs = 15_000 } 
     const { version, plan, models } = session.hello;
     return { available: true, reason: null, message: null, version, plan, models };
   } catch (err) {
-    const known = err instanceof ClaudeCodeError;
     return {
       available: false,
-      reason: known ? err.reason : "failed",
-      message: known
-        ? err.message
-        : redactSecretValues(String(err?.message ?? err), secretValues(process.env)),
+      reason: err.reason,
+      message: err.message,
       version: null,
       plan: null,
       models: [],
