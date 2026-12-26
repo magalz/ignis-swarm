@@ -649,6 +649,42 @@ describe("acceptance-review runner: fallback chain, modes & swarm handoff", () =
     );
   });
 
+  for (const [args, effort, expected] of [
+    [[], "high", "high"],
+    [["--effort", "max"], "high", "max"],
+    [["--backend", "codex"], "high", "high"],
+    [["--backend", "codex", "--effort", "low"], null, "low"],
+    [["--backend", "codex"], null, undefined],
+  ]) {
+    it(`gives codex the effort ${expected ?? "of its own settings"} for ${args.join(" ") || "a step"} on a step with ${effort}`, async () => {
+      await withFixture(
+        async ({ repo, shimDir, run }) => {
+          const out = parseOut(
+            run(["--base", "base-ref", "--cwd", repo, "--json", ...args], { IGNIS_CODEX_CMD: createCodexEchoShim(shimDir, "codex-effort", "PASS") })
+          );
+          assert.equal(out.effort, expected);
+          const { argv } = JSON.parse(out.output.split("\n")[0]);
+          assert.deepEqual(argv.filter((arg) => arg.startsWith("model_reasoning_effort")), expected ? [`model_reasoning_effort=${expected}`] : []);
+        },
+        { routing: chainRouting([{ provider: "codex", model: "gpt-5.4", effort }]) }
+      );
+    });
+  }
+
+  it("tests codex without an effort unless one is given", async () => {
+    await withFixture(async ({ shimDir, run }) => {
+      const env = { IGNIS_CODEX_CMD: createCodexEchoShim(shimDir, "codex-smoke", "OK") };
+      const smoke = (...args) => parseOut(run(["--smoke-test", "--backend", "codex", "--json", ...args], env));
+      for (const [args, expected] of [[[], undefined], [["--effort", "high"], "high"]]) {
+        const out = smoke(...args);
+        assert.equal(out.ok, true);
+        assert.equal(out.effort, expected);
+        const sent = JSON.parse(out.output.split("\n")[0]).argv.filter((arg) => arg.startsWith("model_reasoning_effort"));
+        assert.deepEqual(sent, expected ? [`model_reasoning_effort=${expected}`] : []);
+      }
+    });
+  });
+
   it("runs claude in mode: acceptance restricted to the repository, without a shell, and with Edit/Write disallowed", async () => {
     await withFixture(
       async ({ repo, shimDir, run }) => {

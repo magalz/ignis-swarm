@@ -673,6 +673,19 @@
       return note;
     }
 
+    function cliEffort(step, unsetLabel) {
+      return choice({
+        name: "effort",
+        legend: "Effort",
+        options: [{ value: null, label: unsetLabel }, ...store.data.limits.reviewEfforts.map((level) => ({ value: level, label: level }))],
+        value: step.effort,
+        onChange: (level) => {
+          step.effort = level;
+          emit();
+        },
+      });
+    }
+
     function stepFields(step) {
       if (step.provider === "agy") {
         const models = () => [...detected.agy.claudeModels, ...detected.agy.geminiNeonModels, ...detected.agy.geminiCarbonModels];
@@ -682,22 +695,13 @@
         return [
           cliNote(step),
           ...modelField(step, () => "Empty: the latest Opus.", () => detected.claude.models),
-          choice({
-            name: "effort",
-            legend: "Effort",
-            options: [{ value: null, label: "Not set" }, ...store.data.limits.reviewEfforts.map((level) => ({ value: level, label: level }))],
-            value: step.effort,
-            onChange: (level) => {
-              step.effort = level;
-              emit();
-            },
-          }),
+          cliEffort(step, "Not set"),
         ];
       }
       if (step.provider === "codex") {
         const configured = () => detected && detected.codex.configDefaultModel;
         const hint = () => "Empty: Codex uses the model of its own settings" + (configured() ? " (" + configured() + ")." : ".");
-        return [cliNote(step), ...modelField(step, hint, () => detected.codex.models)];
+        return [cliNote(step), ...modelField(step, hint, () => detected.codex.models), cliEffort(step, "Of its own settings")];
       }
       const missing = withoutEffort;
       return [

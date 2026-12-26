@@ -561,7 +561,7 @@ function resolveEffectiveSteps(opts, configuredSteps) {
         {
           provider: "codex",
           model: opts.model ?? matchingConfigStep?.model ?? null,
-          effort: null,
+          effort: opts.effort ?? matchingConfigStep?.effort ?? null,
         },
       ];
     }
@@ -584,7 +584,7 @@ function resolveEffectiveSteps(opts, configuredSteps) {
     if (opts.model !== null && configuredSteps.length === 1) {
       next.model = opts.model;
     }
-    if (opts.effort !== null && next.provider === "claude") {
+    if (opts.effort !== null && (next.provider === "claude" || next.provider === "codex")) {
       next.effort = opts.effort;
     }
     return next;
@@ -955,7 +955,7 @@ function resolveAcceptanceExecution(rawOpts) {
       smokeOptions: {
         backend: opts.backend,
         model: opts.model,
-        effort: opts.effort ?? (isProviderStep({ provider: opts.backend }) ? null : DEFAULT_PHASE4_EFFORT),
+        effort: opts.effort ?? (opts.backend === "claude" ? DEFAULT_PHASE4_EFFORT : null),
         cwd: opts.cwd,
         timeoutMs: opts.timeoutMs ?? DEFAULT_SMOKE_TIMEOUT_MS,
       },

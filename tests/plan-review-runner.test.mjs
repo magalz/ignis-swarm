@@ -773,7 +773,30 @@ describe("plan-review runner: routing matrix", () => {
     });
   });
 
-  it("explicit --backend codex with --effort high omits effort from the JSON result", async () => {
+  for (const [label, args, effort, expected] of [
+    ["the effort of the step", [], "high", "high"],
+    ["the effort of --effort before the one of the step", ["--effort", "max"], "high", "max"],
+    ["the effort of the step with --backend codex", ["--backend", "codex"], "high", "high"],
+    ["no effort when the step has none", [], null, undefined],
+    ["no effort with --backend codex when the step has none", ["--backend", "codex"], null, undefined],
+  ]) {
+    it(`gives codex ${label}`, async () => {
+      const step = { provider: "codex", model: null, effort };
+      await withFixture(
+        async ({ run, planPath, shimDir }) => {
+          const env = { IGNIS_CODEX_CMD: createEchoShim(shimDir, "codex-effort") };
+          const out = parseOut(run(["--plan", planPath, "--json", ...args], env));
+          assert.equal(out.backend, "codex");
+          assert.equal(out.effort, expected);
+          const settings = captured(out.output).argv.filter((arg) => arg.startsWith("model_reasoning_effort"));
+          assert.deepEqual(settings, expected ? [`model_reasoning_effort=${expected}`] : []);
+        },
+        { planReview: planReviewConfig({ strategy: "chain", headlessBackend: null, fallbackChain: [step] }) }
+      );
+    });
+  }
+
+  it("explicit --backend codex with --effort high reports the effort in the JSON result", async () => {
     await withFixture(
       async ({ run, planPath, shimDir }) => {
         const out = parseOut(
@@ -783,7 +806,7 @@ describe("plan-review runner: routing matrix", () => {
         );
         assert.equal(out.completed, true);
         assert.equal(out.backend, "codex");
-        assert.equal("effort" in out, false);
+        assert.equal(out.effort, "high");
         assert.equal(out.verdict, "PASS");
       },
       { planReview: planReviewConfig({ strategy: "disabled", headlessBackend: null }) }

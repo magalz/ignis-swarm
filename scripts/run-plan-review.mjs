@@ -239,13 +239,13 @@ function singleConfiguredModel(planReview, provider) {
   return null;
 }
 
-function singleConfiguredEffort(planReview) {
+function singleConfiguredEffort(planReview, provider) {
   const chain = Array.isArray(planReview?.fallbackChain) ? planReview.fallbackChain : [];
   const efforts = [
-    ...new Set(chain.filter((step) => step?.provider === "claude" && step.effort).map((step) => step.effort)),
+    ...new Set(chain.filter((step) => step?.provider === provider && step.effort).map((step) => step.effort)),
   ];
   if (efforts.length === 1) return efforts[0];
-  return planReview?.effort || DEFAULT_PHASE0_EFFORT;
+  return provider === "claude" ? planReview?.effort || DEFAULT_PHASE0_EFFORT : null;
 }
 
 function buildExplicitStep(opts, planReview) {
@@ -260,11 +260,11 @@ function buildExplicitStep(opts, planReview) {
   }
   if (provider === "claude") {
     const model = opts.model || singleConfiguredModel(planReview, "claude") || DEFAULT_CLAUDE_CLI_MODEL;
-    const effort = opts.effort || singleConfiguredEffort(planReview);
+    const effort = opts.effort || singleConfiguredEffort(planReview, "claude");
     return { provider: "claude", model, effort };
   }
   const model = opts.model || singleConfiguredModel(planReview, "codex") || null;
-  return { provider: "codex", model, effort: null };
+  return { provider: "codex", model, effort: opts.effort || singleConfiguredEffort(planReview, "codex") };
 }
 
 function prepareChainSteps(steps, opts, planReview) {
@@ -285,7 +285,7 @@ function prepareChainSteps(steps, opts, planReview) {
       return {
         provider: "codex",
         model: opts.model || step.model || null,
-        effort: null,
+        effort: opts.effort || step.effort || null,
       };
     }
     return {

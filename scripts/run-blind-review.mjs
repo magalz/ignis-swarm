@@ -327,7 +327,7 @@ function resolveOverrideSteps(opts, configuredSteps) {
       {
         provider: "codex",
         model: opts.model ?? matching?.model ?? null,
-        effort: null,
+        effort: opts.effort ?? matching?.effort ?? null,
       },
     ];
   }
@@ -425,7 +425,7 @@ function buildBlindStepInvocation(step, diff, opts) {
       provider: "codex",
       prompt: BLIND_REVIEW_PROMPT,
       model: resolvedModel,
-      effort: null,
+      effort: step.effort ?? null,
       invokeOptions: {
         mode: "blind",
         isolateCwd: true,
@@ -623,7 +623,7 @@ function resolveBlindExecution(rawOpts) {
     }
     if (opts.effort !== null) {
       steps = steps.map((step) =>
-        step.provider === "claude" ? { ...step, effort: opts.effort } : step
+        step.provider === "claude" || step.provider === "codex" ? { ...step, effort: opts.effort } : step
       );
     }
   } else {

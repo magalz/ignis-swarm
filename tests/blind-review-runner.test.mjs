@@ -993,6 +993,27 @@ describe("blind-review runner: codex backend isolation", () => {
     );
   });
 
+  for (const [label, args, effort, expected] of [
+    ["the effort of the step", [], "high", "high"],
+    ["the effort of --effort before the one of the step", ["--effort", "max"], "high", "max"],
+    ["the effort of the step with --backend codex", ["--backend", "codex"], "high", "high"],
+    ["the effort of --effort with --backend codex", ["--backend", "codex", "--effort", "low"], null, "low"],
+    ["no effort with --backend codex when none is given", ["--backend", "codex"], null, undefined],
+  ]) {
+    it(`gives codex ${label}`, async () => {
+      await withFixture(
+        async ({ repo, shimDir, run }) => {
+          const out = parseOut(run([...jsonArgs(repo), ...args], { IGNIS_CODEX_CMD: createEchoShim(shimDir, "codex-shim") }));
+          assert.equal(out.backend, "codex");
+          assert.equal(out.effort, expected);
+          const settings = captured(out.output).argv.filter((arg) => arg.startsWith("model_reasoning_effort"));
+          assert.deepEqual(settings, expected ? [`model_reasoning_effort=${expected}`] : []);
+        },
+        { routing: chainRouting([{ provider: "codex", model: "gpt-6.2-sol", effort }]) }
+      );
+    });
+  }
+
   it("omits -m when codex model is null", async () => {
     await withFixture(
       async ({ repo, shimDir, run }) => {
@@ -1041,6 +1062,20 @@ describe("blind-review runner: --smoke-test", () => {
         { ok: out.ok, backend: out.backend, model: out.model, output: out.output },
         { ok: true, backend: "codex", model: "gpt-6.2-sol", output: "OK" }
       );
+    });
+  });
+
+  it("tests codex without an effort unless one is given", async () => {
+    await withIso(async ({ dataDir, run }) => {
+      const env = { IGNIS_CODEX_CMD: createEchoShim(dataDir, "codex-smoke") };
+      const smoke = (...args) => parseOut(run(["--smoke-test", "--backend", "codex", "--json", ...args], env));
+      for (const [args, expected] of [[[], undefined], [["--effort", "high"], "high"]]) {
+        const out = smoke(...args);
+        assert.equal(out.ok, true);
+        assert.equal(out.effort, expected);
+        const sent = captured(out.output).argv.filter((arg) => arg.startsWith("model_reasoning_effort"));
+        assert.deepEqual(sent, expected ? [`model_reasoning_effort=${expected}`] : []);
+      }
     });
   });
 
