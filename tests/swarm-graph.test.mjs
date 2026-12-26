@@ -597,3 +597,59 @@ test("nothing runs while the graph cannot be seen, and Play pauses", () => {
     assert.equal(graph.flights.length, flown, name);
   }
 });
+
+test("Previous does nothing at the first post, in Live and during Play", () => {
+  const panel = openGraph({ view: viewWith((snapshot) => snapshot.feed.posts.splice(1)) });
+  panel.press("Previous post");
+  assert.equal(panel.isLive(), true);
+
+  panel.update(madeUpView());
+  panel.press("First post");
+  panel.press("Play");
+  panel.press("Previous post");
+  assert.ok(panel.labelled("Pause"), "it still plays");
+  assert.equal(panel.timers(), 1);
+});
+
+test("the arrow of the newest post is lit after new posts came unseen, or the lit one is left out", () => {
+  const newer = (n, from, to) => post(`new-${n}`, from, [to], "new", { seq: 10 + n, at: at(20 + n) });
+  const [one, two] = [newer(1, BUILDER, COORDINATOR), newer(2, CHECKER, BUILDER)];
+  const panel = openGraph();
+  panel.update(withPosts(one));
+  assert.deepEqual(panel.current(), [`${BUILDER}>${COORDINATOR}`]);
+  panel.setVisible(false);
+  panel.update(withPosts(one, two));
+  panel.setVisible(true);
+  assert.deepEqual(panel.current(), [`${CHECKER}>${BUILDER}`]);
+
+  panel.update(withPosts(one, two, newer(3, COORDINATOR, BUILDER)));
+  panel.update(withPosts(one, two));
+  assert.deepEqual(panel.current(), [`${CHECKER}>${BUILDER}`]);
+});
+
+test("Play ends when the posts after its place are gone", () => {
+  const panel = openGraph();
+  panel.pick("Post", 3);
+  panel.press("Play");
+  panel.update(viewWith((snapshot) => snapshot.feed.posts.splice(3)));
+  assert.ok(panel.labelled("Play"));
+  assert.equal(panel.timers(), 0);
+});
+
+test("Escape in another tab keeps the choice, and a hidden member is no more described", () => {
+  const panel = openGraph();
+  const hint = panel.detail();
+  panel.node(BUILDER).click();
+  panel.setVisible(false);
+  panel.document.dispatchEvent({ type: "keydown", key: "Escape" });
+  panel.setVisible(true);
+  assert.equal(panel.node(BUILDER).getAttribute("aria-pressed"), "true");
+  panel.node(BUILDER).click();
+
+  panel.press("First post");
+  panel.node("helper").dispatchEvent({ type: "mouseenter" });
+  assert.match(panel.detail(), /^helper/);
+  panel.toggle("Hide inactive");
+  assert.equal(panel.node("helper").hidden, true);
+  assert.equal(panel.detail(), hint);
+});

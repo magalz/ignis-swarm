@@ -336,8 +336,6 @@
       if (places.positions.has(id)) continue;
       nodesRoot.removeChild(node);
       nodes.delete(id);
-      if (hoveredId === id) hoveredId = null;
-      if (focusedId === id) focusedId = null;
     }
   }
 
@@ -399,6 +397,8 @@
     const isHidden = (member) => hidesInactive && !graph.active.has(member.id) && !(isLive() && member.group === "active");
     const shownIds = new Set(members.filter((member) => !isHidden(member)).map((member) => member.id));
     if (!shownIds.has(selectedId)) selectedId = null;
+    if (!shownIds.has(hoveredId)) hoveredId = null;
+    if (!shownIds.has(focusedId)) focusedId = null;
     const shownEdges = graph.edges.filter((edge) => shownIds.has(edge.from) && shownIds.has(edge.to));
     const linked = new Set([selectedId]);
     for (const { from, to } of shownEdges) {
@@ -416,8 +416,8 @@
   }
 
   function currentPosts() {
-    if (isLive() && arrivedKeys.size > 0) return view.posts.filter((post) => arrivedKeys.has(post.key));
-    return view.posts.slice(position()).slice(0, 1);
+    const arrived = view.posts.filter((post) => arrivedKeys.has(post.key));
+    return arrived.length > 0 ? arrived : view.posts.slice(position()).slice(0, 1);
   }
 
   function endFlight(animation) {
@@ -533,7 +533,9 @@
   }
 
   const first = iconButton("First post", "first", () => step(0, false));
-  const previous = iconButton("Previous post", "previous", () => step(Math.max(0, position() - 1), false));
+  const previous = iconButton("Previous post", "previous", () => {
+    if (position() > 0) step(position() - 1, false);
+  });
   const play = iconButton("Play", "play", togglePlay);
   const next = iconButton("Next post", "next", () => {
     if (position() < view.posts.length - 1) step(position() + 1, true);
@@ -653,6 +655,7 @@
     }
     if (!isLive()) {
       keepReplayPost(before);
+      if (position() >= view.posts.length - 1) pause();
       draw();
       return;
     }
@@ -669,6 +672,7 @@
     }
     pause();
     cancelFlights();
+    arrivedKeys = new Set();
   }
 
   function setVisible(isNowVisible) {
@@ -685,7 +689,7 @@
 
   document.addEventListener("visibilitychange", showOrRest);
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && selectedId !== null) select(null);
+    if (event.key === "Escape" && selectedId !== null && isShown()) select(null);
   });
   stage.addEventListener("click", (event) => {
     const isBeside = event.target === nodesRoot || !nodesRoot.contains(event.target);
