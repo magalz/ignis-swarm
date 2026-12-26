@@ -11,28 +11,51 @@ function refuseChange() {
   throw new TypeError("The provider registry cannot be changed");
 }
 
-const ENTRIES = [deepseek, openrouter, opencode, commandcode, anthropic];
+function registryOf(entries) {
+  return Object.freeze(
+    Object.assign(new Map(entries.map((entry) => [entry.id, entry])), {
+      set: refuseChange,
+      delete: refuseChange,
+      clear: refuseChange,
+    }),
+  );
+}
 
-export const PROVIDERS = Object.freeze(
-  Object.assign(new Map(ENTRIES.map((entry) => [entry.id, entry])), {
-    set: refuseChange,
-    delete: refuseChange,
-    clear: refuseChange,
-  }),
-);
-export const PROVIDER_IDS = Object.freeze(ENTRIES.map((entry) => entry.id));
-export const READY_PROVIDER_IDS = Object.freeze(ENTRIES.filter((entry) => entry.ready).map((entry) => entry.id));
-export const PROVIDER_KEY_NAMES = Object.freeze(ENTRIES.map((entry) => entry.keyName));
+function readyIdsOf(entries) {
+  return Object.freeze(entries.filter((entry) => entry.ready).map((entry) => entry.id));
+}
 
-export function providerOf(id) {
-  const entry = PROVIDERS.get(id);
+function entryOf(registry, id) {
+  const entry = registry.get(id);
   if (!entry) {
-    throw new Error(`Unknown provider: ${String(id)} (known providers: ${PROVIDER_IDS.join(", ")})`);
+    throw new Error(`Unknown provider: ${String(id)} (known providers: ${[...registry.keys()].join(", ")})`);
   }
   return entry;
 }
 
-export const CLAUDE_CODE = Object.freeze({});
-export const WORKER_PROVIDERS = PROVIDERS;
-export const WORKER_PROVIDER_IDS = READY_PROVIDER_IDS;
-export const workerProviderOf = providerOf;
+const ENTRIES = [deepseek, openrouter, opencode, commandcode, anthropic];
+
+export const PROVIDERS = registryOf(ENTRIES);
+export const PROVIDER_IDS = Object.freeze(ENTRIES.map((entry) => entry.id));
+export const READY_PROVIDER_IDS = readyIdsOf(ENTRIES);
+export const PROVIDER_KEY_NAMES = Object.freeze(ENTRIES.map((entry) => entry.keyName));
+
+export const CLAUDE_CODE = Object.freeze({
+  id: "claude-code",
+  label: "Claude Code (your plan)",
+  ready: true,
+  usesPlan: true,
+});
+
+const WORKER_ENTRIES = [...ENTRIES, CLAUDE_CODE];
+
+export const WORKER_PROVIDERS = registryOf(WORKER_ENTRIES);
+export const WORKER_PROVIDER_IDS = readyIdsOf(WORKER_ENTRIES);
+
+export function providerOf(id) {
+  return entryOf(PROVIDERS, id);
+}
+
+export function workerProviderOf(id) {
+  return entryOf(WORKER_PROVIDERS, id);
+}

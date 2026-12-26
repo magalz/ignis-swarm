@@ -1,5 +1,5 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
-import { EFFORT_RE, MODEL_ID_RE, PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
+import { EFFORT_RE, MODEL_ID_RE, PROVIDER_KEY_NAMES, WORKER_PROVIDERS, providerOf } from "./providers/index.mjs";
 
 export { EFFORT_RE, MODEL_ID_RE };
 
@@ -110,7 +110,7 @@ export function validateModelId(model) {
   return model;
 }
 
-export function validateWorkerProvider(provider, providers = PROVIDERS) {
+export function validateWorkerProvider(provider, providers = WORKER_PROVIDERS) {
   const entry = providers.get(provider);
   if (!entry) {
     const ready = [...providers.values()].filter((known) => known.ready).map((known) => known.id);
