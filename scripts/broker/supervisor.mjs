@@ -5,6 +5,8 @@ import { cleanupExpiredSpills, truncateContentBlocks } from "./spill.mjs";
 
 const MAX_FALLBACK_EVENTS = 32;
 const MAX_SWEEP_ERRORS = 10;
+const MAX_CALL_ENTRIES = 200;
+const MAX_CALL_NAME_CHARS = 100;
 
 function poolKeyString(candidate, cwd) {
   let scope = "global";
@@ -83,6 +85,11 @@ function summarizeServers(candidates, poolSnap) {
   return servers;
 }
 
+function countedName(name) {
+  if (typeof name !== "string") return "";
+  return name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").slice(0, MAX_CALL_NAME_CHARS);
+}
+
 export class Supervisor {
   constructor(brokerHome, dataDir, port = 0) {
     this.brokerHome = brokerHome;
@@ -94,6 +101,7 @@ export class Supervisor {
     this.retiredEntries = new Set();
     this.stopping = false;
     this.recentFallbacks = [];
+    this.callCounts = new Map();
     this.sweepErrors = [];
   }
 
@@ -299,6 +307,15 @@ export class Supervisor {
     }
   }
 
+  _countCall(serverName, toolName) {
+    const server = countedName(serverName);
+    const tool = countedName(toolName);
+    const key = JSON.stringify([server, tool]);
+    const entry = this.callCounts.get(key);
+    if (entry) entry.count += 1;
+    else if (this.callCounts.size < MAX_CALL_ENTRIES) this.callCounts.set(key, { server, tool, count: 1 });
+  }
+
   async _fetchToolsWithFailover(chain, defaults, cwd, initialLocalError) {
     let localError = initialLocalError;
     let lastError = null;
@@ -453,6 +470,8 @@ export class Supervisor {
       throw new BrokerError("server_not_found", `server not found: ${req.server}`);
     }
 
+    this._countCall(req.server, req.tool);
+
     const spillDir = path.join(this.dataDir, "spill");
     const maxBytes = req.maxBytes ?? resolved.defaults.maxOutputBytes;
     const maxLines = resolved.defaults.maxOutputLines;
@@ -595,6 +614,7 @@ export class Supervisor {
       ...(resolved.localConfigError ? { localConfigError: resolved.localConfigError } : {}),
       servers: summarizeServers(resolved.candidates, poolSnap),
       pool: poolSnap,
+      calls: [...this.callCounts.values()].map((entry) => ({ ...entry })).sort((a, b) => b.count - a.count),
       recentFallbacks: [...this.recentFallbacks],
       sweepErrors: [...this.sweepErrors],
     };

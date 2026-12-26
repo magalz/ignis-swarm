@@ -26,6 +26,8 @@ node "<broker-cli>" describe <server> <tool>
 node "<broker-cli>" call <server> <tool> --args '{"key":"value"}'
 ```
 
+**Code intelligence:** when to ask a language server and when to search text, with the calls: [code-intelligence.md](./references/code-intelligence.md).
+
 ## 2. Config Precedence & Failover Signals
 - Local `.agents/ignis-broker.json` (discovered walking up to `.git`) takes precedence over global `~/.ignis-broker/servers.json`, but only after the user trusts that exact file: `node "<broker-cli>" trust --cwd <dir>`. Editing the file voids the trust (`trust --list` then shows it as `changed`; the other states are `trusted` and `missing`). An agent running `trust` always gets a user prompt.
 - In the global config, secrets referenced as `${VAR_NAME}` in `env` or `headers` are expanded inside the broker from `~/.ignis-broker/.env` or broker process environment. A local config is never expanded: `${VAR}` stays literal.

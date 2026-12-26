@@ -12,7 +12,7 @@ Run during `/plan` (recommended: high-reasoning planning tier) before execution.
    - Read `references/goal-archetypes.md` whenever classification is non-obvious or involves `Bootstrap`, `Investigate`, or `Split Gate`.
    - Prompt the user **only** when intent is genuinely ambiguous or when the Split Gate triggers. On the Split Gate, propose the split and stop — **write no manifest** — and send the slices the user wants kept to the backlog (`--source plan` via `backlog add`, or the confirmed batch in `ignis-audit-docs/references/tracker-profiles.md` for a tracker).
    - On `Investigate` (read-only questions, root-cause forensics, whole-repository or large-change audits), delegate to `ignis-investigate` and do not continue to Steps 2–5. It normally needs no manifest; offer a follow-up `/plan` once the findings are confirmed.
-2. **Targeted codebase map:** Use targeted symbol search, caller/callee tracing, and connected code-intelligence MCPs (if available) to map dependencies and blast radius before broad file reads.
+2. **Targeted codebase map:** Use targeted symbol search, caller/callee tracing, and the code-intelligence server (if any) to map dependencies and blast radius before broad file reads. When to ask the server and when to search text: `ignis-broker/references/code-intelligence.md`.
 3. **Existing decisions:** Read `docs/adr/INDEX.md` and `docs/bdr/INDEX.md` (if present). Open **only** the individual ADR/BDR files whose scope touches this slice.
 4. **Opt-in Memtrace & trackers:**
    - Read `~/.ignis-broker/onboarding.json` (if present) for two keys only: `memtrace.enabled` for this step, and `executionModes.paidPlan` for Step 2.

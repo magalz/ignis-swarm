@@ -231,6 +231,7 @@ async function cmdStatus({ home, dataDir, cwd, asJson }) {
         `  ${s.name} [${s.transport}, ${s.primarySource}] state=${s.state} active=${s.activeWorkspaces}`
       );
     }
+    for (const c of res.calls || []) console.log(`  ${c.server}/${c.tool} calls=${c.count}`);
   }
 }
 

@@ -17,6 +17,7 @@ Every coding or mechanical worker brief posted on the `/swarm` board MUST follow
 ### 3. Requirements (BDD + TDD)
 - **Skill to follow:** `ignis-tdd-bdd`
 - **Targeted Discovery:** read `docs/adr/INDEX.md` / `docs/bdr/INDEX.md` (if relevant) and use targeted symbol search before broad file reads.
+- **Code intelligence:** `<none | server name>`. With a server, ask it for callers and implementations as `<plugin-root>/skills/ignis-broker/references/code-intelligence.md` says, with your own worktree as `cwd`. Use `broker_call` if you have it, otherwise the shell command shown there. With neither, or after one failure, search text.
 - **BDD Criteria:**
   - Given <precondition>, when <action>, then <observable outcome>.
   - Edge case: <boundary / failure condition>.
@@ -62,4 +63,4 @@ Check: `node --test tests/refresh.test.ts`
 Model tier: coding
 ```
 
-**Rule:** the Coordinator builds the board post by filling the template above with the fields of the pre-baked file, and a worker always receives the full five-field brief. A planner never copies the fixed text into brief files.
+**Rule:** the Coordinator builds the board post by filling the template above with the fields of the pre-baked file, the code-intelligence server and the real absolute path for `<plugin-root>`, and a worker always receives the full five-field brief. A planner never copies the fixed text into brief files.

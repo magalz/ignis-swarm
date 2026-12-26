@@ -8,7 +8,7 @@ description: On-demand read-only playbook for parallel codebase investigations, 
 Use for read-only architectural questions, incident forensics, pre-planning deep dives, or a whole-repository / large-change audit.
 
 ## Steps
-1. **Targeted Map:** Use symbol/code search and read `docs/adr/INDEX.md` / `docs/bdr/INDEX.md` to partition the question cleanly before broad file reads.
+1. **Targeted Map:** Use symbol/code search and read `docs/adr/INDEX.md` / `docs/bdr/INDEX.md` to partition the question cleanly before broad file reads. For callers and implementations, follow `ignis-broker/references/code-intelligence.md`.
 2. **Parallel Read-Only Tracks (when broad):**
    - Spawn 2–4 read-only `/swarm` workers (mechanical model for log/import collection, coding model for semantic tracing; slugs in `ignis-swarm/references/model-routing.md`).
    - Every worker brief explicitly states: **read-only — do not edit any files**.
