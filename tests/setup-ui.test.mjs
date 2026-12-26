@@ -288,7 +288,8 @@ test("a first run with everything off shows one step at a time and sends one pat
   const panel = await startFound();
   assert.equal(settingsOf(panel).hidden, true);
   assert.equal(buttonNames(panel).includes("Back"), false, "the first step has nothing before it");
-  assert.match(textOf(panel), /Found: Antigravity, Claude Code, Codex\..*Not found: Memtrace\..*2 MCP servers to add/);
+  assert.match(textOf(panel), /Found: Antigravity, Claude Code, Codex\..*2 MCP servers to add/);
+  assert.doesNotMatch(textOf(panel), /Not found|Memtrace/);
   await toSummary(panel);
   assert.equal(panel.calls("save").length, 0);
   assert.equal(panel.calls("register_mcps").length, 0);
@@ -1092,4 +1093,87 @@ test("code intelligence: a status that cannot be read does not stop the setup an
   press(panel, "Try again");
   await until("the options are there", () => /None/.test(textOf(panel)));
   assert.equal(isNextOff(panel), true);
+});
+
+test("the first screen names Memtrace when it is found and never as missing", async () => {
+  const found = await startFound({ answers: { detect: () => ({ ...DETECTED, clis: { ...DETECTED.clis, memtrace: true, codex: false } }) } });
+  assert.match(textOf(found), /Found: Antigravity, Claude Code, Memtrace\..*Not found: Codex\./);
+});
+
+for (const [label, change, picked, said] of [
+  ["the mcpls that Ignis set up is back", { managed: true, mcpls: { ...NOTHING_FOUND.mcpls, available: true } }, "mcpls, set up by Ignis", /mcpls was found on this computer\./],
+  ["the user added a server of their own", { found: [{ name: "MCPLS", kind: "mcpls" }] }, "Use what I have: MCPLS", /Your own server MCPLS was found\./],
+]) {
+  test(`code intelligence: Check again picks what replaced the option to install: ${label}`, async () => {
+    const settings = change.managed ? { ...DONE, codeIntelligence: { server: "mcpls" } } : FRESH;
+    const panel = await atCode({ settings, code: { managed: Boolean(change.managed) } });
+    pick(panel, "Install mcpls");
+    panel.state.code = { ...panel.state.code, ...change };
+    press(panel, "Check again");
+    await until("the look is reported", () => said.test(textOf(panel)));
+    assert.equal(option(panel, picked).checked, true);
+    assert.equal(isNextOff(panel), false);
+    assert.doesNotMatch(cards(panel).join() + buttonNames(panel).join(), /Install mcpls|Set up|Check again/);
+    let at = panel.document.activeElement;
+    while (at && at !== rootOf(panel)) at = at.parentNode;
+    assert.equal(at, rootOf(panel), "the focus is on the page");
+    assert.equal(panel.calls("code_use").length, 0);
+  });
+}
+
+test("code intelligence: a second look without an answer does not speak of a change", async () => {
+  let isFirst = true;
+  const code_status = (_, state) => {
+    if (!isFirst) return undefined;
+    isFirst = false;
+    return state.code;
+  };
+  const panel = await atCode({ answers: { code_status } });
+  pick(panel, "Install mcpls");
+  press(panel, "Check again");
+  await until("the look is asked", () => panel.calls("code_status").length === 2);
+  panel.advanceTime(120_000);
+  await until("the end is reported", () => /no answer within/.test(textOf(panel)));
+  assert.doesNotMatch(textOf(panel), /may still have/);
+});
+
+async function atWaitingCode() {
+  const panel = await startFound({ answers: { detect: () => NO_SERVERS, code_status: () => undefined } });
+  press(panel, "Next");
+  onStep(panel, "Code intelligence");
+  assert.match(textOf(panel), /Looking for programs on this computer/);
+  assert.equal(isNextOff(panel), true);
+  return { panel, step: rootOf(panel).querySelector(".setup-step") };
+}
+const lateCode = async (panel) => {
+  panel.answerLate("code_status", NOTHING_FOUND);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+};
+
+test("code intelligence: a late status is shown on its step", async () => {
+  const { panel } = await atWaitingCode();
+  await lateCode(panel);
+  assert.equal(option(panel, "None").checked, false);
+});
+
+test("code intelligence: a late status after Back changes no screen and is there on the return", async () => {
+  const { panel, step } = await atWaitingCode();
+  press(panel, "Back");
+  await lateCode(panel);
+  onStep(panel, "Set up Ignis Swarm");
+  assert.match(step.textContent, /Looking for programs on this computer/, "the step that is gone is not drawn");
+  press(panel, "Next");
+  assert.equal(option(panel, "None").checked, false);
+});
+
+test("code intelligence: a late status after the setup was closed shows nothing", async () => {
+  const { panel, step } = await atWaitingCode();
+  press(panel, "Skip setup");
+  press(panel, "Skip");
+  await until("Settings is back", () => settingsOf(panel).hidden === false);
+  const focused = panel.document.activeElement;
+  await lateCode(panel);
+  assert.equal(rootOf(panel).children.length, 0);
+  assert.match(step.textContent, /Looking for programs on this computer/);
+  assert.equal(panel.document.activeElement, focused);
 });

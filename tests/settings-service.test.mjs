@@ -687,3 +687,13 @@ test("code_set_up in the daemon sets up mcpls through the daemon itself", { time
   await post("/admin/shutdown", {});
   await exited;
 });
+
+test("while mcpls is set up a second set-up and a choice are refused, and after a failure a new one is accepted", async (t) => {
+  const { change } = await setupCode(t, CODE_SETTINGS);
+  const [first, second, use] = await Promise.all([change("code_set_up"), change("code_set_up"), change("code_use", { server: null })]);
+  const busy = "mcpls is already being set up. Wait until it finishes.";
+  assert.match(first.error ?? "", /mcpls was not found/);
+  assert.deepEqual([second.error, use.error], [busy, busy]);
+  assert.match((await change("code_set_up")).error ?? "", /mcpls was not found/);
+  assert.equal((await change("code_use", { server: null })).error, null);
+});

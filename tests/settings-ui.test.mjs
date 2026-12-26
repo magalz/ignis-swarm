@@ -1419,3 +1419,25 @@ test("a status or a choice that fails is shown in the section of code intelligen
   assert.match(code.textContent, /In use: serena/);
   assert.equal(button(code, "Use this choice").disabled, false);
 });
+
+test("Change shows the server that is in use now and moves the focus into the choice and back", async () => {
+  const fresh = { ...CODE, server: HOSTILE, kind: "other" };
+  const { panel, code } = await openCode({ code_status: () => fresh });
+  await until("the options are there", () => /None/.test(code.textContent));
+  assert.ok(code.textContent.includes(`In use: ${HOSTILE}`));
+  const inUse = labelled(code, `Use what I have: ${HOSTILE}`);
+  assert.equal(inUse.checked, true);
+  assert.equal(panel.document.activeElement, inUse);
+  button(code, "Close code intelligence").click();
+  assert.equal(panel.document.activeElement, button(code, "Change code intelligence"));
+});
+
+test("a status that cannot be read gets the focus", async () => {
+  const code_status = () => {
+    throw new Error("servers.json cannot be read.");
+  };
+  const { panel, code } = await openCode({ code_status });
+  await until("the failure is shown", () => /servers\.json cannot be read\./.test(code.textContent));
+  assert.equal(panel.document.activeElement.textContent, "servers.json cannot be read.");
+  assert.equal(button(code, "Change code intelligence").disabled, false);
+});
