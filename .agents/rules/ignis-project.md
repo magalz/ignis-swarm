@@ -16,8 +16,8 @@ description: Project facts for this repository, kept by ignis-swarm. Commands, c
 
 ## Layout (non-obvious locations only)
 - `hooks/` and `hooks.json`: lifecycle hooks (`SessionStart`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) and `hooks/command-rules.mjs` command guard.
-- `scripts/`: zero-dependency Node.js ESM CLIs (`ignis-broker.mjs`, `ignis-workers.mjs`, `ignis-update.mjs`, `ignis-workspace.mjs`, `ignis-project.mjs`, `run-blind-review.mjs`, `run-acceptance-review.mjs`, `run-plan-review.mjs`), `scripts/lib/` (including `review-chain.mjs` and async/sync `headless-cli.mjs`), `scripts/broker/`, and `scripts/workers/` (`board-aggregator.mjs`, `native-swarm.mjs`, `review-runs.mjs`, `pool.mjs`, `mcp-tools.mjs`, `constants.mjs`).
-- `ui/workers-panel.html`: single-file, zero-dependency SEP-1865 MCP App side panel served by `ignis-swarm_broker` at `ui://ignis-swarm/workers.html` (unified Mission Control across native `/swarm`, DeepSeek ACP workers, and reviewers).
+- `scripts/`: zero-dependency Node.js ESM CLIs (`ignis-broker.mjs`, `ignis-workers.mjs`, `ignis-update.mjs`, `ignis-workspace.mjs`, `ignis-project.mjs`, `run-blind-review.mjs`, `run-acceptance-review.mjs`, `run-plan-review.mjs`), `scripts/lib/` (including `review-chain.mjs` and async/sync `headless-cli.mjs`), `scripts/broker/`, and `scripts/workers/` (`board-aggregator.mjs`, `native-swarm.mjs`, `review-runs.mjs`, `pool.mjs`, `swarm-feed.mjs`, `mcp-tools.mjs`, `constants.mjs`).
+- `ui/workers-panel.html`: single-file, zero-dependency SEP-1865 MCP App side panel served by `ignis-swarm_broker` at `ui://ignis-swarm/workers.html` (unified Mission Control across native `/swarm`, DeepSeek ACP workers, and reviewers). `scripts/workers/panel-html.mjs` puts the other scripts and styles of `ui/` (Settings, setup, Swarm tab) into it.
 - `agents/`, `rules/`, `skills/`: Antigravity plugin components validated by `agy plugin validate --strict .`.
 - `docs/adr/INDEX.md`: accepted Architecture Decision Records (1 file per decision).
 - `.github/scripts/check-comments.mjs`: enforces zero inline comments across `hooks/` and `scripts/`.
