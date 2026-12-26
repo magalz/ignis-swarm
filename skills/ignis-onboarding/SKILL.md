@@ -196,6 +196,7 @@ Run the setup commands for the user, from their answers.
      "updateAlerts": {
        "enabled": false
      },
+     "externalCli": { "planOnly": false },
      "workers": {
        "enabled": false,
        "provider": "deepseek",
@@ -207,8 +208,9 @@ Run the setup commands for the user, from their answers.
    }
    ```
    - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. `completedAt` is filled in when `null`.
+   - No question asks for `externalCli`: write its saved value, or leave it out to keep it.
    - The wizard no longer writes `tracker` or `trackers`; a save without them keeps the stored global trackers, which projects without setup still use.
-   - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, and `workers`. The one exception is a retired `workers` setting from an older copy of this skill: it is dropped.
+   - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, and `workers`. The one exception is a retired `workers` setting from an older copy of this skill: it is dropped.
    - The accepted values of each field are in [saved-fields.md](./references/saved-fields.md); read it before writing the JSON.
    - When the save output has `notices`, show them to the user. A refusal that names a step, such as `reviewRouting.fallbackChain[0]`, saved nothing: ask for that step again.
    - A save refused with `not saved:` names a damaged stored chain. Show the message, ask Q3 (`reviewRouting`) or Q5 (`planReview`) if the user has not answered it, and save that answer. If the next refusal names the other chain, save both answers together. Never choose a chain for the user.
