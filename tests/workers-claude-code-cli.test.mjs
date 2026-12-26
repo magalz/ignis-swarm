@@ -201,11 +201,10 @@ describe("openClaudeCode", () => {
     assert.equal(readRecord(cwd).pid > 0, true);
     await session.close();
 
-    const script = path.join(cwd, "other-claude.mjs");
-    fs.copyFileSync(FAKE_CLAUDE, script);
+    process.env.IGNIS_CLAUDE_CMD = path.join(cwd, "absent-claude");
     const otherCwd = mk(t, "ignis-claude-work-");
     writeConfig(otherCwd, {});
-    const chosen = await openClaudeCode({ cwd: otherCwd, claudeCmd: script });
+    const chosen = await openClaudeCode({ cwd: otherCwd, claudeCmd: FAKE_CLAUDE });
     assert.equal(readRecord(otherCwd).args.includes("--no-session-persistence"), true);
     await chosen.close();
   });
@@ -222,7 +221,7 @@ describe("openClaudeCode", () => {
     await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
 
     const before = new Set(
-      fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ignis-claude-")),
+      fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ignis-claude-mcp-")),
     );
     const missing = await rejectionOf(
       openClaudeCode({ cwd, claudeCmd: path.join(cwd, "absent-claude") }),
@@ -230,7 +229,7 @@ describe("openClaudeCode", () => {
     assert.equal(missing.reason, "missing");
     const leaked = fs
       .readdirSync(os.tmpdir())
-      .filter((name) => name.startsWith("ignis-claude-") && !before.has(name));
+      .filter((name) => name.startsWith("ignis-claude-mcp-") && !before.has(name));
     assert.deepEqual(leaked, []);
   });
 
