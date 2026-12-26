@@ -18,6 +18,7 @@
   <a href="https://github.com/magalz/ignis-swarm/wiki"><img src="https://img.shields.io/badge/docs-GitHub%20Wiki-informational" alt="GitHub Wiki" width="110" height="20" /></a>
   <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" width="134" height="20" /></a>
   <a href="https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme"><img src="https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db" alt="M8ven Score" width="245" height="20" /></a>
+  <a href="https://github.com/hashgraph-online/hol-guard"><img src="https://img.shields.io/badge/HOL%20Guard-passing-00a67e" alt="HOL Guard Scanner" width="122" height="20" /></a>
 </p>
 
 ---
@@ -246,7 +247,7 @@ A code-intelligence server tells the agents which code uses a function, where te
 
 With mcpls set up by the plugin, each project is checked for the language servers it needs: in `/ignis-project-setup`, after the plan of a new project is approved, and once at session start when a new language appears. To check by hand: `node <plugin-root>/scripts/ignis-project.mjs languages [--stack TypeScript,Go] [--json]`. To stop the question in one project, add `--answer never`.
 
-The plugin installs nothing, neither mcpls nor a language server: it shows the command, and you run it. The choice is saved in `onboarding.json` (`codeIntelligence.server`). Language servers can run code of the project they open: see [SECURITY.md](SECURITY.md) and [ADR-065](docs/adr/ADR-065-code-intelligence-by-a-language-server.md).
+The plugin installs nothing, neither mcpls nor a language server: it shows the command, and you run it. The choice is saved in `onboarding.json` (`codeIntelligence.server`). Language servers can run code of the project they open: see [SECURITY.md](SECURITY.md) and [ADR-066](docs/adr/ADR-066-code-intelligence-by-a-language-server.md).
 
 ### Unified Ignis Workers Mission Control & Opt-In ACP Workers
 The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`), opened automatically via `worker_board` in `/swarm` Phase 1 (also when plugin workers are off or no provider key is set). It brings three execution sources into one zero-external-URL, zero-`innerHTML` `aux_pane`:

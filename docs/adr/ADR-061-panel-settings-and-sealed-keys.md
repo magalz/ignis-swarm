@@ -26,7 +26,7 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 
 ## Decision
 ### One app tool
-- `worker_ui_settings` is marked for the panel only (`visibility: ["app"]`). Its actions are `read`, `detect`, `models`, `save`, `key_open`, `key_save`, `key_remove`, `register_mcps`, and for the code intelligence of [ADR-065](ADR-065-code-intelligence-by-a-language-server.md) `code_status`, `code_use` and `code_set_up`. No answer holds a key or the token.
+- `worker_ui_settings` is marked for the panel only (`visibility: ["app"]`). Its actions are `read`, `detect`, `models`, `save`, `key_open`, `key_save`, `key_remove`, `register_mcps`, and for the code intelligence of [ADR-066](ADR-066-code-intelligence-by-a-language-server.md) `code_status`, `code_use` and `code_set_up`. No answer holds a key or the token.
 
 ### A token for every change
 - `save`, `key_open`, `key_save`, `key_remove`, `register_mcps`, `code_use` and `code_set_up` need the token of the panel's page. `read`, `detect`, `models` and `code_status` change nothing and need none, so the panel sends it only with a change. The broker puts the token in the page when it serves it.

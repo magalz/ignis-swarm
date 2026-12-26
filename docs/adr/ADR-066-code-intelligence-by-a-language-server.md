@@ -1,5 +1,5 @@
 ---
-id: ADR-065
+id: ADR-066
 title: "Code Intelligence Comes from the Server the User Has, or from mcpls"
 status: accepted
 date: 2026-12-26
@@ -8,7 +8,7 @@ issues: [AGYSWM-354]
 scope: [scripts/lib/code-intelligence.mjs, scripts/broker/code-intelligence-setup.mjs, scripts/broker/onboarding.mjs, scripts/broker/supervisor.mjs, scripts/ignis-broker.mjs, scripts/ignis-project.mjs, hooks/session-start.mjs, scripts/workers/settings-service.mjs, ui/setup.js, ui/settings.js, skills/ignis-broker/references/code-intelligence.md]
 ---
 
-# ADR-065: Code Intelligence Comes from the Server the User Has, or from mcpls
+# ADR-066: Code Intelligence Comes from the Server the User Has, or from mcpls
 
 **Refines ADR-004 and ADR-061.**
 
