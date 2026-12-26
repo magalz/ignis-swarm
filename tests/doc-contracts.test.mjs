@@ -242,6 +242,16 @@ test("every skill stays below the 24,000 bytes that Antigravity loads, also with
   }
 });
 
+test("skills/ignis-onboarding saves the answers before the choice of code intelligence", () => {
+  const content = readRepoFile("skills", "ignis-onboarding", "SKILL.md");
+  const step = content.slice(content.indexOf("## Step 3"));
+  const save = step.indexOf("onboarding --save-file <path-to-json>");
+  assert.ok(save > 0, "Step 3 saves the answers");
+  for (const option of ["--use <name>", "--none", "--set-up-mcpls"]) {
+    assert.ok(step.indexOf(`code-intelligence ${option}`) > save, `code-intelligence ${option} comes after the save`);
+  }
+});
+
 test("skills/ignis-onboarding asks for the worker provider, model and effort, and sends a missing key to a terminal", () => {
   const content = readRepoFile("skills", "ignis-onboarding", "SKILL.md");
   const question = content.slice(content.indexOf("**Q7"), content.indexOf("### Batch 2"));

@@ -44,7 +44,6 @@ const ARGUMENTS = new Set([
 const PATCH_KEYS = new Set([
   "completed",
   "skipped",
-  "memtrace",
   "reviewRouting",
   "compaction",
   "planReview",

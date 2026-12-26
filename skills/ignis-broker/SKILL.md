@@ -40,7 +40,7 @@ node "<broker-cli>" call <server> <tool> --args '{"key":"value"}'
 - A config change lets in-flight calls finish before the affected servers restart. `restart` stops busy servers at once. `stop` waits for the daemon to exit and fails, naming the pid, if it survives, or if it cannot confirm that the process is the daemon (it is then left running; follow the message).
 
 ## 3. Discovery, Registration & Onboarding CLI
-For guided interactive setup of MCP servers, issue tracker opt-in, Memtrace, and review routing, run **`/ignis-onboarding`**.
+For guided interactive setup of MCP servers, issue tracker opt-in, code intelligence, and review routing, run **`/ignis-onboarding`**.
 
 Direct CLI commands for managing broker servers and probing the environment:
 ```bash

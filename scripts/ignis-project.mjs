@@ -260,10 +260,13 @@ function recordAnswer(cwd, { never = false, ids = [], isAllowed = () => true }) 
 
 function languageServerChoice() {
   const home = brokerHome();
-  const { server, managed } = codeIntelligenceStatus({ home, dataDir: brokerDataDir(home) });
+  const { server, managed, mcpls } = codeIntelligenceStatus({ home, dataDir: brokerDataDir(home) });
   if (server === null) return { enabled: false, reason: "no code-intelligence server is chosen." };
   if (server !== "mcpls") return { enabled: false, reason: `the chosen server is ${server}, and it has its own list of languages.` };
   if (!managed) return { enabled: false, reason: "mcpls runs with your own configuration." };
+  if (!mcpls.isSetUp) {
+    return { enabled: false, reason: "mcpls is turned off or its program is gone. Set it up again: ignis-broker code-intelligence --set-up-mcpls" };
+  }
   return { enabled: true, reason: null };
 }
 

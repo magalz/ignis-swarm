@@ -109,6 +109,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   return { program, starts };
 }
 
+const filesOf = (pc) => Object.fromEntries(["servers", "toml", "onboarding"].map((name) => [name, pc.readText(pc.files[name])]));
+
 function assertNothingLeft(pc, starts) {
   assert.deepEqual(fs.readdirSync(pc.temp), [], "a temp folder was left");
   assert.deepEqual(starts().filter(({ pid }) => isPidAlive(pid)), [], "a server was left running");
@@ -120,7 +122,7 @@ test("a fresh home has no choice, no server and nothing set up", async (t) => {
     server: null,
     kind: null,
     managed: false,
-    mcpls: { available: false, path: null, install: mcplsInstall() },
+    mcpls: { available: false, path: null, install: mcplsInstall(), isSetUp: false },
     found: [],
   });
   const { stdout } = await pc.run();
@@ -218,6 +220,7 @@ test("--set-up-mcpls writes the file, registers the program, proves the tools in
   const pc = computer(t, { saved: { memtrace: { enabled: true } } });
   const { program, starts } = plantMcpls(pc);
   const answer = await pc.json("--set-up-mcpls");
+  assert.equal(answer.mcpls.isSetUp, true);
   assert.deepEqual([answer.server, answer.kind, answer.managed, answer.found], ["mcpls", "mcpls", true, [{ name: "mcpls", kind: "mcpls" }]]);
 
   assert.equal(pc.readText(pc.files.toml), mcplsConfigText());
@@ -261,6 +264,7 @@ for (const [label, fake, said] of [
     const { starts } = plantMcpls(pc, fake);
     fs.writeFileSync(pc.files.toml, "# edited by hand\n");
     fs.writeFileSync(`${pc.files.toml}.bak`, "# older copy\n");
+    const before = filesOf(pc);
     const text = await pc.refused("--set-up-mcpls");
     assert.equal(pc.readText(pc.files.toml), "# edited by hand\n");
     assert.equal(pc.readText(`${pc.files.toml}.bak`), "# older copy\n");
@@ -268,8 +272,70 @@ for (const [label, fake, said] of [
     assert.match(text, /choice/);
     assert.doesNotMatch(text, /HTTP \d/);
     assert.deepEqual(pc.choice(), { server: "serena" });
-    assert.deepEqual(pc.servers(), registered, "a server that does not work is not offered");
+    assert.deepEqual(filesOf(pc), before, "a server that does not work is not offered");
     assert.ok(starts().length >= 1);
+    assertNothingLeft(pc, starts);
+  });
+}
+
+for (const [label, stored] of [
+  ["where there was no file", null],
+  ["with an older onboarding.json", '{"version":1,"completed":true,"memtrace":{"enabled":true}}'],
+]) {
+  test(`a failed set-up leaves every file as it was, ${label}`, DAEMON_TEST, async (t) => {
+    const pc = computer(t);
+    if (stored) fs.writeFileSync(pc.files.onboarding, stored);
+    const { starts } = plantMcpls(pc, { tools: [] });
+    await pc.refused("--set-up-mcpls");
+    assert.deepEqual(filesOf(pc), { servers: null, toml: null, onboarding: stored });
+    assert.equal(starts().length, 1);
+    assertNothingLeft(pc, starts);
+  });
+}
+
+for (const [label, hasEarlier] of [["without", false], ["with", true]]) {
+  test(`a failed set-up keeps the server that another process added meanwhile, ${label} an earlier set-up`, DAEMON_TEST, async (t) => {
+    const pc = computer(t);
+    const earlier = hasEarlier ? { mcpls: { transport: "stdio", command: "gone", args: ["--config", pc.files.toml], enabled: false } } : {};
+    if (hasEarlier) fs.writeFileSync(pc.files.servers, JSON.stringify({ version: 1, servers: earlier }));
+    const added = { transport: "stdio", command: "added", enabled: true };
+    const file = JSON.stringify(pc.files.servers);
+    const atStart = `const config = JSON.parse(fs.readFileSync(${file}, "utf8"));
+config.servers.added = ${JSON.stringify(added)};
+fs.writeFileSync(${file}, JSON.stringify(config));`;
+    const { starts } = plantMcpls(pc, { tools: [], atStart });
+    await pc.refused("--set-up-mcpls");
+    assert.deepEqual(pc.servers(), { ...earlier, added });
+    assertNothingLeft(pc, starts);
+  });
+}
+
+test("a damaged stored review chain refuses the set-up before mcpls starts, and changes nothing", async (t) => {
+  const pc = computer(t, { saved: { reviewRouting: { strategy: "chain", fallbackChain: [] } } });
+  const { starts } = plantMcpls(pc);
+  const before = filesOf(pc);
+  assert.match(await pc.refused("--set-up-mcpls"), /not saved: .*reviewRouting/);
+  assert.deepEqual([filesOf(pc), starts(), fs.readdirSync(pc.temp)], [before, [], []]);
+});
+
+for (const [label, changes] of [
+  ["its program is gone", (pc) => ({ command: path.join(pc.root, "older", "mcpls.exe") })],
+  ["it is turned off", () => ({ enabled: false })],
+]) {
+  test(`mcpls has to be set up again when ${label}, and that repairs it`, DAEMON_TEST, async (t) => {
+    const pc = computer(t);
+    const { starts } = plantMcpls(pc);
+    await pc.json("--set-up-mcpls");
+    const working = pc.servers().mcpls;
+    assert.match((await pc.run()).stdout, /^mcpls set up by the plugin: yes$/m);
+
+    fs.writeFileSync(pc.files.servers, JSON.stringify({ version: 1, servers: { mcpls: { ...working, ...changes(pc) } } }));
+    const { managed, mcpls } = await pc.json();
+    assert.deepEqual([managed, mcpls.available, mcpls.isSetUp], [true, true, false]);
+    assert.match((await pc.run()).stdout, /^mcpls set up by the plugin: .*set it up again: ignis-broker code-intelligence --set-up-mcpls$/m);
+
+    assert.equal((await pc.json("--set-up-mcpls")).mcpls.isSetUp, true);
+    assert.deepEqual(pc.servers().mcpls, working);
     assertNothingLeft(pc, starts);
   });
 }
@@ -281,9 +347,10 @@ test("a failed proof puts back the registration of an earlier set-up", DAEMON_TE
   const servers = pc.servers();
   servers.mcpls.requestTimeoutMs = 5000;
   fs.writeFileSync(pc.files.servers, JSON.stringify({ version: 1, servers }));
+  const before = filesOf(pc);
   plantMcpls(pc, { tools: [] });
   await pc.refused("--set-up-mcpls");
-  assert.deepEqual(pc.servers(), servers);
+  assert.deepEqual(filesOf(pc), before);
   assert.deepEqual(pc.choice(), { server: "mcpls" });
   assertNothingLeft(pc, starts);
 });
@@ -396,7 +463,7 @@ if (process.argv[2] === "daemon") {
   pc.env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
   assert.match(await pc.refused("--set-up-mcpls"), /daemon/);
   assert.equal(pc.readText(log), "start\n");
-  assert.deepEqual([pc.readText(pc.files.toml), pc.servers(), fs.readdirSync(pc.temp)], [null, {}, []]);
+  assert.deepEqual([filesOf(pc), fs.readdirSync(pc.temp)], [{ servers: null, toml: null, onboarding: null }, []]);
 });
 
 test("setting up again leaves the running server of another workspace", DAEMON_TEST, async (t) => {

@@ -1331,14 +1331,15 @@ const CODE = {
   server: "serena",
   kind: "serena",
   managed: false,
-  mcpls: { available: true, path: "mcpls", install: { command: "install-mcpls", note: "A note." } },
+  mcpls: { available: true, path: "mcpls", install: { command: "install-mcpls", note: "A note." }, isSetUp: false },
   found: [{ name: "serena", kind: "serena" }, { name: HOSTILE, kind: "other" }],
 };
 
 async function openCode(answers = {}) {
   const chosen = (server, state) => {
     state.settings = { ...state.settings, codeIntelligence: { server }, brokerManagedServers: ["context7", server].filter(Boolean) };
-    return { ...CODE, server, managed: server === "mcpls", message: `Agents use ${server} now.`, settings: state.settings };
+    const mcpls = { ...CODE.mcpls, isSetUp: server === "mcpls" };
+    return { ...CODE, server, managed: server === "mcpls", mcpls, message: `Agents use ${server} now.`, settings: state.settings };
   };
   const base = fakeBroker().answer({ action: "read" });
   const settings = sampleSettings({ codeIntelligence: { server: "serena" } });
@@ -1395,6 +1396,19 @@ test("Settings sets up mcpls once and does not start the setup meanwhile", async
   await until("mcpls is in use", () => /In use: mcpls/.test(code.textContent));
   assert.equal(panel.calls("code_set_up").length, 1);
   assert.equal(labelled(code, "mcpls, set up by Ignis").checked, true);
+});
+
+test("Settings offers to set up mcpls again when its registration does not work any more", async () => {
+  const moved = { ...CODE, server: "mcpls", kind: "mcpls", managed: true, found: [{ name: "mcpls", kind: "mcpls" }] };
+  const { panel, code } = await openCode({ code_status: () => moved });
+  await until("the options are there", () => /None/.test(code.textContent));
+  assert.match(code.textContent, /mcpls, set up by Ignis.*must be set up again/);
+  check(labelled(code, "Install mcpls"));
+  button(code, "Set up").click();
+  await until("mcpls is set up", () => /Agents use mcpls now\./.test(code.textContent));
+  assert.equal(panel.calls("code_set_up").length, 1);
+  assert.equal(labelled(code, "mcpls, set up by Ignis").checked, true);
+  assert.doesNotMatch(code.textContent, /Install mcpls|must be set up again/);
 });
 
 test("a status or a choice that fails is shown in the section of code intelligence", async () => {

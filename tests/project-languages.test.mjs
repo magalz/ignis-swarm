@@ -32,7 +32,7 @@ function plantProgram(pc, name, source = "") {
 }
 
 /** A computer with git and a stand-in of mcpls, which says for each asked language what `doctor` holds (else "missing"), and a project with `files` in git. */
-function computer(t, { server = "mcpls", isOwn = false, files = {}, doctor = {}, setup = "done" } = {}) {
+function computer(t, { server = "mcpls", isOwn = false, entry = {}, files = {}, doctor = {}, setup = "done" } = {}) {
   const iso = isolatedEnv();
   t.after(iso.cleanup);
   const { root, brokerHome, brokerData } = iso.dirs;
@@ -58,7 +58,7 @@ process.stdout.write(JSON.stringify({ servers }));
   );
   writeOnboardingState(brokerData, { codeIntelligence: { server } });
   const config = isOwn ? path.join(root, "own.toml") : path.join(brokerHome, "mcpls.toml");
-  const mcpls = { transport: "stdio", command: path.join(pc.bin, "mcpls"), args: ["--config", config], perWorkspace: true, enabled: true };
+  const mcpls = { transport: "stdio", command: path.join(pc.bin, "mcpls"), args: ["--config", config], perWorkspace: true, enabled: true, ...entry };
   fs.writeFileSync(path.join(brokerHome, "servers.json"), JSON.stringify({ version: 1, servers: { mcpls } }));
   initGitRepo(pc.project, { env: pc.env, files });
   if (setup) writeProjectState(pc.project, { setup });
@@ -136,6 +136,8 @@ for (const [name, options, reason] of [
   ["there is no choice", { server: null }, /no code-intelligence server is chosen/],
   ["another server is chosen", { server: "serena" }, /serena/],
   ["mcpls is the user's own", { isOwn: true }, /your own/],
+  ["the program of mcpls is gone", { entry: { command: path.join(PLUGIN_ROOT, "no-such-folder", "mcpls") } }, /ignis-broker code-intelligence --set-up-mcpls/],
+  ["mcpls is turned off", { entry: { enabled: false } }, /ignis-broker code-intelligence --set-up-mcpls/],
 ]) {
   test(`languages is not enabled and starts nothing when ${name}`, (t) => {
     const pc = computer(t, { ...options, files: sources("go", 3) });
@@ -219,7 +221,8 @@ test("session-start names a new language without a program once, and starts no l
   assert.match(notice, /Go and Rust/);
   assert.doesNotMatch(notice, /Python/);
   for (const id of ["go", "rust"]) assert.ok(notice.includes(installOf(id).command), notice);
-  assert.ok(notice.includes(`node "${CLI}" languages --stack go,rust --answer shown --cwd "${pc.project}"`), notice);
+  const commands = [pc.project, fs.realpathSync(pc.project)].map((dir) => `node "${CLI}" languages --stack go,rust --answer shown --cwd "${dir}"`);
+  assert.ok(commands.some((command) => notice.includes(command)), notice);
   assert.deepEqual(pc.answers(), { never: false, answered: ["go", "rust"] });
   assert.equal(pc.hook(), null);
 

@@ -351,14 +351,14 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   const saveSettings = (id, given) =>
     mcpRpc(info, id, "tools/call", {
       name: "worker_ui_settings",
-      arguments: { action: "save", patch: { memtrace: { enabled: true } }, ...given },
+      arguments: { action: "save", patch: { updateAlerts: { enabled: true } }, ...given },
     });
   const refusedSave = await saveSettings(41, {});
   assert.equal(refusedSave.result.isError, true);
   assert.match(refusedSave.result.content[0].text, /did not come from the panel/);
   const acceptedSave = await saveSettings(42, { token });
   assert.equal(acceptedSave.result.isError, false, acceptedSave.result.content[0].text);
-  assert.equal(acceptedSave.result.structuredContent.settings.memtrace.enabled, true);
+  assert.equal(acceptedSave.result.structuredContent.settings.updateAlerts.enabled, true);
 
   const boardResp = await mcpRpc(info, 5, "tools/call", { name: "worker_board", arguments: {} });
   assert.equal(boardResp.result.isError, false);

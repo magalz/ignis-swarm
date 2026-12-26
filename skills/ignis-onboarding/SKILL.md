@@ -24,7 +24,7 @@ Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (
 node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
 ```
 
-For Q2 run `node "<broker-cli>" code-intelligence --json`: `server` is the saved choice (`null`: none), `found` the servers the user has, `managed` whether the plugin set up `mcpls`, and `mcpls` whether its program is here and how to install it.
+For Q2 run `node "<broker-cli>" code-intelligence --json`: `server` is the saved choice (`null`: none), `found` the servers the user has, `managed` whether the plugin registered `mcpls`, and `mcpls` whether its program is here (`available`), its set-up works (`isSetUp`), and how to install it.
 
 Then run `node "<broker-cli>" onboarding --get`. When the output has `warnings`, show them before the questions: they name stored settings that are damaged and ignored.
 
@@ -73,7 +73,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    - Question: *"What should your agents use to find which code uses a function?"* (explain it without the words MCP or LSP: agents ask a program who uses a function, instead of reading many files; one choice for all projects; show the saved one)
    - Options:
      - `"Use what I have: <name>"`: one for each server in `found`
-     - `"Install mcpls"`: not when `found` has `mcpls`, unless `managed` is `true` and `mcpls.available` is `false`. Say that its language servers can run code of the project they open, and are offered later, per project
+     - `"Install mcpls"`: not when `found` has `mcpls`, unless `managed` is `true` and `mcpls.isSetUp` is `false` (say that it must be set up again). Say that its language servers can run code of the project they open, and are offered later, per project
      - `"None"`: agents search the text of the files
 
 3. **Q3 — Phase 4 Reviewer Fallback Chain (`is_multi_select: false`)**
@@ -154,18 +154,11 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    - `import-mcp` has no per-workspace flag, so use `register-mcp` in the wizard.
    - Show the server list it prints.
 
-2. **Code intelligence (Q2).** After step 1, run the command of the answer. It registers the server when needed and saves the choice, so leave `codeIntelligence` and `memtrace` out of the JSON below:
-   - A server the user has: `node "<broker-cli>" code-intelligence --use <name>`
-   - None: `node "<broker-cli>" code-intelligence --none`
-   - mcpls: when `mcpls.available` is `false`, show `mcpls.install.command` and its `note` for a terminal of the user's own; do not run it yourself. Once it is installed, run `node "<broker-cli>" code-intelligence --set-up-mcpls`.
-
-   Show its message or error. After an error the earlier choice stays: ask Q2 again or go on.
-
-3. **Persist Choices & Resume.** Write the JSON to a temporary file and save it with `--save-file` (or pipe it with `--stdin`). Prefer these over `--save '<json>'`: Windows PowerShell 5.1 strips its inner double quotes. Only one of `--save`, `--save-file`, `--stdin` per call.
+2. **Persist Choices.** Save the JSON from a temporary file with `--save-file` (or pipe it with `--stdin`). Prefer these over `--save '<json>'`: Windows PowerShell 5.1 strips its inner double quotes. Only one of `--save`, `--save-file`, `--stdin` per call.
    ```bash
    node "<broker-cli>" onboarding --save-file <path-to-json>
    ```
-   Example with every key (fill it from the answers):
+   Example (fill it from the answers):
    ```json
    {
      "version": 1,
@@ -210,7 +203,8 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    }
    ```
    - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. `completedAt` is filled in when `null`.
-   - `brokerManagedServers` replaces the saved list: include the server that step 2 registered (`onboarding --get` shows the list).
+   - `brokerManagedServers` replaces the saved list: keep its servers (`--get`) and add those of step 1.
+   - Leave out `codeIntelligence` and `memtrace`: step 3 saves them.
    - No question asks for `externalCli`: write its saved value, or leave it out to keep it.
    - Leave out `tracker` and `trackers`: the save keeps the stored ones, which projects without setup still use.
    - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, `codeIntelligence`, and `workers`.
@@ -223,6 +217,15 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      node "<broker-cli>" onboarding --skip
      ```
      When it is refused with `not saved:`, tell the user that a stored chain is damaged, and let them choose between repairing it (Q3 or Q5) and `onboarding --reset`, which erases every saved answer. After a `--reset`, run `--skip` again.
+
+3. **Code intelligence (Q2).** Once step 2 has saved, run the command of the answer. It also saves the choice:
+   - A server the user has: `node "<broker-cli>" code-intelligence --use <name>`
+   - None: `node "<broker-cli>" code-intelligence --none`
+   - mcpls: when `mcpls.available` is `false`, show `mcpls.install.command` and its `note` for a terminal of the user's own; do not run it yourself. Once installed, run `node "<broker-cli>" code-intelligence --set-up-mcpls`.
+
+   Show its message or error. After an error the earlier choice stays: ask Q2 again or go on.
+
+4. **Resume.**
    - Confirm what was configured in 2–3 lines.
    - When the current folder is a project and `node "<broker-cli-dir>/ignis-project.mjs" status --json --cwd "<repo-dir>"` shows `setup: "pending"`, load skill `ignis-project-setup`; its step 2 offers now, later or never.
    - Then resume the user's original request.

@@ -408,10 +408,12 @@ async function cmdOnboarding({ home, dataDir, flags, cwd }) {
 }
 
 function codeIntelligenceLines({ server, managed, mcpls, found }) {
+  const again = "yes, but it is turned off or its program is gone; set it up again: ignis-broker code-intelligence --set-up-mcpls";
+  const registration = mcpls.isSetUp ? "yes" : again;
   const lines = [
     `code intelligence: ${server ?? "none"}`,
     `found: ${found.map(({ name, kind }) => `${name} (${kind})`).join(", ") || "no server"}`,
-    `mcpls set up by the plugin: ${managed ? "yes" : "no"}`,
+    `mcpls set up by the plugin: ${managed ? registration : "no"}`,
     `mcpls program: ${mcpls.path ?? "not found"}`,
   ];
   if (!mcpls.available) lines.push(`to install mcpls: ${mcpls.install.command}`);
