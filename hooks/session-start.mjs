@@ -42,8 +42,6 @@ const WORKSPACE_RUNNER = pluginScript("ignis-workspace.mjs");
 const PROJECT_CLI = pluginScript("ignis-project.mjs");
 const UPDATE_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-update.mjs");
 const PROJECT_BRIEF_FILE = "project-brief.md";
-const PROJECT_STATE_TRACKED_ALERT =
-  "[ignis-swarm][Project State Alert] git tracks files under .ignis-swarm/; project state is ignored.";
 const PLAN_REVIEW_DOWNGRADE_NOTICE = `[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose a review chain or to keep the native review.`;
 const REVIEWER_POLICY =
   'Gemini reviewers are Neon, or Carbon at a much higher cost for about the same quality; Helium, Hydrogen, "pro" and "flash" are refused.';
@@ -128,7 +126,7 @@ function buildProjectNotices(cwd, onboardingDone) {
     tracked = listTrackedStateFiles(root, { timeoutMs: 1500 });
   }
   if (Array.isArray(tracked) && tracked.length > 0) {
-    return [PROJECT_STATE_TRACKED_ALERT];
+    return [`[ignis-swarm][Project State Alert] git tracks files under ${shownDir}/; project state is ignored.`];
   }
 
   let state = null;
