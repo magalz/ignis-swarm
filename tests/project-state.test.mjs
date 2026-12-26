@@ -101,14 +101,14 @@ test("validateProjectState keeps the answers about languages, and adds no key wh
 test("validateProjectState refuses bad answers about languages with the field named", () => {
   const cases = [
     [null, /codeIntelligence/],
-    [{ never: false, answered: [], extra: true }, /codeIntelligence.extra/],
-    [{ never: "no", answered: [] }, /codeIntelligence.never/],
-    [{ never: false }, /codeIntelligence.answered/],
-    [{ never: false, answered: "go" }, /codeIntelligence.answered/],
-    [{ never: false, answered: Array.from({ length: 51 }, () => "go") }, /codeIntelligence.answered/],
-    [{ never: false, answered: ["go", "Not an id"] }, /codeIntelligence.answered[1]/],
-    [{ never: false, answered: ["a".repeat(33)] }, /codeIntelligence.answered[0]/],
-    [{ never: false, answered: [1] }, /codeIntelligence.answered[0]/],
+    [{ never: false, answered: [], extra: true }, /codeIntelligence\.extra/],
+    [{ never: "no", answered: [] }, /codeIntelligence\.never/],
+    [{ never: false }, /codeIntelligence\.answered/],
+    [{ never: false, answered: "go" }, /codeIntelligence\.answered/],
+    [{ never: false, answered: Array.from({ length: 51 }, () => "go") }, /codeIntelligence\.answered/],
+    [{ never: false, answered: ["go", "Not an id"] }, /codeIntelligence\.answered\[1\]/],
+    [{ never: false, answered: ["a".repeat(33)] }, /codeIntelligence\.answered\[0\]/],
+    [{ never: false, answered: [1] }, /codeIntelligence\.answered\[0\]/],
   ];
   for (const [codeIntelligence, field] of cases) {
     const message = thrownMessage(() => validateProjectState(sampleState({ codeIntelligence })));

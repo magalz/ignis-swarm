@@ -166,7 +166,7 @@ function sha256File(target) {
   return crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex");
 }
 
-function countLanguages(files) {
+export function countLanguages(files) {
   const counts = new Map();
   for (const file of files) {
     const name = LANGUAGE_EXTENSIONS.get(path.posix.extname(file).toLowerCase());
@@ -253,7 +253,7 @@ function runGit(root, args, timeoutMs, maxBuffer = GIT_DEFAULT_MAX_BUFFER) {
   return res.stdout ?? "";
 }
 
-function listTrackedFiles(root, timeoutMs) {
+export function listTrackedFiles(root, timeoutMs) {
   const stdout = runGit(root, ["ls-files", "-z"], timeoutMs, GIT_MAX_BUFFER);
   if (stdout === null) return null;
   return stdout.split("\0").filter(Boolean);
