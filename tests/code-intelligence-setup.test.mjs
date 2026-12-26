@@ -128,6 +128,7 @@ test("a fresh home has no choice, no server and nothing set up", async (t) => {
   const { stdout } = await pc.run();
   assert.match(stdout, /none/i);
   assert.ok(stdout.includes(mcplsInstall().command), stdout);
+  assert.ok(stdout.includes(mcplsInstall().note), stdout);
   assert.equal(fs.existsSync(pc.files.onboarding), false, "looking changes nothing");
 });
 

@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { detectCli } from "../scripts/broker/adapters.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { LANGUAGES, hideHome, mcplsConfigText, mcplsInstall, serverKindOf } from "../scripts/lib/code-intelligence.mjs";
 import { detectProject } from "../scripts/lib/project-detect.mjs";
@@ -183,29 +187,51 @@ test("the install command of mcpls is the one of this system", () => {
   assert.equal(command.includes("\n"), false);
 });
 
-for (const [name, checksum, installed] of [
-  ["written by certutil", (hash) => `SHA256 hash of mcpls.zip:\r\n${hash}\r\nCertUtil: -hashfile command completed successfully.\r\n`, true],
-  ["of another file", () => `${"0".repeat(64)}  mcpls.zip\n`, false],
-]) {
-  test(`the Windows command ${installed ? "installs" : "refuses"} mcpls with a checksum ${name}`, { skip: !WIN && "a PowerShell command" }, (t) => {
-    const { env, root: home } = computer(t);
-    const program = path.join(home, "src", "mcpls.exe");
-    fs.mkdirSync(path.dirname(program));
-    fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "whoami.exe"), program);
-    const zip = path.join(home, "mcpls.zip");
-    const script = [
-      `Compress-Archive '${program}' '${zip}'`,
-      "$hash = (Get-FileHash '" + zip + "').Hash.ToLower()",
-      "Remove-Item Alias:irm -Force",
-      `function irm($Uri, $OutFile) { if ($OutFile) { Copy-Item '${zip}' $OutFile } else { $env:CHECKSUM.Replace("HASH", $hash) } }`,
-      mcplsInstall().command.replace("--version", ""),
-    ].join("; ");
+const POWERSHELLS = WIN
+  ? [path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), detectCli("pwsh").path].filter(Boolean)
+  : [];
+const certutil = (hash) => `SHA256 hash of mcpls.zip:\r\n${hash}\r\nCertUtil: -hashfile command completed successfully.\r\n`;
+
+for (const [name, { checksum, arch = "AMD64", asset = "mcpls-x86_64-pc-windows-msvc.zip", installed = false }] of Object.entries({
+  "installs mcpls with a checksum file of certutil": { checksum: certutil, installed: true },
+  "installs mcpls for ARM64": { checksum: certutil, arch: "ARM64", asset: "mcpls-aarch64-pc-windows-msvc.zip", installed: true },
+  "refuses the checksum of another file": { checksum: () => certutil("0".repeat(64)) },
+  "refuses an empty list as the checksum": { checksum: () => "[]" },
+  "stops without a checksum file": { checksum: () => null },
+})) {
+  test(`the Windows command ${name}`, { skip: !WIN && "a PowerShell command" }, async (t) => {
+    const { env, root } = computer(t);
+    const system = path.join(process.env.SystemRoot, "System32");
+    fs.copyFileSync(path.join(system, "whoami.exe"), path.join(root, "mcpls.exe"));
+    execFileSync(path.join(system, "tar.exe"), ["-a", "-cf", "mcpls.zip", "mcpls.exe"], { cwd: root });
+    const zip = fs.readFileSync(path.join(root, "mcpls.zip"));
+    const body = checksum(createHash("sha256").update(zip).digest("hex"));
+    const release = `/bug-ops/mcpls/releases/latest/download/${asset}`;
+    const server = http.createServer((req, res) => {
+      const answer = { [release]: zip, [`${release}.sha256`]: body }[req.url] ?? null;
+      const type = req.url.endsWith(".zip") ? "application/octet-stream" : body === "[]" ? "application/json" : "text/plain";
+      res.writeHead(answer === null ? 404 : 200, { "content-type": type }).end(answer ?? "");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const command = mcplsInstall().command.replace("https://github.com", `http://127.0.0.1:${server.address().port}`).replace("--version", "");
     delete env.PSModulePath;
-    Object.assign(env, { USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2), TEMP: home, CHECKSUM: checksum("HASH") });
-    const powershell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const { status, stderr } = spawnSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { env, encoding: "utf8", windowsHide: true });
-    assert.equal(fs.existsSync(path.join(home, ".local", "bin", "mcpls.exe")), installed, stderr);
-    assert.equal(status === 0, installed, stderr);
+    await Promise.all(
+      POWERSHELLS.map(async (shell, index) => {
+        const home = path.join(root, `home-${index}`);
+        const temp = path.join(home, "temp");
+        fs.mkdirSync(temp, { recursive: true });
+        const own = { ...env, USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2), TEMP: temp, TMP: temp };
+        const script = `$env:PROCESSOR_ARCHITECTURE = '${arch}'; $env:PROCESSOR_ARCHITEW6432 = ''; ${command}`;
+        const child = spawn(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { env: own, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+        let stderr = "";
+        child.stderr.on("data", (text) => (stderr += text));
+        const [code] = await once(child, "close");
+        assert.equal(fs.existsSync(path.join(home, ".local", "bin", "mcpls.exe")), installed, `${shell}: ${stderr}`);
+        assert.equal(code === 0, installed, `${shell}: ${stderr}`);
+        if (installed) assert.deepEqual(fs.readdirSync(temp).filter((file) => file.endsWith(".zip")), []);
+      }),
+    );
   });
 }
 
