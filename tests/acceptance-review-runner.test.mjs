@@ -674,9 +674,14 @@ describe("acceptance-review runner: fallback chain, modes & swarm handoff", () =
   it("tests codex without an effort unless one is given", async () => {
     await withFixture(async ({ shimDir, run }) => {
       const env = { IGNIS_CODEX_CMD: createCodexEchoShim(shimDir, "codex-smoke", "OK") };
-      const smoke = (...args) => run(["--smoke-test", "--backend", "codex", ...args], env).stdout;
-      assert.doesNotMatch(smoke(), /model_reasoning_effort/);
-      assert.match(smoke("--effort", "high"), /model_reasoning_effort=high/);
+      const smoke = (...args) => parseOut(run(["--smoke-test", "--backend", "codex", "--json", ...args], env));
+      for (const [args, expected] of [[[], undefined], [["--effort", "high"], "high"]]) {
+        const out = smoke(...args);
+        assert.equal(out.ok, true);
+        assert.equal(out.effort, expected);
+        const sent = JSON.parse(out.output.split("\n")[0]).argv.filter((arg) => arg.startsWith("model_reasoning_effort"));
+        assert.deepEqual(sent, expected ? [`model_reasoning_effort=${expected}`] : []);
+      }
     });
   });
 

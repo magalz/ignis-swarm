@@ -1065,6 +1065,20 @@ describe("blind-review runner: --smoke-test", () => {
     });
   });
 
+  it("tests codex without an effort unless one is given", async () => {
+    await withIso(async ({ dataDir, run }) => {
+      const env = { IGNIS_CODEX_CMD: createEchoShim(dataDir, "codex-smoke") };
+      const smoke = (...args) => parseOut(run(["--smoke-test", "--backend", "codex", "--json", ...args], env));
+      for (const [args, expected] of [[[], undefined], [["--effort", "high"], "high"]]) {
+        const out = smoke(...args);
+        assert.equal(out.ok, true);
+        assert.equal(out.effort, expected);
+        const sent = captured(out.output).argv.filter((arg) => arg.startsWith("model_reasoning_effort"));
+        assert.deepEqual(sent, expected ? [`model_reasoning_effort=${expected}`] : []);
+      }
+    });
+  });
+
   it("succeeds for an agy shim with an explicit allowed model", async () => {
     await withIso(async ({ dataDir, run }) => {
       const shim = createAgySmokeShim(dataDir, "agy-smoke");

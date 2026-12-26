@@ -1994,6 +1994,10 @@ const CHAIN_CASES = [
     [{ provider: "agy", model: "gemini-4-neon-high", effort: null }],
   ],
   [
+    "Codex with each effort",
+    ["low", "medium", "high", "xhigh", "max"].map((effort) => ({ provider: "codex", model: "gpt-6.2-sol", effort })),
+  ],
+  [
     "custom 5-step chain",
     [
       { provider: "claude", model: "opus", effort: "high" },
@@ -2075,6 +2079,11 @@ const REJECTED_CHAIN_CASES = [
     "fallbackChain with leading-dash model",
     { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "agy", model: "--flag", effort: null }] } },
     /fallbackChain\[0\]\.model/,
+  ],
+  [
+    "fallbackChain with an unknown Codex effort",
+    { reviewRouting: { strategy: "chain", fallbackChain: [{ provider: "codex", model: null, effort: "ultra" }] } },
+    /fallbackChain\[0\]\.effort must be one of low, medium, high, xhigh, max/,
   ],
   [
     "fallbackChain exceeding 5 steps",

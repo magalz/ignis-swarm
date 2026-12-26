@@ -957,7 +957,6 @@ function smokeTestCall({ backend, model = null, effort = null, cwd = process.cwd
   if (!SMOKE_BACKENDS.includes(backend)) {
     throw new Error(`--smoke-test requires --backend ${SMOKE_BACKENDS.join("|")}`);
   }
-  const isProvider = isProviderStep({ provider: backend });
   const usedModel = backend === "claude" ? model || "opus" : model || null;
   const usedEffort = backend === "claude" ? effort || "high" : effort;
   const invokeOptions = {

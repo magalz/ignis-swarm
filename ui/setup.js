@@ -224,7 +224,7 @@
     function presetEditor(kind) {
       const { review } = answers;
       const list = el("div");
-      const programArea = el("div");
+      const programArea = el("div", { className: "settings-stack" });
       const pick = (slot, legend, labelOf = (id) => id) => {
         const options = slotOptions(slot);
         if (options.length < 2) return null;
