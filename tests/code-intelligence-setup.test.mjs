@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { mcplsConfigText, mcplsInstall } from "../scripts/lib/code-intelligence.mjs";
 import { BROKER_ENTRY, describeRun, isolatedEnv, pathKey, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
@@ -22,6 +25,7 @@ function computer(t, { settings, registered, saved } = {}) {
   for (const dir of [bin, temp]) fs.mkdirSync(dir);
   const system = WIN ? [path.join(process.env.SystemRoot, "System32")] : [];
   iso.env[pathKey(iso.env)] = [bin, ...system].join(path.delimiter);
+  for (const name of Object.keys(iso.env)) if (/^(TEMP|TMP|TMPDIR)$/i.test(name)) delete iso.env[name];
   for (const name of ["TEMP", "TMP", "TMPDIR"]) iso.env[name] = temp;
 
   const files = {
@@ -38,13 +42,19 @@ function computer(t, { settings, registered, saved } = {}) {
   if (registered) writeJson(files.servers, { version: 1, servers: registered });
   if (saved) writeOnboardingState(brokerData, saved);
 
-  const run = (...args) => runNodeAsync(BROKER_ENTRY, ["code-intelligence", ...args], { env: iso.env, cwd: root });
+  const broker = (...args) => runNodeAsync(BROKER_ENTRY, args, { env: iso.env, cwd: root });
+  const run = (...args) => broker("code-intelligence", ...args);
   const readText = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
   const pc = {
     root,
     bin,
     temp,
+    home,
+    brokerHome,
+    brokerData,
+    env: iso.env,
     files,
+    broker,
     run,
     readText,
     servers: () => JSON.parse(readText(files.servers) ?? '{"servers":{}}').servers,
@@ -66,8 +76,8 @@ function computer(t, { settings, registered, saved } = {}) {
   return pc;
 }
 
-/** A stand-in of mcpls that offers the tools of its configuration file, or `tools`, or ends with `fails` on stderr. The result gives what each start saw. */
-function plantMcpls(pc, { tools = null, fails = null } = {}) {
+/** A stand-in of mcpls that offers the tools of its configuration file, or `tools`, or ends with `fails` on stderr. It runs `atStart` first. The result gives what each start saw. */
+function plantMcpls(pc, { tools = null, fails = null, atStart = "" } = {}) {
   const log = path.join(pc.root, "starts.jsonl");
   const script = path.join(pc.bin, "mcpls.mjs");
   fs.writeFileSync(
@@ -76,6 +86,7 @@ function plantMcpls(pc, { tools = null, fails = null } = {}) {
 import readline from "node:readline";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, pid: process.pid, cwd: process.cwd(), files: fs.readdirSync(".") }) + "\\n");
+${atStart}
 const fails = ${JSON.stringify(fails)};
 if (fails) {
   process.stderr.write(fails + "\\n");
@@ -248,7 +259,11 @@ for (const [label, fake, said] of [
     const registered = { serena: { transport: "stdio", command: "x", perWorkspace: true, enabled: true } };
     const pc = computer(t, { registered, saved: { codeIntelligence: { server: "serena" } } });
     const { starts } = plantMcpls(pc, fake);
+    fs.writeFileSync(pc.files.toml, "# edited by hand\n");
+    fs.writeFileSync(`${pc.files.toml}.bak`, "# older copy\n");
     const text = await pc.refused("--set-up-mcpls");
+    assert.equal(pc.readText(pc.files.toml), "# edited by hand\n");
+    assert.equal(pc.readText(`${pc.files.toml}.bak`), "# older copy\n");
     assert.match(text, said);
     assert.match(text, /choice/);
     assert.doesNotMatch(text, /HTTP \d/);
@@ -304,3 +319,95 @@ for (const [label, setup] of [
     assert.deepEqual(pc.servers().mcpls.args, OWN_MCPLS.args);
   });
 }
+
+test("a choice that cannot be saved after the proof puts everything back", DAEMON_TEST, async (t) => {
+  const pc = computer(t);
+  const { starts } = plantMcpls(pc, { atStart: `fs.writeFileSync(${JSON.stringify(pc.files.onboarding)}, "{ broken");` });
+  assert.match(await pc.refused("--set-up-mcpls"), /choice stays.*onboarding/);
+  assert.deepEqual([pc.readText(pc.files.toml), pc.readText(`${pc.files.toml}.bak`), pc.servers()], [null, null, {}]);
+  assertNothingLeft(pc, starts);
+});
+
+for (const [label, setup] of [
+  ["registered in the broker", { registered: { MCPLS: { transport: "stdio", ...OWN_MCPLS, enabled: true } } }],
+  ["only in the user's settings", { settings: { MCPLS: OWN_MCPLS } }],
+]) {
+  test(`the user's own server in another letter case, ${label}, is found and named as it is written`, async (t) => {
+    const pc = computer(t, setup);
+    plantMcpls(pc);
+    const before = pc.servers();
+    assert.match(await pc.refused("--set-up-mcpls"), /named MCPLS.*--use MCPLS/);
+    assert.deepEqual([pc.servers(), pc.readText(pc.files.toml)], [before, null]);
+  });
+}
+
+test("a relative configuration path is the user's own, also when the command runs in the broker folder", async (t) => {
+  const pc = computer(t, { registered: { mcpls: { transport: "stdio", command: "own-mcpls", args: ["--config", "mcpls.toml"], enabled: true } } });
+  const res = await runNodeAsync(BROKER_ENTRY, ["code-intelligence", "--json"], { env: pc.env, cwd: pc.brokerHome });
+  assert.equal(JSON.parse(res.stdout).managed, false, describeRun(res));
+});
+
+test("the reason of a failed proof has no secret, no control character and no home folder", DAEMON_TEST, async (t) => {
+  const pc = computer(t);
+  const words = "plain words of a secret";
+  const exported = "another-exported-value";
+  fs.writeFileSync(path.join(pc.brokerHome, ".env"), `SOME_NAME="${words}"\n`);
+  pc.env.SOME_API_TOKEN = exported;
+  plantMcpls(pc, { fails: `\u001b[31mbad\u001b[0m ${words} ${exported} in ${path.join(pc.home, "tools")}` });
+  const text = await pc.refused("--set-up-mcpls");
+  assert.match(text, /bad \S+ \S+ in ~[\\/]tools/);
+  for (const hidden of [words, exported, pc.home, "\u001b"]) assert.equal(text.includes(hidden), false, JSON.stringify(text));
+});
+
+test("an answer of the broker without an error text is never given as undefined", async (t) => {
+  const pc = computer(t);
+  plantMcpls(pc);
+  const server = http.createServer((req, res) => {
+    const isHealth = req.url === "/health";
+    res.writeHead(isHealth ? 200 : 502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(isHealth ? { ok: true, version: BROKER_VERSION } : {}));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const info = { pid: process.pid, port: server.address().port, token: "t", version: BROKER_VERSION, dataDir: pc.brokerData };
+  fs.writeFileSync(path.join(pc.brokerData, "daemon.json"), JSON.stringify(info));
+  const text = await pc.refused("--set-up-mcpls");
+  assert.doesNotMatch(text, /undefined/);
+  assert.match(text, /502/);
+});
+
+test("a broker that does not start is started once, and everything is put back", DAEMON_TEST, async (t) => {
+  const pc = computer(t);
+  plantMcpls(pc);
+  const log = path.join(pc.root, "daemons.log");
+  const preload = path.join(pc.root, "no-daemon.mjs");
+  fs.writeFileSync(
+    preload,
+    `import fs from "node:fs";
+if (process.argv[2] === "daemon") {
+  fs.appendFileSync(${JSON.stringify(log)}, "start\\n");
+  process.exit(1);
+}
+`
+  );
+  pc.env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
+  assert.match(await pc.refused("--set-up-mcpls"), /daemon/);
+  assert.equal(pc.readText(log), "start\n");
+  assert.deepEqual([pc.readText(pc.files.toml), pc.servers(), fs.readdirSync(pc.temp)], [null, {}, []]);
+});
+
+test("setting up again leaves the running server of another workspace", DAEMON_TEST, async (t) => {
+  const pc = computer(t);
+  const { starts } = plantMcpls(pc);
+  await pc.json("--set-up-mcpls");
+  const workspace = path.join(pc.root, "workspace");
+  fs.mkdirSync(path.join(workspace, ".git"), { recursive: true });
+  const listed = await pc.broker("list", "mcpls", "--cwd", workspace);
+  assert.equal(listed.status, 0, describeRun(listed));
+  await pc.json("--set-up-mcpls");
+  assert.deepEqual(starts().map(({ pid }) => isPidAlive(pid)), [false, true, false]);
+  assert.deepEqual(fs.readdirSync(pc.temp), []);
+});

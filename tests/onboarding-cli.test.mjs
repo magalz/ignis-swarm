@@ -2021,6 +2021,9 @@ test("a saved codeIntelligence.server sets memtrace.enabled, unless the same pat
       [{ memtrace: { enabled: false } }, "serena", false],
       [{ codeIntelligence: { server: "serena" }, memtrace: { enabled: true } }, "serena", true],
       [{ codeIntelligence: { server: "memtrace" }, memtrace: { enabled: false } }, "memtrace", false],
+      [{ memtrace: { enabled: false } }, "memtrace", false],
+      [{ codeIntelligence: { server: null }, memtrace: { enabled: true } }, null, true],
+      [{ memtrace: { enabled: true } }, null, true],
     ]) {
       const { codeIntelligence, memtrace } = saveOnboardingState(dataDir, patch);
       assert.deepEqual([codeIntelligence, memtrace], [{ server }, { enabled }], JSON.stringify(patch));
