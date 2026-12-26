@@ -328,7 +328,7 @@ export class WorkerPool {
     if (sender !== null) worker.askedBy = sender;
     worker.postSeq += 1;
     worker.posts.push({
-      key: `p:${worker.id}:${Date.parse(worker.startedAt)}:${worker.postSeq}`,
+      key: `p:${worker.id}:${worker.runId}:${worker.postSeq}`,
       from: sender ?? worker.id,
       to: [sender === null ? worker.askedBy : worker.id],
       at: new Date().toISOString(),
@@ -650,6 +650,7 @@ export class WorkerPool {
         lastResponsePreview: "",
         eventSeq: 0,
         events: [],
+        runId: crypto.randomUUID(),
         postSeq: 0,
         posts: [],
         askedBy: COORDINATOR_ID,

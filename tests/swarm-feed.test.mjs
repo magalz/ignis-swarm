@@ -168,7 +168,7 @@ describe("one feed of a native swarm, a plugin worker and a review", () => {
 
   it("reads no diff and no detail of a selected worker", async () => {
     const asked = [];
-    const snap = await new BoardAggregator({
+    const board = new BoardAggregator({
       home: "nowhere",
       dataDir: "nowhere",
       env: {},
@@ -187,9 +187,13 @@ describe("one feed of a native swarm, a plugin worker and a review", () => {
         asked.push(["reviews", selectedId]);
         return { workers: [], posts: [] };
       },
-    }).snapshot({ selectedId: "native:builder", posts: true });
-    assert.deepEqual(asked, [["pool", ""], ["native", undefined], ["reviews", null]]);
-    assert.deepEqual([snap.selectedId, snap.selected], ["native:builder", null]);
+    });
+    for (const selectedId of ["native:builder", "helper", null]) {
+      asked.length = 0;
+      const snap = await board.snapshot({ selectedId, posts: true });
+      assert.deepEqual(asked, [["pool", ""], ["native", undefined], ["reviews", null]]);
+      assert.deepEqual([snap.selectedId, snap.selected], [selectedId ?? "helper", null]);
+    }
   });
 });
 
@@ -507,6 +511,7 @@ describe("the posts of a plugin worker", () => {
   it("are the last ones, and a worker that takes the name of a stopped one has other keys", async (t) => {
     const h = makePool(mk(t));
     await h.spawn("helper");
+    const [task] = h.postsOf("helper");
     for (let i = 0; i < MAX_POSTS_PER_WORKER; i += 1) {
       await h.clients.get("helper").answer(`answer ${i}`);
       await h.pool.send({ id: "helper", message: `note ${i}` });
@@ -515,11 +520,10 @@ describe("the posts of a plugin worker", () => {
     assert.equal(first.length, MAX_POSTS_PER_WORKER);
     assert.equal(first.at(-1).text, `note ${MAX_POSTS_PER_WORKER - 1}`);
     await h.pool.stop({ id: "helper" });
-    await pause(5);
     await h.spawn("helper");
     const second = h.postsOf("helper");
     assert.deepEqual(second.map((post) => post.kind), ["task"]);
-    assert.equal(first.some((post) => post.key === second[0].key), false);
+    assert.notEqual(second[0].key, task.key);
   });
 
   it("never show the key of the worker, also where the text is cut", async (t) => {
