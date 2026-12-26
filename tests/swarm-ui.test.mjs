@@ -292,6 +292,9 @@ test("a line stands before the first post that came since the user looked last",
   assert.equal(lineBefore(), "later-2");
   await panel.poll(withPosts([later(1), later(2), later(3), later(4)]));
   assert.equal(lineBefore(), "later-2", "it stays while the user reads");
+  panel.$("swarm-tab-members").click();
+  panel.$("swarm-tab-board").click();
+  assert.equal(lineBefore(), null, "it is gone after the user has read and left");
 
   panel.$("nav-workers").click();
   await flush();

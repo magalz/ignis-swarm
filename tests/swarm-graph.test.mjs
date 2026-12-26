@@ -563,6 +563,17 @@ test("a bee flies to each recipient of a post that is played, stepped to or new,
   assert.deepEqual(graph.current(), [`${BUILDER}>${CHECKER}`, `${COORDINATOR}>${BUILDER}`, `${COORDINATOR}>${CHECKER}`].sort());
 });
 
+test("a flight that ends just after it was cancelled does no harm", () => {
+  const panel = openGraph();
+  panel.press("Previous post");
+  panel.press("Next post");
+  const [flight] = panel.flights;
+  panel.setVisible(false);
+  assert.equal(flight.isCancelled, true);
+  panel.stage.removeChild = () => assert.fail("its bee is gone already");
+  flight.onfinish();
+});
+
 test("with reduced motion, or without the Web Animations API, only the arrow lights up", () => {
   for (const options of [{ reducedMotion: true }, { canAnimate: false }]) {
     const graph = openGraph(options);

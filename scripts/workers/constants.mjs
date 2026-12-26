@@ -9,7 +9,7 @@ export const DEEPSEEK_MODELS = Object.freeze(
 
 export const DEFAULT_WORKER_MODEL = "deepseek-flash";
 
-export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const WORKER_ID_RE = /^(?!user$)[a-z0-9][a-z0-9_-]{0,31}$/;
 export const SWARM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const NATIVE_MEMBER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const REVIEW_RUN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
