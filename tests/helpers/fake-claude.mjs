@@ -77,11 +77,27 @@ function writeLine(line) {
   process.stdout.write(`${text}\n`);
 }
 
+function replay(lines) {
+  for (const entry of Array.isArray(lines) ? lines : []) writeLine(entry);
+}
+
+function stopWith(exitSpec) {
+  if (!exitSpec) return;
+  if (exitSpec.stderr) process.stderr.write(`${exitSpec.stderr}\n`);
+  process.exit(Number(exitSpec.code) || 1);
+}
+
+function descriptorFor(index) {
+  if (Array.isArray(cfg.turns) && cfg.turns.length > 0) {
+    return cfg.turns[Math.min(index, cfg.turns.length - 1)] || {};
+  }
+  return { lines: Array.isArray(cfg.lines) ? cfg.lines : [] };
+}
+
 saveRecord();
 
 if (cfg.exitAtStart) {
-  if (cfg.exitAtStart.stderr) process.stderr.write(`${cfg.exitAtStart.stderr}\n`);
-  process.exit(Number(cfg.exitAtStart.code) || 1);
+  stopWith(cfg.exitAtStart);
 }
 
 function handshakeResponse(requestId) {
@@ -100,6 +116,9 @@ function handshakeResponse(requestId) {
     },
   };
 }
+
+let turnIndex = 0;
+let waitingTurn = null;
 
 const rl = readline.createInterface({ input: process.stdin });
 
@@ -127,10 +146,19 @@ rl.on("line", (line) => {
       type: "control_response",
       response: { subtype: "success", request_id: msg.request_id, response: { still_queued: [] } },
     });
+    const waiting = waitingTurn;
+    waitingTurn = null;
+    if (waiting) {
+      replay(waiting.afterInterrupt);
+      stopWith(waiting.exitAfterInterrupt);
+    }
     return;
   }
 
   if (msg.type === "user") {
-    for (const entry of Array.isArray(cfg.lines) ? cfg.lines : []) writeLine(entry);
+    const descriptor = descriptorFor(turnIndex++);
+    replay(descriptor.lines);
+    waitingTurn = descriptor.waitForInterrupt ? descriptor : null;
+    stopWith(descriptor.exit);
   }
 });
