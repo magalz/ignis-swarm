@@ -407,6 +407,7 @@ test("onboarding --get on a fresh install returns the defaults", () => {
     assert.deepEqual(initial.executionModes, { paidPlan: null });
     assert.deepEqual(initial.updateAlerts, { enabled: false });
     assert.deepEqual(initial.externalCli, { planOnly: false });
+    assert.deepEqual(initial.codeIntelligence, { server: null });
     assert.deepEqual(initial.workers, {
       enabled: false,
       provider: "deepseek",
@@ -659,6 +660,11 @@ const REJECTED = [
   ["externalCli null", { externalCli: null }, /externalCli.*object/],
   ["externalCli.planOnly not a boolean", { externalCli: { planOnly: "yes" } }, /externalCli\.planOnly.*boolean/],
   ["externalCli unknown nested key", { externalCli: { planOnly: true, extra: 1 } }, /unknown key.*externalCli\.extra/],
+  ["codeIntelligence not an object", { codeIntelligence: "serena" }, /codeIntelligence.*object/],
+  ["codeIntelligence null", { codeIntelligence: null }, /codeIntelligence.*object/],
+  ["codeIntelligence.server not a string", { codeIntelligence: { server: true } }, /codeIntelligence\.server.*name or null/],
+  ["codeIntelligence.server empty", { codeIntelligence: { server: " " } }, /codeIntelligence\.server.*name or null/],
+  ["codeIntelligence unknown nested key", { codeIntelligence: { server: null, extra: 1 } }, /unknown key.*codeIntelligence\.extra/],
   ["workers not an object", { workers: true }, /workers.*object/],
   ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
   ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode, anthropic/],
@@ -1972,6 +1978,66 @@ test("loadOnboardingState reads externalCli.planOnly as true only when it is the
       assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).externalCli, { planOnly }, JSON.stringify(stored));
     });
   }
+});
+
+test("loadOnboardingState reads codeIntelligence.server, and an older file with Memtrace on as memtrace", () => {
+  const on = { memtrace: { enabled: true } };
+  for (const [stored, server] of [
+    [{ codeIntelligence: { server: "serena" } }, "serena"],
+    [{ codeIntelligence: { server: null } }, null],
+    [{ codeIntelligence: { server: 1 } }, null],
+    [{ codeIntelligence: { server: "" } }, null],
+    [{ codeIntelligence: "serena" }, null],
+    [{}, null],
+    [{ memtrace: { enabled: false } }, null],
+    [on, "memtrace"],
+    [{ ...on, codeIntelligence: { server: null } }, null],
+    [{ ...on, codeIntelligence: { server: "serena" } }, "serena"],
+  ]) {
+    withIso((iso) => {
+      fs.writeFileSync(stateFile(iso), JSON.stringify({ version: 1, ...stored }));
+      assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).codeIntelligence, { server }, JSON.stringify(stored));
+    });
+  }
+});
+
+test("a saved codeIntelligence.server sets memtrace.enabled, unless the same patch names memtrace", () => {
+  withIso((iso) => {
+    const { brokerData: dataDir } = iso.dirs;
+    for (const [patch, server, enabled] of [
+      [{ memtrace: { enabled: true } }, "memtrace", true],
+      [{ codeIntelligence: { server: "serena" } }, "serena", false],
+      [{ updateAlerts: { enabled: true } }, "serena", false],
+      [{ codeIntelligence: {} }, "serena", false],
+      [{ codeIntelligence: { server: "my-memtrace" } }, "my-memtrace", true],
+      [{ codeIntelligence: null }, "my-memtrace", true],
+      [{ codeIntelligence: { server: null } }, null, false],
+      [{ memtrace: { enabled: true } }, "memtrace", true],
+      [{ memtrace: { enabled: false } }, null, false],
+      [{ codeIntelligence: { server: "my-memtrace" } }, "my-memtrace", true],
+      [{ memtrace: { enabled: true } }, "my-memtrace", true],
+      [{ codeIntelligence: { server: "serena" } }, "serena", false],
+      [{ memtrace: { enabled: true } }, "serena", true],
+      [{ memtrace: { enabled: false } }, "serena", false],
+      [{ codeIntelligence: { server: "serena" }, memtrace: { enabled: true } }, "serena", true],
+      [{ codeIntelligence: { server: "memtrace" }, memtrace: { enabled: false } }, "memtrace", false],
+      [{ memtrace: { enabled: false } }, "memtrace", false],
+      [{ codeIntelligence: { server: null }, memtrace: { enabled: true } }, null, true],
+      [{ memtrace: { enabled: true } }, null, true],
+    ]) {
+      const { codeIntelligence, memtrace } = saveOnboardingState(dataDir, patch);
+      assert.deepEqual([codeIntelligence, memtrace], [{ server }, { enabled }], JSON.stringify(patch));
+      assert.deepEqual(loadOnboardingState(dataDir).codeIntelligence, { server });
+    }
+  });
+});
+
+test("discover-mcp suggests per-workspace for mcpls and for a language server", () => {
+  withIso((iso) => {
+    const from = writeMcpConfig(iso, { mcpls: { command: "a" }, "go-language-server": { command: "b" }, notes: { command: "c" } });
+    const suggested = cliJson(iso, ["discover-mcp", "--from", from, "--json"]).filter((x) => x.suggestedPerWorkspace);
+    assert.deepEqual(suggested.map((x) => x.name), ["mcpls", "go-language-server"]);
+  });
 });
 
 test("a saved externalCli.planOnly stays when other answers are saved, and can be turned off", () => {

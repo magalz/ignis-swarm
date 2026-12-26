@@ -13,7 +13,7 @@ import { boundedEcho, isPlainObject } from "./common.mjs";
 
 const WINDOWS = process.platform === "win32";
 const MCPLS_SCRIPTS_URL = "https://raw.githubusercontent.com/bug-ops/mcpls/main/scripts";
-const MCPLS_TOOLS = ["get_definition", "get_references", "go_to_implementation", "get_diagnostics", "workspace_symbol_search"];
+export const MCPLS_TOOLS = ["get_definition", "get_references", "go_to_implementation", "get_diagnostics", "workspace_symbol_search"];
 const IDLE_STOP_SECONDS = 600;
 const DEFAULT_CHECK_TIMEOUT_MS = 45_000;
 const MAX_REASON_CHARS = 200;
@@ -144,11 +144,14 @@ export function hideHome(text, home) {
   return text.replace(new RegExp(start + folders + PATH_END, WINDOWS ? "giu" : "gu"), "~");
 }
 
-function reasonLine(text) {
-  const secrets = [...collectBrokerSecrets(null), ...secretVariableValues()];
+export function cleanText(text, brokerFolder = null) {
+  const secrets = [...collectBrokerSecrets(brokerFolder), ...secretVariableValues()];
   const withoutSecrets = redactSecrets(redactSecretValues(stripVTControlCharacters(text), secrets));
-  const safe = hideHome(withoutSecrets, path.resolve(os.homedir()));
-  return safe.replace(/\s+/g, " ").trim().replace(EXIT_PREFIX, "").replace(STDERR_BEFORE_ERROR, "$1").slice(0, MAX_REASON_CHARS).trim();
+  return hideHome(withoutSecrets, path.resolve(os.homedir())).replace(/\s+/g, " ").trim();
+}
+
+function reasonLine(text) {
+  return cleanText(text).replace(EXIT_PREFIX, "").replace(STDERR_BEFORE_ERROR, "$1").slice(0, MAX_REASON_CHARS).trim();
 }
 
 function readServers(stdout) {
