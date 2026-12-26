@@ -8,7 +8,7 @@ import { WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { chooseWorkerModel, findPlanModel } from "../scripts/workers/provider-models.mjs";
 import { initGitRepo, mk, runGit, waitUntil } from "./helpers.mjs";
-import { FAKE_CLAUDE, readRecord, rejectionOf, tryRecord, withIsolatedEnv, writeConfig } from "./helpers/claude-setup.mjs";
+import { FAKE_CLAUDE, ownTemp, readRecord, rejectionOf, tryRecord, withIsolatedEnv, writeConfig } from "./helpers/claude-setup.mjs";
 
 const TASK = "Change one to two.";
 const RESET_SECONDS = 1_800_000_000;
@@ -115,6 +115,50 @@ function keyWorkerParts(usage) {
         return { stopReason: "end_turn", usage, text: "Done." };
       },
     }),
+  };
+}
+
+/** A pool without process, network and git; `leftovers` counts what is still open and the worktrees made after `stop`. */
+function bareParts(folder) {
+  const clients = [];
+  const routes = new Set();
+  let stopping = false;
+  let lateWorktrees = 0;
+  const openClient = () => {
+    const client = {
+      open: false,
+      start: async () => void (client.open = true),
+      prompt: () => new Promise(() => {}),
+      close: async () => void (client.open = false),
+    };
+    clients.push(client);
+    return client;
+  };
+  return {
+    stop: () => (stopping = true),
+    leftovers: () => [clients.filter(({ open }) => open).length, routes.size, lateWorktrees],
+    options: {
+      env: { DEEPSEEK_API_KEY: "invented-secret-value" },
+      readClaude: async () => STATUS,
+      claudeFactory: openClient,
+      acpFactory: openClient,
+      gatewayFactory: () => ({
+        start: async () => ({ url: "http://127.0.0.1:43210" }),
+        close: async () => routes.clear(),
+        setProviderKey() {},
+        removeRoute: (token) => routes.delete(token),
+        addRoute() {
+          routes.add("invented-route-token");
+          return { token: "invented-route-token" };
+        },
+      }),
+      worktreeOps: {
+        createWorktree() {
+          if (stopping) lateWorktrees += 1;
+          return { worktreePath: folder, repoRoot: folder, baseSha: "abc1234" };
+        },
+      },
+    },
   };
 }
 
@@ -304,6 +348,61 @@ describe("a Claude Code worker in the pool", () => {
     assert.equal(h.worktrees(), 1);
   });
 
+  it("does not wait for a Claude Code that never answers when the broker stops", async (t) => {
+    const h = setup(t, { hangInitialize: true });
+    const temp = ownTemp(t);
+    Object.assign(process.env, temp.env);
+    const starting = rejectionOf(h.spawn());
+    await waitUntil("the handshake", () => h.started()?.stdin.length === 1, 10_000);
+    const from = Date.now();
+    await h.pool.shutdown();
+    assert.ok(Date.now() - from < 10_000, "the shutdown waited for the time limit of the read");
+    assert.match((await starting).message, /The broker is stopping/);
+    assert.equal(isPidAlive(h.record().pid), false);
+    assert.deepEqual(temp.names().filter((name) => name.startsWith("ignis-claude-")), []);
+  });
+
+  for (const [name, choice] of [
+    ["a plan worker", { provider: "claude-code", model: "model-fast" }],
+    ["a worker with a key", { provider: "deepseek", model: "deepseek-flash" }],
+  ]) {
+    it(`leaves nothing of ${name} behind, whatever step of its start a shutdown meets`, async (t) => {
+      const { dirs } = withIsolatedEnv(t);
+      saveOnboardingState(dirs.brokerData, { workers: { enabled: true } });
+      let startedBeforeShutdown = false;
+      for (let step = 0; !startedBeforeShutdown; step += 1) {
+        const { options, stop, leftovers } = bareParts(dirs.root);
+        const pool = new WorkerPool({ home: dirs.brokerHome, dataDir: dirs.brokerData, ...options });
+        let started = false;
+        const spawning = pool.spawn({ id: "w1", task: TASK, cwd: dirs.root, ...choice }).then(
+          () => (started = true),
+          () => {},
+        );
+        for (let i = 0; i < step; i += 1) await null;
+        startedBeforeShutdown = started;
+        stop();
+        await pool.shutdown();
+        await spawning;
+        assert.deepEqual(leftovers(), [0, 0, 0], `shutdown at step ${step}`);
+        assert.equal(pool.hasActiveWorkers(), false, `shutdown at step ${step}`);
+      }
+    });
+  }
+
+  it("ends in error when extra usage starts between two turns", async (t) => {
+    const overage = quotaLine(1, { isUsingOverage: true });
+    const h = setup(t, { turns: [{ lines: [initLine(), resultLine("Done."), overage] }] });
+    await h.spawn();
+    await waitUntil("the end of the worker", () => h.errorPosts().length > 0, 10_000);
+    const { state, lastError } = await h.pool.status({ id: "w1" });
+    assert.equal(state, "error");
+    assert.match(lastError, /^The Claude plan does not cover this turn/);
+    assert.ok(lastError.includes(RESET_ISO), lastError);
+    assert.deepEqual(h.errorPosts(), [lastError]);
+    assert.deepEqual(await h.errorEvents(), [lastError]);
+    assert.equal(isPidAlive(h.record().pid), false);
+  });
+
   it("stays out of the cost of the workers with a key", async (t) => {
     const usage = { inputTokens: 1_000_000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1_000_000, totalTokens: 2_000_000 };
     const h = setup(t, {}, { env: { DEEPSEEK_API_KEY: "invented-secret-value" }, ...keyWorkerParts(usage) });
@@ -360,7 +459,7 @@ describe("a Claude Code worker in the pool", () => {
 
   for (const [name, line, reason] of [
     ["has wider limits", initLine({ tools: ["Bash"] }), /wider permissions/],
-    ["starts to use extra usage", quotaLine(1, { isUsingOverage: true }), /usage credits/],
+    ["starts to use extra usage", quotaLine(1, { isUsingOverage: true }), /does not cover this turn/],
   ]) {
     it(`records the real reason once when a turn ${name}`, async (t) => {
       const h = setup(t, { turns: [{ lines: [line] }] });

@@ -52,6 +52,8 @@ const MODELS = [
 ];
 
 const FIVE_TOOLS = ["Edit", "Glob", "Grep", "Read", "Write"];
+const FUTURE_SECONDS = Math.floor(Date.now() / 1000) + 86_400;
+const USED_UP = "The Claude plan does not cover this turn: its limit is reached, or the model needs usage credits.";
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0 };
 
 function setup(t, config = {}, options = {}) {
@@ -495,20 +497,26 @@ describe("ClaudeCodeWorkerClient", () => {
 
   it("takes the reason of a failed turn from the error of the assistant line, whatever the text says", async (t) => {
     withIsolatedEnv(t);
-    const rejected = quotaInfo({ status: "rejected", resetsAt: 1800000000 });
+    const rejected = quotaInfo({ status: "rejected", resetsAt: FUTURE_SECONDS });
+    const resetIso = new Date(FUTURE_SECONDS * 1000).toISOString();
     const cases = [
       { error: "authentication_failed", reason: "signed_out" },
       { error: "billing_error", reason: "credits" },
-      { error: "rate_limit", rate: { ...rejected, errorCode: "credits_required" }, reason: "credits" },
+      {
+        error: "rate_limit",
+        rate: { ...rejected, errorCode: "credits_required" },
+        reason: "credits",
+        resetsAt: resetIso,
+      },
       {
         error: "rate_limit",
         rate: rejected,
         reason: "quota",
-        resetsAt: new Date(1800000000 * 1000).toISOString(),
+        resetsAt: resetIso,
       },
       { error: "rate_limit", rate: quotaInfo(), reason: "quota" },
       { error: "server_error", rate: { ...rejected, errorCode: "credits_required" }, reason: "failed" },
-      { error: "rate_limit", reason: "credits" },
+      { error: "rate_limit", reason: "credits", resetsAt: resetIso },
       { error: "model_not_found", reason: "failed" },
     ];
     const text = "Not logged in, over the limit of the quota.";
@@ -528,6 +536,70 @@ describe("ClaudeCodeWorkerClient", () => {
       if (resetsAt) assert.ok(err.message.includes(resetsAt), err.message);
       if (reason === "signed_out") assert.match(err.message, /not signed in/i);
     }
+  });
+
+  it("forgets a rejected limit whose reset is past, except for a failure in the same turn", async (t) => {
+    withIsolatedEnv(t);
+    const past = quotaInfo({ status: "rejected", errorCode: "credits_required", resetsAt: 1_700_000_000 });
+    const { client } = setup(t, {
+      turns: [
+        { lines: failedTurn("rate_limit", "Limit.", past) },
+        { lines: [initLine(), resultLine({ result: "Fine." })] },
+        { lines: failedTurn("rate_limit", "Limit.") },
+      ],
+    });
+    await client.start();
+    assert.equal((await rejectionOf(client.prompt("one"))).reason, "credits");
+    assert.equal((await client.prompt("two")).text, "Fine.");
+    const err = await rejectionOf(client.prompt("three"));
+    assert.equal(err.reason, "quota");
+    assert.equal(err.resetsAt, null);
+  });
+
+  const settingAdvice = "Wait, choose another model, or allow extra usage in settings.";
+  const creditAdvice = "Wait, choose another model, or add credits to the Claude account.";
+  const creditsRequired = { status: "rejected", errorCode: "credits_required" };
+  for (const [name, allowExtraUsage, rate, advice] of [
+    ["credits required, option off", false, creditsRequired, settingAdvice],
+    ["credits required, option on", true, creditsRequired, creditAdvice],
+    ["extra usage, option off", false, { isUsingOverage: true }, settingAdvice],
+  ]) {
+    for (const [resetsAt, sentence, iso] of [
+      [1_900_000_000, " The limit resets at 2030-03-17T17:46:40.000Z.", "2030-03-17T17:46:40.000Z"],
+      [undefined, "", null],
+    ]) {
+      it(`says that the plan is used up: ${name}, reset ${iso ? "known" : "unknown"}`, async (t) => {
+        withIsolatedEnv(t);
+        const lines = failedTurn("rate_limit", "Limit.", quotaInfo({ ...rate, resetsAt }));
+        const { client } = setup(t, { turns: [{ lines }] }, { allowExtraUsage });
+        await client.start();
+        const err = await rejectionOf(client.prompt("work"));
+        assert.equal(err.reason, "credits");
+        assert.equal(err.message, `${USED_UP}${sentence} ${advice}`);
+        assert.equal(err.resetsAt, iso);
+      });
+    }
+  }
+
+  it("ends by itself and reports it once when extra usage starts between two turns", async (t) => {
+    withIsolatedEnv(t);
+    const spawned = captureSpawns(t);
+    const overage = rateLimit(quotaInfo({ isUsingOverage: true }));
+    const { cwd, client, events, exits } = setup(t, {
+      turns: [{ lines: [initLine(), resultLine({ result: "Done." }), overage] }],
+    });
+    await client.start();
+    const mcpDir = mcpDirOf(readRecord(cwd));
+    assert.equal((await client.prompt("work")).text, "Done.");
+    await waitUntil("the quota event", () => events.some((event) => event.type === "info"), 5000);
+    assert.equal((await rejectionOf(client.prompt("next"))).reason, "credits");
+    await waitUntil("the end of the client", () => exits.length > 0, 5000);
+    assert.equal(isPidAlive(spawned[0].pid), false);
+    assert.equal(fs.existsSync(mcpDir), false);
+    await client.close();
+    assert.equal(exits.length, 1);
+    assert.equal(exits[0].error.reason, "credits");
+    assert.ok(exits[0].error.message.startsWith(USED_UP));
   });
 
   it("lets only the result line settle a turn whose plan limit is rejected", async (t) => {
@@ -874,8 +946,8 @@ describe("ClaudeCodeWorkerClient", () => {
       ),
       true,
     );
-    const record = readRecord(stopped.cwd);
-    await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
+    await waitUntil("the fake claude to end", () => !isPidAlive(spawned[0].pid), 5000);
+    assert.deepEqual(stopped.exits, []);
 
     const allowed = setup(
       t,

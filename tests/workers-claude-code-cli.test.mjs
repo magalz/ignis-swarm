@@ -19,6 +19,7 @@ import {
   readRecord,
   recordPath,
   rejectionOf,
+  tryRecord,
   withIsolatedEnv,
   writeConfig,
 } from "./helpers/claude-setup.mjs";
@@ -446,6 +447,21 @@ describe("checkInit", () => {
 });
 
 describe("readClaudeStatus", () => {
+  it("ends at once when its signal aborts, and leaves no process and no folder", async (t) => {
+    const temp = ownTemp(t);
+    withIsolatedEnv(t, temp.env);
+    const silent = fixture(t, { hangInitialize: true });
+    const abort = new AbortController();
+    const reading = readClaudeStatus({ claudeCmd: silent.script, timeoutMs: 8000, signal: abort.signal });
+    await waitUntil("the handshake", () => tryRecord(silent.dir)?.stdin.length === 1, 5000);
+    abort.abort();
+    const { available, message } = await reading;
+    assert.equal(available, false);
+    assert.equal(message, "Claude Code was closed.");
+    assert.equal(isPidAlive(silent.record().pid), false);
+    assert.deepEqual(temp.names().filter((name) => /^ignis-claude-(status|mcp)-/.test(name)), []);
+  });
+
   it("reads the handshake, never sends a message and never throws for an unhealthy CLI", async (t) => {
     const temp = ownTemp(t);
     withIsolatedEnv(t, temp.env);
