@@ -117,7 +117,9 @@ function requireSavable(dataDir) {
     if (stored) fs.writeFileSync(onboardingPath(copy), stored);
     saveOnboardingState(copy, {});
   } finally {
-    fs.rmSync(copy, { recursive: true, force: true });
+    try {
+      fs.rmSync(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 }
 

@@ -202,10 +202,10 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      }
    }
    ```
-   - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. `completedAt` is filled in when `null`.
-   - `brokerManagedServers` replaces the saved list: keep its servers (`--get`) and add those of step 1.
-   - Leave out `codeIntelligence` and `memtrace`: step 3 saves them.
-   - No question asks for `externalCli`: write its saved value, or leave it out to keep it.
+   - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. A `null` `completedAt` is filled in.
+   - `brokerManagedServers` replaces the saved list: keep its servers (`--get`) and add those registered in 3.1.
+   - Leave out `codeIntelligence` and `memtrace`: 3.3 saves them.
+   - No question asks for `externalCli`: leave it out to keep it.
    - Leave out `tracker` and `trackers`: the save keeps the stored ones, which projects without setup still use.
    - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, `codeIntelligence`, and `workers`.
    - The accepted values of each field are in [saved-fields.md](./references/saved-fields.md); read it before writing the JSON.
@@ -218,7 +218,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      ```
      When it is refused with `not saved:`, tell the user that a stored chain is damaged, and let them choose between repairing it (Q3 or Q5) and `onboarding --reset`, which erases every saved answer. After a `--reset`, run `--skip` again.
 
-3. **Code intelligence (Q2).** Once step 2 has saved, run the command of the answer. It also saves the choice:
+3. **Code intelligence (Q2).** After `--skip`, go to 3.4. Once 3.2 has saved, run the command of the answer, which saves it too:
    - A server the user has: `node "<broker-cli>" code-intelligence --use <name>`
    - None: `node "<broker-cli>" code-intelligence --none`
    - mcpls: when `mcpls.available` is `false`, show `mcpls.install.command` and its `note` for a terminal of the user's own; do not run it yourself. Once installed, run `node "<broker-cli>" code-intelligence --set-up-mcpls`.
