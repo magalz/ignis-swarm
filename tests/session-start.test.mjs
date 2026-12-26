@@ -206,6 +206,38 @@ test("session-start names the decision indexes of the repository in a subfolder,
   });
 });
 
+test("session-start names the state files of the repository in a subfolder, as seen from there", () => {
+  withIso((iso) => {
+    writeOnboardingState(iso.dirs.brokerData);
+    const dir = path.join(iso.dirs.root, "proj");
+    initGitRepo(dir, { files: { "package.json": "{}" } });
+    writeProjectState(dir, { setup: "done", brief: { location: "local" } });
+    const stateDir = path.join(dir, WORKSPACE_STATE_DIR);
+    fs.writeFileSync(path.join(stateDir, "project-brief.md"), "local brief\n");
+    writeManifestFixture(dir);
+    const nested = path.join(dir, "packages", "core");
+    fs.mkdirSync(nested, { recursive: true });
+    const named = (cwd) => {
+      const files = projectMessage(iso, cwd).match(/\S*\.ignis-swarm\/[\w./-]*\w/g);
+      for (const file of files) assert.equal(fs.existsSync(path.join(cwd, file)), true, file);
+      return files;
+    };
+
+    assert.deepEqual(named(dir), [".ignis-swarm/project-brief.md", ".ignis-swarm/active/manifest.json"]);
+    assert.deepEqual(named(nested), ["../../.ignis-swarm/project-brief.md", "../../.ignis-swarm/active/manifest.json"]);
+
+    fs.writeFileSync(path.join(stateDir, "active", "manifest.json"), "{");
+    fs.writeFileSync(path.join(stateDir, "backlog.json"), "{");
+    assert.deepEqual(named(nested), [
+      "../../.ignis-swarm/project-brief.md",
+      "../../.ignis-swarm/backlog.json",
+      "../../.ignis-swarm/active/manifest.json",
+    ]);
+    fs.writeFileSync(path.join(stateDir, "project.json"), "{");
+    assert.equal(named(nested)[0], "../../.ignis-swarm/project.json");
+  });
+});
+
 test("session-start names no index of a parent folder outside a repository", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
@@ -938,7 +970,7 @@ test("session-start resolves Active Plan hint from a nested subdirectory of a gi
     const msg = nonRoutingText(runHook(iso, { cwd: nested, lastUserInput: "resume" }));
     assert.equal(
       msg,
-      `[ignis-swarm][Active Plan] agyswm-77 (goal=build, mode=swarm, status=in_progress, base=1234567, age=0d). ${ACTIVE_PLAN_TAIL}`
+      `[ignis-swarm][Active Plan] agyswm-77 (goal=build, mode=swarm, status=in_progress, base=1234567, age=0d). ${ACTIVE_PLAN_TAIL.replace(".ignis-swarm/", "../../../.ignis-swarm/")}`
     );
     assert.equal(msg.includes(TITLE_SENTINEL), false);
   });
