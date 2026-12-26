@@ -2,7 +2,7 @@
   "use strict";
 
   const panel = window.IgnisPanel;
-  const { el, choice, modelOptions, keyForm, modelPicker, chainEditor, store } = window.IgnisSettings.parts;
+  const { el, choice, modelOptions, keyForm, modelPicker, chainEditor, codeChoice, isCodePicked, store } = window.IgnisSettings.parts;
   const root = document.getElementById("setup-root");
   const viewTitle = document.getElementById("settings-title");
 
@@ -32,7 +32,6 @@
     [/\bworkers\.default(Model|Effort)\b/, "model"],
     [/\bworkers\.provider\b/, "provider"],
     [/\bworkers\.(enabled|maxWorkers|sandbox)\b/, "workers"],
-    [/\bmemtrace\.enabled\b/, "memtrace"],
     [/\bexecutionModes\b/, "modes"],
     [/\bupdateAlerts\b/, "updates"],
   ];
@@ -94,7 +93,7 @@
     return reviewSteps.map((step) => (step.provider === "claude" ? { ...step, effort: "medium" } : { ...step }));
   }
 
-  function savedAnswers({ completed, memtrace, workers, reviewRouting, planReview, executionModes, updateAlerts }) {
+  function savedAnswers({ completed, workers, reviewRouting, planReview, executionModes, updateAlerts }) {
     if (!completed) return { review: { own: [], picks: {} }, plan: { own: [] } };
     const reviewSteps = reviewRouting.fallbackChain ?? [];
     const planSteps = planReview.fallbackChain ?? [];
@@ -102,7 +101,6 @@
     const provider = providerOf(workers.provider)?.id;
     const planKinds = { disabled: "disabled", native_subagent: "native_subagent", chain: isSame ? "same" : "own" };
     return {
-      memtrace: memtrace.enabled,
       workers: workers.enabled,
       provider,
       model: provider ? workers.defaultModel : null,
@@ -122,6 +120,9 @@
     const registered = [];
     const shownKeys = new Set();
     let lookProblem = null;
+    let code = null;
+    let codeProblem = null;
+    let showCode = () => {};
     let hasSuggested = false;
     let isEditing = false;
     let isBusy = false;
@@ -141,6 +142,17 @@
         lookProblem = err.message;
         done();
       });
+    }
+
+    async function lookCode() {
+      codeProblem = null;
+      try {
+        code = await store.codeAnswer(saved.completed);
+      } catch (err) {
+        codeProblem = err.message;
+      }
+      showCode();
+      refresh();
     }
 
     function lookStatus() {
@@ -390,21 +402,26 @@
       chosenServers.clear();
     }
 
-    function memtraceBody() {
-      const { node, fill } = foundArea(({ clis, mcps }) => {
-        const isManaged = store.data.settings.brokerManagedServers.includes("memtrace");
-        const server = mcps.find(({ name }) => name === "memtrace");
-        return [
-          clis.memtrace ? "Memtrace was found on this computer." : "Memtrace was not found on this computer.",
-          !isManaged && !server && "Its MCP server is not in your MCP settings. To use it, add it there and run the setup again.",
-          !isManaged && server && !server.alreadyManaged && "Its MCP server is not registered yet. You can do it in the step “MCP servers”.",
+    function codeBody() {
+      const status = live();
+      const area = el("div", { className: "settings-stack" });
+      const again = () => {
+        lookCode();
+        showCode();
+        refresh();
+        screen.heading.focus();
+      };
+      showCode = () => {
+        const problem = codeProblem && [
+          errorLine(codeProblem),
+          paragraph("You can go on, and choose later in Settings."),
+          el("div", { className: "settings-actions" }, [button("Try again", again)]),
         ];
-      });
-      const options = [
-        { value: true, label: "Yes", hint: "Ignis checks at the start of a session that Memtrace works." },
-        { value: false, label: "No", hint: "Agents use the built-in search." },
-      ];
-      return { nodes: [yesNo("memtrace", "Use Memtrace?", options), node], onFound: fill };
+        status.replaceChildren(...(code ? [] : (problem ?? [paragraph("Looking for programs on this computer…")])));
+        area.replaceChildren(...(code ? [codeChoice({ answer: code, onPick: refresh, onBusy: setBusy })] : []));
+      };
+      showCode();
+      return { nodes: [status, area] };
     }
 
     function workersBody() {
@@ -584,8 +601,8 @@
         id: "welcome",
         title: "Set up Ignis Swarm",
         lines: () => [
-          "Short questions about MCP servers, Memtrace, workers, reviews and update alerts.",
-          "Keys and MCP servers are saved at once. Everything else is saved at the end.",
+          "Short questions about MCP servers, code intelligence, workers, reviews and update alerts.",
+          "Keys, MCP servers and code intelligence are saved at once. Everything else is saved at the end.",
           saved.completed && "Your saved answers are filled in.",
         ],
         body: welcomeBody,
@@ -605,13 +622,13 @@
         nextText: () => (chosenServers.size > 0 ? "Register and continue" : "Next"),
       },
       {
-        id: "memtrace",
-        name: "Memtrace",
-        title: "Memtrace",
-        lines: () => ["Memtrace is a separate program that indexes your code.", "Agents can then ask who uses a function, instead of reading many files."],
-        body: memtraceBody,
-        isDone: () => answers.memtrace !== undefined,
-        summary: () => YES_NO[answers.memtrace],
+        id: "code",
+        name: "Code intelligence",
+        title: "Code intelligence",
+        lines: () => ["Agents can ask who uses a function, instead of reading many files.", "A program on this computer answers them. You choose it once for all projects."],
+        body: codeBody,
+        isDone: () => (code ? isCodePicked(code) : codeProblem !== null),
+        summary: () => (code ? (code.saved ?? "None") : "Not changed"),
       },
       {
         id: "workers",
@@ -773,6 +790,13 @@
           return;
         }
       }
+      if (step.id === "code" && code && code.picked !== code.saved) {
+        const problem = await busy(() => store.changeCode(code, "code_use", { server: code.picked }), "Saving…");
+        if (problem) {
+          showError([errorLine(problem)]);
+          return;
+        }
+      }
       const shown = steps();
       const target = isEditing ? (shown.find(({ isDone }) => !isDone()) ?? shown.at(-1)) : shown[shown.indexOf(step) + 1];
       show(target.id);
@@ -831,8 +855,8 @@
       });
       const stop = button(isAgain ? "Close without saving" : "Skip", isAgain ? leave : skip);
       const text = isAgain
-        ? "Close the setup? Your new answers are not saved. Keys and MCP servers that you added stay."
-        : "Skip the setup? You can start it later in Settings. Keys and MCP servers that you added stay.";
+        ? "Close the setup? Your new answers are not saved. Keys, MCP servers and code intelligence that are saved already stay."
+        : "Skip the setup? You can start it later in Settings. Keys, MCP servers and code intelligence that are saved already stay.";
       corner.hidden = true;
       question.replaceChildren(el("div", { className: "settings-notice" }, [
           el("p", { text, attrs: { id: "setup-question-text" } }),
@@ -854,7 +878,6 @@
       const chain = planSteps();
       return {
         completed: true,
-        memtrace: { enabled: answers.memtrace },
         reviewRouting: { ...saved.reviewRouting, ...noLegacy, strategy: "chain", fallbackChain: reviewSteps() },
         planReview: { ...saved.planReview, ...noLegacy, strategy: chain ? "chain" : answers.plan.kind, fallbackChain: chain },
         executionModes: { paidPlan: answers.paidPlan },
@@ -916,6 +939,7 @@
     viewTitle.textContent = "Setup";
     store.detected = null;
     look();
+    lookCode();
     show("welcome");
   }
 

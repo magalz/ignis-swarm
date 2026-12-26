@@ -634,7 +634,7 @@ test("code_use refuses a wrong server, and code_set_up without mcpls says how to
   const { change, state } = await setupCode(t, CODE_SETTINGS);
   const before = state();
   for (const args of [{}, { server: 7 }, { server: ["serena"] }, { server: { name: "serena" } }, { server: true }]) {
-    assert.match((await change("code_use", args)).error ?? "", /server must be a name or null/);
+    assert.match((await change("code_use", args)).error ?? "", /The server must be a name or null/);
   }
   assert.match((await change("code_use", { server: "nothing-here" })).error ?? "", /No code-intelligence server named/);
   assert.ok((await change("code_set_up")).error?.includes(mcplsInstall().command));

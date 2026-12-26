@@ -476,6 +476,7 @@ export function workerToolsCatalog() {
           unchecked: { type: "boolean" },
           servers: { type: "array", items: { type: "string" } },
           perWorkspace: { type: "array", items: { type: "string" } },
+          server: { type: ["string", "null"] },
         },
         required: ["action"],
       },

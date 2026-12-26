@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import "../lib/program-lookup.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { codeIntelligenceStatus, setUpMcpls, useServer } from "../broker/code-intelligence-setup.mjs";
 import { applyOnboardingInput, registerMcpServers } from "../broker/onboarding-save.mjs";
 import {
   defaultMcpSourcePath,
@@ -38,6 +39,7 @@ const ARGUMENTS = new Set([
   "unchecked",
   "servers",
   "perWorkspace",
+  "server",
 ]);
 const PATCH_KEYS = new Set([
   "completed",
@@ -75,7 +77,7 @@ function pick(source, keys) {
 }
 
 function settingsOf(state) {
-  return pick(state, [...PATCH_KEYS, "brokerManagedServers"]);
+  return pick(state, [...PATCH_KEYS, "brokerManagedServers", "codeIntelligence"]);
 }
 
 function requireProvider(id) {
@@ -260,6 +262,17 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
     return { registered: names, settings: settingsOf(state) };
   };
 
+  const withSettings = (answer) => ({ ...answer, settings: settingsOf(loadOnboardingState(dataDir)) });
+
+  const codeUse = ({ server }) => {
+    if (server !== null && typeof server !== "string") {
+      throw new Error("The server must be a name or null. Nothing was changed.");
+    }
+    return withSettings(useServer({ home, dataDir, server }));
+  };
+
+  const codeSetUp = async () => withSettings(await setUpMcpls({ home, dataDir }));
+
   const ACTIONS = {
     read: { run: read, said: "The settings were read." },
     detect: { run: detect, said: "This computer was looked up." },
@@ -273,6 +286,9 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
       said: "The servers were registered. The broker uses them from the next call; no restart is needed.",
       isChange: true,
     },
+    code_status: { run: () => codeIntelligenceStatus({ home, dataDir }), said: "The code intelligence was read." },
+    code_use: { run: codeUse, said: "The code intelligence was saved.", isChange: true },
+    code_set_up: { run: codeSetUp, said: "mcpls was set up.", isChange: true },
   };
 
   const answer = async (args) => {
