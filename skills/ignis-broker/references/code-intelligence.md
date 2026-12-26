@@ -41,7 +41,7 @@ With the broker tool:
 broker_call({ server: "<server>", tool: "get_references", cwd: "<worktree>",
   arguments: { file_path: "<worktree>/src/a.ts", symbol_name: "load", context: "enclosing_symbol" } })
 ```
-With a shell only (keep `--stdin`: older PowerShell breaks the quotes of `--args`):
+With a shell only (keep `--stdin`: older PowerShell breaks the quotes of `--args`; it also breaks accents, so write them as `\u00e7`):
 ```bash
 echo '{"file_path":"<worktree>/src/a.ts","symbol_name":"load","context":"enclosing_symbol"}' | node "<broker-cli>" call "<server>" get_references --cwd "<worktree>" --stdin
 ```
