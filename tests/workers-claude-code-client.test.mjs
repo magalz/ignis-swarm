@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import fs from "node:fs";
-import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { ClaudeCodeError } from "../scripts/workers/claude-code-cli.mjs";
 import { ClaudeCodeWorkerClient } from "../scripts/workers/claude-code-client.mjs";
-import { isolatedEnv, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_CLAUDE = path.join(HERE, "helpers", "fake-claude.mjs");
+import { mkTemp, removeTree, waitUntil } from "./helpers.mjs";
+import {
+  FAKE_CLAUDE,
+  mcpDirOf,
+  readRecord,
+  recordPath,
+  rejectionOf,
+  withIsolatedEnv,
+  writeConfig,
+} from "./helpers/claude-setup.mjs";
 
 const EMAIL = "tester@example.invalid";
 const ORGANIZATION = "Example Organisation";
@@ -47,31 +53,6 @@ const MODELS = [
 const FIVE_TOOLS = ["Edit", "Glob", "Grep", "Read", "Write"];
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, totalTokens: 0 };
 
-function withIsolatedEnv(t, overrides = {}) {
-  const iso = isolatedEnv(overrides);
-  const saved = { ...process.env };
-  for (const key of Object.keys(process.env)) {
-    if (!(key in iso.env)) delete process.env[key];
-  }
-  Object.assign(process.env, iso.env);
-  t.after(() => {
-    for (const key of Object.keys(process.env)) {
-      if (!(key in saved)) delete process.env[key];
-    }
-    Object.assign(process.env, saved);
-    iso.cleanup();
-  });
-  return iso;
-}
-
-function writeConfig(dir, config) {
-  fs.writeFileSync(path.join(dir, ".fake-claude.json"), JSON.stringify(config));
-}
-
-function readRecord(dir) {
-  return JSON.parse(fs.readFileSync(path.join(dir, ".fake-claude-record.json"), "utf8"));
-}
-
 function setup(t, config = {}, options = {}) {
   const cwd = mkTemp("ignis-claude-client-");
   writeConfig(cwd, { account: HEALTHY_ACCOUNT, models: MODELS, ...config });
@@ -90,23 +71,37 @@ function setup(t, config = {}, options = {}) {
     onExit: (info) => exits.push(info),
   });
   t.after(async () => {
-    try {
-      await client.close();
-    } catch {}
+    await client.close();
+    if (fs.existsSync(recordPath(cwd))) {
+      const { pid } = readRecord(cwd);
+      await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
+    }
     removeTree(cwd);
   });
   return { cwd, client, events, exits };
 }
 
-async function rejectionOf(promise) {
-  let caught = null;
-  try {
-    await promise;
-  } catch (err) {
-    caught = err;
-  }
-  assert.ok(caught, "expected the call to fail");
-  return caught;
+function shownText(events, type) {
+  return events
+    .filter((event) => event.type === type)
+    .map((event) => event.data.text)
+    .join("");
+}
+
+function captureSpawns(t) {
+  const { spawn } = childProcess;
+  const spawned = [];
+  childProcess.spawn = (...args) => {
+    const proc = spawn(...args);
+    spawned.push(proc);
+    return proc;
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.spawn = spawn;
+    syncBuiltinESMExports();
+  });
+  return spawned;
 }
 
 function initLine(overrides = {}) {
@@ -150,6 +145,15 @@ function assistantText(id, text) {
     type: "assistant",
     message: { id, role: "assistant", content: [{ type: "text", text }] },
   };
+}
+
+function failedTurn(error, text, rate = null) {
+  return [
+    initLine(),
+    ...(rate ? [rateLimit(rate)] : []),
+    { ...assistantText("msg-error", text), error },
+    resultLine({ is_error: true, result: text }),
+  ];
 }
 
 function assistantTool(toolCallId, name, input, messageId = `msg-${toolCallId}`) {
@@ -490,90 +494,253 @@ describe("ClaudeCodeWorkerClient", () => {
     await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
   });
 
-  it("rejects a signed-out error with subtype success", async (t) => {
+  it("takes the reason of a failed turn from the error of the assistant line, whatever the text says", async (t) => {
     withIsolatedEnv(t);
+    const rejected = quotaInfo({ status: "rejected", resetsAt: 1800000000 });
+    const cases = [
+      { error: "authentication_failed", reason: "signed_out" },
+      { error: "billing_error", reason: "credits" },
+      { error: "rate_limit", rate: { ...rejected, errorCode: "credits_required" }, reason: "credits" },
+      {
+        error: "rate_limit",
+        rate: rejected,
+        reason: "quota",
+        resetsAt: new Date(1800000000 * 1000).toISOString(),
+      },
+      { error: "rate_limit", rate: quotaInfo(), reason: "quota" },
+      { error: "server_error", reason: "failed" },
+      { error: "model_not_found", reason: "failed" },
+    ];
+    const text = "Not logged in, over the limit of the quota.";
     const { client } = setup(t, {
       turns: [
-        {
-          lines: [
-            initLine(),
-            resultLine({
-              is_error: true,
-              subtype: "success",
-              result: "Not logged in · Please run /login",
-            }),
-          ],
-        },
+        ...cases.map(({ error, rate }) => ({ lines: failedTurn(error, text, rate) })),
+        { lines: [initLine(), resultLine({ is_error: true, result: text })] },
       ],
     });
     await client.start();
-    const err = await rejectionOf(client.prompt("hello"));
-    assert.ok(err instanceof ClaudeCodeError);
-    assert.equal(err.reason, "signed_out");
-    assert.equal(err.resetsAt, null);
-    assert.match(err.message, /not signed in/i);
+    for (const { error, reason, resetsAt = null } of [...cases, { reason: "failed" }]) {
+      const err = await rejectionOf(client.prompt("hello"));
+      assert.ok(err instanceof ClaudeCodeError);
+      assert.equal(err.reason, reason, String(error));
+      assert.equal(err.resetsAt, resetsAt, String(error));
+      if (reason === "failed") assert.equal(err.message, text);
+      if (reason === "signed_out") assert.match(err.message, /not signed in/i);
+    }
   });
 
-  it("rejects a quota error with resetsAt from the last quota event", async (t) => {
+  it("lets only the result line settle a turn whose plan limit is rejected", async (t) => {
+    withIsolatedEnv(t);
+    const { client, events } = setup(
+      t,
+      {
+        turns: [
+          {
+            lines: [
+              initLine(),
+              rateLimit(quotaInfo({ status: "rejected", isUsingOverage: true })),
+              messageStart("msg-1"),
+              textDelta("First answer."),
+              assistantText("msg-1", "First answer."),
+              resultLine({ result: "First answer." }),
+            ],
+          },
+          { lines: [initLine(), resultLine({ result: "Second answer." })] },
+        ],
+      },
+      { allowExtraUsage: true },
+    );
+    await client.start();
+    assert.equal((await client.prompt("one")).text, "First answer.");
+    assert.equal(shownText(events, "message"), "First answer.");
+    assert.equal((await client.prompt("two")).text, "Second answer.");
+  });
+
+  it("shows the text of a block that came without deltas, beside a streamed block of the same message", async (t) => {
     withIsolatedEnv(t);
     const { client, events } = setup(t, {
       turns: [
         {
           lines: [
             initLine(),
-            rateLimit(
-              quotaInfo({
-                status: "allowed",
-                resetsAt: 1700000000,
-                unifiedWindows: { seven_day: { utilization: 0.5, resetsAt: 1700000000 } },
-              }),
-            ),
-            rateLimit({
-              status: "rejected",
-              resetsAt: 1800000000,
-              unifiedWindows: { seven_day: { utilization: 1, resetsAt: 1800000000 } },
-            }),
-            resultLine({
-              is_error: true,
-              subtype: "success",
-              result: "You have reached your usage limit.",
-            }),
+            messageStart("msg-1"),
+            textDelta("Streamed. "),
+            assistantText("msg-1", "Streamed. "),
+            assistantText("msg-1", "Whole. "),
+            assistantText("msg-2", "Alone."),
+            resultLine({ result: "Alone." }),
           ],
         },
       ],
     });
     await client.start();
-    const err = await rejectionOf(client.prompt("hello"));
-    assert.ok(err instanceof ClaudeCodeError);
-    assert.equal(err.reason, "quota");
-    assert.equal(err.resetsAt, new Date(1800000000 * 1000).toISOString());
-    assert.equal(
-      events.filter((event) => event.type === "info" && event.data.event === "plan_quota").length,
-      2,
+    await client.prompt("work");
+    assert.deepEqual(
+      events.filter((event) => event.type === "message").map((event) => event.data.text),
+      ["Streamed. ", "Whole. ", "Alone."],
     );
   });
 
-  it("rejects a quota result error whose text speaks of a limit", async (t) => {
+  it("gives Glob and Grep the kind search, with the folder as location", async (t) => {
     withIsolatedEnv(t);
-    const { client } = setup(t, {
+    const { client, events } = setup(t, {
       turns: [
         {
           lines: [
             initLine(),
-            rateLimit(quotaInfo({ resetsAt: 1800000000 })),
-            resultLine({
-              is_error: true,
-              subtype: "success",
-              result: "You have reached your usage limit. Try again later.",
-            }),
+            assistantTool("tool-1", "Glob", { pattern: "*.txt", path: "docs" }),
+            assistantTool("tool-2", "Grep", { pattern: "one" }),
+            assistantTool("tool-3", "Write", { file_path: "b.txt", content: "" }),
+            resultLine(),
           ],
         },
       ],
     });
     await client.start();
-    const err = await rejectionOf(client.prompt("hello"));
-    assert.equal(err.reason, "quota");
-    assert.equal(err.resetsAt, new Date(1800000000 * 1000).toISOString());
+    await client.prompt("work");
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === "tool_call")
+        .map(({ data }) => [data.title, data.kind, data.locations]),
+      [
+        ["Glob", "search", [{ path: "docs" }]],
+        ["Grep", "search", []],
+        ["Write", "edit", [{ path: "b.txt" }]],
+      ],
+    );
+  });
+
+  it("redacts the account in every text of the program, also when the deltas cut it", async (t) => {
+    withIsolatedEnv(t);
+    const secret = `${EMAIL} of ${ORGANIZATION}`;
+    const { client, events } = setup(t, {
+      turns: [
+        {
+          lines: [
+            initLine(),
+            messageStart("msg-1"),
+            thinkingDelta(`Ask ${EMAIL.slice(0, 5)}`),
+            thinkingDelta(`${EMAIL.slice(5)} first`),
+            textDelta(`I am ${EMAIL.slice(0, 9)}`),
+            textDelta(`${EMAIL.slice(9)} of Exam`),
+            textDelta("ple Organisation. For exam"),
+            assistantText("msg-1", `I am ${secret}. For exam`),
+            assistantText("msg-1", ` ${secret}`),
+            assistantTool("tool-1", "Edit", {
+              file_path: `${EMAIL}.txt`,
+              old_string: "one",
+              new_string: secret,
+            }),
+            toolResult("tool-1", [{ type: "text", text: secret }]),
+            resultLine({ result: secret }),
+          ],
+        },
+        { lines: failedTurn("server_error", `Refused for ${secret}`) },
+        {
+          lines: [initLine(), messageStart("msg-2"), textDelta(`Ends in ${EMAIL.slice(0, 12)}`)],
+          exit: { code: 1, stderr: `No access for ${secret}` },
+        },
+      ],
+    });
+    await client.start();
+    assert.equal((await client.prompt("one")).text, "*** of ***");
+    assert.equal(shownText(events, "thought"), "Ask *** first");
+    assert.equal(shownText(events, "message"), "I am *** of ***. For exam *** of ***");
+    const call = events.find((event) => event.type === "tool_call").data;
+    assert.deepEqual(call.locations, [{ path: "***.txt" }]);
+    assert.deepEqual(call.rawInput, {
+      file_path: "***.txt",
+      old_string: "one",
+      new_string: "*** of ***",
+    });
+    assert.equal(events.find((event) => event.type === "tool_update").data.content, "*** of ***");
+    assert.equal((await rejectionOf(client.prompt("two"))).message, "Refused for *** of ***");
+    const before = events.length;
+    assert.equal((await rejectionOf(client.prompt("three"))).message, "No access for *** of ***");
+    assert.equal(shownText(events.slice(before), "message"), "Ends in ***");
+  });
+
+  it("closes during the start: the start rejects at once, no process and no temp folder stay", async (t) => {
+    withIsolatedEnv(t);
+    const { cwd, client } = setup(t, { hangInitialize: true });
+    const starting = rejectionOf(client.start());
+    await waitUntil("the fake claude to start", () => fs.existsSync(recordPath(cwd)), 5000);
+    await client.close();
+    const record = readRecord(cwd);
+    assert.equal(fs.existsSync(mcpDirOf(record)), false);
+    await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
+    assert.equal((await starting).message, "Claude Code was closed.");
+  });
+
+  it("rejects a start that comes after close(), before any process", async (t) => {
+    withIsolatedEnv(t);
+    const early = setup(t);
+    await early.client.close();
+    assert.equal((await rejectionOf(early.client.start())).message, "Claude Code was closed.");
+    assert.equal(fs.existsSync(recordPath(early.cwd)), false);
+  });
+
+  it("closes during a turn: the turn rejects and no process stays", async (t) => {
+    withIsolatedEnv(t);
+    const { cwd, client, events } = setup(t, {
+      turns: [{ lines: [initLine(), messageStart("msg-1"), textDelta("Working.")] }],
+    });
+    await client.start();
+    const turn = rejectionOf(client.prompt("work"));
+    await waitUntil("the turn to start", () => events.length > 0, 5000);
+    await client.close();
+    const err = await turn;
+    assert.ok(err instanceof ClaudeCodeError);
+    assert.equal(err.message, "Claude Code was closed.");
+    const { pid } = readRecord(cwd);
+    await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
+  });
+
+  it("rejects the turn and reports the exit once while a child of the program holds its output", async (t) => {
+    withIsolatedEnv(t);
+    const { cwd, client, exits } = setup(t, {
+      turns: [
+        { lines: [initLine()], exit: { code: 3, stderr: "last words", childHoldsOutput: true } },
+      ],
+    });
+    let childPid = null;
+    t.after(() => {
+      if (childPid && isPidAlive(childPid)) process.kill(childPid);
+    });
+    await client.start();
+    const turn = client.prompt("work");
+    turn.catch(() => {});
+    await waitUntil("the child of the program", () => readRecord(cwd).childPid, 5000);
+    ({ childPid } = readRecord(cwd));
+    assert.equal((await rejectionOf(turn)).message, "last words");
+    assert.equal(isPidAlive(childPid), true);
+    assert.equal(exits.length, 1);
+    assert.equal(exits[0].code, 3);
+    process.kill(childPid);
+    await waitUntil("the child to end", () => !isPidAlive(childPid), 5000);
+    await client.close();
+    assert.equal(exits.length, 1);
+  });
+
+  it("ends the session and reports the exit once when stdin breaks while the program lives", async (t) => {
+    withIsolatedEnv(t);
+    const spawned = captureSpawns(t);
+    const { cwd, client, events, exits } = setup(t, {
+      ignoresClosedStdin: true,
+      turns: [{ lines: [initLine(), messageStart("msg-1"), textDelta("Working.")] }],
+    });
+    await client.start();
+    const turn = rejectionOf(client.prompt("work"));
+    await waitUntil("the turn to start", () => events.length > 0, 5000);
+    spawned[0].stdin.destroy(new Error("write EPIPE"));
+    const err = await turn;
+    assert.ok(err instanceof ClaudeCodeError);
+    assert.equal(err.message, "Claude Code could not be written to. Restart the worker.");
+    const { pid } = readRecord(cwd);
+    await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
+    await client.close();
+    assert.equal(exits.length, 1);
+    assert.equal(exits[0].error, err);
   });
 
   it("rejects any other error text as failed, redacted", async (t) => {
@@ -625,7 +792,8 @@ describe("ClaudeCodeWorkerClient", () => {
     const { cwd, client } = setup(t, {}, { model: "model-unknown" });
     const err = await rejectionOf(client.start());
     assert.ok(err instanceof ClaudeCodeError);
-    assert.equal(err.reason, "credits");
+    assert.equal(err.reason, "failed");
+    assert.equal(err.message, "Claude Code does not offer this model. Choose another model.");
     const record = readRecord(cwd);
     await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
   });
@@ -646,6 +814,7 @@ describe("ClaudeCodeWorkerClient", () => {
 
   it("stops a turn that starts to use extra usage with credits unless allowed", async (t) => {
     withIsolatedEnv(t);
+    const spawned = captureSpawns(t);
     const overage = quotaInfo({ utilization: 1, isUsingOverage: true });
     const stopped = setup(t, {
       turns: [
@@ -655,7 +824,18 @@ describe("ClaudeCodeWorkerClient", () => {
       ],
     });
     await stopped.client.start();
+    const written = [];
+    const { stdin } = spawned[0];
+    const write = stdin.write.bind(stdin);
+    stdin.write = (line, ...rest) => {
+      written.push(JSON.parse(line));
+      return write(line, ...rest);
+    };
     const err = await rejectionOf(stopped.client.prompt("work"));
+    assert.deepEqual(
+      written.map((message) => message.request?.subtype ?? message.type),
+      ["user", "interrupt"],
+    );
     assert.ok(err instanceof ClaudeCodeError);
     assert.equal(err.reason, "credits");
     assert.equal(
@@ -704,6 +884,6 @@ describe("ClaudeCodeWorkerClient", () => {
     const { cwd, client } = setup(t, {}, { permissionMode: "full" });
     const err = await rejectionOf(client.start());
     assert.match(err.message, /accept-edits/);
-    assert.equal(fs.existsSync(path.join(cwd, ".fake-claude-record.json")), false);
+    assert.equal(fs.existsSync(recordPath(cwd)), false);
   });
 });

@@ -129,6 +129,8 @@ function handshakeResponse(requestId) {
   };
 }
 
+if (cfg.ignoresClosedStdin) setTimeout(() => {}, 30_000);
+
 let turnIndex = 0;
 let waitingTurn = null;
 
