@@ -64,7 +64,7 @@ The brief step reads `ignis-project.mjs status --json` first. It is skipped when
 In local brief mode, `/swarm` workers do not see the brief, because worktrees have no `.ignis-swarm/` (ADR-010 §5). The coordinator copies the facts a worker needs into that worker's brief; it never tells the worker to read the local file.
 
 ### 7. `SessionStart` notices
-The new notices keep ADR-010 §4: interactive main sessions only, fixed text, counts and the absolute CLI path, never project-file text.
+The new notices keep ADR-010 §4: interactive main sessions only, fixed text, counts and the absolute CLI path, never project-file text. In a subfolder session their `.ignis-swarm/` paths start at that folder (ADR-010 §4).
 
 - **Project setup:** offered only when global onboarding is completed or skipped and `.ignis-swarm/project.json` is missing. While onboarding is pending, only the onboarding notice appears.
 - **Stale brief:** `<n> key files changed since the brief was last checked`, with the count and the `status --json` command. File names are not printed.

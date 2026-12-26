@@ -42,13 +42,6 @@ const WORKSPACE_RUNNER = pluginScript("ignis-workspace.mjs");
 const PROJECT_CLI = pluginScript("ignis-project.mjs");
 const UPDATE_CLI = path.resolve(PLUGIN_ROOT, "scripts", "ignis-update.mjs");
 const PROJECT_BRIEF_FILE = "project-brief.md";
-const PROJECT_STATE_TRACKED_ALERT =
-  "[ignis-swarm][Project State Alert] git tracks files under .ignis-swarm/; project state is ignored.";
-const PROJECT_BRIEF_POINTER =
-  "[ignis-swarm][Project Brief] Read .ignis-swarm/project-brief.md before planning or editing.";
-const PROJECT_BACKLOG_ALERT =
-  "[ignis-swarm][Project State Alert] .ignis-swarm/backlog.json is invalid or unreadable.";
-const ACTIVE_PLAN_ALERT = `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
 const PLAN_REVIEW_DOWNGRADE_NOTICE = `[ignis-swarm][Phase 0 Plan Review] onboarding.json still stores the removed strategy native_first. It now runs as native_subagent, without the external CLI fallback. Tell the user, and offer /ignis-onboarding to choose a review chain or to keep the native review.`;
 const REVIEWER_POLICY =
   'Gemini reviewers are Neon, or Carbon at a much higher cost for about the same quality; Helium, Hydrogen, "pro" and "flash" are refused.';
@@ -71,15 +64,22 @@ function isProjectWorkspace(dir) {
   return root !== path.resolve(dir) && fs.existsSync(path.join(root, ".git"));
 }
 
+function prefixToRoot(cwd) {
+  const toRoot = path.relative(cwd, resolveWorkspaceRoot(cwd)).replaceAll(path.sep, "/");
+  return toRoot && `${toRoot}/`;
+}
+
 function findActivePlanHint(cwd) {
+  const manifestPath = `${prefixToRoot(cwd)}.ignis-swarm/active/manifest.json`;
+  const alert = `[ignis-swarm][Active Plan Alert] ${manifestPath} is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "${WORKSPACE_RUNNER}" archive`;
   let active;
   try {
     active = readActiveManifest(cwd);
   } catch {
-    return ACTIVE_PLAN_ALERT;
+    return alert;
   }
   if (!active) return null;
-  if (active.error || !active.manifest) return ACTIVE_PLAN_ALERT;
+  if (active.error || !active.manifest) return alert;
   const { manifest } = active;
   if (manifest.status !== "prepared" && manifest.status !== "in_progress") return null;
   const shortBase =
@@ -90,12 +90,11 @@ function findActivePlanHint(cwd) {
         : "none";
   const ageDays = Math.floor((Date.now() - Date.parse(manifest.updatedAt)) / 86_400_000);
   const agePart = Number.isFinite(ageDays) && ageDays >= 0 ? `, age=${ageDays}d` : "";
-  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}${agePart}). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run in this workspace: node "${WORKSPACE_RUNNER}" archive --reason abandoned`;
+  return `[ignis-swarm][Active Plan] ${manifest.sliceId} (goal=${manifest.goalArchetype}, mode=${manifest.executionMode}, status=${manifest.status}, base=${shortBase}${agePart}). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read ${manifestPath}. To abandon it, run in this workspace: node "${WORKSPACE_RUNNER}" archive --reason abandoned`;
 }
 
 function findDecisionIndexHint(cwd) {
-  const toRoot = path.relative(cwd, resolveWorkspaceRoot(cwd)).replaceAll(path.sep, "/");
-  const found = [...new Set([toRoot && `${toRoot}/`, ""])]
+  const found = [...new Set([prefixToRoot(cwd), ""])]
     .flatMap((prefix) => [`${prefix}docs/adr/INDEX.md`, `${prefix}docs/bdr/INDEX.md`])
     .filter((index) => fs.existsSync(`${cwd}/${index}`));
   if (found.length === 0) return null;
@@ -112,6 +111,7 @@ function isRegularFile(target) {
 
 function buildProjectNotices(cwd, onboardingDone) {
   const root = resolveWorkspaceRoot(cwd);
+  const shownDir = `${prefixToRoot(cwd)}.ignis-swarm`;
   const stateDir = path.join(root, WORKSPACE_STATE_DIR);
   const projectPath = path.join(stateDir, PROJECT_STATE_FILE);
   const briefPath = path.join(stateDir, PROJECT_BRIEF_FILE);
@@ -126,7 +126,7 @@ function buildProjectNotices(cwd, onboardingDone) {
     tracked = listTrackedStateFiles(root, { timeoutMs: 1500 });
   }
   if (Array.isArray(tracked) && tracked.length > 0) {
-    return [PROJECT_STATE_TRACKED_ALERT];
+    return [`[ignis-swarm][Project State Alert] git tracks files under ${shownDir}/; project state is ignored.`];
   }
 
   let state = null;
@@ -145,7 +145,7 @@ function buildProjectNotices(cwd, onboardingDone) {
   const cwdSuffix = isQuotablePath(root) ? ` --cwd "${root}"` : "";
   if (stateInvalid) {
     notices.push(
-      `[ignis-swarm][Project State Alert] .ignis-swarm/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status${cwdSuffix}`
+      `[ignis-swarm][Project State Alert] ${shownDir}/project.json is invalid or unreadable. Check it with: node "${PROJECT_CLI}" status${cwdSuffix}`
     );
   } else {
     if (onboardingDone && !hasProjectState) {
@@ -168,7 +168,7 @@ function buildProjectNotices(cwd, onboardingDone) {
       fs.existsSync(path.join(root, ".git")) &&
       isRegularFile(briefPath)
     ) {
-      notices.push(PROJECT_BRIEF_POINTER);
+      notices.push(`[ignis-swarm][Project Brief] Read ${shownDir}/project-brief.md before planning or editing.`);
     }
   }
 
@@ -181,7 +181,7 @@ function buildProjectNotices(cwd, onboardingDone) {
         );
       }
     } catch {
-      notices.push(PROJECT_BACKLOG_ALERT);
+      notices.push(`[ignis-swarm][Project State Alert] ${shownDir}/backlog.json is invalid or unreadable.`);
     }
   }
 

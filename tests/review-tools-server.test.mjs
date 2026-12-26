@@ -7,7 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { readReviewToolsReport, writeReviewToolsFiles } from "../scripts/lib/review-tools.mjs";
-import { initGitRepo, isolatedEnv, killIfOwn, mk, pathKey, plant, runGit, waitUntil } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, mk, mkTemp, pathKey, plant, removeTree, runGit, waitUntil } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const LIMIT = 50_000;
@@ -457,9 +457,9 @@ const TREE = `import { spawn } from "node:child_process"; import fs from "node:f
   fs.writeFileSync("pids", process.pid + " " + child.pid + " ");
   setInterval(() => {}, 1000);`;
 
-const readPids = (repo) => {
+const readPids = (dir) => {
   try {
-    const text = fs.readFileSync(path.join(repo, "pids"), "utf8");
+    const text = fs.readFileSync(path.join(dir, "pids"), "utf8");
     return text.endsWith(" ") ? text.trim().split(" ").map(Number) : [];
   } catch {
     return [];
@@ -750,7 +750,11 @@ test("a check program without a folder does not start when PATH has no absolute 
 
 test("when stdin closes after a check has exited while its child holds the output, no taskkill starts on Windows", async (t) => {
   const ctx = setup(t);
-  const dir = mk(t);
+  const dir = mkTemp();
+  t.after(() => {
+    killIfOwn(readPids(dir)[1], dir);
+    removeTree(dir);
+  });
   const log = path.join(dir, "programs.log");
   const preload = path.join(dir, "log-programs.mjs");
   fs.writeFileSync(
@@ -766,14 +770,14 @@ test("when stdin closes after a check has exited while its child holds the outpu
   ctx.env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
   const source = `import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os";
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", ${JSON.stringify(dir)}], { cwd: os.tmpdir(), stdio: "inherit", windowsHide: true, detached: process.platform === "win32" });
-    fs.writeFileSync("pids", process.pid + " " + child.pid + " ");
+    fs.writeFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + " " + child.pid + " ");
     process.exit(0);`;
   const server = start(t, ctx, [script("unit", source)]);
   const answer = assert.rejects(server.call("run_check", { name: "unit" }), /server closed/);
   answer.catch(() => {});
-  t.after(() => killIfOwn(readPids(ctx.repo)[1], dir));
-  await waitUntil("the check to exit", () => readPids(ctx.repo).length === 2 && !isPidAlive(readPids(ctx.repo)[0]), 15_000);
-  const [, left] = readPids(ctx.repo);
+  await waitUntil("the check to write its pids", () => readPids(dir).length === 2, 15_000);
+  const [check, left] = readPids(dir);
+  await waitUntil("the check to exit", () => !isPidAlive(check), 15_000);
   await new Promise((resolve) => setTimeout(resolve, 200));
   server.child.stdin.end();
   assert.equal(await server.exited, 0);
