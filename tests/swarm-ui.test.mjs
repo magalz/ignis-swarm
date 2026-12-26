@@ -144,6 +144,7 @@ test("a rich text has code, bold, lists, fences and the names of members as node
   assert.deepEqual(partsOf(line, "strong"), ["all 12 pass"]);
   assert.deepEqual(partsOf(line, ".swarm-mention"), ["@builder", "@builder"]);
   assert.equal(line.textContent, "@builder ran npm **test** and all 12 pass, @nobody a@builder.example @builder.");
+  assert.deepEqual(partsOf(render("@builder-2 @builder.example @builder: @builder:go @builder-"), ".swarm-mention"), ["@builder", "@builder", "@builder"]);
 
   const list = render("Done:\n- one\n- `two`\n\n3. three\nafter");
   assert.deepEqual(partsOf(list, "li"), ["one", "two", "three"]);
@@ -305,11 +306,22 @@ test("a line stands before the first post that came since the user looked last",
   await flush();
   await panel.answer(panel.calls("worker_ui_snapshot").at(-1), withPosts([later(5), later(6)]));
   assert.equal(lineBefore(), "later-6", "posts that came while the page was hidden");
+
+  panel.tickIntervals();
+  await flush();
+  const call = panel.calls("worker_ui_snapshot").at(-1);
+  panel.document.hidden = true;
+  panel.document.dispatchEvent({ type: "visibilitychange" });
+  await panel.answer(call, withPosts([later(6), later(7)]));
+  panel.document.hidden = false;
+  panel.document.dispatchEvent({ type: "visibilitychange" });
+  assert.equal(part(panel.board, ".swarm-jump").hidden, true, "Follow is on, so there is nothing to jump to");
+  assert.equal(panel.list().scrollTop, panel.list().scrollHeight);
 });
 
 test("the head shows the title, the swarms to choose from, the counts, and Live while someone works", async () => {
   const panel = await openSwarm();
-  assert.equal(panel.$("swarm-title").textContent, "Parser and docs");
+  assert.equal(panel.$("swarm-title").textContent, "Swarm", "the select shows the title");
   assert.equal(panel.$("swarm-live").hidden, false);
   assert.deepEqual(["board", "members"].map((tab) => panel.$("swarm-tab-" + tab).textContent), ["Board 8", "Members 5"]);
 
@@ -326,6 +338,10 @@ test("the head shows the title, the swarms to choose from, the counts, and Live 
   const quiet = withWorkers([nativeWorker("coordinator", { state: "stopped" })], { swarm: null });
   await panel.answer(panel.calls("worker_ui_snapshot").at(-1), quiet);
   assert.deepEqual([picker.hidden, panel.$("swarm-live").hidden, panel.$("swarm-title").textContent], [true, true, "Swarm"]);
+
+  const { swarm } = makeSwarmSnapshot();
+  await panel.poll(makeSwarmSnapshot({ swarm: { ...swarm, availableSwarms: swarm.availableSwarms.slice(0, 1) } }));
+  assert.deepEqual([picker.hidden, panel.$("swarm-title").textContent], [true, "Parser and docs"]);
 });
 
 test("the tabs move with the arrow keys", async () => {
@@ -413,6 +429,37 @@ test("Finished is closed when it is long, stays as the user left it, and a long 
   assert.equal(panel.members.querySelectorAll(".swarm-member").length, 4, "a hidden search does not filter");
 });
 
+test("Back from a member that the search no longer finds goes to the search", async () => {
+  const workers = [nativeWorker("coordinator"), ...Array.from({ length: 9 }, (_, i) => nativeWorker(`w-${i}`))];
+  const panel = await openSwarm({ snapshot: withWorkers(workers) });
+  const search = part(panel.members, ".swarm-search");
+  panel.$("swarm-tab-members").click();
+  type(search, "working");
+  memberRow(panel.members, "w-3").click();
+  await panel.poll(withWorkers(workers.map((w) => (w.id === "native:w-3" ? { ...w, state: "stopped" } : w))));
+  buttonOf(panel.members, "Back").click();
+  assert.equal(panel.document.activeElement, search);
+  assert.equal(isShown(search), true);
+});
+
+test("a member that is closed by a change of swarm gives the focus to its tab, and its open question ends", async () => {
+  const base = makeSwarmSnapshot();
+  const other = { ...base, swarm: { ...base.swarm, id: OLDER_SWARM_ID } };
+  const panel = await openSwarm();
+  panel.openMember("builder");
+  buttonOf(panel.members, "Back").focus();
+  await panel.poll(other);
+  assert.equal(panel.members.querySelector(".swarm-detail"), null);
+  assert.equal(panel.document.activeElement, panel.$("swarm-tab-members"));
+
+  panel.openMember("helper");
+  const stop = buttonOf(panel.members, "Stop worker");
+  stop.click();
+  assert.equal(stop.textContent, "Stop now?");
+  await panel.poll({ ...other, workers: [], feed: { posts: [], leftOut: 0, memberIds: [] } });
+  assert.equal(stop.textContent, "Stop worker");
+});
+
 test("an opened member shows its facts and posts, stays open over polls, and gives the focus back", async () => {
   const panel = await openSwarm();
   panel.openMember("helper");
@@ -453,6 +500,8 @@ test("an opened member shows its facts and posts, stays open over polls, and giv
   assert.equal(panel.document.activeElement, memberRow(panel.members, "helper"));
 
   panel.openMember("builder");
+  const costly = base.workers.map((w) => ({ ...w, usage: { ...w.usage, estimatedCostUsd: 0.5 } }));
+  await panel.poll({ ...base, workers: costly });
   assert.equal(panel.members.querySelectorAll("dt").some((dt) => dt.textContent === "Cost"), false, "only plugin workers have a cost");
   await panel.poll({ ...base, workers: base.workers.filter((w) => w.id !== "native:builder"), feed: { posts: [], leftOut: 0, memberIds: ["helper"] } });
   assert.equal(panel.members.querySelector(".swarm-detail"), null, "it closes when the member is gone");
@@ -604,6 +653,7 @@ test("one timer moves the bees, only while they can be seen", async () => {
 
 test("a bee is drawn on whole pixels, moves only when its member works or waits, and is no more drawn when it is gone", async () => {
   const drawn = new Map();
+  const inks = new Set();
   const panel = await openSwarm({
     snapshot: null,
     globals: { devicePixelRatio: 1.25 },
@@ -613,7 +663,13 @@ test("a bee is drawn on whole pixels, moves only when its member works or waits,
         const node = create(tag);
         if (tag === "canvas") {
           drawn.set(node, []);
-          node.getContext = () => ({ clearRect: () => {}, fillRect: (...rect) => drawn.get(node).push(rect) });
+          node.getContext = () => ({
+            clearRect: () => {},
+            fillRect(...rect) {
+              drawn.get(node).push(rect);
+              inks.add(this.fillStyle);
+            },
+          });
         }
         return node;
       };
@@ -627,6 +683,10 @@ test("a bee is drawn on whole pixels, moves only when its member works or waits,
   assert.equal(bees.working.getAttribute("aria-hidden"), "true");
   assert.ok(drawn.get(bees.working).length > 0);
   assert.ok(drawn.get(bees.working).flat().every(Number.isInteger));
+
+  inks.clear();
+  bee({ id: "native:coordinator", state: "waiting", size: 32 });
+  assert.deepEqual([...inks].sort(), ["#674903", "#A9C4DE", "#C28905", "#FFFFFF"], "the stripes are a dark shade of the body, so they show in both themes");
 
   const redrawn = (ticks) => {
     const before = Object.values(bees).map((node) => drawn.get(node).length);

@@ -168,7 +168,11 @@
 
   function mentionName(token, names) {
     let name = token;
-    while (name && !names.has(name)) name = name.slice(0, Math.max(0, name.search(/[.:-][^.:-]*$/)));
+    while (!names.has(name)) {
+      const shorter = name.replace(/(?::[^:]*|[.-])$/, "");
+      if (shorter === name) return "";
+      name = shorter;
+    }
     return name;
   }
 
@@ -505,6 +509,7 @@
     function open(isDataCurrent) {
       if (!isLooking()) return;
       if (isDataCurrent) markLooked();
+      if (isFollowing) unseen.clear();
       paint();
       if (isFollowing) scrollToEnd();
       else list.node.scrollTop = lastTop;
@@ -614,9 +619,7 @@
       detail.update();
       return;
     }
-    const hadFocus = detail.node.contains(document.activeElement);
-    closeMember();
-    if (hadFocus) tabs.members.focus();
+    dropMember();
   }
 
   function openMember(id) {
@@ -627,7 +630,14 @@
     detail.title.focus();
   }
 
+  function dropMember() {
+    const hadFocus = detail.node.contains(document.activeElement);
+    closeMember();
+    if (hadFocus) tabs.members.focus();
+  }
+
   function closeMember() {
+    detail.endQuestion();
     panes.members.removeChild(detail.node);
     detail = null;
     roster.hidden = false;
@@ -636,7 +646,8 @@
   function goBack() {
     const { node } = rows.get(detail.id);
     closeMember();
-    (node.parentNode.hidden ? finishedToggle : node).focus();
+    if (!node.parentNode) memberSearch.focus();
+    else (node.parentNode.hidden ? finishedToggle : node).focus();
   }
 
   function factsOf({ source, model, worker }) {
@@ -769,7 +780,7 @@
       noPosts.hidden = posts.length > 0;
     }
 
-    return { id, node, title, update, paintActions };
+    return { id, node, title, update, paintActions, endQuestion };
   }
 
   const board = makeBoard();
@@ -783,8 +794,8 @@
   function paintHead() {
     const { swarm, members, posts } = view;
     const available = (swarm && swarm.availableSwarms) || [];
-    put(elTitle, String((swarm && swarm.title) || "Swarm"));
     elPicker.hidden = available.length < 2;
+    put(elTitle, String((elPicker.hidden && swarm && swarm.title) || "Swarm"));
     fillOptions(elPicker, available.map((item) => ({ value: item.id, label: String(item.title || item.id) })), swarm ? swarm.id : "");
     elLive.hidden = !members.some((member) => member.beeState === "working");
     paintTab("board", posts.length);
@@ -823,7 +834,7 @@
     for (const id of [...drafts.keys()]) {
       if (id.startsWith("native:")) drafts.delete(id);
     }
-    if (detail && detail.id.startsWith("native:")) closeMember();
+    if (detail && detail.id.startsWith("native:")) dropMember();
     isFinishedOpen = null;
   }
 
@@ -862,6 +873,7 @@
   elPicker.addEventListener("change", () => panel.setSwarm(elPicker.value));
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) board.leave();
+    else board.open(false);
   });
   panel.onSnapshot(update);
 

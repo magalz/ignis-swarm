@@ -9,7 +9,8 @@
   ];
   const TICK_MS = 125;
   const TICKS_PER_FRAME = { working: 1, waiting: 6 };
-  const INKS = { K: "#2B2118", W: "#A9C4DE", E: "#FFFFFF" };
+  const INKS = { W: "#A9C4DE", E: "#FFFFFF" };
+  const STRIPE_SHADE = 0.53;
   const DOTS = { done: "#22C55E", issue: "#EF4444" };
   const WIDTH = 14;
   const HEIGHT = 13;
@@ -91,8 +92,13 @@
     return colors.get(id);
   }
 
+  function shadeOf(color) {
+    const channels = color.match(/[0-9A-F]{2}/g).map((channel) => Math.round(parseInt(channel, 16) * STRIPE_SHADE));
+    return "#" + channels.map((channel) => channel.toString(16).padStart(2, "0")).join("").toUpperCase();
+  }
+
   function draw(canvas, frame) {
-    const { context, color, state, size } = drawings.get(canvas);
+    const { context, inks, state, size } = drawings.get(canvas);
     const pixels = Math.round(size * (window.devicePixelRatio || 1));
     if (canvas.width !== pixels) canvas.width = canvas.height = pixels;
     if (!context) return;
@@ -102,7 +108,7 @@
     const top = Math.floor((pixels - HEIGHT * cell) / 2) + (isUp ? 0 : cell);
     context.clearRect(0, 0, pixels, pixels);
     for (const { x, y, width, ink } of FRAMES[frame % 2]) {
-      context.fillStyle = INKS[ink] || color;
+      context.fillStyle = inks[ink];
       context.fillRect(left + x * cell, top + y * cell, width * cell, cell);
     }
     if (!DOTS[state]) return;
@@ -152,7 +158,7 @@
     canvas.setAttribute("data-bee", state);
     canvas.style.width = canvas.style.height = size + "px";
     canvas.style.setProperty("--bee", color);
-    drawings.set(canvas, { context: canvas.getContext ? canvas.getContext("2d") : null, color, state, size });
+    drawings.set(canvas, { context: canvas.getContext ? canvas.getContext("2d") : null, inks: { ...INKS, B: color, K: shadeOf(color) }, state, size });
     draw(canvas, 0);
     if (doesMove(canvas)) sync(true);
     return canvas;
