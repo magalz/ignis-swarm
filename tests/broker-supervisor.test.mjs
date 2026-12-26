@@ -1426,3 +1426,71 @@ process.exit(0);
   assert.ok(performance.now() - startedAt < 2500, "the stop waited for the connect");
   await within(outcome, "the caller");
 });
+
+test("status counts the calls per server and tool, most used first, without arguments or results", async (t) => {
+  const server = await startHttpMcp(t, "secret-result");
+  const { sup } = httpSupervisor(t, { global: { url: server.url } });
+  const call = (tool) => within(sup.call({ server: "demo", tool, arguments: { query: "secret-argument" } }), "the call");
+  try {
+    assert.deepEqual((await sup.status()).calls, []);
+    await call("get_definition");
+    await call("get_references");
+    await call("get_references");
+    const { calls } = await sup.status();
+    assert.deepEqual(calls, [
+      { server: "demo", tool: "get_references", count: 2 },
+      { server: "demo", tool: "get_definition", count: 1 },
+    ]);
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("a call that fails counts, and a call to an unknown server does not", async (t) => {
+  const { sup } = httpSupervisor(t, { global: { url: await closedUrl(t) } });
+  try {
+    await assert.rejects(within(sup.call({ server: "demo", tool: "echo" }), "the call"));
+    await assert.rejects(within(sup.call({ server: "nope", tool: "echo" }), "the call"), /server not found/);
+    assert.deepEqual((await sup.status()).calls, [{ server: "demo", tool: "echo", count: 1 }]);
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("a call that is repeated after a reconnect counts once", async (t) => {
+  let expired = false;
+  const server = await startHttpMcp(t, "global", (res, msg) => {
+    if (msg.method === "initialize") res.setHeader("Mcp-Session-Id", "s");
+    if (msg.method !== "tools/call" || expired) return false;
+    expired = true;
+    res.writeHead(404).end("expired");
+    return true;
+  });
+  const { sup } = httpSupervisor(t, { global: { url: server.url } });
+  try {
+    const res = await within(sup.call({ server: "demo", tool: "echo" }), "the call");
+    assert.equal(res.meta.retried, true);
+    assert.equal(server.counts["tools/call"], 2);
+    assert.deepEqual((await sup.status()).calls, [{ server: "demo", tool: "echo", count: 1 }]);
+  } finally {
+    await stop(sup);
+  }
+});
+
+test("the counted names are clean and at most 100 characters, and the 201st name is not added", async (t) => {
+  const server = await startHttpMcp(t, "global");
+  const { sup } = httpSupervisor(t, { global: { url: server.url } });
+  const call = (tool) => within(sup.call({ server: "demo", tool }), "the call");
+  try {
+    await call(`\u001b[31m\n\u0000\u009b${"x".repeat(150)}`);
+    assert.deepEqual((await sup.status()).calls, [{ server: "demo", tool: `[31m${"x".repeat(96)}`, count: 1 }]);
+    for (let i = 2; i <= 201; i += 1) await call(`tool-${i}`);
+    await call("tool-200");
+    const { calls } = await sup.status();
+    assert.equal(calls.length, 200);
+    assert.deepEqual(calls[0], { server: "demo", tool: "tool-200", count: 2 });
+    assert.ok(!calls.some(({ tool }) => tool === "tool-201"));
+  } finally {
+    await stop(sup);
+  }
+});

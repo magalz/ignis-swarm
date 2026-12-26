@@ -879,3 +879,35 @@ test("SECURITY.md documents unified board observer, worktree validation, coopera
     "SECURITY.md must say that cancelling a review sends no signal"
   );
 });
+
+test("the skills and the worker brief point to the code-intelligence reference, which stays short", () => {
+  const reference = path.join(ROOT, "skills", "ignis-broker", "references", "code-intelligence.md");
+  assert.ok(fs.existsSync(reference), "skills/ignis-broker/references/code-intelligence.md must exist");
+  const content = fs.readFileSync(reference, "utf8");
+  assert.ok(content.trimEnd().split("\n").length < 60, "code-intelligence.md must stay under 60 lines");
+  for (const anchor of [
+    "code-intelligence --json",
+    "get_references",
+    "go_to_implementation",
+    "get_definition",
+    "get_diagnostics",
+    "workspace_symbol_search",
+    "enclosing_symbol",
+    "indexing_in_progress",
+    "`cwd`",
+    "Memtrace",
+    "--project-from-cwd",
+  ]) {
+    assert.ok(content.includes(anchor), `code-intelligence.md must mention: ${anchor}`);
+  }
+
+  for (const [file, pointer] of [
+    ["skills/ignis-broker/SKILL.md", "references/code-intelligence.md"],
+    ["skills/ignis-plan/SKILL.md", "ignis-broker/references/code-intelligence.md"],
+    ["skills/ignis-investigate/SKILL.md", "ignis-broker/references/code-intelligence.md"],
+    ["skills/ignis-bug-fix/SKILL.md", "ignis-broker/references/code-intelligence.md"],
+    ["skills/ignis-swarm/references/brief-template.md", "skills/ignis-broker/references/code-intelligence.md"],
+  ]) {
+    assert.ok(readRepoFile(...file.split("/")).includes(pointer), `${file} must point to ${pointer}`);
+  }
+});
