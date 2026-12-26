@@ -235,6 +235,10 @@ test("session-start names the state files of the repository in a subfolder, as s
     ]);
     fs.writeFileSync(path.join(stateDir, "project.json"), "{");
     assert.equal(named(nested)[0], "../../.ignis-swarm/project.json");
+
+    runGit(dir, ["add", "-f", ".ignis-swarm/backlog.json"]);
+    assert.match(projectMessage(iso, dir), /git tracks files under \.ignis-swarm\/;/);
+    assert.match(projectMessage(iso, nested), /git tracks files under \.\.\/\.\.\/\.ignis-swarm\/;/);
   });
 });
 
