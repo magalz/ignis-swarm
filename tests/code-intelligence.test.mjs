@@ -37,7 +37,7 @@ function computer(t) {
   fs.writeFileSync(path.join(project, "go.mod"), "module example\n");
   const system = WIN ? [path.join(process.env.SystemRoot, "System32")] : [];
   iso.env[pathKey(iso.env)] = [bin, ...system].join(path.delimiter);
-  return { env: iso.env, home: iso.dirs.home, root: iso.dirs.root, bin, project };
+  return { env: iso.env, home: iso.dirs.home, brokerHome: iso.dirs.brokerHome, root: iso.dirs.root, bin, project };
 }
 
 function plantScript(dir, name, source) {
@@ -236,6 +236,14 @@ test("a reason hides the value of a variable with a secret name, also when the t
   plantMcpls(pc, { stdout: report(failed("go", "the registry refused stand-in-value-5678 today")) });
   const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
   assert.equal(row.reason, "the registry refused *** today");
+});
+
+test("a reason hides a value that is only in the .env of the broker", async (t) => {
+  const pc = computer(t);
+  fs.writeFileSync(path.join(pc.brokerHome, ".env"), 'SOME_NAME="made-up words of the broker"\n');
+  plantMcpls(pc, { stdout: report(failed("go", "it said made-up words of the broker today")) });
+  const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
+  assert.equal(row.reason, "it said *** today");
 });
 
 const POSIX_HOME = "/home/alice";

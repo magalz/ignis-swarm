@@ -21,7 +21,6 @@ const SETTINGS = [
   "completed",
   "skipped",
   "brokerManagedServers",
-  "memtrace",
   "reviewRouting",
   "compaction",
   "planReview",
@@ -157,7 +156,7 @@ test("a damaged file is reported by read, and every change of the settings is re
   assert.match(data.damaged.message, /invalid onboarding\.json JSON/);
   assert.match(data.damaged.resetCommand, /^node ".*ignis-broker\.mjs" onboarding --reset$/);
   assert.equal(data.providers.length, READY_PROVIDER_IDS.length);
-  assert.match((await change("save", { patch: { memtrace: { enabled: true } } })).error ?? "", /onboarding\.json/);
+  assert.match((await change("save", { patch: { updateAlerts: { enabled: true } } })).error ?? "", /onboarding\.json/);
   assert.match((await change("register_mcps", { servers: ["linear"], perWorkspace: [] })).error ?? "", /onboarding\.json/);
   assert.equal(fs.readFileSync(onboardingPath(dataDir), "utf8"), "{ broken");
   assert.equal(fs.existsSync(path.join(home, "servers.json")), false);
@@ -170,7 +169,7 @@ test("every action that changes something needs the token of the panel", async (
   });
   const before = state();
   for (const [action, args] of [
-    ["save", { patch: { memtrace: { enabled: true } } }],
+    ["save", { patch: { updateAlerts: { enabled: true } } }],
     ["key_open", { provider: "deepseek" }],
     ["key_save", { provider: "deepseek", boxId: "x", panelKey: "x", iv: "x", data: "x" }],
     ["key_remove", { provider: "deepseek" }],
@@ -225,7 +224,7 @@ test("a save from Settings leaves the setup unfinished until completed is sent",
   assert.equal((await change("save", { patch: { completed: true } })).data.settings.completed, true);
   const { completedAt } = stored();
   assert.ok(completedAt);
-  const { settings } = (await change("save", { patch: { memtrace: { enabled: true } } })).data;
+  const { settings } = (await change("save", { patch: { updateAlerts: { enabled: true } } })).data;
   assert.equal(settings.completed, true);
   assert.equal(settings.workers.maxWorkers, 2);
   assert.equal(stored().completedAt, completedAt);
@@ -276,7 +275,8 @@ test("a refused save says where the problem is and changes nothing", async (t) =
     [{ codeIntelligence: { server: null } }, /Settings cannot change/],
     [{ [KEY]: true }, /Settings cannot change/],
     [{ workers: { [KEY]: true } }, /Settings cannot change/],
-    [{ memtrace: { enabled: true, [KEY]: 1 } }, /Settings cannot change/],
+    [{ memtrace: { enabled: true } }, /Settings cannot change/],
+    [{ updateAlerts: { enabled: true, [KEY]: 1 } }, /Settings cannot change/],
     [{ reviewRouting: chainOf({ ...AGY_STEP, [KEY]: 1 }) }, /Settings cannot change/],
     [{ reviewRouting: chainOf({ ...NEXT_STEP, model: KEY }) }, /reviewRouting\.fallbackChain\[0\]: DeepSeek has no model/],
     [{ reviewRouting: chainOf({ ...AGY_STEP, model: `${KEY}-flash-helium` }) }, /reviewRouting\.fallbackChain\[0\]\.model .*disallowed/],
@@ -609,7 +609,7 @@ test("code_status gives the choice and the servers by name and kind only, and re
     server: null,
     kind: null,
     managed: false,
-    mcpls: { available: false, path: null, install: mcplsInstall() },
+    mcpls: { available: false, path: null, install: mcplsInstall(), isSetUp: false },
     found: [{ name: "serena", kind: "serena" }, { name: "my-lsp", kind: "other" }],
   });
   assert.doesNotMatch(JSON.stringify([said, data]), /hidden-/);
@@ -680,8 +680,8 @@ test("code_set_up in the daemon sets up mcpls through the daemon itself", { time
   const params = { name: "worker_ui_settings", arguments: { action: "code_set_up", token, cwd: home } };
   const { result } = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params });
   assert.equal(result.isError, false, result.content[0].text);
-  const { server, managed, settings } = result.structuredContent;
-  assert.deepEqual([server, managed, settings.codeIntelligence], ["mcpls", true, { server: "mcpls" }]);
+  const { server, managed, mcpls, settings } = result.structuredContent;
+  assert.deepEqual([server, managed, mcpls.isSetUp, settings.codeIntelligence], ["mcpls", true, true, { server: "mcpls" }]);
   assert.equal(readDaemonInfo(dataDir).pid, info.pid, "the same daemon answers");
   const exited = new Promise((resolve) => daemon.once("close", resolve));
   await post("/admin/shutdown", {});
