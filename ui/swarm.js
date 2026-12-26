@@ -504,6 +504,7 @@
 
     function leave() {
       isAway = true;
+      if (unseen.size === 0) lineKey = null;
     }
 
     function open(isDataCurrent) {
