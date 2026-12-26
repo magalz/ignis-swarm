@@ -34,12 +34,13 @@ const ISOLATED_GIT_CONFIG = `${REPO_GIT_CONFIG}[init]
 \tautocrlf = false
 `;
 
-// Variables a test must never inherit: the plugin's own settings, and the git
+// Variables a test must never inherit: the plugin's own settings, the keys that
+// the review CLIs would use, and the git
 // variables that point at another repository, override the commit identity or
 // inject config ahead of GIT_CONFIG_GLOBAL (set when the suite runs from inside
 // a git hook or under a parent `git -c`).
 const STRIPPED_ENV =
-  /^(IGNIS_.*|CLAUDE_CONFIG_DIR|GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|CONFIG_(PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)))$/i;
+  /^(IGNIS_.*|CLAUDE_CONFIG_DIR|ANTHROPIC_(API_KEY|AUTH_TOKEN)|CODEX_API_KEY|GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|CONFIG_(PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)))$/i;
 
 function withoutStrippedEnv(source) {
   return Object.fromEntries(Object.entries(source).filter(([key]) => !STRIPPED_ENV.test(key)));

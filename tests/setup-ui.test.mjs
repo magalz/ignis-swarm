@@ -25,6 +25,7 @@ const FRESH = {
   planReview: { strategy: "disabled", fallbackChain: null, ...NO_LEGACY },
   executionModes: { paidPlan: null },
   updateAlerts: { enabled: false },
+  externalCli: { planOnly: false },
   workers: { enabled: false, provider: "deepseek", defaultModel: "deepseek-flash", maxWorkers: 4, sandbox: true },
 };
 
@@ -44,6 +45,7 @@ const DONE = {
   planReview: { ...FRESH.planReview, strategy: "chain", fallbackChain: [{ provider: "codex", model: null, effort: null }] },
   executionModes: { paidPlan: false },
   updateAlerts: { enabled: true },
+  externalCli: { planOnly: true },
   workers: { enabled: true, provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: "high", maxWorkers: 2, sandbox: false },
 };
 

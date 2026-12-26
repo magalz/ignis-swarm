@@ -26,6 +26,7 @@ const SETTINGS = [
   "planReview",
   "executionModes",
   "updateAlerts",
+  "externalCli",
   "workers",
 ];
 const MODELS = {
@@ -224,6 +225,17 @@ test("a save from Settings leaves the setup unfinished until completed is sent",
   assert.equal(settings.completed, true);
   assert.equal(settings.workers.maxWorkers, 2);
   assert.equal(stored().completedAt, completedAt);
+});
+
+test("a save from Settings turns the use of the plan only on, and a wrong value changes nothing", async (t) => {
+  const { change, state, dataDir } = await setup(t);
+  const { error, data } = await change("save", { patch: { externalCli: { planOnly: true } } });
+  assert.equal(error, null);
+  assert.deepEqual(data.settings.externalCli, { planOnly: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(onboardingPath(dataDir), "utf8")).externalCli, { planOnly: true });
+  const before = state();
+  assert.match((await change("save", { patch: { externalCli: { planOnly: "no" } } })).error ?? "", /externalCli\.planOnly must be a boolean/);
+  assert.deepEqual(state(), before);
 });
 
 test("a save checks the provider steps and gives the notices", async (t) => {

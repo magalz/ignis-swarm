@@ -1114,3 +1114,179 @@ setInterval(() => {}, 1000);
     });
   });
 });
+
+describe("review runners: a key of the environment that the review CLI would use", () => {
+  const KEY = "made-up-key-0123456789";
+  const NO_KEYS = { ANTHROPIC_AUTH_TOKEN: undefined, ANTHROPIC_API_KEY: undefined, CODEX_API_KEY: undefined };
+  const STEPS = {
+    claude: { provider: "claude", model: "opus", effort: "medium" },
+    codex: { provider: "codex", model: "gpt-5.4", effort: null },
+  };
+  const CLIS = { claude: "IGNIS_CLAUDE_CMD", codex: "IGNIS_CODEX_CMD" };
+  const VARIABLES = { claude: "ANTHROPIC_API_KEY", codex: "CODEX_API_KEY" };
+  const ROLES = [
+    ["plan", PLAN_RUNNER, runPlanReview],
+    ["blind", BLIND_RUNNER, runBlindReview],
+    ["acceptance", ACCEPTANCE_RUNNER, runAcceptanceReview],
+  ];
+  const argsOf = (role, { repo, planPath }) => [
+    ...(role === "plan" ? [] : ["--base", "base-ref"]),
+    ...(role === "blind" ? [] : ["--plan", planPath]),
+    "--cwd",
+    repo,
+  ];
+
+  function saveChain(dataDir, planOnly, ...fallbackChain) {
+    const chain = { strategy: "chain", fallbackChain };
+    writeOnboardingState(dataDir, { planReview: chain, reviewRouting: chain, ...(planOnly === undefined ? {} : { externalCli: { planOnly } }) });
+  }
+
+  function createKeyReportShim(shimDir, provider) {
+    return writeShim(
+      shimDir,
+      `key-report-${provider}`,
+      `${provider === "claude" ? REVIEW_TOOLS_READY : ""}for await (const _chunk of process.stdin) {}
+const seen = Object.keys(process.env).filter((name) => /^(ANTHROPIC_(API_KEY|AUTH_TOKEN)|CODEX_API_KEY)$/i.test(name)).sort();
+process.stdout.write("Seen: " + seen.join(" ") + ".\\nOK\\nStatus: PASS\\n");
+`
+    );
+  }
+
+  const seenIn = (output) => /^Seen: (.*)\.$/m.exec(output)[1].split(" ").filter(Boolean);
+
+  for (const [role, runner, runSync] of ROLES) {
+    for (const provider of ["claude", "codex"]) {
+      it(`${role}: a ${provider} step names the variable in the result, the record and the panel, and never its value`, async () => {
+        await withEnv(async (box) => {
+          const { iso, dataDir, shimDir } = box;
+          saveChain(dataDir, undefined, STEPS[provider]);
+          const env = { ...iso.env, ANTHROPIC_API_KEY: KEY, CODEX_API_KEY: KEY, [CLIS[provider]]: createKeyReportShim(shimDir, provider) };
+          const res = runNode(runner, [...argsOf(role, box), "--json"], { env, timeoutMs: 30_000 });
+          assert.equal(res.status, 0, res.stderr);
+          assert.equal(res.stderr, "");
+          const out = JSON.parse(res.stdout);
+          const { model } = STEPS[provider];
+          assert.deepEqual(out.attempts, [{ provider, model, ok: true, reason: null, keyVariable: VARIABLES[provider] }]);
+          assert.deepEqual(seenIn(out.output), ["ANTHROPIC_API_KEY", "CODEX_API_KEY"]);
+          assert.equal(readOnlyRunRecord(dataDir).attempts[0].keyVariable, VARIABLES[provider]);
+          const [card] = readReviewRunsSnapshot({ dataDir }).workers;
+          assert.equal(card.keyVariable, VARIABLES[provider]);
+          for (const text of [res.stdout, fs.readFileSync(listRunFiles(dataDir)[0], "utf8"), JSON.stringify(card)]) {
+            assert.equal(text.includes(KEY), false);
+          }
+        });
+      });
+
+      it(`${role}: with planOnly a ${provider} step gets no variable of its own, and names none`, async () => {
+        await withEnv(async (box) => {
+          const { iso, dataDir, shimDir } = box;
+          saveChain(dataDir, true, STEPS[provider]);
+          const keys = { ANTHROPIC_AUTH_TOKEN: KEY, ANTHROPIC_API_KEY: KEY, CODEX_API_KEY: KEY };
+          const env = { ...iso.env, ...keys, [CLIS[provider]]: createKeyReportShim(shimDir, provider) };
+          const res = runNode(runner, argsOf(role, box), { env, timeoutMs: 30_000 });
+          assert.equal(res.status, 0, res.stderr);
+          assert.equal(res.stderr, "");
+          const left = provider === "claude" ? ["CODEX_API_KEY"] : ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+          assert.deepEqual(seenIn(res.stdout), left);
+          assert.equal("keyVariable" in readOnlyRunRecord(dataDir).attempts[0], false);
+        });
+      });
+    }
+
+    it(`${role}: the text output says it in one line on stderr, and says nothing without a variable`, async () => {
+      await withEnv(async (box) => {
+        const { iso, dataDir, shimDir } = box;
+        const failing = writeShim(shimDir, "failing", "process.exitCode = 1;\n");
+        saveChain(dataDir, false, STEPS.claude, { ...STEPS.claude, model: "sonnet" }, STEPS.codex);
+        const run = (keys) =>
+          runNode(runner, argsOf(role, box), {
+            env: { ...iso.env, ...keys, IGNIS_CLAUDE_CMD: failing, IGNIS_CODEX_CMD: createKeyReportShim(shimDir, "codex") },
+            timeoutMs: 30_000,
+          });
+        const notice = (provider, name) =>
+          `${provider}: ${name} is set, so this review may be billed to that key instead of your plan. To use the plan only, turn on "Use my plan only" in the settings of the Ignis panel.\n`;
+        const both = run({ ANTHROPIC_AUTH_TOKEN: KEY, CODEX_API_KEY: KEY });
+        assert.equal(both.status, 0, both.stderr);
+        assert.equal(both.stderr, notice("claude", "ANTHROPIC_AUTH_TOKEN") + notice("codex", "CODEX_API_KEY"));
+        assert.match(both.stdout, /^Seen: .*\nOK\nStatus: PASS\n$/);
+        const none = run({ ANTHROPIC_API_KEY: " ", OPENAI_API_KEY: KEY });
+        assert.equal(none.stderr, "");
+        assert.match(none.stdout, /Status: PASS\n$/);
+      });
+    });
+
+    it(`${role}: the synchronous review does the same`, async () => {
+      await withEnv(async (box) => {
+        const { iso, dataDir, shimDir, repo, planPath } = box;
+        const overrides = {
+          ...NO_KEYS,
+          IGNIS_BROKER_HOME: iso.dirs.brokerHome,
+          IGNIS_BROKER_DATA: dataDir,
+          ANTHROPIC_API_KEY: KEY,
+          IGNIS_CLAUDE_CMD: createKeyReportShim(shimDir, "claude"),
+        };
+        const options = { cwd: repo, ...(role === "plan" ? {} : { base: "base-ref" }), ...(role === "blind" ? {} : { plan: planPath }) };
+        for (const planOnly of [false, true]) {
+          saveChain(dataDir, planOnly, STEPS.claude);
+          const out = await withProcessEnv(overrides, () => runSync(options));
+          assert.equal(out.verdict, "PASS", out.reason);
+          assert.equal(out.attempts[0].keyVariable, planOnly ? undefined : "ANTHROPIC_API_KEY");
+          assert.deepEqual(seenIn(out.output), planOnly ? [] : ["ANTHROPIC_API_KEY"]);
+        }
+      });
+    });
+
+    it(`${role}: with planOnly a claude that is signed out fails with its own message, and the chain goes on`, async () => {
+      await withEnv(async (box) => {
+        const { iso, dataDir, shimDir } = box;
+        saveChain(dataDir, true, STEPS.claude, STEPS.codex);
+        const signedOut = writeShim(
+          shimDir,
+          "signed-out",
+          `if (process.env.ANTHROPIC_API_KEY) process.stdout.write("Status: PASS\\n");
+else {
+  process.stdout.write("Not logged in · Please run /login\\n");
+  process.exitCode = 1;
+}
+`
+        );
+        const env = { ...iso.env, ANTHROPIC_API_KEY: KEY, IGNIS_CLAUDE_CMD: signedOut, IGNIS_CODEX_CMD: createKeyReportShim(shimDir, "codex") };
+        const res = runNode(runner, [...argsOf(role, box), "--json"], { env, timeoutMs: 30_000 });
+        assert.equal(res.status, 0, res.stderr);
+        const out = JSON.parse(res.stdout);
+        const reason = "claude exited with status 1: Not logged in · Please run /login";
+        assert.deepEqual(out.attempts, [
+          { provider: "claude", model: "opus", ok: false, reason },
+          { provider: "codex", model: "gpt-5.4", ok: true, reason: null },
+        ]);
+        assert.equal(readOnlyRunRecord(dataDir).attempts[0].reason, reason);
+      });
+    });
+  }
+
+  for (const [role, runner] of ROLES.slice(1)) {
+    it(`${role}: the smoke test names the variable, and leaves it out of the child with planOnly`, async () => {
+      await withEnv(async ({ iso, dataDir, shimDir }) => {
+        for (const provider of ["claude", "codex"]) {
+          const env = { ...iso.env, [VARIABLES[provider]]: KEY, [CLIS[provider]]: createKeyReportShim(shimDir, provider) };
+          const smoke = () => {
+            const res = runNode(runner, ["--smoke-test", "--backend", provider], { env, timeoutMs: 30_000 });
+            assert.equal(res.status, 0, res.stderr);
+            assert.equal(res.stdout.includes(KEY), false);
+            return JSON.parse(res.stdout);
+          };
+          saveChain(dataDir, false, STEPS[provider]);
+          const used = smoke();
+          assert.equal(used.keyVariable, VARIABLES[provider]);
+          assert.deepEqual(seenIn(used.output), [VARIABLES[provider]]);
+          saveChain(dataDir, true, STEPS[provider]);
+          const planOnly = smoke();
+          assert.equal("keyVariable" in planOnly, false);
+          assert.deepEqual(seenIn(planOnly.output), []);
+          fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{ broken");
+          assert.equal(smoke().keyVariable, VARIABLES[provider]);
+        }
+      });
+    });
+  }
+});

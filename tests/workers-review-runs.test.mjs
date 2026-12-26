@@ -181,6 +181,27 @@ describe("workers/review-runs lifecycle, persistence, redaction, and snapshot", 
     assert.equal(snapshot.selected.review.outputPreview.length <= MAX_REVIEW_OUTPUT_PREVIEW_CHARS, true);
   });
 
+  it("keeps the name of the key variable on its attempt, and on the card while that attempt is the last", () => {
+    const dataDir = makeTempDir();
+    const keyed = { provider: "claude", model: "opus", effort: "medium", keyVariable: "ANTHROPIC_API_KEY" };
+    const plain = { provider: "codex", model: null, effort: null };
+    const recorder = createReviewRunRecorder({ dataDir, role: "blind", chain: [keyed, plain] });
+    const read = () => readReviewRunsSnapshot({ dataDir, selectedId: `reviewer:${recorder.runId}`, isPidAlive: () => true });
+
+    recorder.stepStart(0, keyed);
+    let { workers, selected } = read();
+    assert.equal(workers[0].keyVariable, "ANTHROPIC_API_KEY");
+    assert.equal(selected.review.attempts[0].keyVariable, "ANTHROPIC_API_KEY");
+
+    recorder.stepFailed(0, keyed, "no answer", 5);
+    recorder.stepStart(1, plain);
+    recorder.finish({ state: "passed", verdict: "PASS" });
+    ({ workers, selected } = read());
+    assert.equal("keyVariable" in workers[0], false);
+    assert.equal(selected.review.attempts[0].keyVariable, "ANTHROPIC_API_KEY");
+    assert.equal("keyVariable" in selected.review.attempts[1], false);
+  });
+
   it("maps display names for plan and acceptance roles and flushes handoff immediately", () => {
     const dataDir = makeTempDir();
     const secret = "super-secret-handoff-token";
