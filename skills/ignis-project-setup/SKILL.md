@@ -28,7 +28,7 @@ Parse the JSON before doing or writing anything.
 - `setup` is `"done"` or `"skipped"`: stop unless the user asked to reconfigure.
   - To reconfigure when `brief` is not null and `brief.exists` is true, go to step 6 with the current values; in step 8 run `write-brief` only if the brief text or its location changes, and when `write-brief` is skipped include `"setup": "done"` (and `"brief": { "location": "shared" }` when `brief.location` is null) in the `save` JSON.
   - When `brief` is null or `brief.exists` is false (for example after an earlier skip), go to step 3.
-- **Short path.** `setup` is `"pending"`, and `brief.exists` and `brief.tracked` are both true: a teammate committed the brief. Skip steps 2 to 5. Ask only the tracker and backlog choice from step 6. Run step 7 when the chosen tracker needs a connection, then run `save` with `{ "setup": "done", "brief": { "location": "shared" }, "trackers": [...], "backlog": ... }`, then run `node "<cli>" mark-fresh --cwd "<root>"`. Skip step 8, so the committed brief is not rewritten. Then report and resume.
+- **Short path.** `setup` is `"pending"`, and `brief.exists` and `brief.tracked` are both true: a teammate committed the brief. Skip steps 2 to 5, except the language servers part of step 3. Ask only the tracker and backlog choice from step 6. Run step 7 when the chosen tracker needs a connection, then run `save` with `{ "setup": "done", "brief": { "location": "shared" }, "trackers": [...], "backlog": ... }`, then run `node "<cli>" mark-fresh --cwd "<root>"`. Skip step 8, so the committed brief is not rewritten; only its command that records the answer about language servers still runs. Then report and resume.
 
 ## Step 2 — Offer
 
@@ -45,6 +45,20 @@ node "<cli>" detect --json --cwd "<root>"
 ```
 
 When `empty` is true, skip step 4. The questions cover only the purpose and the planned stack.
+
+### Language servers
+
+```bash
+node "<cli>" languages --json --cwd "<root>"
+```
+
+A language server is installed once per computer; the project only decides which ones matter. Never install a language server yourself, and never let this stop the setup.
+
+- `enabled` is false, `never` is true, or every `status` is `"ready"`: say nothing and go on.
+- `"missing"` or `"broken"`: show the language, its `reason`, and `install.command` with `install.note`. Ask with `ask_question`: "I ran the command", "Later", "Never for this project". After "I ran the command", run the check once more, tell the result in one line and go on, whatever it is.
+- `"unknown"`: tell the `reason` in one line and go on. Record nothing for that language.
+
+Keep the answer for step 8, because it can only be saved after the project setup: `shown` when the user ran the command, `later`, or `never`.
 
 ## Step 4 — Bounded investigation
 
@@ -145,6 +159,12 @@ For example:
 ```
 
 The tracker entry shape and the local-backlog form are in step 6, choice 2.
+
+When step 3 asked about language servers, record the answer now. `<ids>` are the ids of the `missing` or `broken` languages you asked about, never the `unknown` ones, separated by commas, and `<answer>` is `shown`, `later` or `never`:
+
+```bash
+node "<cli>" languages --stack <ids> --answer <answer> --cwd "<root>"
+```
 
 Shared location: offer to commit `.agents/rules/ignis-project.md` now. `/swarm` workers and blind reviews only see the brief once it is committed. Commit only on the user's yes.
 

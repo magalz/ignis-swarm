@@ -50,6 +50,7 @@ const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 export const CHECKS_DEADLINE_MS = 3500;
 const MEMTRACE_TIMEOUT_MS = 3000;
 const BROKER_TIMEOUT_MS = 2500;
+const LANGUAGES_TIMEOUT_MS = 1500;
 const MAX_CHILD_OUTPUT = 1024 * 1024;
 const WINDOWS = process.platform === "win32";
 export const END_GROUP_WITH_HOOK = '( ( read -r line <&3 || kill -KILL -$$ ) >/dev/null 2>&1 & ); exec "$@" 3<&-';
@@ -126,7 +127,7 @@ function buildProjectNotices(cwd, onboardingDone) {
     tracked = listTrackedStateFiles(root, { timeoutMs: 1500 });
   }
   if (Array.isArray(tracked) && tracked.length > 0) {
-    return [`[ignis-swarm][Project State Alert] git tracks files under ${shownDir}/; project state is ignored.`];
+    return { notices: [`[ignis-swarm][Project State Alert] git tracks files under ${shownDir}/; project state is ignored.`], canAskLanguages: false };
   }
 
   let state = null;
@@ -185,7 +186,8 @@ function buildProjectNotices(cwd, onboardingDone) {
     }
   }
 
-  return notices;
+  const canAskLanguages = state?.setup === "done" && !state.codeIntelligence?.never && tracked?.length === 0;
+  return { notices, canAskLanguages };
 }
 
 function killChild(child) {
@@ -462,6 +464,12 @@ async function checkMemtraceStatus(cwd) {
   return `[ignis-swarm][Memtrace] Active (${summary}).`;
 }
 
+async function checkLanguageNotice(cwd) {
+  const script = path.join(PLUGIN_ROOT, "scripts", "ignis-project.mjs");
+  const res = await runCommand({ command: process.execPath, args: [script, "language-notice"] }, cwd, LANGUAGES_TIMEOUT_MS);
+  return res.error || res.status !== 0 ? null : res.stdout.trim();
+}
+
 async function checkUpdateAlert(dataDir) {
   const currentVersion = readInstalledVersion(PLUGIN_ROOT);
   if (!currentVersion) return null;
@@ -553,7 +561,7 @@ async function main() {
     } catch {}
   }
 
-  const results = { memtrace: null, broker: null, update: null };
+  const results = { memtrace: null, broker: null, update: null, languages: null };
   const checks = [];
   const track = (slot, check) => check.then((notice) => { results[slot] = notice; }, () => {});
   if (interactive) {
@@ -567,10 +575,14 @@ async function main() {
   }
 
   let projectNotices = [];
+  let canAskLanguages = false;
   if (interactive) {
     try {
-      projectNotices = buildProjectNotices(cwd, onboardingDone);
+      ({ notices: projectNotices, canAskLanguages } = buildProjectNotices(cwd, onboardingDone));
     } catch {}
+    if (canAskLanguages && onboardingDone && onboarding.codeIntelligence?.server === "mcpls") {
+      checks.push(track("languages", checkLanguageNotice(cwd)));
+    }
   }
   const onboardingWarnings =
     interactive && Array.isArray(onboardingDiag?.warnings)
@@ -588,13 +600,14 @@ async function main() {
   const indexHint = findDecisionIndexHint(cwd);
 
   await settleBefore(checks, deadlineAt);
-  const { memtrace, broker, update } = results;
+  const { memtrace, broker, update, languages } = results;
   killRunningChildren();
 
   const messages = [
     onboardingNotice,
     ...onboardingWarnings,
     ...projectNotices,
+    languages,
     memtrace,
     planReviewNotice,
     routingNotice,
