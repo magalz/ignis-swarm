@@ -552,6 +552,7 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
           role: "blind",
           state,
           runnerPid: 4242,
+          durationMs: 1000,
           startedAt: at(msAgo + 1000),
           updatedAt: at(msAgo),
           finishedAt: state === "running" ? null : at(msAgo),
