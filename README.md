@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v1.6.2"><img src="https://img.shields.io/badge/release-v1.6.2-orange" alt="Release v1.6.2" width="94" height="20" /></a>
+  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/release-v2.0.0-orange" alt="Release v2.0.0" width="94" height="20" /></a>
   <a href="https://codecov.io/gh/magalz/ignis-swarm"><img src="https://codecov.io/gh/magalz/ignis-swarm/graph/badge.svg" alt="Codecov Coverage" width="112" height="20" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" width="78" height="20" />
   <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" width="118" height="20" />
@@ -32,6 +32,7 @@ Most multi-agent setups rely on verbose personas and hope the model remembers ev
 - **Auditable decision trails** — Technical choices (`docs/adr/ADR-NNN-*.md`) and business rules (`docs/bdr/BDR-NNN-*.md`) live in 1 file per decision with a lean `INDEX.md`, enforced by a deterministic `Stop` hook.
 - **Unbiased 3-lens final audit** — Configurable multi-step fallback chains (`claude`, `codex`, `agy`, and [worker provider](#worker-providers) steps; among Gemini models only Neon and Carbon) drive both the diff-only blind reviewer (`scripts/run-blind-review.mjs` / `@blind-edge-hunter`) and the independent acceptance auditor (`scripts/run-acceptance-review.mjs` / `@acceptance-auditor`), using hybrid `/swarm` handoffs (`--execution-context swarm`) in swarm sessions and headless `agy` CLI execution in standalone runs.
 - **Resilient local MCP broker (`ignis-swarm_broker`)** — Supervises `stdio` and Streamable HTTP MCP servers behind 4 compact meta-tools with auto-reconnect, per-workspace pooling, local-first/global-fallback config, and spill-to-file output truncation.
+- **One panel for the whole team:** The Ignis Workers panel shows native `/swarm` workers, optional workers on [your own provider key](#worker-providers) and external reviewers side by side. Its **Swarm** tab has a board, the members and a graph with a replay; its **Settings** tab holds the setup, one question per screen.
 
 ---
 
@@ -57,7 +58,7 @@ agy plugin install ./ignis-swarm
 agy plugin list
 ```
 
-You should see `ignis-swarm (enabled, 1.6.2)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
+You should see `ignis-swarm (enabled, 2.0.0)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
 
 ### Updating & Opt-In Update Alerts
 
@@ -148,7 +149,7 @@ Call these directly whenever you don't need a full multi-wave slice:
 
 | Command | When to use it |
 | :--- | :--- |
-| **`/ignis-onboarding`** | First-run setup or reconfiguring MCP broker servers, Memtrace, `reviewRouting`, plan review, or update alerts. |
+| **`/ignis-onboarding`** | First-run setup or reconfiguring MCP broker servers, Memtrace, `reviewRouting`, plan review, update alerts, or worker providers. |
 | **`/ignis-project-setup`** | Detect the project stack, confirm the project brief, and bind per-project trackers and backlog. |
 | **`/ignis-bug-fix`** | Standalone bugs or regressions: failing repro test first (Red), root-cause trace, `attack-the-premise` after 2 failed attempts, minimal fix, runtime proof. |
 | **`/ignis-investigate`** | Read-only architectural questions or incident forensics (optionally parallelized), separating **Observed**, **Inferred**, and **Unknown** facts. |
@@ -315,12 +316,12 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 | Wiki Page | What you'll find |
 | :--- | :--- |
 | **[Home](https://github.com/magalz/ignis-swarm/wiki)** | Documentation map by role and task |
-| **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)** | Install methods, Q1–Q7 + Q8–Q9 wizard walkthrough, project setup, `onboarding.json` schema, CLI management |
+| **[Getting Started & Onboarding](https://github.com/magalz/ignis-swarm/wiki/Getting-Started-and-Onboarding)** | Install methods, setup in the panel or with the Q1–Q7 + Q8–Q9 wizard, project setup, `onboarding.json` schema, CLI management |
 | **[Commands & Skills Reference](https://github.com/magalz/ignis-swarm/wiki/Commands-and-Skills-Reference)** | All 11 skills, native `/plan` & `/swarm` rules, triggers, and standalone examples |
 | **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)** | Adaptive `/plan` (3 archetypes plus Split Gate, mode selection, Phase 0.5 `.ignis-swarm/`), 5-field nuclear briefs, cache-preserving escalation, compaction checkpoints |
 | **[TDD/BDD & Audit Documentation](https://github.com/magalz/ignis-swarm/wiki/TDD-BDD-and-Audit-Documentation)** | BDD+TDD loop, anti-Goodhart rules, mutation testing, ADR/BDR templates, tracker profiles |
-| **[Blind Review & Final Audit](https://github.com/magalz/ignis-swarm/wiki/Blind-Review-and-Final-Audit)** | `@verifier`, `blind-edge-hunter`, `@acceptance-auditor`, `run-blind-review.mjs`, `run-acceptance-review.mjs` & `run-plan-review.mjs` (fallback chains across Claude, Codex & `agy`) |
-| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, all 15 CLI commands, config precedence, `.env` secrets, spill-to-file |
+| **[Blind Review & Final Audit](https://github.com/magalz/ignis-swarm/wiki/Blind-Review-and-Final-Audit)** | `@verifier`, `blind-edge-hunter`, `@acceptance-auditor`, `run-blind-review.mjs`, `run-acceptance-review.mjs` & `run-plan-review.mjs` (fallback chains across Claude, Codex, `agy` & worker providers) |
+| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, the Ignis Workers panel, all 15 CLI commands, config precedence, `.env` secrets, spill-to-file |
 | **[Lifecycle Hooks & Guardrails](https://github.com/magalz/ignis-swarm/wiki/Lifecycle-Hooks-and-Guardrails)** | Exact rules for all 5 hooks, audit logs, and all environment variables |
 | **[Architecture, Troubleshooting & FAQ](https://github.com/magalz/ignis-swarm/wiki/Architecture-Troubleshooting-and-FAQ)** | 8 engineering principles, ADR index, common issues & fixes, FAQ |
 
