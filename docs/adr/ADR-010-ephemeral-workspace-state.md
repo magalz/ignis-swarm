@@ -44,6 +44,8 @@ Only schema-validated identifiers, enums, and a 7-char hex SHA (or `unborn`/`non
 > - Active plan: `[ignis-swarm][Active Plan] <sliceId> (goal=<goalArchetype>, mode=<executionMode>, status=<status>, base=<shortBase>, age=<N>d). Tell the user this plan exists and ask whether to resume it before acting on it. To resume, read .ignis-swarm/active/manifest.json. To abandon it, run in this workspace: node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason abandoned`
 >   The `, age=<N>d` part is left out when `updatedAt` is missing, does not parse, or lies in the future.
 > - Invalid or unreadable: `[ignis-swarm][Active Plan Alert] .ignis-swarm/active/manifest.json is invalid or unreadable. Tell the user. To move it aside, run in this workspace: node "<plugin-root>/scripts/ignis-workspace.mjs" archive`
+>
+> **Refined after v2.0.0.** In a session that starts in a subfolder, the paths of these texts, and those of the notices about `project-brief.md`, `project.json` and `backlog.json`, start at that folder: `../../.ignis-swarm/active/manifest.json`.
 
 ### 5. Git worktree isolation caveat
 Because `.ignis-swarm/` is untracked and local to a checkout, git worktrees do not share `.ignis-swarm/active/`. In `/swarm` or worktree-based workflows, the Coordinator must post the full pre-baked brief text verbatim into each worker's board dispatch rather than passing only a relative file path, and archival at slice completion must target the main checkout explicitly via `--cwd <main-checkout>`.
