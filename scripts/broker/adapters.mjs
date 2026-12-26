@@ -76,6 +76,34 @@ export function resolveWindowsExecutable(command, env = process.env) {
   return command;
 }
 
+function isProgram(filePath) {
+  try {
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return isFile(filePath);
+  } catch {
+    return false;
+  }
+}
+
+function findPosixProgram(cmd) {
+  if (cmd.includes("/")) return isProgram(cmd) ? cmd : null;
+  const dirs = splitSearchPath(process.env.PATH ?? "").filter((dir) => path.isAbsolute(dir));
+  return dirs.map((dir) => path.join(dir, cmd)).find(isProgram) ?? null;
+}
+
+export function detectCli(cmd) {
+  if (process.platform !== "win32") {
+    const found = findPosixProgram(cmd);
+    return { available: found !== null, path: found };
+  }
+  const resolved = resolveWindowsExecutable(cmd, process.env);
+  const ext = path.extname(resolved).toLowerCase();
+  if (getWindowsPathExts(process.env).includes(ext) && path.basename(resolved) !== resolved && isFile(resolved)) {
+    return { available: true, path: resolved };
+  }
+  return { available: false, path: null };
+}
+
 const CMD_ARG_NEEDS_QUOTES = /[\s&|<>^()%!,;]/;
 const CMD_PATH_NEEDS_QUOTES = /[\s&|<>^()%!,;=]/;
 

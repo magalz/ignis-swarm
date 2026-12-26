@@ -92,6 +92,43 @@ test("validateProjectState returns a normalized copy of a valid state", () => {
   assert.deepEqual(validateProjectState(allKinds), allKinds);
 });
 
+test("validateProjectState keeps the answers about languages, and adds no key when there are none", () => {
+  const answered = sampleState({ codeIntelligence: { never: false, answered: ["go", "cpp"] } });
+  assert.deepEqual(validateProjectState(answered), answered);
+  assert.equal(Object.hasOwn(validateProjectState(sampleState()), "codeIntelligence"), false);
+});
+
+test("validateProjectState refuses bad answers about languages with the field named", () => {
+  const cases = [
+    [null, /codeIntelligence/],
+    [{ never: false, answered: [], extra: true }, /codeIntelligence\.extra/],
+    [{ never: "no", answered: [] }, /codeIntelligence\.never/],
+    [{ never: false }, /codeIntelligence\.answered/],
+    [{ never: false, answered: "go" }, /codeIntelligence\.answered/],
+    [{ never: false, answered: Array.from({ length: 51 }, () => "go") }, /codeIntelligence\.answered/],
+    [{ never: false, answered: ["go", "Not an id"] }, /codeIntelligence\.answered\[1\]/],
+    [{ never: false, answered: ["a".repeat(33)] }, /codeIntelligence\.answered\[0\]/],
+    [{ never: false, answered: [1] }, /codeIntelligence\.answered\[0\]/],
+  ];
+  for (const [codeIntelligence, field] of cases) {
+    const message = thrownMessage(() => validateProjectState(sampleState({ codeIntelligence })));
+    assert.match(message, field, `missing field ${field}: ${message}`);
+  }
+});
+
+test("writeProjectState writes an old file back without answers, and keeps answers through other changes", (t) => {
+  const dir = mkTemp("ignis-project-answers-");
+  t.after(() => removeTree(dir));
+  fs.mkdirSync(path.join(dir, WORKSPACE_STATE_DIR), { recursive: true });
+  fs.writeFileSync(projectStatePath(dir), JSON.stringify(sampleState()));
+  assert.equal(Object.hasOwn(writeProjectState(dir, { brief: null }), "codeIntelligence"), false);
+
+  const codeIntelligence = { never: true, answered: ["go"] };
+  writeProjectState(dir, { codeIntelligence });
+  writeProjectState(dir, { brief: { location: "local" } });
+  assert.deepEqual(readProjectState(dir).state.codeIntelligence, codeIntelligence);
+});
+
 test("validateProjectState keeps a __proto__ fingerprint path instead of dropping it", () => {
   const files = Object.fromEntries([
     ["__proto__", HEX64],

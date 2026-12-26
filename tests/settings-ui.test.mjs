@@ -36,6 +36,7 @@ function sampleSettings(changes = {}) {
     executionModes: { paidPlan: null },
     updateAlerts: { enabled: false },
     externalCli: { planOnly: false },
+    codeIntelligence: { server: null },
     workers: { enabled: true, provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: "high", maxWorkers: 4, sandbox: true },
     ...changes,
   };
@@ -237,7 +238,7 @@ test("the page reads the settings once at the start, without the token, and agai
   await until("the settings are read", () => /Provider keys/.test(textOf(panel)));
   assert.deepEqual(panel.calls(), [{ action: "read" }]);
 
-  check(labelled(section(panel, "more"), "Memtrace"));
+  check(labelled(section(panel, "more"), "Update alerts"));
   panel.broker.state.settings = sampleSettings({ compaction: { transcriptThresholdKb: 900 } });
   const visit = async () => {
     panel.byId.get("nav-workers").click();
@@ -245,7 +246,7 @@ test("the page reads the settings once at the start, without the token, and agai
     await new Promise((resolve) => setTimeout(resolve, 30));
   };
   await visit();
-  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true, "a draft stays");
+  assert.equal(labelled(section(panel, "more"), "Update alerts").checked, true, "a draft stays");
   button(bar(panel), "Discard").click();
   const before = section(panel, "more");
   await visit();
@@ -289,10 +290,10 @@ test("the offer on the first screen goes back to a setup that is open, and does 
     button(panel.byId.get("setup-notice"), "Start setup").click();
     assert.equal(panel.byId.get("view-settings").hidden, false);
   };
-  check(labelled(section(panel, "more"), "Memtrace"));
+  check(labelled(section(panel, "more"), "Update alerts"));
   offer();
   assert.equal(started.length, 0);
-  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true);
+  assert.equal(labelled(section(panel, "more"), "Update alerts").checked, true);
   assert.match(bar(panel).textContent, /Save or discard your changes first\./);
   button(bar(panel), "Discard").click();
   offer();
@@ -427,7 +428,7 @@ test("the setup is offered at the top before it is done and at the end after it,
   assert.equal(first.byId.get("setup-root").hidden, true);
 
   const done = await openSettings({ globals: { ...BROWSER, IgnisSetup } });
-  check(labelled(section(done, "more"), "Memtrace"));
+  check(labelled(section(done, "more"), "Update alerts"));
   button(rootOf(done), "Run the setup again").click();
   assert.equal(started.length, 1, "an unsaved change is not thrown away");
   assert.match(bar(done).textContent, /Save or discard your changes first\./);
@@ -442,7 +443,7 @@ test("only the changed sections are sent, and the answer is the new base", async
     answers: { save: ({ patch }, state) => ({ settings: { ...state.settings, ...patch }, notices }) },
   });
   const more = section(panel, "more");
-  check(labelled(more, "Memtrace"));
+  check(labelled(more, "Update alerts"));
   assert.match(bar(panel).textContent, /1 section changed/);
   check(labelled(more, "Yes"));
   type(labelled(more, "Transcript size"), "700");
@@ -456,7 +457,7 @@ test("only the changed sections are sent, and the answer is the new base", async
       token: TOKEN,
       patch: {
         planReview: { ...sampleSettings().planReview, strategy: "native_subagent" },
-        memtrace: { enabled: true },
+        updateAlerts: { enabled: true },
         executionModes: { paidPlan: true },
         compaction: { transcriptThresholdKb: 700 },
       },
@@ -465,9 +466,9 @@ test("only the changed sections are sent, and the answer is the new base", async
   assert.match(bar(panel).textContent, /Saved\..*The step was not checked\./);
   assert.equal(buttons(bar(panel)).some((node) => node.textContent === "Save"), false);
 
-  check(labelled(section(panel, "more"), "Update alerts"));
+  check(labelled(section(panel, "more"), "No"));
   await save(panel);
-  assert.deepEqual(lastPatch(panel), { updateAlerts: { enabled: true } });
+  assert.deepEqual(lastPatch(panel), { executionModes: { paidPlan: false } });
 });
 
 test("the code review has a toggle to use the plan only, saved with its section", async () => {
@@ -629,7 +630,7 @@ test("a refusal is in the bar and in the section that it names, and the draft st
     },
   });
   pick(labelled(section(panel, "workers"), "Workers at once"), "7");
-  check(labelled(section(panel, "more"), "Memtrace"));
+  check(labelled(section(panel, "more"), "Update alerts"));
   await save(panel);
   assert.ok(bar(panel).textContent.includes(refusal));
   panel.advanceTime(SAVED_BAR_MS * 2);
@@ -644,7 +645,7 @@ test("a refusal is in the bar and in the section that it names, and the draft st
 
 test("a save without an answer says that it may still have worked, and keeps the draft", async () => {
   const panel = await openSettings({ answers: { save: () => undefined } });
-  check(labelled(section(panel, "more"), "Memtrace"));
+  check(labelled(section(panel, "more"), "Update alerts"));
   button(bar(panel), "Save").click();
   await until("the save is posted", () => panel.calls("save").length === 1);
   panel.advanceTime(120_000);
@@ -1169,7 +1170,7 @@ test("a save with a notice keeps the bar until it is closed", async () => {
   const panel = await openSettings({
     answers: { save: ({ patch }, state) => ({ settings: { ...state.settings, ...patch }, notices: ["The step was not checked."] }) },
   });
-  check(labelled(section(panel, "more"), "Memtrace"));
+  check(labelled(section(panel, "more"), "Update alerts"));
   await save(panel);
   panel.advanceTime(SAVED_BAR_MS * 2);
   assert.equal(bar(panel).hidden, false);
@@ -1305,7 +1306,7 @@ test("a changed plan review drops the old single program and model", async () =>
 
 test("servers are looked for on request, and Register acts at once and leaves the draft", async () => {
   const panel = await openSettings();
-  check(labelled(section(panel, "more"), "Memtrace"));
+  check(labelled(section(panel, "more"), "Update alerts"));
   const mcp = section(panel, "mcp");
   button(mcp, "Look for MCP servers").click();
   await until("the servers are listed", () => /serena/.test(mcp.textContent));
@@ -1322,5 +1323,135 @@ test("servers are looked for on request, and Register acts at once and leaves th
   assert.deepEqual(panel.calls("register_mcps"), [{ action: "register_mcps", token: TOKEN, servers: ["serena"], perWorkspace: ["serena"] }]);
   assert.deepEqual(mcp.querySelectorAll(".mcp-row").map((node) => node.getAttribute("data-server")), ["notion"]);
   assert.match(bar(panel).textContent, /1 section changed/);
-  assert.equal(labelled(section(panel, "more"), "Memtrace").checked, true);
+  assert.equal(labelled(section(panel, "more"), "Update alerts").checked, true);
+});
+
+const HOSTILE = '<img src=x onerror="alert(1)">-lsp';
+const CODE = {
+  server: "serena",
+  kind: "serena",
+  managed: false,
+  mcpls: { available: true, path: "mcpls", install: { command: "install-mcpls", note: "A note." }, isSetUp: false },
+  found: [{ name: "serena", kind: "serena" }, { name: HOSTILE, kind: "other" }],
+};
+
+async function openCode(answers = {}) {
+  const chosen = (server, state) => {
+    state.settings = { ...state.settings, codeIntelligence: { server }, brokerManagedServers: ["context7", server].filter(Boolean) };
+    const mcpls = { ...CODE.mcpls, isSetUp: server === "mcpls" };
+    return { ...CODE, server, managed: server === "mcpls", mcpls, message: `Agents use ${server} now.`, settings: state.settings };
+  };
+  const base = fakeBroker().answer({ action: "read" });
+  const settings = sampleSettings({ codeIntelligence: { server: "serena" } });
+  const panel = await openSettings({
+    answers: {
+      read: () => ({ ...base, settings }),
+      code_status: () => CODE,
+      code_use: ({ server }, state) => chosen(server, state),
+      code_set_up: (_, state) => chosen("mcpls", state),
+      ...answers,
+    },
+  });
+  const code = section(panel, "code");
+  assert.match(code.textContent, /In use: serena/);
+  button(code, "Change code intelligence").click();
+  return { panel, code };
+}
+
+test("Settings shows the code intelligence in use and changes it at once, with names as text", async () => {
+  const { panel, code } = await openCode();
+  await until("the options are there", () => /None/.test(code.textContent));
+  assert.equal(labelled(code, "Use what I have: serena").checked, true);
+  assert.equal(button(code, "Use this choice").disabled, true);
+  assert.ok(code.textContent.includes(`Use what I have: ${HOSTILE}`));
+  assert.equal(code.querySelectorAll("img").length, 0);
+
+  check(labelled(section(panel, "more"), "Update alerts"));
+  check(labelled(code, `Use what I have: ${HOSTILE}`));
+  button(code, "Use this choice").click();
+  await until("the choice is saved", () => code.textContent.includes(`In use: ${HOSTILE}`));
+  assert.deepEqual(panel.calls("code_use"), [{ action: "code_use", token: TOKEN, server: HOSTILE }]);
+  assert.ok(section(panel, "mcp").textContent.includes(HOSTILE), "the list of managed servers follows");
+  assert.match(bar(panel).textContent, /1 section changed/, "a draft stays");
+  assert.equal(panel.calls("save").length, 0);
+
+  check(labelled(code, "None"));
+  button(code, "Use this choice").click();
+  await until("none is saved", () => /In use: none/.test(code.textContent));
+  assert.equal(panel.calls("code_use").at(-1).server, null);
+  button(code, "Close code intelligence").click();
+  assert.equal(code.querySelectorAll("input").length, 0);
+});
+
+test("Settings sets up mcpls once and does not start the setup meanwhile", async () => {
+  const { panel, code } = await openCode();
+  await until("the options are there", () => /None/.test(code.textContent));
+  check(labelled(code, "Install mcpls"));
+  const setUp = button(code, "Set up");
+  setUp.click();
+  setUp.click();
+  button(rootOf(panel), "Run the setup again").click();
+  assert.equal(rootOf(panel).hidden, false);
+  assert.match(bar(panel).textContent, /Wait until the code intelligence is saved\./);
+  await until("mcpls is in use", () => /In use: mcpls/.test(code.textContent));
+  assert.equal(panel.calls("code_set_up").length, 1);
+  assert.equal(labelled(code, "mcpls, set up by Ignis").checked, true);
+});
+
+test("Settings offers to set up mcpls again when its registration does not work any more", async () => {
+  const moved = { ...CODE, server: "mcpls", kind: "mcpls", managed: true, found: [{ name: "mcpls", kind: "mcpls" }] };
+  const { panel, code } = await openCode({ code_status: () => moved });
+  await until("the options are there", () => /None/.test(code.textContent));
+  assert.match(code.textContent, /mcpls, set up by Ignis.*must be set up again/);
+  check(labelled(code, "Install mcpls"));
+  button(code, "Set up").click();
+  await until("mcpls is set up", () => /Agents use mcpls now\./.test(code.textContent));
+  assert.equal(panel.calls("code_set_up").length, 1);
+  assert.equal(labelled(code, "mcpls, set up by Ignis").checked, true);
+  assert.doesNotMatch(code.textContent, /Install mcpls|must be set up again/);
+});
+
+test("a status or a choice that fails is shown in the section of code intelligence", async () => {
+  let isFirst = true;
+  const refuse = (text) => {
+    throw new Error(text);
+  };
+  const { code } = await openCode({
+    code_status: () => {
+      if (!isFirst) return CODE;
+      isFirst = false;
+      return refuse("servers.json cannot be read.");
+    },
+    code_use: () => refuse("The choice was not saved."),
+  });
+  await until("the failure is shown", () => /servers\.json cannot be read\./.test(code.textContent));
+  button(code, "Change code intelligence").click();
+  await until("the options are there", () => /None/.test(code.textContent));
+  check(labelled(code, "None"));
+  button(code, "Use this choice").click();
+  await until("the refusal is shown", () => /The choice was not saved\./.test(code.textContent));
+  assert.match(code.textContent, /In use: serena/);
+  assert.equal(button(code, "Use this choice").disabled, false);
+});
+
+test("Change shows the server that is in use now and moves the focus into the choice and back", async () => {
+  const fresh = { ...CODE, server: HOSTILE, kind: "other" };
+  const { panel, code } = await openCode({ code_status: () => fresh });
+  await until("the options are there", () => /None/.test(code.textContent));
+  assert.ok(code.textContent.includes(`In use: ${HOSTILE}`));
+  const inUse = labelled(code, `Use what I have: ${HOSTILE}`);
+  assert.equal(inUse.checked, true);
+  assert.equal(panel.document.activeElement, inUse);
+  button(code, "Close code intelligence").click();
+  assert.equal(panel.document.activeElement, button(code, "Change code intelligence"));
+});
+
+test("a status that cannot be read gets the focus", async () => {
+  const code_status = () => {
+    throw new Error("servers.json cannot be read.");
+  };
+  const { panel, code } = await openCode({ code_status });
+  await until("the failure is shown", () => /servers\.json cannot be read\./.test(code.textContent));
+  assert.equal(panel.document.activeElement.textContent, "servers.json cannot be read.");
+  assert.equal(button(code, "Change code intelligence").disabled, false);
 });

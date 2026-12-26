@@ -9,7 +9,8 @@ import { workersCommand } from "../scripts/lib/common.mjs";
 import { panelToken } from "../scripts/workers/panel-token.mjs";
 import { PROVIDER_KEY_NAMES, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { createSettingsService } from "../scripts/workers/settings-service.mjs";
-import { BROKER_ENTRY, isolatedEnv, listServer, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { mcplsInstall } from "../scripts/lib/code-intelligence.mjs";
+import { BROKER_ENTRY, isolatedEnv, listServer, pathKey, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const { subtle } = globalThis.crypto;
 const KEY = "sk-panel-typed-0123456789";
@@ -20,13 +21,13 @@ const SETTINGS = [
   "completed",
   "skipped",
   "brokerManagedServers",
-  "memtrace",
   "reviewRouting",
   "compaction",
   "planReview",
   "executionModes",
   "updateAlerts",
   "externalCli",
+  "codeIntelligence",
   "workers",
 ];
 const MODELS = {
@@ -155,7 +156,7 @@ test("a damaged file is reported by read, and every change of the settings is re
   assert.match(data.damaged.message, /invalid onboarding\.json JSON/);
   assert.match(data.damaged.resetCommand, /^node ".*ignis-broker\.mjs" onboarding --reset$/);
   assert.equal(data.providers.length, READY_PROVIDER_IDS.length);
-  assert.match((await change("save", { patch: { memtrace: { enabled: true } } })).error ?? "", /onboarding\.json/);
+  assert.match((await change("save", { patch: { updateAlerts: { enabled: true } } })).error ?? "", /onboarding\.json/);
   assert.match((await change("register_mcps", { servers: ["linear"], perWorkspace: [] })).error ?? "", /onboarding\.json/);
   assert.equal(fs.readFileSync(onboardingPath(dataDir), "utf8"), "{ broken");
   assert.equal(fs.existsSync(path.join(home, "servers.json")), false);
@@ -168,11 +169,13 @@ test("every action that changes something needs the token of the panel", async (
   });
   const before = state();
   for (const [action, args] of [
-    ["save", { patch: { memtrace: { enabled: true } } }],
+    ["save", { patch: { updateAlerts: { enabled: true } } }],
     ["key_open", { provider: "deepseek" }],
     ["key_save", { provider: "deepseek", boxId: "x", panelKey: "x", iv: "x", data: "x" }],
     ["key_remove", { provider: "deepseek" }],
     ["register_mcps", { servers: ["linear"], perWorkspace: [] }],
+    ["code_use", { server: null }],
+    ["code_set_up", {}],
   ]) {
     for (const given of [{}, { token: "" }, { token: null }, { token: `${token}x` }, { token: `A${token.slice(1)}B` }, { token: [1] }]) {
       const { error, data } = await ask(action, { ...args, ...given });
@@ -221,7 +224,7 @@ test("a save from Settings leaves the setup unfinished until completed is sent",
   assert.equal((await change("save", { patch: { completed: true } })).data.settings.completed, true);
   const { completedAt } = stored();
   assert.ok(completedAt);
-  const { settings } = (await change("save", { patch: { memtrace: { enabled: true } } })).data;
+  const { settings } = (await change("save", { patch: { updateAlerts: { enabled: true } } })).data;
   assert.equal(settings.completed, true);
   assert.equal(settings.workers.maxWorkers, 2);
   assert.equal(stored().completedAt, completedAt);
@@ -269,9 +272,11 @@ test("a refused save says where the problem is and changes nothing", async (t) =
     [{ brokerManagedServers: [] }, /Settings cannot change/],
     [{ completedAt: "2026-01-01" }, /Settings cannot change/],
     [{ version: 2 }, /Settings cannot change/],
+    [{ codeIntelligence: { server: null } }, /Settings cannot change/],
     [{ [KEY]: true }, /Settings cannot change/],
     [{ workers: { [KEY]: true } }, /Settings cannot change/],
-    [{ memtrace: { enabled: true, [KEY]: 1 } }, /Settings cannot change/],
+    [{ memtrace: { enabled: true } }, /Settings cannot change/],
+    [{ updateAlerts: { enabled: true, [KEY]: 1 } }, /Settings cannot change/],
     [{ reviewRouting: chainOf({ ...AGY_STEP, [KEY]: 1 }) }, /Settings cannot change/],
     [{ reviewRouting: chainOf({ ...NEXT_STEP, model: KEY }) }, /reviewRouting\.fallbackChain\[0\]: DeepSeek has no model/],
     [{ reviewRouting: chainOf({ ...AGY_STEP, model: `${KEY}-flash-helium` }) }, /reviewRouting\.fallbackChain\[0\]\.model .*disallowed/],
@@ -567,4 +572,128 @@ test("a key typed in the panel is only in .env: not in an answer, another file o
   assert.ok(!printed.includes(KEY), "the key is in the output of the daemon");
   const holders = filesUnder(iso.dirs.root).filter((file) => fs.readFileSync(file).includes(KEY));
   assert.deepEqual(holders, [path.join(home, ".env")]);
+});
+
+/** The service on a computer with an empty PATH and only `settings` as the MCP servers of the user. */
+async function setupCode(t, settings = {}) {
+  const made = await setup(t);
+  const { home: userHome, root } = made.iso.dirs;
+  const file = path.join(userHome, ".gemini", "config", "mcp_config.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: settings }));
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin);
+  const changed = { HOME: userHome, USERPROFILE: userHome, [pathKey(process.env)]: bin };
+  const before = Object.fromEntries(Object.keys(changed).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, changed);
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  return { ...made, bin };
+}
+
+const CODE_SETTINGS = {
+  serena: { command: "hidden-command", args: ["--key", OLD], env: { TOKEN: OLD } },
+  "my-lsp": { serverUrl: "https://mcp.example.invalid/hidden-path", headers: { Authorization: `Bearer ${OLD}` } },
+  notes: { command: "hidden-command" },
+};
+
+test("code_status gives the choice and the servers by name and kind only, and reads an old setup with Memtrace on", async (t) => {
+  const { ask, dataDir } = await setupCode(t, CODE_SETTINGS);
+  const { error, said, data } = await ask("code_status");
+  assert.equal(error, null);
+  assert.deepEqual(data, {
+    server: null,
+    kind: null,
+    managed: false,
+    mcpls: { available: false, path: null, install: mcplsInstall(), isSetUp: false },
+    found: [{ name: "serena", kind: "serena" }, { name: "my-lsp", kind: "other" }],
+  });
+  assert.doesNotMatch(JSON.stringify([said, data]), /hidden-/);
+  fs.writeFileSync(onboardingPath(dataDir), JSON.stringify({ version: 1, completed: true, memtrace: { enabled: true } }));
+  assert.deepEqual([(await ask("code_status")).data.server, (await ask("read")).data.settings.codeIntelligence], ["memtrace", { server: "memtrace" }]);
+});
+
+test("code_use saves a server or none and gives the new settings", async (t) => {
+  const { change, home } = await setupCode(t, CODE_SETTINGS);
+  const used = await change("code_use", { server: "serena" });
+  assert.equal(used.error, null);
+  assert.deepEqual([used.data.server, used.data.kind], ["serena", "serena"]);
+  assert.match(used.data.message, /serena/);
+  assert.deepEqual([used.data.settings.codeIntelligence, used.data.settings.brokerManagedServers], [{ server: "serena" }, ["serena"]]);
+  assert.doesNotMatch(JSON.stringify(used), /hidden-/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "servers.json"), "utf8")).servers.serena.perWorkspace, true);
+  const none = (await change("code_use", { server: null })).data;
+  assert.deepEqual([none.server, none.settings.codeIntelligence], [null, { server: null }]);
+});
+
+test("code_use refuses a wrong server, and code_set_up without mcpls says how to install it; nothing changes", async (t) => {
+  const { change, state } = await setupCode(t, CODE_SETTINGS);
+  const before = state();
+  for (const args of [{}, { server: 7 }, { server: ["serena"] }, { server: { name: "serena" } }, { server: true }]) {
+    assert.match((await change("code_use", args)).error ?? "", /The server must be a name or null/);
+  }
+  assert.match((await change("code_use", { server: "nothing-here" })).error ?? "", /No code-intelligence server named/);
+  assert.ok((await change("code_set_up")).error?.includes(mcplsInstall().command));
+  assert.deepEqual(state(), before);
+});
+
+const MCPLS_STAND_IN = `import fs from "node:fs";
+import readline from "node:readline";
+const names = JSON.parse(/enabled = (\\[[^\\]]*\\])/.exec(fs.readFileSync(process.argv[3], "utf8"))[1]);
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const tools = names.map((name) => ({ name, inputSchema: { type: "object" } }));
+  const result = method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} } } : { tools };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});
+`;
+
+test("code_set_up in the daemon sets up mcpls through the daemon itself", { timeout: 90_000 }, async (t) => {
+  const { iso, home, dataDir, token } = await setup(t);
+  const bin = path.join(iso.dirs.root, "bin");
+  const script = path.join(bin, "mcpls.mjs");
+  const isWindows = process.platform === "win32";
+  fs.mkdirSync(bin);
+  fs.writeFileSync(script, MCPLS_STAND_IN);
+  if (isWindows) fs.writeFileSync(path.join(bin, "mcpls.cmd"), `@"${process.execPath}" "%~dp0mcpls.mjs" %*\r\n`);
+  else fs.writeFileSync(path.join(bin, "mcpls"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  const system = isWindows ? [path.join(process.env.SystemRoot, "System32")] : [];
+  const env = { ...iso.env, [pathKey(iso.env)]: [bin, ...system].join(path.delimiter) };
+  const daemon = spawn(process.execPath, [BROKER_ENTRY, "daemon", "--data-dir", dataDir], { env, windowsHide: true, stdio: "ignore" });
+  t.after(() => daemon.kill("SIGKILL"));
+  await waitUntil("the daemon", () => Boolean(readDaemonInfo(dataDir)));
+  const info = readDaemonInfo(dataDir);
+  const post = async (route, body) => {
+    const res = await fetch(`http://127.0.0.1:${info.port}${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${info.token}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(60_000),
+    });
+    return res.json();
+  };
+  const params = { name: "worker_ui_settings", arguments: { action: "code_set_up", token, cwd: home } };
+  const { result } = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params });
+  assert.equal(result.isError, false, result.content[0].text);
+  const { server, managed, mcpls, settings } = result.structuredContent;
+  assert.deepEqual([server, managed, mcpls.isSetUp, settings.codeIntelligence], ["mcpls", true, true, { server: "mcpls" }]);
+  assert.equal(readDaemonInfo(dataDir).pid, info.pid, "the same daemon answers");
+  const exited = new Promise((resolve) => daemon.once("close", resolve));
+  await post("/admin/shutdown", {});
+  await exited;
+});
+
+test("while mcpls is set up a second set-up and a choice are refused, and after a failure a new one is accepted", async (t) => {
+  const { change } = await setupCode(t, CODE_SETTINGS);
+  const [first, second, use] = await Promise.all([change("code_set_up"), change("code_set_up"), change("code_use", { server: null })]);
+  const busy = "mcpls is already being set up. Wait until it finishes.";
+  assert.match(first.error ?? "", /mcpls was not found/);
+  assert.deepEqual([second.error, use.error], [busy, busy]);
+  assert.match((await change("code_set_up")).error ?? "", /mcpls was not found/);
+  assert.equal((await change("code_use", { server: null })).error, null);
 });

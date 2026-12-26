@@ -242,6 +242,16 @@ test("every skill stays below the 24,000 bytes that Antigravity loads, also with
   }
 });
 
+test("skills/ignis-onboarding saves the answers before the choice of code intelligence", () => {
+  const content = readRepoFile("skills", "ignis-onboarding", "SKILL.md");
+  const step = content.slice(content.indexOf("## Step 3"));
+  const save = step.indexOf("onboarding --save-file <path-to-json>");
+  assert.ok(save > 0, "Step 3 saves the answers");
+  for (const option of ["--use <name>", "--none", "--set-up-mcpls"]) {
+    assert.ok(step.indexOf(`code-intelligence ${option}`) > save, `code-intelligence ${option} comes after the save`);
+  }
+});
+
 test("skills/ignis-onboarding asks for the worker provider, model and effort, and sends a missing key to a terminal", () => {
   const content = readRepoFile("skills", "ignis-onboarding", "SKILL.md");
   const question = content.slice(content.indexOf("**Q7"), content.indexOf("### Batch 2"));
@@ -878,4 +888,50 @@ test("SECURITY.md documents unified board observer, worktree validation, coopera
     /sends no signal on any system/,
     "SECURITY.md must say that cancelling a review sends no signal"
   );
+});
+
+test("the skills and the worker brief point to the code-intelligence reference, which stays short", () => {
+  const reference = path.join(ROOT, "skills", "ignis-broker", "references", "code-intelligence.md");
+  assert.ok(fs.existsSync(reference), "skills/ignis-broker/references/code-intelligence.md must exist");
+  const content = fs.readFileSync(reference, "utf8");
+  assert.ok(content.trimEnd().split("\n").length < 60, "code-intelligence.md must stay under 60 lines");
+  for (const anchor of [
+    "code-intelligence --json",
+    "get_references",
+    "go_to_implementation",
+    "get_definition",
+    "get_diagnostics",
+    "workspace_symbol_search",
+    "enclosing_symbol",
+    "indexing_in_progress",
+    "`cwd`",
+    "Memtrace",
+    "--project-from-cwd",
+  ]) {
+    assert.ok(content.includes(anchor), `code-intelligence.md must mention: ${anchor}`);
+  }
+
+  for (const [file, pointer] of [
+    ["skills/ignis-broker/SKILL.md", "references/code-intelligence.md"],
+    ["skills/ignis-plan/SKILL.md", "ignis-broker/references/code-intelligence.md"],
+    ["skills/ignis-investigate/SKILL.md", "ignis-broker/references/code-intelligence.md"],
+    ["skills/ignis-bug-fix/SKILL.md", "ignis-broker/references/code-intelligence.md"],
+    ["skills/ignis-swarm/references/brief-template.md", "skills/ignis-broker/references/code-intelligence.md"],
+  ]) {
+    assert.ok(readRepoFile(...file.split("/")).includes(pointer), `${file} must point to ${pointer}`);
+  }
+});
+
+test("skills/ignis-plan checks the languages of the approved stack in Phase 0.5 and does not wait", () => {
+  const skill = readRepoFile("skills", "ignis-plan", "SKILL.md");
+  const phase = skill.slice(skill.indexOf("## Step 5"), skill.indexOf("## Step 6"));
+  const project = 'node "<plugin-root>/scripts/ignis-project.mjs"';
+  for (const text of [
+    `${project} languages --stack "<approved stack>" --json --cwd "<repo root>"`,
+    `${project} languages --stack <ids> --answer shown --cwd "<repo root>"`,
+    "the ids of the `missing` or `broken` languages you showed, never the `unknown` ones",
+    "never wait for an installation",
+  ]) {
+    assert.ok(phase.includes(text), `Step 5 must contain: ${text}`);
+  }
 });

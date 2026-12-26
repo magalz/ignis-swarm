@@ -81,20 +81,21 @@ On your first interactive session in a project workspace, `ignis-swarm` prompts 
 
 A new user can start in either place: open the Ignis Workers panel and press **Start setup**, or run `/ignis-onboarding` in the chat.
 
-**In the panel.** Ask the agent to open the Ignis Workers panel (it calls `worker_board`). The first screen offers **Start setup** until the setup is done or skipped. The setup asks one question per screen. Keys and MCP servers are saved at once, and everything else at the end. The **Settings** tab changes the same settings later:
+**In the panel.** Ask the agent to open the Ignis Workers panel (it calls `worker_board`). The first screen offers **Start setup** until the setup is done or skipped. The setup asks one question per screen. Keys and MCP servers are saved at once, and so is mcpls when you choose **Set up**; everything else, the choice of code intelligence included, is saved at the end. The **Settings** tab changes the same settings later:
 
 - provider keys: add, replace or remove
 - workers: on or off, provider, model, effort, how many at once, sandbox
 - the steps of the code review and of the plan review
 - MCP servers: add them to the broker
-- Memtrace, update alerts, `/boost` and `/teamwork`, and the transcript size of the compaction notice
+- [code intelligence](#code-intelligence): a server you already have, mcpls set up by the plugin, or none
+- update alerts, `/boost` and `/teamwork`, and the transcript size of the compaction notice
 
-Changes in Settings are saved with **Save**; keys and MCP servers are saved at once. A key is typed in the panel or in a terminal of your own, never in the chat. A key that is set in the environment is changed where it is set. The panel does not offer to trust a repository's broker config and does not set up a project: the chat skills do that.
+Changes in Settings are saved with **Save**; keys, MCP servers and code intelligence are saved at once. A key is typed in the panel or in a terminal of your own, never in the chat. A key that is set in the environment is changed where it is set. The panel does not offer to trust a repository's broker config and does not set up a project: the chat skills do that.
 
 The wizard probes your environment (with secrets redacted), briefs you neutrally before every question (no default labels), and configures 7 areas across Batch 1 (Q1–Q7) + conditional Batch 2 (Q8–Q9), saved to `~/.ignis-broker/onboarding.json`:
 
 1. **Managed MCP Servers (Q1)** — Selectively register discovered MCP servers into `ignis-broker` without modifying your existing `~/.gemini/config/mcp_config.json`.
-2. **Opt-In Memtrace (Q2)** — Optionally enable Memtrace code-intelligence health checks and broker integration (disabled by default).
+2. **Code Intelligence (Q2)** — Use a server you already have (such as Memtrace or Serena), set up mcpls, or use none (the default). See [Code Intelligence](#code-intelligence).
 3. **Phase 4 Reviewer Fallback Chain (`reviewRouting`, Q3 + Q8–Q9)** — Q3 chooses an ordered 1–5 step fallback chain (`reviewRouting.strategy: "chain"`, `fallbackChain`) across external CLIs (`claude` / `codex`, each with an optional effort; without one, Codex uses its own settings), models of a [worker provider](#worker-providers) with your own key (`{ provider, model, effort }`), and probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels`, `agy.geminiCarbonModels`; among Gemini models only Neon and Carbon may review): `External CLI -> Internal Quota Claude -> Gemini Neon High`, `Internal Quota Claude -> Gemini Neon High`, `External CLI -> Gemini Neon High`, `Gemini Neon High only`, or a `Custom fallback chain`. Batch 2 Q8–Q9 selects concrete `agy` slugs, provider steps and external CLI backend/model with an optional `--smoke-test`:
    - Drives both `scripts/run-blind-review.mjs` (diff-only blind review) and `scripts/run-acceptance-review.mjs` (plan + diff + ADR/BDR acceptance review).
    - **Hybrid `/swarm` + `agy` CLI execution:** Standalone runs execute `agy` steps headlessly via `agy --settings`; inside `/swarm`, `--execution-context swarm` yields `swarmHandoff: true` on `agy` segments so the coordinator spawns native `/swarm` reviewer workers with the authorized model slug and resumes at `--start-index` if needed. Steps on a worker provider are never handed to the swarm: the runner runs them itself.
@@ -150,7 +151,7 @@ Call these directly whenever you don't need a full multi-wave slice:
 
 | Command | When to use it |
 | :--- | :--- |
-| **`/ignis-onboarding`** | First-run setup or reconfiguring MCP broker servers, Memtrace, `reviewRouting`, plan review, update alerts, or worker providers. |
+| **`/ignis-onboarding`** | First-run setup or reconfiguring MCP broker servers, code intelligence, `reviewRouting`, plan review, update alerts, or worker providers. |
 | **`/ignis-project-setup`** | Detect the project stack, confirm the project brief, and bind per-project trackers and backlog. |
 | **`/ignis-bug-fix`** | Standalone bugs or regressions: failing repro test first (Red), root-cause trace, `attack-the-premise` after 2 failed attempts, minimal fix, runtime proof. |
 | **`/ignis-investigate`** | Read-only architectural questions or incident forensics (optionally parallelized), separating **Observed**, **Inferred**, and **Unknown** facts. |
@@ -229,6 +230,25 @@ How the broker behaves:
 - **Lifecycle.** `stop` ends the daemon, also one that hangs, waits for it and fails, naming its pid, if it survives. It also fails when it cannot confirm that the registered process is the daemon, and then leaves that process running and says what to do. The daemon is started with `--data-dir <dir>`, and the broker hard-kills only a daemon that serves the same data dir. Every `ignis-broker` command takes `--data-dir <dir>` (or `--data-dir=<dir>`), which wins over `IGNIS_BROKER_DATA`: `stop --data-dir <dir>` stops the daemon of that folder. The folder must be an absolute path; otherwise the command is refused, and nothing is started or stopped. A daemon started by an older version has no `--data-dir`: it is asked to shut down, and if it ignores that, end it by hand once. An explicit `restart` stops busy servers at once. A config change lets in-flight calls finish first. The daemon exits after `idleTimeoutSecs` (default 900) without traffic.
 - **Errors mask known secrets.** In errors the broker returns, including fallback errors, expanded `${VAR}` values, header values, URL credentials and query values, and every stdio `env` value are replaced with `***` when they are 4 or more characters long. `import-mcp --dry-run`, `trust` and `onboarding --probe` print server configs with every `env` and header value as `***REDACTED***` and URLs without credentials or query; `discover-mcp` prints only server names and flags.
 
+### Code Intelligence
+
+A code-intelligence server tells the agents which code uses a function, where text search only finds words. You choose once per computer, in the setup or in Settings of the Ignis Workers panel, in `/ignis-onboarding` (Q2), or with the commands below:
+
+- **A server you already have**, such as Memtrace, Serena or your own `mcpls`. It is used as you configured it. When it is only in your MCP settings, it is first registered in the broker, with one instance per workspace.
+- **[mcpls](https://github.com/bug-ops/mcpls), set up by the plugin.** It connects the agents to the language servers of your computer. The plugin writes `~/.ignis-broker/mcpls.toml` (a file that differs is kept as `mcpls.toml.bak`), registers the program and checks that it answers. When the check fails, everything is put back. When the program was moved or its registration was turned off, set it up again in the same way.
+- **None.** The agents search text. Registered servers stay registered.
+
+| Command | What it does |
+| :--- | :--- |
+| `node scripts/ignis-broker.mjs code-intelligence [--json]` | Shows the choice, the servers that were found, and how to install mcpls when it is missing |
+| `node scripts/ignis-broker.mjs code-intelligence --use <server>` | Uses a server you already have |
+| `node scripts/ignis-broker.mjs code-intelligence --set-up-mcpls` | Sets up mcpls, checks it and uses it |
+| `node scripts/ignis-broker.mjs code-intelligence --none` | Uses no server |
+
+With mcpls set up by the plugin, each project is checked for the language servers it needs: in `/ignis-project-setup`, after the approval of a plan for a new project or of one that adds a language, and once at session start when a new language appears. To check by hand: `node <plugin-root>/scripts/ignis-project.mjs languages [--stack TypeScript,Go] [--json]`. To stop the question in one project, add `--answer never`.
+
+The plugin installs nothing, neither mcpls nor a language server: it shows the command, and you run it. The choice is saved in `onboarding.json` (`codeIntelligence.server`). Language servers can run code of the project they open: see [SECURITY.md](SECURITY.md) and [ADR-066](docs/adr/ADR-066-code-intelligence-by-a-language-server.md).
+
 ### Unified Ignis Workers Mission Control & Opt-In ACP Workers
 The existing `ignis-swarm_broker` MCP server powers the unified Ignis Workers Mission Control side panel (`ui://ignis-swarm/workers.html`), opened automatically via `worker_board` in `/swarm` Phase 1 (also when plugin workers are off or no provider key is set). It brings three execution sources into one zero-external-URL, zero-`innerHTML` `aux_pane`:
 
@@ -304,7 +324,7 @@ node "<plugin-root>/scripts/ignis-workers.mjs" spawn --id <id> --task "<text>" -
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |
 | :--- | :--- |
-| **`SessionStart`** | Prompts first-run onboarding; offers project setup when the project has none; injects `[ignis-swarm][Phase 4 Review Routing]` notices (including a one-line legacy `reviewRouting.strategy` migration notice while a legacy strategy is still stored) and, for `strategy: "chain"` or `headless_always` (plus a one-line notice while a strategy removed in v1.3.0 is still stored), `[ignis-swarm][Phase 0 Plan Review]` (main session only); reports how many key files changed since the project brief was last checked; points at `.ignis-swarm/project-brief.md` for a local brief, only when git tracks nothing under `.ignis-swarm/`; reports the number of open local backlog items; surfaces active `.ignis-swarm/active/manifest.json` state with the plan's age and an ask-before-resuming hint (including greenfield dirs containing only `.ignis-swarm/`), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, checks opt-in Memtrace health, and surfaces opt-in update alerts when enabled. |
+| **`SessionStart`** | Prompts first-run onboarding; offers project setup when the project has none; injects `[ignis-swarm][Phase 4 Review Routing]` notices (including a one-line legacy `reviewRouting.strategy` migration notice while a legacy strategy is still stored) and, for `strategy: "chain"` or `headless_always` (plus a one-line notice while a strategy removed in v1.3.0 is still stored), `[ignis-swarm][Phase 0 Plan Review]` (main session only); reports how many key files changed since the project brief was last checked; points at `.ignis-swarm/project-brief.md` for a local brief, only when git tracks nothing under `.ignis-swarm/`; reports the number of open local backlog items; surfaces active `.ignis-swarm/active/manifest.json` state with the plan's age and an ask-before-resuming hint (including greenfield dirs containing only `.ignis-swarm/`), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, checks opt-in Memtrace health, names once a language of the project without a language server (only when mcpls was set up by the plugin), and surfaces opt-in update alerts when enabled. |
 | **`PreToolUse`** (`run_command\|invoke_subagent\|swarm`) | Enforces Phase 4 fallback-chain routing (blocks un-routed `invoke_subagent` Phase 4 reviewer calls, blocks unauthorized `swarm` `add`/`model` reviewer spawns until `swarm_handoff` is recorded for the current `HEAD`, and rejects refused reviewer models: every Gemini model except Neon and Carbon). Refuses a `swarm` `add` without `model` or with `inherit` (except for a worker named `monitor`), and a refused reviewer model on a worker whose name marks it as a verifier or reviewer. Also blocks `--no-verify`, plain force-push to `main`/`master`, `git reset --hard`, and destructive root deletions; asks confirmation before other force pushes, `git clean -f`, or `ignis-update.mjs install`. |
 | **`PostToolUse`** | Logs lightweight per-conversation JSONL audit entries (`~/.ignis-broker/audit/<id>.jsonl`) and tags test executions. |
 | **`PostInvocation`** | Deterministic `compaction-watch.mjs` monitors active transcript size (default `550 KB`) and prompts a pre-filled `/compact` checkpoint. |
@@ -324,7 +344,7 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 | **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)** | Adaptive `/plan` (3 archetypes plus Split Gate, mode selection, Phase 0.5 `.ignis-swarm/`), 5-field nuclear briefs, cache-preserving escalation, compaction checkpoints |
 | **[TDD/BDD & Audit Documentation](https://github.com/magalz/ignis-swarm/wiki/TDD-BDD-and-Audit-Documentation)** | BDD+TDD loop, anti-Goodhart rules, mutation testing, ADR/BDR templates, tracker profiles |
 | **[Blind Review & Final Audit](https://github.com/magalz/ignis-swarm/wiki/Blind-Review-and-Final-Audit)** | `@verifier`, `blind-edge-hunter`, `@acceptance-auditor`, `run-blind-review.mjs`, `run-acceptance-review.mjs` & `run-plan-review.mjs` (fallback chains across Claude, Codex, `agy` & worker providers) |
-| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, the Ignis Workers panel, all 15 CLI commands, config precedence, `.env` secrets, spill-to-file |
+| **[Resilient MCP Broker](https://github.com/magalz/ignis-swarm/wiki/Resilient-MCP-Broker)** | Architecture, 4 meta-tools, the Ignis Workers panel, all 16 CLI commands, config precedence, `.env` secrets, spill-to-file |
 | **[Lifecycle Hooks & Guardrails](https://github.com/magalz/ignis-swarm/wiki/Lifecycle-Hooks-and-Guardrails)** | Exact rules for all 5 hooks, audit logs, and all environment variables |
 | **[Architecture, Troubleshooting & FAQ](https://github.com/magalz/ignis-swarm/wiki/Architecture-Troubleshooting-and-FAQ)** | 8 engineering principles, ADR index, common issues & fixes, FAQ |
 

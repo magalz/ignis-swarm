@@ -1153,7 +1153,7 @@
     return rpcRequest("tools/call", { name, arguments: args }, timeoutMs).then(rejectErrorResult);
   }
 
-  const READING_ACTIONS = ["read", "detect", "models"];
+  const READING_ACTIONS = ["read", "detect", "models", "code_status"];
 
   async function callSettings(action, args, timeoutMs) {
     const token = document.querySelector('meta[name="ignis-panel-token"]').getAttribute("content");

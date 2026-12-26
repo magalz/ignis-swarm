@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { postToDaemon, runMcpBridge } from "./broker/bridge.mjs";
+import { codeIntelligenceStatus, setUpMcpls, useServer } from "./broker/code-intelligence-setup.mjs";
 import {
   BROKER_VERSION,
   addHttpServer,
@@ -34,6 +35,7 @@ import {
   trustLocalConfig,
 } from "./broker/trust.mjs";
 
+const FAILED_EXIT_MS = 1000;
 const ENTRY_SCRIPT = fileURLToPath(import.meta.url);
 const BOOLEAN_FLAGS = new Set([
   "json",
@@ -47,6 +49,8 @@ const BOOLEAN_FLAGS = new Set([
   "list",
   "skip",
   "reset",
+  "none",
+  "set-up-mcpls",
   "version",
   "help",
 ]);
@@ -231,6 +235,7 @@ async function cmdStatus({ home, dataDir, cwd, asJson }) {
         `  ${s.name} [${s.transport}, ${s.primarySource}] state=${s.state} active=${s.activeWorkspaces}`
       );
     }
+    for (const c of res.calls || []) console.log(`  ${c.server}/${c.tool} calls=${c.count}`);
   }
 }
 
@@ -402,6 +407,39 @@ async function cmdOnboarding({ home, dataDir, flags, cwd }) {
   throw new Error("usage: ignis-broker onboarding (--get | --probe [--cwd <dir>] | --save '<json>' | --save-file <path> | --stdin | --skip | --reset)");
 }
 
+function codeIntelligenceLines({ server, managed, mcpls, found }) {
+  const again = "yes, but it is turned off or its program is gone; set it up again: ignis-broker code-intelligence --set-up-mcpls";
+  const registration = mcpls.isSetUp ? "yes" : again;
+  const lines = [
+    `code intelligence: ${server ?? "none"}`,
+    `found: ${found.map(({ name, kind }) => `${name} (${kind})`).join(", ") || "no server"}`,
+    `mcpls set up by the plugin: ${managed ? registration : "no"}`,
+    `mcpls program: ${mcpls.path ?? "not found"}`,
+  ];
+  if (!mcpls.available) lines.push(`to install mcpls: ${mcpls.install.command}`, mcpls.install.note);
+  return lines;
+}
+
+async function changeCodeIntelligence({ home, dataDir, flags }) {
+  if (flags["set-up-mcpls"]) return setUpMcpls({ home, dataDir });
+  if (flags.none) return useServer({ home, dataDir, server: null });
+  return useServer({ home, dataDir, server: flags.use });
+}
+
+async function cmdCodeIntelligence({ home, dataDir, flags, asJson }) {
+  const changes = [flags.use !== undefined, flags["set-up-mcpls"], flags.none].filter(Boolean).length;
+  if (changes > 1 || flags.use === true) {
+    throw new Error("usage: ignis-broker code-intelligence [--use <server> | --set-up-mcpls | --none] [--json]");
+  }
+  if (changes === 0) {
+    const status = codeIntelligenceStatus({ home, dataDir });
+    console.log(asJson ? JSON.stringify(status, null, 2) : codeIntelligenceLines(status).join("\n"));
+    return;
+  }
+  const answer = await changeCodeIntelligence({ home, dataDir, flags });
+  console.log(asJson ? JSON.stringify(answer, null, 2) : answer.message);
+}
+
 const COMMANDS = {
   trust: cmdTrust,
   daemon: cmdDaemon,
@@ -418,6 +456,7 @@ const COMMANDS = {
   "add-http-mcp": cmdAddHttpMcp,
   "unregister-mcp": cmdUnregisterMcp,
   onboarding: cmdOnboarding,
+  "code-intelligence": cmdCodeIntelligence,
 };
 
 async function main() {
@@ -446,7 +485,7 @@ async function main() {
     console.log(
       [
         `ignis-broker ${BROKER_VERSION} — resilient local MCP broker daemon`,
-        "Commands: trust [--cwd <dir>] [--revoke [--file <path>] | --list] [--json] | list | describe | call | status | restart | stop | daemon | mcp-bridge | import-mcp | discover-mcp | register-mcp | add-http-mcp | unregister-mcp | onboarding",
+        "Commands: trust [--cwd <dir>] [--revoke [--file <path>] | --list] [--json] | list | describe | call | status | restart | stop | daemon | mcp-bridge | import-mcp | discover-mcp | register-mcp | add-http-mcp | unregister-mcp | onboarding | code-intelligence [--use <server> | --set-up-mcpls | --none] [--json]",
       ].join("\n")
     );
     return;
@@ -459,5 +498,6 @@ async function main() {
 
 main().catch((err) => {
   console.error(`error: ${err.message || String(err)}`);
-  process.exit(1);
+  process.exitCode = 1;
+  setTimeout(() => process.exit(1), FAILED_EXIT_MS).unref();
 });

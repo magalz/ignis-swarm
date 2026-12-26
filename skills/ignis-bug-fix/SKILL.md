@@ -8,7 +8,7 @@ description: On-demand playbook for standalone bugs or regressions outside a ful
 Use for standalone bugs or regressions when a full multi-wave slice is unnecessary.
 
 ## Steps
-1. **Targeted Localization:** Trace callers, callees, and blast radius using symbol search (and connected code-intelligence MCPs if available) plus relevant `docs/adr/INDEX.md` / `docs/bdr/INDEX.md` entries before editing.
+1. **Targeted Localization:** Trace callers, callees, and blast radius using symbol search and the code-intelligence server (if any; see `ignis-broker/references/code-intelligence.md`) plus relevant `docs/adr/INDEX.md` / `docs/bdr/INDEX.md` entries before editing.
 2. **Mandatory Failing Repro (Red):** Write a minimal automated test (or reproducible command) that **fails on the current HEAD** and proves the exact symptom. Never edit production code before observing the failure.
 3. **Root Cause (`fix-root-causes`):** Trace the symptom to the first place the invariant breaks. A defensive guard is only valid if the state is genuinely legitimate.
 4. **Escalation Guard (`attack-the-premise`):** If 2 fixes sharing an assumption fail the repro gate, **stop**. Write down the shared premise explicitly and test that premise directly before attempting fix #3.

@@ -8,9 +8,10 @@ import {
   listBacklogItems,
 } from "./lib/backlog.mjs";
 import { assertAllowedFlags, output, parseFlags, resolveCwd } from "./lib/cli-args.mjs";
-import { isMainModule, isPlainObject, stripBom } from "./lib/common.mjs";
+import { LANGUAGES, checkLanguages, findPrograms } from "./lib/code-intelligence.mjs";
+import { boundedEcho, isMainModule, isPlainObject, isQuotablePath, pluginScript, stripBom } from "./lib/common.mjs";
 import { briefPathFor, isBriefTracked, MAX_BRIEF_BYTES, SHARED_BRIEF_PATH, writeBrief } from "./lib/project-brief.mjs";
-import { compareFingerprint, computeFingerprint, detectProject } from "./lib/project-detect.mjs";
+import { compareFingerprint, computeFingerprint, countLanguages, detectProject, listTrackedFiles } from "./lib/project-detect.mjs";
 import {
   PROJECT_STATE_FILE,
   listTrackedStateFiles,
@@ -20,11 +21,12 @@ import {
 } from "./lib/project-state.mjs";
 import { WORKSPACE_STATE_DIR, assertContainedEntry, resolveWorkspaceRoot } from "./lib/workspace-state.mjs";
 import { parseJsonSafely } from "./broker/trust.mjs";
+import { codeIntelligenceStatus } from "./broker/code-intelligence-setup.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { loadOnboardingState } from "./broker/onboarding.mjs";
 
 const BOOLEAN_FLAGS = new Set(["json", "help", "stdin"]);
-const VALUE_FLAGS = new Set(["cwd", "file", "location", "title", "source", "notes-file", "status", "reason", "ref"]);
+const VALUE_FLAGS = new Set(["cwd", "file", "location", "title", "source", "notes-file", "status", "reason", "ref", "stack", "answer"]);
 const COMMAND_FLAGS = {
   "write-brief": new Set(["file", "location", "cwd", "json", "help"]),
   "mark-fresh": new Set(["cwd", "json", "help"]),
@@ -32,6 +34,8 @@ const COMMAND_FLAGS = {
   detect: new Set(["cwd", "json", "help"]),
   save: new Set(["file", "stdin", "cwd", "json", "help"]),
   skip: new Set(["cwd", "json", "help"]),
+  languages: new Set(["stack", "answer", "cwd", "json", "help"]),
+  "language-notice": new Set(["cwd", "help"]),
 };
 const BACKLOG_FLAGS = {
   add: new Set(["title", "source", "notes-file", "json", "cwd"]),
@@ -46,6 +50,13 @@ const TRACKED_STATE_ERROR =
 const TRACKED_READ_ERROR =
   "git tracks files under .ignis-swarm/ (or git failed); project state is ignored";
 const BACKLOG_USAGE = "usage: ignis-project backlog add|list|close [options]";
+const LANGUAGES_USAGE = "usage: ignis-project languages [--stack a,b] [--answer shown|later|never] [--cwd <dir>] [--json]";
+const LANGUAGE_ANSWERS = new Set(["shown", "later", "never"]);
+const NO_ANSWERS = { never: false, answered: [] };
+const SMALL_PROJECT_FILES = 10;
+const MIN_LANGUAGE_FILES = 3;
+const DETECT_TIMEOUT_MS = 5000;
+const NOTICE_BUDGET_MS = 1200;
 
 const USAGE = [
   "usage: ignis-project <command> [options]",
@@ -53,6 +64,8 @@ const USAGE = [
   "  detect [--cwd <dir>] [--json]",
   "  save (--file <path> | --stdin) [--cwd <dir>] [--json]",
   "  skip [--cwd <dir>] [--json]",
+  "  languages [--stack a,b] [--answer shown|later|never] [--cwd <dir>] [--json]",
+  "  language-notice [--cwd <dir>]   (for the session start: names a new language without a program, once)",
   "  backlog add --title <text> --source plan|review|swarm|user [--notes-file <path>] [--cwd <dir>] [--json]",
   "  backlog list [--status open|done|dropped|moved|all] [--cwd <dir>] [--json]",
   "  backlog close <id> --reason done|dropped|moved [--ref <text>] [--cwd <dir>] [--json]",
@@ -217,6 +230,117 @@ function cmdSkip(flags) {
   return 0;
 }
 
+function detectLanguageIds(root, timeoutMs) {
+  const counts = countLanguages(listTrackedFiles(root, timeoutMs) ?? []);
+  const total = counts.reduce((sum, { files }) => sum + files, 0);
+  const minimum = total < SMALL_PROJECT_FILES ? 1 : MIN_LANGUAGE_FILES;
+  const names = new Set(counts.filter(({ files }) => files >= minimum).map(({ name }) => name));
+  return LANGUAGES.filter(({ detectName }) => names.has(detectName)).map(({ id }) => id);
+}
+
+function parseStack(text) {
+  const names = text.split(",").map((name) => name.trim()).filter(Boolean);
+  const isNamed = ({ id, label }, name) => [id, label.toLowerCase()].includes(name.toLowerCase());
+  return {
+    ids: LANGUAGES.filter((language) => names.some((name) => isNamed(language, name))).map(({ id }) => id),
+    unknown: names.filter((name) => !LANGUAGES.some((language) => isNamed(language, name))),
+  };
+}
+
+function recordAnswer(cwd, { never = false, ids = [], isAllowed = () => true }) {
+  const { state } = readProjectState(cwd);
+  if (state === null) throw new Error("project setup has not run here, so the answer was not saved");
+  const current = state.codeIntelligence ?? NO_ANSWERS;
+  if (!isAllowed(state)) return { answers: current, added: [] };
+  const added = ids.filter((id) => !current.answered.includes(id));
+  const answers = { never: current.never || never, answered: [...current.answered, ...added] };
+  if (answers.never !== current.never || added.length > 0) writeProjectState(cwd, { codeIntelligence: answers });
+  return { answers, added };
+}
+
+function languageServerChoice() {
+  const home = brokerHome();
+  const { server, managed, mcpls } = codeIntelligenceStatus({ home, dataDir: brokerDataDir(home) });
+  if (server === null) return { enabled: false, reason: "no code-intelligence server is chosen." };
+  if (server !== "mcpls") return { enabled: false, reason: `the chosen server is ${server}, and it has its own list of languages.` };
+  if (!managed) return { enabled: false, reason: "mcpls runs with your own configuration." };
+  if (!mcpls.isSetUp) {
+    return { enabled: false, reason: "mcpls is turned off or its program is gone. Set it up again: ignis-broker code-intelligence --set-up-mcpls" };
+  }
+  return { enabled: true, reason: null };
+}
+
+function languageLines({ status, label, reason, install }) {
+  if (status === "ready") return [`${label}: ready`];
+  return [`${label}: ${status}. ${reason}`, `  install: ${install.command}`, ...(install.note ? [`  note: ${install.note}`] : [])];
+}
+
+async function cmdLanguages(flags, positional) {
+  if (positional.length !== 1 || (flags.answer !== undefined && !LANGUAGE_ANSWERS.has(flags.answer))) {
+    throw new Error(LANGUAGES_USAGE);
+  }
+  const cwd = resolveCwd(flags);
+  const root = resolveWorkspaceRoot(cwd);
+  const { ids, unknown } = flags.stack === undefined ? { ids: null, unknown: [] } : parseStack(flags.stack);
+  const languageIds = () => ids ?? detectLanguageIds(root, DETECT_TIMEOUT_MS);
+  const unknownLines = unknown.length === 0 ? [] : [`Not in the list, so not checked: ${unknown.map((name) => boundedEcho(name)).join(", ")}`];
+
+  if (flags.answer !== undefined) {
+    assertStateWritable(root);
+    const { answers } = recordAnswer(cwd, flags.answer === "never" ? { never: true } : { ids: languageIds() });
+    output(Boolean(flags.json), answers, [
+      `answered: ${listOrNone(answers.answered)}`,
+      `never ask: ${answers.never ? "yes" : "no"}`,
+      ...unknownLines,
+    ]);
+    return 0;
+  }
+
+  const state = listTrackedStateFiles(root)?.length === 0 ? readProjectState(cwd).state : null;
+  const { never } = state?.codeIntelligence ?? NO_ANSWERS;
+  const { enabled, reason } = languageServerChoice();
+  const languages = enabled ? await checkLanguages(languageIds()) : [];
+  const found = languages.length === 0 ? ["No language of the list was found."] : languages.flatMap(languageLines);
+  const lines = enabled ? [...found, ...unknownLines] : [`Nothing was checked: ${reason}`];
+  output(Boolean(flags.json), { enabled, never, languages }, lines);
+  return 0;
+}
+
+function languageNotice(cwd) {
+  const inTime = (run) => {
+    const timeoutMs = Math.floor(NOTICE_BUDGET_MS - performance.now());
+    return timeoutMs > 0 ? run(timeoutMs) : null;
+  };
+  const isAllowed = (state) => state?.setup === "done" && !state.codeIntelligence?.never;
+  const { root, state } = readProjectState(cwd);
+  if (!isAllowed(state) || !languageServerChoice().enabled) return null;
+  if (inTime((timeoutMs) => listTrackedStateFiles(root, { timeoutMs }))?.length !== 0) return null;
+
+  const programs = findPrograms(inTime((timeoutMs) => detectLanguageIds(root, timeoutMs)) ?? []).filter(({ found }) => !found);
+  const ids = inTime(() => recordAnswer(cwd, { ids: programs.map(({ id }) => id), isAllowed }).added) ?? [];
+  if (ids.length === 0) return null;
+  const missing = programs.filter(({ id }) => ids.includes(id));
+
+  const names = new Intl.ListFormat("en").format(missing.map(({ label }) => label));
+  const installs = missing
+    .map(({ label, install }) => `${label}: \`${install.command}\`${install.note ? ` (${install.note})` : ""}`)
+    .join("; ");
+  const cwdFlag = isQuotablePath(root) ? ` --cwd "${root}"` : "";
+  return (
+    `[ignis-swarm][Code Intelligence] No language server was found for ${names}: without stopping the user's request, ask the user once whether to install it, ` +
+    `show the command for the user to run (${installs}), and record the answer (shown, later, or never for no more questions in this project) with: ` +
+    `node "${pluginScript("ignis-project.mjs")}" languages --stack ${ids.join(",")} --answer shown${cwdFlag}`
+  );
+}
+
+function cmdLanguageNotice(flags) {
+  try {
+    const notice = languageNotice(resolveCwd(flags));
+    if (notice) process.stdout.write(`${notice}\n`);
+  } catch {}
+  return 0;
+}
+
 function cmdBacklogAdd(flags, positional) {
   const cwd = resolveCwd(flags);
   if (positional.length !== 2) {
@@ -354,7 +478,7 @@ function cmdStatus(flags) {
   return 0;
 }
 
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   const { positional, flags } = parseFlags(argv, {
     booleanFlags: BOOLEAN_FLAGS,
     valueFlags: VALUE_FLAGS,
@@ -370,6 +494,8 @@ export function main(argv = process.argv.slice(2)) {
   if (command === "detect") return cmdDetect(flags);
   if (command === "save") return cmdSave(flags);
   if (command === "skip") return cmdSkip(flags);
+  if (command === "languages") return cmdLanguages(flags, positional);
+  if (command === "language-notice") return cmdLanguageNotice(flags);
   if (command === "backlog") return cmdBacklog(flags, positional);
   if (command === "write-brief") return cmdWriteBrief(flags);
   if (command === "mark-fresh") return cmdMarkFresh(flags);
@@ -380,7 +506,7 @@ export function main(argv = process.argv.slice(2)) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    process.exitCode = main();
+    process.exitCode = await main();
   } catch (err) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 1;

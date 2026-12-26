@@ -159,3 +159,16 @@ test("skills/ignis-project-setup handles reconfigure after skip and missing brie
     `skills/${SETUP_SKILL}/SKILL.md must set setup to done when reconfiguring without write-brief`
   );
 });
+
+test("skills/ignis-project-setup checks the language servers after the detection and records the answer after the save", () => {
+  const content = readSkill(SETUP_SKILL);
+  const places = [
+    'node "<cli>" detect --json --cwd "<root>"',
+    'node "<cli>" languages --json --cwd "<root>"',
+    'node "<cli>" save --file <tmp.json> --cwd "<root>"',
+    'node "<cli>" languages --stack <ids> --answer <answer> --cwd "<root>"',
+  ].map((command) => content.indexOf(command));
+  assert.ok(places.every((place, index) => place > (places[index - 1] ?? -1)), `missing or in another order: ${places}`);
+  assert.ok(content.includes("Never install a language server yourself"));
+  assert.ok(content.includes("the ids of the `missing` or `broken` languages you asked about, never the `unknown` ones"));
+});

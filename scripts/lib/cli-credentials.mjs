@@ -1,7 +1,23 @@
+import { redactSecrets } from "../../hooks/post-tool-use.mjs";
+
+const WORKING_DIR_VARIABLES = new Set(["PWD", "OLDPWD"]);
+const PLAIN_VALUE = /^(?:true|false|null|none|[+-]?\d+)$/i;
 const KEY_VARIABLES = new Map([
   ["claude", ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]],
   ["codex", ["CODEX_API_KEY"]],
 ]);
+
+function hasSecretName(name) {
+  const assignment = `${name}=x`;
+  return !WORKING_DIR_VARIABLES.has(name.toUpperCase()) && redactSecrets(assignment) !== assignment;
+}
+
+export function secretVariableValues(env = process.env) {
+  return Object.entries(env)
+    .filter(([name]) => hasSecretName(name))
+    .map(([, value]) => value.trim())
+    .filter((value) => value && !PLAIN_VALUE.test(value));
+}
 
 export function keyVariableOf(provider, env = process.env) {
   return KEY_VARIABLES.get(provider)?.find((name) => env[name]?.trim()) ?? null;

@@ -15,10 +15,12 @@ import {
 export const PROJECT_STATE_FILE = "project.json";
 export const VALID_PROJECT_TRACKER_KINDS = new Set(["github", "gitlab", "linear", "itsaplan", "other"]);
 
-const TOP_LEVEL_KEYS = new Set(["version", "setup", "updatedAt", "brief", "fingerprint", "trackers", "backlog"]);
+const TOP_LEVEL_KEYS = new Set(["version", "setup", "updatedAt", "brief", "fingerprint", "trackers", "backlog", "codeIntelligence"]);
 const TRACKER_MCP_SERVER_RE = /^[^\s\x00-\x1f\x7f]{1,64}$/;
 const TRACKER_REF_RE = /^[^\x00-\x1f\x7f]{1,200}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const LANGUAGE_ID_RE = /^[a-z][a-z0-9+#.-]{0,31}$/;
+const MAX_ANSWERED = 50;
 
 function fail(field, detail) {
   const suffix = detail === undefined ? "" : `: ${detail}`;
@@ -86,6 +88,20 @@ function validateTrackers(raw) {
   });
 }
 
+function validateCodeIntelligence(raw) {
+  if (!isPlainObject(raw)) fail("codeIntelligence", "expected an object");
+  for (const key of Object.keys(raw)) {
+    if (key !== "never" && key !== "answered") unknownField(`codeIntelligence.${key}`);
+  }
+  if (typeof raw.never !== "boolean") fail("codeIntelligence.never", boundedEcho(raw.never));
+  if (!Array.isArray(raw.answered)) fail("codeIntelligence.answered", "expected an array");
+  if (raw.answered.length > MAX_ANSWERED) fail("codeIntelligence.answered", `at most ${MAX_ANSWERED} entries`);
+  for (const [index, id] of raw.answered.entries()) {
+    if (typeof id !== "string" || !LANGUAGE_ID_RE.test(id)) fail(`codeIntelligence.answered[${index}]`, boundedEcho(id));
+  }
+  return { never: raw.never, answered: [...raw.answered] };
+}
+
 export function validateProjectState(raw) {
   if (!isPlainObject(raw)) throw new Error("project.json: expected an object");
   for (const key of Object.keys(raw)) {
@@ -111,6 +127,7 @@ export function validateProjectState(raw) {
     fingerprint,
     trackers,
     backlog: raw.backlog,
+    ...(raw.codeIntelligence === undefined ? {} : { codeIntelligence: validateCodeIntelligence(raw.codeIntelligence) }),
   };
 }
 
