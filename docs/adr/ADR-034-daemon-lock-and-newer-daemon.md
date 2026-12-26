@@ -64,5 +64,5 @@ A stale `daemon.lock` was removed by renaming it. With three processes, 16 of 33
 
 ## Verification & Links
 - **Code / Contracts:** `scripts/broker/lifecycle.mjs` (`acquireLock`, `claimLockRemoval`, `removeLock`, `isReusable`, `ensureDaemon`, `stopDaemon`, `pidIdentity`, `isSameFolder`, `folderIdentity`)
-- **Tests:** `tests/broker-lifecycle.test.mjs`, `tests/update-cli.test.mjs`
+- **Tests:** `tests/broker-lifecycle.test.mjs`, `tests/broker-data-folder.test.mjs`, `tests/update-cli.test.mjs`
 - **Tracker:** AGYSWM-206, AGYSWM-219, AGYSWM-251, AGYSWM-261, AGYSWM-265, AGYSWM-270, AGYSWM-271
