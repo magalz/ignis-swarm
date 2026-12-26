@@ -13,6 +13,7 @@ import {
   reviewChainHash,
   reviewStatePath,
 } from "./broker/review-state.mjs";
+import { keyNotices, withKeyVariable } from "./lib/cli-credentials.mjs";
 import { isMainModule } from "./lib/common.mjs";
 import {
   collectChanges,
@@ -39,6 +40,7 @@ import {
   noVerdictReason,
   parseTimeoutMs,
   parseVerdict,
+  readPlanOnly,
   runSmokeTest,
   runSmokeTestAsync,
 } from "./lib/headless-cli.mjs";
@@ -432,6 +434,7 @@ function buildBlindStepInvocation(step, diff, opts) {
         cwd: opts.cwd,
         input: `${BLIND_REVIEW_PROMPT}\n\n${diff}`,
         timeoutMs: opts.timeoutMs,
+        planOnly: opts.planOnly,
       },
     };
   }
@@ -448,6 +451,7 @@ function buildBlindStepInvocation(step, diff, opts) {
       cwd: opts.cwd,
       input: diff,
       timeoutMs: opts.timeoutMs,
+      planOnly: opts.planOnly,
     },
   };
 }
@@ -585,7 +589,7 @@ function resolveBlindExecution(rawOpts) {
     if (executionBackendOf({ provider: opts.backend }) === "agy" && !opts.model) {
       throw new Error(`--smoke-test with --backend ${opts.backend} requires --model <slug>`);
     }
-    return { smokeOptions: opts };
+    return { smokeOptions: { ...opts, planOnly: readPlanOnly() } };
   }
 
   validateBaseRef(opts.base);
@@ -629,6 +633,8 @@ function resolveBlindExecution(rawOpts) {
   } else {
     steps = resolveOverrideSteps(opts, configuredSteps);
   }
+  opts.planOnly = onboarding.externalCli.planOnly;
+  steps = steps.map((step) => withKeyVariable(step, opts.planOnly));
 
   const extracted = extractGitDiff(opts.base, opts.cwd);
   if (extracted.failure) {
@@ -846,6 +852,7 @@ async function main() {
   } finally {
     process.off("SIGTERM", onSigterm);
   }
+  if (!opts.json) process.stderr.write(keyNotices(result.attempts));
   process.stdout.write(formatBlindCliOutput(opts, result));
   if (result.stateError) {
     process.stderr.write(

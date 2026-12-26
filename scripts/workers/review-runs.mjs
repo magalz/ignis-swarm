@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { MAX_SCANNED_CHARS, redactSecrets } from "../../hooks/post-tool-use.mjs";
+import { keyVariableField } from "../lib/cli-credentials.mjs";
 import { isPlainObject, pause } from "../lib/common.mjs";
 import { isProviderStep } from "../lib/review-chain.mjs";
 import {
@@ -395,6 +396,7 @@ function toWorkerSummary(record) {
     providerLabel: PROVIDERS.get(provider)?.label ?? provider,
     model,
     effort: normalizeStep(currentAttempt).effort ?? currentStep?.effort ?? null,
+    ...keyVariableField(lastAttempt),
     state,
     repoRoot: typeof record.repoRoot === "string" ? record.repoRoot : null,
     headSha: typeof record.headSha === "string" ? record.headSha : null,
@@ -608,6 +610,7 @@ export function createReviewRunRecorder({
       durationMs: null,
       startedAt: ts,
       finishedAt: null,
+      ...keyVariableField(step),
     });
     pushEvent("step_start", { stepIndex: idx, provider, model, effort });
     flushImmediate();
@@ -679,6 +682,7 @@ export function createReviewRunRecorder({
         durationMs: dur,
         startedAt: ts,
         finishedAt: ts,
+        ...keyVariableField(step),
       });
     }
 

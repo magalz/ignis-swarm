@@ -18,7 +18,7 @@
   const KEY_STATES = { none: "No key", file: "Key saved", environment: "Key set in the environment" };
   const SECTION_KEYS = {
     workers: ["workers"],
-    review: ["reviewRouting"],
+    review: ["reviewRouting", "externalCli"],
     plan: ["planReview"],
     more: ["memtrace", "executionModes", "updateAlerts", "compaction"],
   };
@@ -1128,7 +1128,18 @@
   }
 
   function reviewSection() {
-    return [draftChain("reviewRouting")];
+    return [
+      draftChain("reviewRouting"),
+      toggle({
+        label: "Use my plan only",
+        hint: "Claude Code and Codex steps ignore API keys set on this computer, so a review never bills them.",
+        checked: draft.externalCli.planOnly,
+        onChange: (planOnly) => {
+          draft.externalCli = { planOnly };
+          onDraftChange();
+        },
+      }),
+    ];
   }
 
   function planSection() {

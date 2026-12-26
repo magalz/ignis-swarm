@@ -1061,6 +1061,7 @@
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
   const VIEWS = ["workers", "swarm", "settings"];
+  const KEY_VARIABLES = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CODEX_API_KEY"];
 
   let activeView = "workers";
   const snapshotListeners = [];
@@ -1467,6 +1468,10 @@
     return hasOtherWorkers ? "No workers match the selected filter." : "No active workers.";
   }
 
+  function mayBillText(holder) {
+    return holder && KEY_VARIABLES.includes(holder.keyVariable) ? "may bill " + holder.keyVariable : "";
+  }
+
   function getWorkerCapabilities(worker) {
     if (!worker || typeof worker !== "object") {
       return { send: false, cancel: false, stop: false, applyDiff: false, openFiles: false };
@@ -1787,6 +1792,7 @@
         if (Number.isFinite(usage.estimatedCostUsd) || usage.costIncomplete) {
           metaParts.push(formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete));
         }
+        metaParts.push(mayBillText(worker));
       }
 
       meta.textContent = metaParts.filter(Boolean).join(" · ");
@@ -1903,7 +1909,7 @@
         const right = document.createElement("span");
         const waiting = isCurrent ? "current" : "pending";
         const stepStatus = att && att.status ? String(att.status) : isActive ? waiting : "not run";
-        const rightParts = [stepStatus];
+        const rightParts = [stepStatus, mayBillText(att)].filter(Boolean);
         if (att && att.durationMs != null) {
           const attDur = formatDuration(att.durationMs);
           if (attDur) rightParts.push(attDur);

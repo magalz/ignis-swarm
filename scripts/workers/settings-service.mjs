@@ -48,6 +48,7 @@ const PATCH_KEYS = new Set([
   "planReview",
   "executionModes",
   "updateAlerts",
+  "externalCli",
   "workers",
 ]);
 const PATCH_FIELDS = new Set([
@@ -61,6 +62,7 @@ const PATCH_FIELDS = new Set([
   "model",
   "transcriptThresholdKb",
   "paidPlan",
+  "planOnly",
   "defaultModel",
   "defaultEffort",
   "maxWorkers",
