@@ -258,3 +258,7 @@ export function modelLines(providers) {
     ];
   });
 }
+
+export function findPlanModel() {
+  return {};
+}
