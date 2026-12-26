@@ -55,11 +55,12 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 - Every list has two groups, "Latest" and "Older versions". A model is latest until a newer version of the same name exists, whatever its age. The providers do not say this, so the panel reads the version in the name: a date or a size (`-20260514`, `-08-2024`, `-70b`) is not a version. A name without a version, or that it cannot compare, stays in "Latest".
 
 ### Drafts and polling
-- Settings keeps the changes in the panel until Save. Keys and MCP servers are saved at once.
+- Settings keeps the changes in the panel until Save. Keys, MCP servers and the code intelligence (its choice and the set-up of mcpls) are saved at once.
 - The panel reads the settings at its start and again when Settings is opened, and then shows a change made elsewhere if there is no draft. The polling of the workers stops while Settings is shown and never redraws it.
 
 ### The setup
-- One step per screen. It saves at the end, except keys and MCP servers. Skip setup saves that it was skipped.
+- One step per screen. It saves at the end, except keys, MCP servers and the set-up of mcpls, which are saved at once. Skip setup saves that it was skipped.
+- The choice of code intelligence is saved at the end too, right after the other answers: a damaged stored review chain refuses every save until the answers of the review steps replace it. When only this choice cannot be saved, the setup is done, and the last screen gives the reason and points to Settings.
 - It differs from `/ignis-onboarding`: it does not offer to trust a repository's broker config and does not set up a project's trackers. Both stay in the skills. It runs no smoke test.
 
 ## Consequences
