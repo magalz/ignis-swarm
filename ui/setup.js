@@ -603,7 +603,7 @@
         title: "Set up Ignis Swarm",
         lines: () => [
           "Short questions about MCP servers, code intelligence, workers, reviews and update alerts.",
-          "Keys, MCP servers and code intelligence are saved at once. Everything else is saved at the end.",
+          "Keys and MCP servers are saved at once, and so is mcpls when you choose “Set up”. Everything else is saved at the end.",
           saved.completed && "Your saved answers are filled in.",
         ],
         body: welcomeBody,
@@ -629,7 +629,7 @@
         lines: () => ["Agents can ask who uses a function, instead of reading many files.", "A program on this computer answers them. You choose it once for all projects."],
         body: codeBody,
         isDone: () => (code ? isCodePicked(code) : codeProblem !== null),
-        summary: () => (code ? (code.saved ?? "None") : "Not changed"),
+        summary: () => (code ? (code.picked ?? "None") : "Not changed"),
       },
       {
         id: "workers",
@@ -791,13 +791,6 @@
           return;
         }
       }
-      if (step.id === "code" && code && code.picked !== code.saved) {
-        const problem = await busy(() => store.changeCode(code, "code_use", { server: code.picked }), "Saving…");
-        if (problem) {
-          showError([errorLine(problem)]);
-          return;
-        }
-      }
       const shown = steps();
       const target = isEditing ? (shown.find(({ isDone }) => !isDone()) ?? shown.at(-1)) : shown[shown.indexOf(step) + 1];
       show(target.id);
@@ -856,8 +849,8 @@
       });
       const stop = button(isAgain ? "Close without saving" : "Skip", isAgain ? leave : skip);
       const text = isAgain
-        ? "Close the setup? Your new answers are not saved. Keys, MCP servers and code intelligence that are saved already stay."
-        : "Skip the setup? You can start it later in Settings. Keys, MCP servers and code intelligence that are saved already stay.";
+        ? "Close the setup? Your new answers are not saved. Keys, MCP servers and an mcpls that you set up here stay."
+        : "Skip the setup? You can start it later in Settings. Keys, MCP servers and an mcpls that you set up here stay.";
       corner.hidden = true;
       question.replaceChildren(el("div", { className: "settings-notice" }, [
           el("p", { text, attrs: { id: "setup-question-text" } }),
@@ -889,13 +882,25 @@
       };
     }
 
+    async function saveCode() {
+      if (!code || !isCodePicked(code) || code.picked === code.saved) return null;
+      try {
+        await store.changeCode(code, "code_use", { server: code.picked });
+        return null;
+      } catch (err) {
+        return errorText(err);
+      }
+    }
+
     async function save() {
       let answer;
+      let codeFailure;
       const problem = await busy(async () => {
         answer = await store.save(patchOf());
+        codeFailure = await saveCode();
       }, "Saving…");
       if (!problem) {
-        showDone(answer.notices);
+        showDone(answer.notices, codeFailure);
         return;
       }
       const named = FIELD_STEPS.find(([pattern]) => pattern.test(problem));
@@ -907,7 +912,7 @@
       showError([errorLine(problem), fix].filter(Boolean));
     }
 
-    function showDone(notices) {
+    function showDone(notices, codeFailure) {
       const heading = el("h3", { text: "Setup saved", attrs: { tabindex: "-1" } });
       const needsKey = answers.workers && !hasKey(answers.provider);
       const open = needsKey && providerOf(answers.provider).label + " has no key yet. No worker can start until you add one in Settings.";
@@ -916,6 +921,8 @@
         el("div", { className: "settings-page" }, [
           el("section", { className: "settings-card settings-stack setup-step" }, [
             heading,
+            codeFailure && errorLine("Your choice of code intelligence was not saved: " + codeFailure),
+            codeFailure && paragraph("You can make this choice in Settings, under “Code intelligence”."),
             ...[open || "You can change every answer in Settings.", ...notices].map(paragraph),
           ]),
           el("div", { className: "setup-nav" }, [
