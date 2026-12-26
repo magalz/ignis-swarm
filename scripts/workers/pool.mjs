@@ -887,6 +887,10 @@ export class WorkerPool {
     return boundSnapshotPayload(payload, MAX_SNAPSHOT_BYTES);
   }
 
+  workerPosts() {
+    return [];
+  }
+
   async shutdown() {
     this.#shuttingDown = true;
     if (this.#gatewayStartPromise) this.#trackClosing(this.#gatewayStartPromise);

@@ -16,6 +16,7 @@ import {
 import { readNativeSwarmSnapshot } from "./native-swarm.mjs";
 import { PROVIDERS, READY_PROVIDER_IDS } from "./providers/index.mjs";
 import { knownUsd, readReviewRunsSnapshot } from "./review-runs.mjs";
+import { buildSwarmFeed } from "./swarm-feed.mjs";
 
 const DEEPSEEK_ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
 const UNIFIED_ACTIVE_STATES = new Set(["starting", "working", "running", "waiting"]);
@@ -280,7 +281,7 @@ export class BoardAggregator {
     }
   }
 
-  async snapshot({ selectedId = null, swarmId = null, sourceFilter = "all", cwd = null } = {}) {
+  async snapshot({ selectedId = null, swarmId = null, sourceFilter = "all", cwd = null, posts = false } = {}) {
     const validatedFilter = validateSourceFilter(sourceFilter);
     const validatedSwarmId =
       swarmId !== undefined && swarmId !== null && String(swarmId).trim() !== ""
@@ -406,6 +407,7 @@ export class BoardAggregator {
       sourceFilter: validatedFilter,
       workers,
       selected,
+      ...(posts ? { feed: buildSwarmFeed() } : {}),
     };
 
     return boundSnapshotPayload(payload, this.#maxSnapshotBytes);
