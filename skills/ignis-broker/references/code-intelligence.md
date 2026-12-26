@@ -32,7 +32,7 @@ node "<broker-cli>" code-intelligence --json
 | Errors in a file | `get_diagnostics` | `file_path` |
 | Symbols by name | `workspace_symbol_search` | `query`; only after another call has started the language |
 
-- `file_path` is absolute, with `/` also on Windows. `line` and `character` start at 1.
+- `file_path` is absolute, with `/` also on Windows. `line` and `character` start at 1, in the arguments and in the answers: report the line of an answer as it is.
 - `symbol_name` works only in the file that **defines** the symbol. Find that file by text search, or give `line` and `character` of any use instead.
 - Several symbols with the same name: add `container` (the class or module) or `symbol_kind`.
 
