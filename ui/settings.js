@@ -367,12 +367,16 @@
   function codeOptions({ status, saved }) {
     const { managed, mcpls, found } = status;
     const names = found.map(({ name }) => name);
+    const hintOf = (name) => {
+      if (managed && !mcpls.isSetUp && name === "mcpls") return "It is turned off or its program is gone. It must be set up again: choose “Install mcpls”.";
+      return names.includes(name) ? null : "It was not found now.";
+    };
     const servers = [...new Set([...names, saved].filter(Boolean))].map((name) => ({
       value: name,
       label: managed && name === "mcpls" ? "mcpls, set up by Ignis" : "Use what I have: " + name,
-      hint: names.includes(name) ? null : "It was not found now.",
+      hint: hintOf(name),
     }));
-    const hasMcpls = managed ? mcpls.available : names.some((name) => name.toLowerCase() === "mcpls");
+    const hasMcpls = managed ? mcpls.isSetUp : names.some((name) => name.toLowerCase() === "mcpls");
     const install = { value: INSTALL_MCPLS, label: "Install mcpls", hint: "A program that you install once. Ignis then sets it up." };
     return [...servers, ...(hasMcpls ? [] : [install]), { value: null, label: "None", hint: "Agents search the text of your files." }];
   }

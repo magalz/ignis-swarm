@@ -2,13 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { MCPLS_TOOLS, cleanText, findMcpls, mcplsConfigText, mcplsInstall, serverKindOf } from "../lib/code-intelligence.mjs";
 import { boundedEcho, writePrivateFileAtomic } from "../lib/common.mjs";
+import { detectCli } from "./adapters.mjs";
 import { postToDaemon } from "./bridge.mjs";
 import { discoverMcpConfig, mergeServersConfig, readServersFile, removeServer, resolveRepoRoot, storeImportedServers } from "./config.mjs";
 import { ensureDaemon } from "./lifecycle.mjs";
 import { registerMcpServers } from "./onboarding-save.mjs";
-import { defaultMcpSourcePath, loadOnboardingState, saveOnboardingState } from "./onboarding.mjs";
+import { defaultMcpSourcePath, loadOnboardingState, onboardingPath, saveOnboardingState } from "./onboarding.mjs";
 
 const BROKER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "ignis-broker.mjs");
 const MCPLS = "mcpls";
@@ -27,6 +29,12 @@ function isManaged(home) {
   if (!Array.isArray(args)) return false;
   const file = args[args.indexOf("--config") + 1];
   return args.includes("--config") && typeof file === "string" && path.isAbsolute(file) && path.relative(file, mcplsConfigPath(home)) === "";
+}
+
+function isSetUp(home) {
+  if (!isManaged(home)) return false;
+  const { command, enabled } = registeredServers(home)[MCPLS];
+  return enabled !== false && typeof command === "string" && detectCli(command).available;
 }
 
 function findServers(home) {
@@ -54,7 +62,7 @@ export function codeIntelligenceStatus({ home, dataDir }) {
     server,
     kind: server === null ? null : serverKindOf(server),
     managed: isManaged(home),
-    mcpls: { ...findMcpls(), install: mcplsInstall() },
+    mcpls: { ...findMcpls(), install: mcplsInstall(), isSetUp: isSetUp(home) },
     found: findServers(home).map(({ name, kind }) => ({ name, kind })),
   };
 }
@@ -102,6 +110,25 @@ function putBytes(file, bytes) {
   else if (!readBytes(file)?.equals(bytes)) writePrivateFileAtomic(file, bytes);
 }
 
+function requireSavable(dataDir) {
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-onboarding-"));
+  try {
+    const stored = readBytes(onboardingPath(dataDir));
+    if (stored) fs.writeFileSync(onboardingPath(copy), stored);
+    saveOnboardingState(copy, {});
+  } finally {
+    fs.rmSync(copy, { recursive: true, force: true });
+  }
+}
+
+function putRegistrationBack(home, { bytes, data }) {
+  const previous = data.servers[MCPLS];
+  if (previous) mergeServersConfig(home, { [MCPLS]: previous });
+  else removeServer(home, MCPLS);
+  const { dest, data: current } = readServersFile(home);
+  if (isDeepStrictEqual(current, data)) putBytes(dest, bytes);
+}
+
 function reasonOf(error, home) {
   const [, body] = /^HTTP \d+: (.*)$/s.exec(error.message) ?? [];
   let text = error.message;
@@ -139,13 +166,14 @@ export async function setUpMcpls({ home, dataDir }) {
     throw new Error(`mcpls was not found. Install it, then try again: ${command}\n${note}`);
   }
 
-  saveOnboardingState(dataDir, {});
+  requireSavable(dataDir);
   const file = mcplsConfigPath(home);
   const copy = `${file}.bak`;
   const text = Buffer.from(mcplsConfigText());
   const [fileBefore, copyBefore] = [file, copy].map(readBytes);
   const isReplaced = fileBefore !== null && !fileBefore.equals(text);
-  const previous = registeredServers(home)[MCPLS];
+  const { dest, data } = readServersFile(home);
+  const serversBefore = { bytes: readBytes(dest), data };
   try {
     putBytes(file, text);
     storeImportedServers(home, {
@@ -157,8 +185,7 @@ export async function setUpMcpls({ home, dataDir }) {
   } catch (error) {
     putBytes(file, fileBefore);
     putBytes(copy, copyBefore);
-    if (previous) mergeServersConfig(home, { [MCPLS]: previous });
-    else removeServer(home, MCPLS);
+    putRegistrationBack(home, serversBefore);
     throw new Error(`mcpls could not be set up, so your choice stays as it was. Reason: ${reasonOf(error, home)}`);
   }
   const copied = isReplaced ? ` Your earlier file was copied to ${copy}.` : "";
