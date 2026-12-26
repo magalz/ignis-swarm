@@ -37,7 +37,7 @@ test("withoutKeyVariables gives a copy without every variable of that provider o
 });
 
 test("withoutKeyVariables removes the names in any case", () => {
-  const env = { anthropic_api_key: KEY, Anthropic_Auth_Token: KEY, Codex_Api_Key: KEY, Path: "C:\bin" };
-  assert.deepEqual(withoutKeyVariables("claude", env), { Codex_Api_Key: KEY, Path: "C:\bin" });
-  assert.deepEqual(withoutKeyVariables("codex", env), { anthropic_api_key: KEY, Anthropic_Auth_Token: KEY, Path: "C:\bin" });
+  const env = { anthropic_api_key: KEY, Anthropic_Auth_Token: KEY, Codex_Api_Key: KEY, Path: "C:\\bin" };
+  assert.deepEqual(withoutKeyVariables("claude", env), { Codex_Api_Key: KEY, Path: "C:\\bin" });
+  assert.deepEqual(withoutKeyVariables("codex", env), { anthropic_api_key: KEY, Anthropic_Auth_Token: KEY, Path: "C:\\bin" });
 });
