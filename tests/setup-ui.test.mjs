@@ -15,6 +15,10 @@ const PROVIDERS = [
   { id: "anthropic", label: "Anthropic", keyName: "ANTHROPIC_API_KEY", key: "environment", keyCommand: "workers key set anthropic" },
 ];
 
+const INSTALL = { command: "install-mcpls | run", note: "It runs the installer of the project." };
+const NOTHING_FOUND = { server: null, kind: null, managed: false, mcpls: { available: false, path: null, install: INSTALL }, found: [] };
+const SERENA_AND_MEMTRACE = [{ name: "serena", kind: "serena" }, { name: "memtrace", kind: "memtrace" }];
+
 const FRESH = {
   completed: false,
   skipped: false,
@@ -26,6 +30,7 @@ const FRESH = {
   executionModes: { paidPlan: null },
   updateAlerts: { enabled: false },
   externalCli: { planOnly: false },
+  codeIntelligence: { server: null },
   workers: { enabled: false, provider: "deepseek", defaultModel: "deepseek-flash", maxWorkers: 4, sandbox: true },
 };
 
@@ -46,6 +51,7 @@ const DONE = {
   executionModes: { paidPlan: false },
   updateAlerts: { enabled: true },
   externalCli: { planOnly: true },
+  codeIntelligence: { server: "memtrace" },
   workers: { enabled: true, provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: "high", maxWorkers: 2, sandbox: false },
 };
 
@@ -82,8 +88,20 @@ const MODELS = [
 ];
 
 /** `answers[action]` gives the structuredContent, throws the sentence of a refusal, or gives undefined for no answer. */
-function bootSetup({ settings = FRESH, answers = {}, globals = BROWSER } = {}) {
-  const state = { settings: structuredClone(settings), providers: structuredClone(PROVIDERS), opened: 0 };
+function bootSetup({ settings = FRESH, code = {}, answers = {}, globals = BROWSER } = {}) {
+  const { server } = settings.codeIntelligence;
+  const state = {
+    settings: structuredClone(settings),
+    providers: structuredClone(PROVIDERS),
+    opened: 0,
+    code: { ...NOTHING_FOUND, server, kind: server, found: server ? [{ name: server, kind: server }] : [], ...code },
+  };
+  const choose = (name, changes = {}) => {
+    state.code = { ...state.code, server: name, kind: name, ...changes };
+    const brokerManagedServers = [...new Set([...state.settings.brokerManagedServers, name].filter(Boolean))];
+    state.settings = { ...state.settings, codeIntelligence: { server: name }, brokerManagedServers };
+    return { ...state.code, message: `Agents use ${name} now.`, settings: state.settings };
+  };
   const all = {
     read: () => ({
       version: 1,
@@ -112,6 +130,9 @@ function bootSetup({ settings = FRESH, answers = {}, globals = BROWSER } = {}) {
       state.settings = { ...state.settings, brokerManagedServers: [...state.settings.brokerManagedServers, ...servers] };
       return { registered: servers, settings: state.settings };
     },
+    code_status: () => state.code,
+    code_use: ({ server: name }) => choose(name),
+    code_set_up: () => choose("mcpls", { managed: true, found: [...state.code.found, { name: "mcpls", kind: "mcpls" }] }),
     ...answers,
   };
   const panel = bootPanelSandbox({
@@ -221,10 +242,19 @@ const answer = (panel, title, name) => {
   press(panel, "Next");
 };
 
+async function answerCode(panel, name = "None") {
+  onStep(panel, "Code intelligence");
+  await until("the options are there", () => /None/.test(textOf(panel)));
+  assert.equal(isNextOff(panel), true, "nothing is chosen before");
+  pick(panel, name);
+  press(panel, "Next");
+  await until("the choice is saved", () => titleOf(panel) !== "Code intelligence");
+}
+
 async function toReview(panel, { workers = "No" } = {}) {
   press(panel, "Next");
   if (titleOf(panel) === "MCP servers") press(panel, "Next");
-  answer(panel, "Memtrace", "No");
+  await answerCode(panel);
   answer(panel, "Provider workers", workers);
 }
 
@@ -247,7 +277,6 @@ async function save(panel) {
 
 const OFF_PATCH = {
   completed: true,
-  memtrace: { enabled: false },
   reviewRouting: FRESH.reviewRouting,
   planReview: FRESH.planReview,
   executionModes: { paidPlan: false },
@@ -259,14 +288,17 @@ test("a first run with everything off shows one step at a time and sends one pat
   const panel = await startFound();
   assert.equal(settingsOf(panel).hidden, true);
   assert.equal(buttonNames(panel).includes("Back"), false, "the first step has nothing before it");
-  assert.match(textOf(panel), /Found: Antigravity, Claude Code, Codex\..*Not found: Memtrace\..*2 MCP servers to add/);
+  assert.match(textOf(panel), /Found: Antigravity, Claude Code, Codex\..*2 MCP servers to add/);
+  assert.doesNotMatch(textOf(panel), /Not found|Memtrace/);
   await toSummary(panel);
   assert.equal(panel.calls("save").length, 0);
   assert.equal(panel.calls("register_mcps").length, 0);
   assert.deepEqual(
     rootOf(panel).querySelectorAll("[data-step]").map((node) => node.getAttribute("data-step")),
-    ["mcp", "memtrace", "workers", "review", "plan", "modes", "updates"],
+    ["mcp", "code", "workers", "review", "plan", "modes", "updates"],
   );
+  assert.match(rowText(panel, "code"), /None/);
+  assert.deepEqual(panel.calls("code_use"), [{ action: "code_use", token: TOKEN, server: null }]);
   await save(panel);
   assert.deepEqual(panel.calls("save"), [{ action: "save", token: TOKEN, patch: OFF_PATCH }]);
   onStep(panel, "Setup saved");
@@ -274,15 +306,15 @@ test("a first run with everything off shows one step at a time and sends one pat
 });
 
 test("a first run with everything sends every answer", async () => {
-  const panel = await startFound();
+  const panel = await startFound({ code: { found: SERENA_AND_MEMTRACE } });
   press(panel, "Next");
   onStep(panel, "MCP servers");
   assert.deepEqual(rootOf(panel).querySelectorAll(".mcp-row").map((node) => node.getAttribute("data-server")), ["serena", "notion"]);
   pick(panel, "serena");
   press(panel, "Register and continue");
-  await until("the server is registered", () => titleOf(panel) === "Memtrace");
+  await until("the server is registered", () => titleOf(panel) === "Code intelligence");
   assert.deepEqual(panel.calls("register_mcps"), [{ action: "register_mcps", token: TOKEN, servers: ["serena"], perWorkspace: ["serena"] }]);
-  answer(panel, "Memtrace", "Yes");
+  await answerCode(panel, "Use what I have: serena");
   answer(panel, "Provider workers", "Yes");
   answer(panel, "Provider", "DeepSeek");
   onStep(panel, "Model and effort");
@@ -324,12 +356,12 @@ test("a first run with everything sends every answer", async () => {
   answer(panel, "/boost and /teamwork", "Not sure");
   answer(panel, "Update alerts", "Yes");
   assert.match(rowText(panel, "mcp"), /Registered: serena/);
+  assert.match(rowText(panel, "code"), /serena/);
   assert.match(rowText(panel, "model"), /vendor\/model-a high/);
   await save(panel);
   assert.deepEqual(panel.calls("save").length, 1);
   assert.deepEqual(lastPatch(panel), {
     completed: true,
-    memtrace: { enabled: true },
     reviewRouting: { strategy: "chain", fallbackChain: chain, ...NO_LEGACY },
     planReview: { strategy: "chain", fallbackChain: chain, ...NO_LEGACY },
     executionModes: { paidPlan: null },
@@ -341,7 +373,7 @@ test("a first run with everything sends every answer", async () => {
 test("a second run starts from the saved answers and sends them back unchanged", async () => {
   const panel = await startFound({ settings: DONE });
   assert.equal(countOf(panel), "Step 1 of 10");
-  for (const title of ["Memtrace", "Provider workers", "Provider", "Model and effort", "Code review", "Plan review", "/boost and /teamwork", "Update alerts", "Check your answers"]) {
+  for (const title of ["Code intelligence", "Provider workers", "Provider", "Model and effort", "Code review", "Plan review", "/boost and /teamwork", "Update alerts", "Check your answers"]) {
     press(panel, "Next");
     onStep(panel, title);
   }
@@ -349,7 +381,6 @@ test("a second run starts from the saved answers and sends them back unchanged",
   const { strategy, fallbackChain, ...rest } = DONE.planReview;
   assert.deepEqual(lastPatch(panel), {
     completed: true,
-    memtrace: DONE.memtrace,
     reviewRouting: DONE.reviewRouting,
     planReview: { strategy, fallbackChain, ...rest },
     executionModes: DONE.executionModes,
@@ -380,8 +411,7 @@ test("the total counts only the steps that apply, and changes with the answer", 
   assert.equal(countOf(panel), "Step 1 of 9");
   press(panel, "Next");
   press(panel, "Next");
-  pick(panel, "No");
-  press(panel, "Next");
+  await answerCode(panel);
   assert.equal(countOf(panel), "Step 4 of 9");
   pick(panel, "Yes");
   assert.equal(countOf(panel), "Step 4 of 11");
@@ -397,7 +427,7 @@ test("without other servers there is no step for them", async () => {
   const panel = await startFound({ answers: { detect: () => NO_SERVERS } });
   assert.equal(countOf(panel), "Step 1 of 8");
   press(panel, "Next");
-  onStep(panel, "Memtrace");
+  onStep(panel, "Code intelligence");
 });
 
 test("Back and Next keep the answers, also when a snapshot of the workers arrives", async () => {
@@ -409,19 +439,21 @@ test("Back and Next keep the answers, also when a snapshot of the workers arrive
   assert.equal(option(panel, "notion").checked, true);
   pick(panel, "notion", false);
   press(panel, "Next");
-  pick(panel, "Yes");
-  const input = option(panel, "Yes");
+  await until("the options are there", () => /None/.test(textOf(panel)));
+  pick(panel, "None");
+  const input = option(panel, "None");
   panel.deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
     params: { structuredContent: { version: 1, totals: {}, workers: [], selected: null } },
   });
   panel.tickIntervals();
-  assert.equal(option(panel, "Yes"), input);
+  assert.equal(option(panel, "None"), input);
   assert.equal(input.checked, true);
   press(panel, "Next");
+  await until("the choice is saved", () => titleOf(panel) === "Provider workers");
   press(panel, "Back");
-  assert.equal(option(panel, "Yes").checked, true);
+  assert.equal(option(panel, "None").checked, true);
   assert.equal(isNextOff(panel), false);
 });
 
@@ -499,7 +531,7 @@ test("servers that could not be registered keep the step and the choice", async 
   assert.equal(option(panel, "notion").checked, true);
   pick(panel, "notion", false);
   press(panel, "Next");
-  onStep(panel, "Memtrace");
+  onStep(panel, "Code intelligence");
 });
 
 test("a provider without a key: Later says what is missing, and the end repeats it", async () => {
@@ -616,11 +648,11 @@ test("the step of the key does not ask for a key that is saved", async () => {
 test("Back from a step that was opened with Change goes on step by step", async () => {
   const panel = await startFound();
   await toSummary(panel);
-  press(panel, "Change Memtrace");
+  press(panel, "Change Code intelligence");
   press(panel, "Back");
   onStep(panel, "MCP servers");
   press(panel, "Next");
-  onStep(panel, "Memtrace");
+  onStep(panel, "Code intelligence");
 });
 
 test("the presets of the code review need the programs and models that were found", async () => {
@@ -782,14 +814,15 @@ test("a key that is typed as the model leads back to that step and is not sent",
 });
 
 test("Change goes to one step, and Next there asks only what is missing before the summary", async () => {
-  const panel = await startFound();
+  const panel = await startFound({ code: { found: SERENA_AND_MEMTRACE } });
   await toSummary(panel);
-  press(panel, "Change Memtrace");
-  onStep(panel, "Memtrace");
-  pick(panel, "Yes");
+  press(panel, "Change Code intelligence");
+  onStep(panel, "Code intelligence");
+  pick(panel, "Use what I have: memtrace");
   press(panel, "Next");
+  await until("the choice is saved", () => titleOf(panel) !== "Code intelligence");
   onStep(panel, "Check your answers");
-  assert.match(rowText(panel, "memtrace"), /Yes/);
+  assert.match(rowText(panel, "code"), /memtrace/);
 
   press(panel, "Change Provider workers");
   pick(panel, "Yes");
@@ -887,7 +920,7 @@ test("a second run is closed without a save, and starts from the saved answers a
   const panel = await startFound({ settings: DONE });
   assert.equal(buttonNames(panel).includes("Skip setup"), false);
   press(panel, "Next");
-  pick(panel, "No");
+  pick(panel, "None");
   press(panel, "Close");
   press(panel, "Close without saving");
   assert.equal(settingsOf(panel).hidden, false);
@@ -895,7 +928,8 @@ test("a second run is closed without a save, and starts from the saved answers a
   button(settingsOf(panel), "Run the setup again").click();
   await until("this computer was looked at", () => /Found: /.test(textOf(panel)));
   press(panel, "Next");
-  assert.equal(option(panel, "Yes").checked, true);
+  assert.equal(option(panel, "Use what I have: memtrace").checked, true);
+  assert.equal(panel.calls("code_use").length, 0);
 });
 
 test("the end leads to Settings or to Workers", async () => {
@@ -910,4 +944,236 @@ test("the end leads to Settings or to Workers", async () => {
     assert.equal(panel.byId.get("settings-title").textContent, "Settings");
     assert.ok(buttons(settingsOf(panel)).some((node) => nameOf(node) === "Run the setup again") || view === "view-workers");
   }
+});
+
+async function atCode(options) {
+  const panel = await startFound({ ...options, answers: { detect: () => NO_SERVERS, ...options?.answers } });
+  press(panel, "Next");
+  onStep(panel, "Code intelligence");
+  await until("the status is read", () => panel.calls("code_status").length > 0 && !/Looking for/.test(textOf(panel)));
+  return panel;
+}
+const cards = (panel) => rootOf(panel).querySelectorAll(".settings-choice-card").map((node) => node.textContent);
+const isSetUpDone = (panel) => /Agents use mcpls now\./.test(textOf(panel));
+
+test("code intelligence: nothing found gives no 'Use what I have', and no option is recommended", async () => {
+  const panel = await atCode();
+  assert.deepEqual(cards(panel).map((text) => text.match(/^(Install mcpls|None)/)?.[0]), ["Install mcpls", "None"]);
+  assert.doesNotMatch(textOf(panel), /Use what I have|recommended/i);
+  assert.deepEqual(panel.calls("code_status"), [{ action: "code_status" }], "looking needs no token");
+  assert.equal(isNextOff(panel), true);
+});
+
+test("code intelligence: the servers that were found are named, and Next saves the chosen one", async () => {
+  const panel = await atCode({ code: { found: SERENA_AND_MEMTRACE } });
+  assert.match(cards(panel).join(), /Use what I have: serena.*Use what I have: memtrace/);
+  pick(panel, "Use what I have: serena");
+  assert.equal(panel.calls("code_use").length, 0, "moving through the options saves nothing");
+  press(panel, "Next");
+  await until("the choice is saved", () => titleOf(panel) === "Provider workers");
+  assert.deepEqual(panel.calls("code_use"), [{ action: "code_use", token: TOKEN, server: "serena" }]);
+  press(panel, "Back");
+  assert.equal(option(panel, "Use what I have: serena").checked, true);
+  press(panel, "Next");
+  onStep(panel, "Provider workers");
+  assert.equal(panel.calls("code_use").length, 1, "the same answer is not saved again");
+});
+
+test("code intelligence: a server that cannot be used is reported and the step stays", async () => {
+  const refuse = () => {
+    throw new Error("The server serena is turned off.");
+  };
+  const panel = await atCode({ code: { found: SERENA_AND_MEMTRACE }, answers: { code_use: refuse } });
+  pick(panel, "Use what I have: serena");
+  press(panel, "Next");
+  await until("the refusal is shown", () => /The server serena is turned off\./.test(textOf(panel)));
+  onStepTitle(panel, "Code intelligence");
+  assert.equal(option(panel, "Use what I have: serena").checked, true);
+});
+
+const onStepTitle = (panel, title) => assert.equal(titleOf(panel), title);
+
+test("code intelligence: mcpls is installed by the user, checked again and set up once", async () => {
+  const copied = [];
+  const globals = { ...BROWSER, navigator: { clipboard: { writeText: async (text) => copied.push(text) } } };
+  const panel = await atCode({ globals });
+  pick(panel, "Install mcpls");
+  assert.ok(textOf(panel).includes(INSTALL.command) && textOf(panel).includes(INSTALL.note));
+  assert.match(textOf(panel), /can run code of the project/);
+  assert.match(textOf(panel), /later, in each project/);
+  assert.equal(buttonNames(panel).includes("Set up"), false);
+  assert.equal(isNextOff(panel), true);
+  press(panel, "Copy");
+  await until("the command is copied", () => copied.length === 1);
+  assert.deepEqual(copied, [INSTALL.command]);
+
+  press(panel, "Check again");
+  await until("the second look is reported", () => /mcpls was not found yet\./.test(textOf(panel)));
+  panel.state.code = { ...panel.state.code, mcpls: { ...panel.state.code.mcpls, available: true } };
+  press(panel, "Check again");
+  await until("mcpls is found", () => buttonNames(panel).includes("Set up"));
+  assert.equal(textOf(panel).includes(INSTALL.command), false);
+  assert.equal(panel.document.activeElement, button(rootOf(panel), "Set up"));
+
+  const setUp = button(rootOf(panel), "Set up");
+  setUp.click();
+  setUp.click();
+  assert.equal(setUp.disabled, true);
+  assert.match(textOf(panel), /Setting up mcpls/);
+  assert.equal(button(rootOf(panel), "Back").disabled, true);
+  await until("mcpls is set up", () => isSetUpDone(panel));
+  assert.deepEqual(panel.calls("code_set_up"), [{ action: "code_set_up", token: TOKEN }]);
+  assert.equal(option(panel, "mcpls, set up by Ignis").checked, true);
+  press(panel, "Next");
+  onStep(panel, "Provider workers");
+  assert.equal(panel.calls("code_use").length, 0);
+});
+
+test("code intelligence: a set-up that fails is shown as text, stays open and can be repeated", async () => {
+  let isFirst = true;
+  const panel = await atCode({
+    code: { mcpls: { ...NOTHING_FOUND.mcpls, available: true } },
+    answers: {
+      code_set_up: (_, state) => {
+        if (!isFirst) return { ...state.code, server: "mcpls", kind: "mcpls", managed: true, message: "Agents use mcpls now.", settings: state.settings };
+        isFirst = false;
+        throw new Error("mcpls could not be set up: <b>bad</b>");
+      },
+    },
+  });
+  pick(panel, "Install mcpls");
+  press(panel, "Set up");
+  await until("the failure is shown", () => /mcpls could not be set up: <b>bad<\/b>/.test(textOf(panel)));
+  onStepTitle(panel, "Code intelligence");
+  assert.equal(isNextOff(panel), true);
+  assert.equal(option(panel, "Install mcpls").checked, true);
+  press(panel, "Set up");
+  await until("mcpls is set up", () => isSetUpDone(panel));
+  assert.equal(isNextOff(panel), false);
+});
+
+test("code intelligence: with an mcpls of the user there is nothing to set up", async () => {
+  const panel = await atCode({ code: { found: [{ name: "MCPLS", kind: "mcpls" }], mcpls: { ...NOTHING_FOUND.mcpls, available: true } } });
+  assert.deepEqual(cards(panel).map((text) => text.match(/^(Use what I have: MCPLS|None)/)?.[0]), ["Use what I have: MCPLS", "None"]);
+});
+
+test("code intelligence: a set-up mcpls whose program is gone can be installed again", async () => {
+  const settings = { ...DONE, codeIntelligence: { server: "mcpls" } };
+  const panel = await atCode({ settings, code: { managed: true } });
+  assert.equal(option(panel, "mcpls, set up by Ignis").checked, true);
+  pick(panel, "Install mcpls");
+  assert.ok(textOf(panel).includes(INSTALL.command));
+});
+
+test("code intelligence: an old setup with Memtrace on shows it, also when it is not found now", async () => {
+  const panel = await atCode({ settings: DONE, code: { found: [] } });
+  assert.equal(option(panel, "Use what I have: memtrace").checked, true);
+  assert.match(cards(panel).join(), /memtrace.*It was not found now\./);
+  press(panel, "Next");
+  onStep(panel, "Provider workers");
+  assert.equal(panel.calls("code_use").length, 0);
+});
+
+test("code intelligence: a finished setup without a server shows None", async () => {
+  const panel = await atCode({ settings: { ...DONE, codeIntelligence: { server: null } } });
+  assert.equal(option(panel, "None").checked, true);
+  assert.equal(isNextOff(panel), false);
+});
+
+test("code intelligence: a status that cannot be read does not stop the setup and can be repeated", async () => {
+  let isFirst = true;
+  const code_status = (_, state) => {
+    if (!isFirst) return state.code;
+    isFirst = false;
+    throw new Error("servers.json cannot be read.");
+  };
+  const panel = await atCode({ answers: { code_status } });
+  assert.match(textOf(panel), /servers\.json cannot be read\./);
+  assert.equal(isNextOff(panel), false);
+  press(panel, "Try again");
+  await until("the options are there", () => /None/.test(textOf(panel)));
+  assert.equal(isNextOff(panel), true);
+});
+
+test("the first screen names Memtrace when it is found and never as missing", async () => {
+  const found = await startFound({ answers: { detect: () => ({ ...DETECTED, clis: { ...DETECTED.clis, memtrace: true, codex: false } }) } });
+  assert.match(textOf(found), /Found: Antigravity, Claude Code, Memtrace\..*Not found: Codex\./);
+});
+
+for (const [label, change, picked, said] of [
+  ["the mcpls that Ignis set up is back", { managed: true, mcpls: { ...NOTHING_FOUND.mcpls, available: true } }, "mcpls, set up by Ignis", /mcpls was found on this computer\./],
+  ["the user added a server of their own", { found: [{ name: "MCPLS", kind: "mcpls" }] }, "Use what I have: MCPLS", /Your own server MCPLS was found\./],
+]) {
+  test(`code intelligence: Check again picks what replaced the option to install: ${label}`, async () => {
+    const settings = change.managed ? { ...DONE, codeIntelligence: { server: "mcpls" } } : FRESH;
+    const panel = await atCode({ settings, code: { managed: Boolean(change.managed) } });
+    pick(panel, "Install mcpls");
+    panel.state.code = { ...panel.state.code, ...change };
+    press(panel, "Check again");
+    await until("the look is reported", () => said.test(textOf(panel)));
+    assert.equal(option(panel, picked).checked, true);
+    assert.equal(isNextOff(panel), false);
+    assert.doesNotMatch(cards(panel).join() + buttonNames(panel).join(), /Install mcpls|Set up|Check again/);
+    let at = panel.document.activeElement;
+    while (at && at !== rootOf(panel)) at = at.parentNode;
+    assert.equal(at, rootOf(panel), "the focus is on the page");
+    assert.equal(panel.calls("code_use").length, 0);
+  });
+}
+
+test("code intelligence: a second look without an answer does not speak of a change", async () => {
+  let isFirst = true;
+  const code_status = (_, state) => {
+    if (!isFirst) return undefined;
+    isFirst = false;
+    return state.code;
+  };
+  const panel = await atCode({ answers: { code_status } });
+  pick(panel, "Install mcpls");
+  press(panel, "Check again");
+  await until("the look is asked", () => panel.calls("code_status").length === 2);
+  panel.advanceTime(120_000);
+  await until("the end is reported", () => /no answer within/.test(textOf(panel)));
+  assert.doesNotMatch(textOf(panel), /may still have/);
+});
+
+async function atWaitingCode() {
+  const panel = await startFound({ answers: { detect: () => NO_SERVERS, code_status: () => undefined } });
+  press(panel, "Next");
+  onStep(panel, "Code intelligence");
+  assert.match(textOf(panel), /Looking for programs on this computer/);
+  assert.equal(isNextOff(panel), true);
+  return { panel, step: rootOf(panel).querySelector(".setup-step") };
+}
+const lateCode = async (panel) => {
+  panel.answerLate("code_status", NOTHING_FOUND);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+};
+
+test("code intelligence: a late status is shown on its step", async () => {
+  const { panel } = await atWaitingCode();
+  await lateCode(panel);
+  assert.equal(option(panel, "None").checked, false);
+});
+
+test("code intelligence: a late status after Back changes no screen and is there on the return", async () => {
+  const { panel, step } = await atWaitingCode();
+  press(panel, "Back");
+  await lateCode(panel);
+  onStep(panel, "Set up Ignis Swarm");
+  assert.match(step.textContent, /Looking for programs on this computer/, "the step that is gone is not drawn");
+  press(panel, "Next");
+  assert.equal(option(panel, "None").checked, false);
+});
+
+test("code intelligence: a late status after the setup was closed shows nothing", async () => {
+  const { panel, step } = await atWaitingCode();
+  press(panel, "Skip setup");
+  press(panel, "Skip");
+  await until("Settings is back", () => settingsOf(panel).hidden === false);
+  const focused = panel.document.activeElement;
+  await lateCode(panel);
+  assert.equal(rootOf(panel).children.length, 0);
+  assert.match(step.textContent, /Looking for programs on this computer/);
+  assert.equal(panel.document.activeElement, focused);
 });

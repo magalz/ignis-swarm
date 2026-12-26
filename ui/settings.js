@@ -20,11 +20,12 @@
     workers: ["workers"],
     review: ["reviewRouting", "externalCli"],
     plan: ["planReview"],
-    more: ["memtrace", "executionModes", "updateAlerts", "compaction"],
+    more: ["executionModes", "updateAlerts", "compaction"],
   };
   const DRAFT_KEYS = Object.values(SECTION_KEYS).flat();
   const TYPED_FIELDS = ["model", "effort", "defaultModel", "defaultEffort"];
   const KEY_LIKE = /^sk-|(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{16,}/;
+  const INSTALL_MCPLS = Symbol("install mcpls");
   const NAMED_KEY = new RegExp("\\b(" + DRAFT_KEYS.join("|") + ")\\.[a-z]", "i");
 
   let nextName = 1;
@@ -248,6 +249,17 @@
       store.patchData({ settings: answer.settings });
       return answer;
     },
+    async codeAnswer(isAnswered) {
+      const status = await panel.callSettings("code_status", {});
+      const saved = status.server ?? (isAnswered ? null : undefined);
+      return { status, saved, picked: saved };
+    },
+    async changeCode(answer, action, args) {
+      const { settings, message, ...status } = await panel.callSettings(action, args, SAVE_TIMEOUT_MS);
+      store.patchData({ settings });
+      Object.assign(answer, { status, saved: status.server, picked: status.server });
+      return message;
+    },
     patchData(partial) {
       Object.assign(store.data, partial);
       renderSetupNotice();
@@ -350,6 +362,115 @@
       el("div", { className: "settings-actions" }, [saveButton, uncheckedButton]),
       result,
     ]);
+  }
+
+  function codeOptions({ status, saved }) {
+    const { managed, mcpls, found } = status;
+    const names = found.map(({ name }) => name);
+    const servers = [...new Set([...names, saved].filter(Boolean))].map((name) => ({
+      value: name,
+      label: managed && name === "mcpls" ? "mcpls, set up by Ignis" : "Use what I have: " + name,
+      hint: names.includes(name) ? null : "It was not found now.",
+    }));
+    const hasMcpls = managed ? mcpls.available : names.some((name) => name.toLowerCase() === "mcpls");
+    const install = { value: INSTALL_MCPLS, label: "Install mcpls", hint: "A program that you install once. Ignis then sets it up." };
+    return [...servers, ...(hasMcpls ? [] : [install]), { value: null, label: "None", hint: "Agents search the text of your files." }];
+  }
+
+  function isCodePicked({ picked }) {
+    return picked !== undefined && picked !== INSTALL_MCPLS;
+  }
+
+  function codeChoice({ answer, hasUse = false, onPick = () => {}, onSaved = () => {}, onBusy = () => {} }) {
+    const options = el("div");
+    const details = el("div", { className: "settings-stack" });
+    const result = live();
+    result.setAttribute("tabindex", "-1");
+    let isBusy = false;
+
+    async function run(text, work, problemText = changeErrorText) {
+      if (isBusy) return;
+      isBusy = true;
+      const controls = [...options.querySelectorAll("input"), ...details.querySelectorAll("button")];
+      for (const control of controls) control.disabled = true;
+      onBusy(true);
+      say(result, [text]);
+      try {
+        const message = await work();
+        render();
+        say(result, [message]);
+      } catch (err) {
+        for (const control of controls) control.disabled = false;
+        say(result, [problemText(err)], true);
+      }
+      isBusy = false;
+      onBusy(false);
+      (details.querySelector(".btn-primary") ?? result).focus();
+    }
+
+    async function lookAgain() {
+      answer.status = await panel.callSettings("code_status", {});
+      const values = codeOptions(answer).map(({ value }) => value);
+      if (values.includes(INSTALL_MCPLS)) return answer.status.mcpls.available ? null : "mcpls was not found yet.";
+      const name = values.find((value) => value?.toLowerCase() === "mcpls");
+      pick(name ?? answer.saved);
+      return answer.status.managed ? "mcpls was found on this computer." : "Your own server " + name + " was found.";
+    }
+
+    function pick(picked) {
+      answer.picked = picked;
+      say(result, []);
+      renderDetails();
+      onPick();
+    }
+
+    async function change(action, args) {
+      const message = await store.changeCode(answer, action, args);
+      onSaved();
+      return message;
+    }
+
+    function installSteps() {
+      const { available, install } = answer.status.mcpls;
+      const notes = [
+        hintLine("mcpls uses language servers, programs that know one language each. They can run code of the project that they open."),
+        hintLine("The language servers for your code are offered later, in each project."),
+      ];
+      if (available) {
+        const setUp = () => run("Setting up mcpls. This takes a few seconds…", () => change("code_set_up", {}));
+        return [...notes, el("p", { text: "mcpls was found on this computer." }), button("Set up", setUp, { className: "btn btn-primary" })];
+      }
+      return [
+        ...notes,
+        el("p", { text: "Run this command in a terminal of your own. Then choose “Check again”." }),
+        commandLine(install.command),
+        hintLine(install.note),
+        button("Check again", () => run("Looking for mcpls…", lookAgain, errorText)),
+      ];
+    }
+
+    function useButton() {
+      const node = button("Use this choice", () => run("Saving…", () => change("code_use", { server: answer.picked })));
+      node.disabled = answer.picked === answer.saved;
+      return node;
+    }
+
+    function renderDetails() {
+      const shown = answer.picked === INSTALL_MCPLS ? installSteps() : hasUse ? [useButton()] : [];
+      details.replaceChildren(
+        ...shown.map((node) => (node.tagName === "BUTTON" ? el("div", { className: "settings-actions" }, [node]) : node)),
+      );
+    }
+
+    function render() {
+      options.replaceChildren(
+        choice({ name: "code", legend: "What do your agents use?", options: codeOptions(answer), value: answer.picked, onChange: pick }),
+      );
+      renderDetails();
+    }
+
+    render();
+    return el("div", { className: "settings-stack" }, [options, details, result]);
   }
 
   function formatContext(tokens) {
@@ -1017,6 +1138,8 @@
   }
 
   let updateWorkersKey = () => {};
+  let updateManaged = () => {};
+  let isCodeBusy = false;
 
   function workersSection() {
     const { workers } = draft;
@@ -1190,12 +1313,6 @@
     };
     return [
       toggle({
-        label: "Memtrace",
-        hint: "Checks at the start of a session that Memtrace, the code search, works.",
-        checked: draft.memtrace.enabled,
-        onChange: (enabled) => change("memtrace", { enabled }),
-      }),
-      toggle({
         label: "Update alerts",
         hint: "Looks for a new release at most once a day.",
         checked: draft.updateAlerts.enabled,
@@ -1310,8 +1427,61 @@
       );
     }
 
+    updateManaged = () => {
+      renderManaged();
+      if (list.firstChild) renderFound();
+    };
     renderManaged();
     return [managed, el("div", { className: "settings-actions" }, [look]), list, result];
+  }
+
+  function codeSection() {
+    const state = el("p");
+    const area = el("div", { className: "settings-stack" });
+    const result = live();
+    result.setAttribute("tabindex", "-1");
+    const change = button("Change", async () => {
+      say(result, []);
+      if (area.firstChild) {
+        area.replaceChildren();
+        renderState();
+        change.focus();
+        return;
+      }
+      change.disabled = true;
+      try {
+        const answer = await store.codeAnswer(true);
+        store.patchData({ settings: { ...store.data.settings, codeIntelligence: { server: answer.saved } } });
+        area.replaceChildren(codeChoice({ answer, hasUse: true, onSaved, onBusy }));
+        renderState();
+        const inputs = [...area.querySelectorAll("input")];
+        (inputs.find(({ checked }) => checked) ?? inputs[0]).focus();
+      } catch (err) {
+        say(result, [errorText(err)], true);
+        result.focus();
+      }
+      change.disabled = false;
+    });
+
+    function renderState() {
+      const verb = area.firstChild ? "Close" : "Change";
+      state.textContent = "In use: " + (store.data.settings.codeIntelligence.server ?? "none");
+      change.textContent = verb;
+      change.setAttribute("aria-label", verb + " code intelligence");
+    }
+
+    function onSaved() {
+      renderState();
+      updateManaged();
+    }
+
+    function onBusy(isOn) {
+      isCodeBusy = isOn;
+      change.disabled = isOn;
+    }
+
+    renderState();
+    return [state, el("div", { className: "settings-actions" }, [change]), result, area];
   }
 
   function card(id, title, purpose, children) {
@@ -1336,7 +1506,8 @@
     }
     if (base && hasDraft()) {
       panel.showView("settings");
-      renderBar({ lines: ["Save or discard your changes first."], isError: true }).focus();
+      const first = isCodeBusy ? "Wait until the code intelligence is saved." : "Save or discard your changes first.";
+      renderBar({ lines: [first], isError: true }).focus();
       return;
     }
     settingsRoot.hidden = true;
@@ -1390,6 +1561,7 @@
         card("review", "Code review", "Who reviews finished code. The next step runs when a step fails.", []),
         card("plan", "Plan review", "Who reviews a plan before you see it.", []),
         card("mcp", "MCP servers", "Servers that Ignis runs once and shares between your sessions.", mcpSection()),
+        card("code", "Code intelligence", "Agents can ask who uses a function, instead of reading many files.", codeSection()),
         card("more", "More", "Small settings of the plugin.", []),
         again && el("div", { className: "settings-actions" }, [again]),
       ]),
@@ -1429,7 +1601,7 @@
   }
 
   function hasDraft() {
-    return isSaving || changedSections().length > 0;
+    return isSaving || isCodeBusy || changedSections().length > 0;
   }
 
   async function refresh() {
@@ -1455,5 +1627,5 @@
 
   panel.onReady(() => store.load().catch(() => {}));
 
-  window.IgnisSettings = { open, show, parts: { el, choice, modelOptions, keyForm, modelPicker, chainEditor, store } };
+  window.IgnisSettings = { open, show, parts: { el, choice, modelOptions, keyForm, modelPicker, chainEditor, codeChoice, isCodePicked, store } };
 })();

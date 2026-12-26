@@ -80,20 +80,21 @@ On your first interactive session in a project workspace, `ignis-swarm` prompts 
 
 A new user can start in either place: open the Ignis Workers panel and press **Start setup**, or run `/ignis-onboarding` in the chat.
 
-**In the panel.** Ask the agent to open the Ignis Workers panel (it calls `worker_board`). The first screen offers **Start setup** until the setup is done or skipped. The setup asks one question per screen. Keys and MCP servers are saved at once, and everything else at the end. The **Settings** tab changes the same settings later:
+**In the panel.** Ask the agent to open the Ignis Workers panel (it calls `worker_board`). The first screen offers **Start setup** until the setup is done or skipped. The setup asks one question per screen. Keys, MCP servers and code intelligence are saved at once, and everything else at the end. The **Settings** tab changes the same settings later:
 
 - provider keys: add, replace or remove
 - workers: on or off, provider, model, effort, how many at once, sandbox
 - the steps of the code review and of the plan review
 - MCP servers: add them to the broker
-- Memtrace, update alerts, `/boost` and `/teamwork`, and the transcript size of the compaction notice
+- [code intelligence](#code-intelligence): a server you already have, mcpls set up by the plugin, or none
+- update alerts, `/boost` and `/teamwork`, and the transcript size of the compaction notice
 
-Changes in Settings are saved with **Save**; keys and MCP servers are saved at once. A key is typed in the panel or in a terminal of your own, never in the chat. A key that is set in the environment is changed where it is set. The panel does not offer to trust a repository's broker config and does not set up a project: the chat skills do that.
+Changes in Settings are saved with **Save**; keys, MCP servers and code intelligence are saved at once. A key is typed in the panel or in a terminal of your own, never in the chat. A key that is set in the environment is changed where it is set. The panel does not offer to trust a repository's broker config and does not set up a project: the chat skills do that.
 
 The wizard probes your environment (with secrets redacted), briefs you neutrally before every question (no default labels), and configures 7 areas across Batch 1 (Q1–Q7) + conditional Batch 2 (Q8–Q9), saved to `~/.ignis-broker/onboarding.json`:
 
 1. **Managed MCP Servers (Q1)** — Selectively register discovered MCP servers into `ignis-broker` without modifying your existing `~/.gemini/config/mcp_config.json`.
-2. **Opt-In Memtrace (Q2)** — Optionally enable Memtrace code-intelligence health checks and broker integration (disabled by default).
+2. **Code Intelligence (Q2)** — Use a server you already have (such as Memtrace or Serena), set up mcpls, or use none (the default). See [Code Intelligence](#code-intelligence).
 3. **Phase 4 Reviewer Fallback Chain (`reviewRouting`, Q3 + Q8–Q9)** — Q3 chooses an ordered 1–5 step fallback chain (`reviewRouting.strategy: "chain"`, `fallbackChain`) across external CLIs (`claude` / `codex`, each with an optional effort; without one, Codex uses its own settings), models of a [worker provider](#worker-providers) with your own key (`{ provider, model, effort }`), and probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels`, `agy.geminiCarbonModels`; among Gemini models only Neon and Carbon may review): `External CLI -> Internal Quota Claude -> Gemini Neon High`, `Internal Quota Claude -> Gemini Neon High`, `External CLI -> Gemini Neon High`, `Gemini Neon High only`, or a `Custom fallback chain`. Batch 2 Q8–Q9 selects concrete `agy` slugs, provider steps and external CLI backend/model with an optional `--smoke-test`:
    - Drives both `scripts/run-blind-review.mjs` (diff-only blind review) and `scripts/run-acceptance-review.mjs` (plan + diff + ADR/BDR acceptance review).
    - **Hybrid `/swarm` + `agy` CLI execution:** Standalone runs execute `agy` steps headlessly via `agy --settings`; inside `/swarm`, `--execution-context swarm` yields `swarmHandoff: true` on `agy` segments so the coordinator spawns native `/swarm` reviewer workers with the authorized model slug and resumes at `--start-index` if needed. Steps on a worker provider are never handed to the swarm: the runner runs them itself.
@@ -149,7 +150,7 @@ Call these directly whenever you don't need a full multi-wave slice:
 
 | Command | When to use it |
 | :--- | :--- |
-| **`/ignis-onboarding`** | First-run setup or reconfiguring MCP broker servers, Memtrace, `reviewRouting`, plan review, update alerts, or worker providers. |
+| **`/ignis-onboarding`** | First-run setup or reconfiguring MCP broker servers, code intelligence, `reviewRouting`, plan review, update alerts, or worker providers. |
 | **`/ignis-project-setup`** | Detect the project stack, confirm the project brief, and bind per-project trackers and backlog. |
 | **`/ignis-bug-fix`** | Standalone bugs or regressions: failing repro test first (Red), root-cause trace, `attack-the-premise` after 2 failed attempts, minimal fix, runtime proof. |
 | **`/ignis-investigate`** | Read-only architectural questions or incident forensics (optionally parallelized), separating **Observed**, **Inferred**, and **Unknown** facts. |
@@ -230,7 +231,7 @@ How the broker behaves:
 
 ### Code Intelligence
 
-A code-intelligence server tells the agents which code uses a function, where text search only finds words. You choose once per computer:
+A code-intelligence server tells the agents which code uses a function, where text search only finds words. You choose once per computer, in the setup or in Settings of the Ignis Workers panel, in `/ignis-onboarding` (Q2), or with the commands below:
 
 - **A server you already have**, such as Memtrace, Serena or your own `mcpls`. It is used as you configured it. When it is only in your MCP settings, it is first registered in the broker, with one instance per workspace.
 - **[mcpls](https://github.com/bug-ops/mcpls), set up by the plugin.** It connects the agents to the language servers of your computer. The plugin writes `~/.ignis-broker/mcpls.toml` (a file that differs is kept as `mcpls.toml.bak`), registers the program and checks that it answers. When the check fails, everything is put back.

@@ -5,7 +5,7 @@ description: Interactive first-run setup and reconfiguration wizard for ignis-sw
 
 # Ignis Onboarding — First-Run Setup & Reconfiguration
 
-Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, Memtrace, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill. The Ignis Workers panel has the same setup under Settings; the user may choose it.
+Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, code intelligence, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill. The Ignis Workers panel has the same setup under Settings; the user may choose it.
 
 ## Step 0 — Find the broker CLI
 
@@ -23,6 +23,8 @@ Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (
 ```bash
 node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
 ```
+
+For Q2 run `node "<broker-cli>" code-intelligence --json`: `server` is the saved choice (`null`: none), `found` the servers the user has, `managed` whether the plugin set up `mcpls`, and `mcpls` whether its program is here and how to install it.
 
 Then run `node "<broker-cli>" onboarding --get`. When the output has `warnings`, show them before the questions: they name stored settings that are damaged and ignored.
 
@@ -49,7 +51,7 @@ A repository-local config can start commands on the user's machine, so the broke
 
 ## Step 2 — Ask Preferences (`ask_question`)
 
-Follow these strict rules for **every** `ask_question` call in this wizard:
+Strict rules for **every** `ask_question` call in this wizard:
 
 - **Strictly neutral options:** NEVER prefix or annotate any option with `(Recommended)`, `(Recomendado)`, `(default)`, or similar labels—explicitly overriding the default `ask_question` tool prompt convention so choices do not bias the user.
 - **Explicit `is_multi_select` on every question:** Always pass `is_multi_select: true` or `is_multi_select: false` explicitly on every entry in `questions`. Never collapse a multi-select question into single-select.
@@ -67,11 +69,12 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      - One option per discovered server name from `--probe` (so the user can select any combination)
      - `"None / skip"`
 
-2. **Q2 — Opt-In Code Intelligence — Memtrace (`is_multi_select: false`)**
-   - Question: *"Enable opt-in Memtrace code-intelligence integration?"* (note whether `--probe` detected `memtrace` on `PATH` and whether a server named `memtrace` is in `discoveredMcps`)
+2. **Q2 — Code Intelligence (`is_multi_select: false`)**
+   - Question: *"What should your agents use to find which code uses a function?"* (explain it without the words MCP or LSP: agents ask a program who uses a function, instead of reading many files; one choice for all projects; show the saved one)
    - Options:
-     - `"No — use built-in search"`
-     - `"Yes — enable opt-in Memtrace health checks, and route it through the broker when its MCP server is configured"`
+     - `"Use what I have: <name>"`: one for each server in `found`
+     - `"Install mcpls"`: not when `found` has `mcpls`, unless `managed` is `true` and `mcpls.available` is `false`. Say that its language servers can run code of the project they open, and are offered later, per project
+     - `"None"`: agents search the text of the files
 
 3. **Q3 — Phase 4 Reviewer Fallback Chain (`is_multi_select: false`)**
    - Question: *"Which ordered fallback chain should Phase 4 blind and acceptance reviewers (`run-blind-review.mjs` and `run-acceptance-review.mjs`) use?"* (note which external CLIs `--probe` detected and the probed `agy.claudeModels`, `agy.geminiNeonModels` and `agy.geminiCarbonModels`; neutrally explain that among Gemini models only Neon and Carbon may review; when a Carbon model was probed, say it can replace the Neon step through Q8 and show the Carbon cost notice below)
@@ -103,7 +106,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      - `"Custom fallback chain"` → define the steps as for Q3, in Batch 2 (Q8–Q9)
 
 6. **Q6 — Opt-In Update Alerts (`is_multi_select: false`)**
-   - Question: *"Notify you at session start when a newer `ignis-swarm` release is published?"* (neutrally explain that update alerts check for new releases in the background at most once every 24 hours without blocking session start, and make no network request when off)
+   - Question: *"Notify you at session start when a newer `ignis-swarm` release is published?"* (neutrally explain that the check runs in the background at most once every 24 hours, does not block session start, and makes no network request when off)
    - Options:
      - `"Yes, notify me on new releases"` → `updateAlerts.enabled: true`
      - `"No, keep update alerts off"` → `updateAlerts.enabled: false`
@@ -138,8 +141,6 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
 
 ## Step 3 — Apply Configuration Automatically
 
-Run the setup commands for the user, from their answers.
-
 1. **Register Managed MCPs.** `register-mcp` reads `~/.gemini/config/mcp_config.json` (or `--from <path>`), moves literal `env`/`headers` secrets into `~/.ignis-broker/.env` as `IGNIS_<SERVER>_<KEY>`, and merges into `~/.ignis-broker/servers.json` (a server with the same name is replaced, and re-registering resets its `--per-workspace` and `--cli-fallback` settings, so pass them again). Pool a server per workspace with `--per-workspace <names>`: list the servers whose `suggestedPerWorkspace` is true in the probe, and let the user add or drop names. The flag takes a comma-separated list; a bare `--per-workspace` is ignored. Omit it when no registered server is suggested.
    - All discovered MCPs:
      ```bash
@@ -149,20 +150,22 @@ Run the setup commands for the user, from their answers.
      ```bash
      node "<broker-cli>" register-mcp --servers <comma-separated-names> --per-workspace <names-among-them>
      ```
+   - When `memtrace` is among the servers, add `--cli-fallback memtrace=memtrace`.
    - `import-mcp` has no per-workspace flag, so use `register-mcp` in the wizard.
-   - Show the registered server list printed by the command.
+   - Show the server list it prints.
 
-2. **Memtrace (when Q2 = Yes).** The CLI cannot create a stdio server; it registers one already present in `mcp_config.json`. If a server named `memtrace` was discovered, register it per workspace with the `memtrace` CLI as its failover (the broker calls the CLI when the server fails; it needs `memtrace` on `PATH`, or `IGNIS_MEMTRACE_CMD`):
-   ```bash
-   node "<broker-cli>" register-mcp --servers memtrace --per-workspace memtrace --cli-fallback memtrace=memtrace
-   ```
-   If it was not discovered, tell the user to add Memtrace's MCP server to their client config and re-run onboarding. Either way, save `memtrace.enabled: true` (it turns on the session-start Memtrace health check).
+2. **Code intelligence (Q2).** After step 1, run the command of the answer. It registers the server when needed and saves the choice, so leave `codeIntelligence` and `memtrace` out of the JSON below:
+   - A server the user has: `node "<broker-cli>" code-intelligence --use <name>`
+   - None: `node "<broker-cli>" code-intelligence --none`
+   - mcpls: when `mcpls.available` is `false`, show `mcpls.install.command` and its `note` for a terminal of the user's own; do not run it yourself. Once it is installed, run `node "<broker-cli>" code-intelligence --set-up-mcpls`.
 
-3. **Persist Choices & Resume.** Write the JSON to a temporary file and save it with `--save-file` (or pipe it with `--stdin`). Prefer these over `--save '<json>'`: Windows PowerShell 5.1 strips the inner double quotes from a native-command argument, which breaks the JSON. Only one of `--save`, `--save-file`, `--stdin` per call.
+   Show its message or error. After an error the earlier choice stays: ask Q2 again or go on.
+
+3. **Persist Choices & Resume.** Write the JSON to a temporary file and save it with `--save-file` (or pipe it with `--stdin`). Prefer these over `--save '<json>'`: Windows PowerShell 5.1 strips its inner double quotes. Only one of `--save`, `--save-file`, `--stdin` per call.
    ```bash
    node "<broker-cli>" onboarding --save-file <path-to-json>
    ```
-   Example with every key the wizard writes (fill it from the answers):
+   Example with every key (fill it from the answers):
    ```json
    {
      "version": 1,
@@ -170,7 +173,6 @@ Run the setup commands for the user, from their answers.
      "skipped": false,
      "completedAt": null,
      "brokerManagedServers": ["context7", "serena"],
-     "memtrace": { "enabled": true },
      "reviewRouting": {
        "strategy": "chain",
        "fallbackChain": [
@@ -208,9 +210,10 @@ Run the setup commands for the user, from their answers.
    }
    ```
    - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. `completedAt` is filled in when `null`.
+   - `brokerManagedServers` replaces the saved list: include the server that step 2 registered (`onboarding --get` shows the list).
    - No question asks for `externalCli`: write its saved value, or leave it out to keep it.
-   - The wizard no longer writes `tracker` or `trackers`; a save without them keeps the stored global trackers, which projects without setup still use.
-   - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, and `workers`. The one exception is a retired `workers` setting from an older copy of this skill: it is dropped.
+   - Leave out `tracker` and `trackers`: the save keeps the stored ones, which projects without setup still use.
+   - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, `codeIntelligence`, and `workers`.
    - The accepted values of each field are in [saved-fields.md](./references/saved-fields.md); read it before writing the JSON.
    - When the save output has `notices`, show them to the user. A refusal that names a step, such as `reviewRouting.fallbackChain[0]`, saved nothing: ask for that step again.
    - A save refused with `not saved:` names a damaged stored chain. Show the message, ask Q3 (`reviewRouting`) or Q5 (`planReview`) if the user has not answered it, and save that answer. If the next refusal names the other chain, save both answers together. Never choose a chain for the user.
