@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { ClaudeCodeError } from "../scripts/workers/claude-code-cli.mjs";
 import { ClaudeCodeWorkerClient } from "../scripts/workers/claude-code-client.mjs";
-import { isolatedEnv, mk, waitUntil } from "./helpers.mjs";
+import { isolatedEnv, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = path.join(HERE, "helpers", "fake-claude.mjs");
@@ -73,7 +73,7 @@ function readRecord(dir) {
 }
 
 function setup(t, config = {}, options = {}) {
-  const cwd = mk(t, "ignis-claude-client-");
+  const cwd = mkTemp("ignis-claude-client-");
   writeConfig(cwd, { account: HEALTHY_ACCOUNT, models: MODELS, ...config });
   const events = [];
   const exits = [];
@@ -89,7 +89,12 @@ function setup(t, config = {}, options = {}) {
     onEvent: (event) => events.push(event),
     onExit: (info) => exits.push(info),
   });
-  t.after(() => client.close());
+  t.after(async () => {
+    try {
+      await client.close();
+    } catch {}
+    removeTree(cwd);
+  });
   return { cwd, client, events, exits };
 }
 
