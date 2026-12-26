@@ -13,6 +13,7 @@ import {
   readRecord,
   recordPath,
   rejectionOf,
+  tryRecord,
   withIsolatedEnv,
   writeConfig,
 } from "./helpers/claude-setup.mjs";
@@ -72,10 +73,8 @@ function setup(t, config = {}, options = {}) {
   });
   t.after(async () => {
     await client.close();
-    if (fs.existsSync(recordPath(cwd))) {
-      const { pid } = readRecord(cwd);
-      await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
-    }
+    const pid = tryRecord(cwd)?.pid;
+    if (pid) await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
     removeTree(cwd);
   });
   return { cwd, client, events, exits };
@@ -508,7 +507,8 @@ describe("ClaudeCodeWorkerClient", () => {
         resetsAt: new Date(1800000000 * 1000).toISOString(),
       },
       { error: "rate_limit", rate: quotaInfo(), reason: "quota" },
-      { error: "server_error", reason: "failed" },
+      { error: "server_error", rate: { ...rejected, errorCode: "credits_required" }, reason: "failed" },
+      { error: "rate_limit", reason: "credits" },
       { error: "model_not_found", reason: "failed" },
     ];
     const text = "Not logged in, over the limit of the quota.";
@@ -660,13 +660,39 @@ describe("ClaudeCodeWorkerClient", () => {
     assert.equal(shownText(events.slice(before), "message"), "Ends in ***");
   });
 
+  it("shows the held end of a text before the tool call or the usage that follows it", async (t) => {
+    withIsolatedEnv(t);
+    const cut = `Mail ${EMAIL.slice(0, 12)}`;
+    const { client, events } = setup(t, {
+      turns: [
+        {
+          lines: [
+            initLine(),
+            messageStart("msg-1"),
+            textDelta(cut),
+            assistantTool("tool-1", "Read", { file_path: "a.txt" }),
+            messageStart("msg-2"),
+            textDelta(cut),
+            resultLine(),
+          ],
+        },
+      ],
+    });
+    await client.start();
+    await client.prompt("work");
+    assert.deepEqual(
+      events.map(({ type, data }) => data.text ?? type),
+      ["Mail ", "***", "tool_call", "Mail ", "***", "usage"],
+    );
+  });
+
   it("closes during the start: the start rejects at once, no process and no temp folder stay", async (t) => {
     withIsolatedEnv(t);
     const { cwd, client } = setup(t, { hangInitialize: true });
     const starting = rejectionOf(client.start());
-    await waitUntil("the fake claude to start", () => fs.existsSync(recordPath(cwd)), 5000);
+    let record = null;
+    await waitUntil("the fake claude to start", () => (record = tryRecord(cwd)), 5000);
     await client.close();
-    const record = readRecord(cwd);
     assert.equal(fs.existsSync(mcpDirOf(record)), false);
     await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
     assert.equal((await starting).message, "Claude Code was closed.");
@@ -710,8 +736,7 @@ describe("ClaudeCodeWorkerClient", () => {
     await client.start();
     const turn = client.prompt("work");
     turn.catch(() => {});
-    await waitUntil("the child of the program", () => readRecord(cwd).childPid, 5000);
-    ({ childPid } = readRecord(cwd));
+    await waitUntil("the child of the program", () => (childPid = tryRecord(cwd)?.childPid), 5000);
     assert.equal((await rejectionOf(turn)).message, "last words");
     assert.equal(isPidAlive(childPid), true);
     assert.equal(exits.length, 1);
@@ -722,7 +747,7 @@ describe("ClaudeCodeWorkerClient", () => {
     assert.equal(exits.length, 1);
   });
 
-  it("ends the session and reports the exit once when stdin breaks while the program lives", async (t) => {
+  it("ends the program, then reports the exit once, when stdin breaks while the program lives", async (t) => {
     withIsolatedEnv(t);
     const spawned = captureSpawns(t);
     const { cwd, client, events, exits } = setup(t, {
@@ -736,8 +761,9 @@ describe("ClaudeCodeWorkerClient", () => {
     const err = await turn;
     assert.ok(err instanceof ClaudeCodeError);
     assert.equal(err.message, "Claude Code could not be written to. Restart the worker.");
-    const { pid } = readRecord(cwd);
-    await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
+    const record = readRecord(cwd);
+    assert.equal(isPidAlive(record.pid), false);
+    assert.equal(fs.existsSync(mcpDirOf(record)), false);
     await client.close();
     assert.equal(exits.length, 1);
     assert.equal(exits[0].error, err);

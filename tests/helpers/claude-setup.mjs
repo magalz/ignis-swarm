@@ -43,6 +43,15 @@ export function readRecord(dir) {
   return JSON.parse(fs.readFileSync(recordPath(dir), "utf8"));
 }
 
+/** The record, or null while the fake program writes it or was ended in the middle of that. */
+export function tryRecord(dir) {
+  try {
+    return readRecord(dir);
+  } catch {
+    return null;
+  }
+}
+
 export function mcpDirOf(record) {
   return path.dirname(record.args[record.args.indexOf("--mcp-config") + 1]);
 }
