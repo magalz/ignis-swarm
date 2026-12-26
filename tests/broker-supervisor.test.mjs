@@ -1494,3 +1494,19 @@ test("the counted names are clean and at most 100 characters, and the 201st name
     await stop(sup);
   }
 });
+
+test("a call whose server or tool name is empty after the clean-up is not counted", async (t) => {
+  const { url } = await startHttpMcp(t, "global");
+  const { sup, home } = httpSupervisor(t, { global: { url } });
+  const blank = "\u0007";
+  const config = { transport: "http", url };
+  fs.writeFileSync(path.join(home, "servers.json"), JSON.stringify({ version: 1, servers: { demo: config, [blank]: config } }));
+  try {
+    for (const [server, tool] of [["demo", ""], ["demo", "\u0000\n"], ["demo", undefined], [blank, "echo"]]) {
+      await within(sup.call({ server, tool }), "the call");
+    }
+    assert.deepEqual((await sup.status()).calls, []);
+  } finally {
+    await stop(sup);
+  }
+});
