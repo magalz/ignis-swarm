@@ -218,8 +218,7 @@ test("session-start names a new language without a program once, and starts no l
   plantProgram(pc, "pyright-langserver");
   const notice = pc.hookNotice();
   assert.ok(notice, "no notice");
-  assert.match(notice, /Go and Rust/);
-  assert.doesNotMatch(notice, /Python/);
+  assert.match(notice, /found for Go and Rust: /);
   for (const id of ["go", "rust"]) assert.ok(notice.includes(installOf(id).command), notice);
   const commands = [pc.project, fs.realpathSync(pc.project)].map((dir) => `node "${CLI}" languages --stack go,rust --answer shown --cwd "${dir}"`);
   assert.ok(commands.some((command) => notice.includes(command)), notice);
@@ -230,8 +229,7 @@ test("session-start names a new language without a program once, and starts no l
   runGit(pc.project, ["add", "-A"], { env: pc.env });
   let later = null;
   for (let tries = HOOK_TRIES; tries > 0 && !later; tries -= 1) later = pc.hook();
-  assert.match(later ?? "", /TypeScript/);
-  assert.doesNotMatch(later, /Go|Rust/);
+  assert.match(later ?? "", /found for TypeScript: /);
   assert.deepEqual(pc.answers().answered, ["go", "rust", "typescript"]);
   assert.equal(fs.existsSync(pc.started), false);
 });
@@ -298,7 +296,7 @@ test("session-start names only the languages that were not answered while git ra
   let notice = null;
   for (let tries = HOOK_TRIES; tries > 0 && !notice; tries -= 1) notice = pc.hook();
   assert.match(notice ?? "", /--stack rust /);
-  assert.doesNotMatch(notice, /Go/);
+  assert.match(notice, /found for Rust: /);
   assert.deepEqual(pc.answers(), { never: false, answered: ["go", "rust"] });
 });
 
