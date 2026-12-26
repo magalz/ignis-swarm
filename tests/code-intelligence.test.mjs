@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -175,11 +176,38 @@ test("a file mcpls without the right to run it does not count", { skip: WIN && "
 });
 
 test("the install command of mcpls is the one of this system", () => {
-  const base = "https://raw.githubusercontent.com/bug-ops/mcpls/main/scripts";
-  const install = mcplsInstall();
-  assert.equal(install?.command, WIN ? `irm ${base}/install.ps1 | iex` : `curl -fsSL ${base}/install.sh | sh`);
-  assert.equal(typeof install.note, "string");
+  const { command, note } = mcplsInstall();
+  assert.equal(typeof note, "string");
+  if (!WIN) return assert.equal(command, "curl -fsSL https://raw.githubusercontent.com/bug-ops/mcpls/main/scripts/install.sh | sh");
+  assert.ok(command.includes("https://github.com/bug-ops/mcpls/releases/latest/download/"), command);
+  assert.equal(command.includes("\n"), false);
 });
+
+for (const [name, checksum, installed] of [
+  ["written by certutil", (hash) => `SHA256 hash of mcpls.zip:\r\n${hash}\r\nCertUtil: -hashfile command completed successfully.\r\n`, true],
+  ["of another file", () => `${"0".repeat(64)}  mcpls.zip\n`, false],
+]) {
+  test(`the Windows command ${installed ? "installs" : "refuses"} mcpls with a checksum ${name}`, { skip: !WIN && "a PowerShell command" }, (t) => {
+    const { env, root: home } = computer(t);
+    const program = path.join(home, "src", "mcpls.exe");
+    fs.mkdirSync(path.dirname(program));
+    fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "whoami.exe"), program);
+    const zip = path.join(home, "mcpls.zip");
+    const script = [
+      `Compress-Archive '${program}' '${zip}'`,
+      "$hash = (Get-FileHash '" + zip + "').Hash.ToLower()",
+      "Remove-Item Alias:irm -Force",
+      `function irm($Uri, $OutFile) { if ($OutFile) { Copy-Item '${zip}' $OutFile } else { $env:CHECKSUM.Replace("HASH", $hash) } }`,
+      mcplsInstall().command.replace("--version", ""),
+    ].join("; ");
+    delete env.PSModulePath;
+    Object.assign(env, { USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2), TEMP: home, CHECKSUM: checksum("HASH") });
+    const powershell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const { status, stderr } = spawnSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { env, encoding: "utf8", windowsHide: true });
+    assert.equal(fs.existsSync(path.join(home, ".local", "bin", "mcpls.exe")), installed, stderr);
+    assert.equal(status === 0, installed, stderr);
+  });
+}
 
 test("the check tells ready, missing and broken languages apart, with a reason and the install command", async (t) => {
   const pc = computer(t);
