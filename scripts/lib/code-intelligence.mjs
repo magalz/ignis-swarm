@@ -127,8 +127,7 @@ export function findPrograms(ids) {
   return languagesOf(ids).map(({ id, label, program, install }) => ({ id, label, found: detectCli(program).available, install }));
 }
 
-function hideHome(text) {
-  const home = path.resolve(os.homedir());
+export function hideHome(text, home) {
   if (home === path.parse(home).root) return text;
   const pattern = home
     .split(/[\\/]+/)
@@ -138,7 +137,8 @@ function hideHome(text) {
 }
 
 function reasonLine(text) {
-  const safe = hideHome(redactSecrets(redactSecretValues(stripVTControlCharacters(text), collectBrokerSecrets(null))));
+  const withoutSecrets = redactSecrets(redactSecretValues(stripVTControlCharacters(text), collectBrokerSecrets(null)));
+  const safe = hideHome(withoutSecrets, path.resolve(os.homedir()));
   return safe.replace(/\s+/g, " ").trim().replace(EXIT_PREFIX, "").replace(STDERR_BEFORE_ERROR, "$1").slice(0, MAX_REASON_CHARS).trim();
 }
 

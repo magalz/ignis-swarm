@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { LANGUAGES, mcplsConfigText, mcplsInstall, serverKindOf } from "../scripts/lib/code-intelligence.mjs";
+import { LANGUAGES, hideHome, mcplsConfigText, mcplsInstall, serverKindOf } from "../scripts/lib/code-intelligence.mjs";
 import { detectProject } from "../scripts/lib/project-detect.mjs";
 import { initGitRepo, isolatedEnv, killIfOwn, mk, pathKey, runNodeAsync, waitUntil } from "./helpers.mjs";
 
@@ -230,6 +230,46 @@ test("a reason is one useful line of at most 200 characters, without the home fo
   }
 });
 
+test("a reason hides the value of a variable with a secret name, also when the text does not name it", async (t) => {
+  const pc = computer(t);
+  pc.env.NPM_TOKEN = "stand-in-value-5678";
+  plantMcpls(pc, { stdout: report(failed("go", "the registry refused stand-in-value-5678 today")) });
+  const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
+  assert.equal(row.reason, "the registry refused *** today");
+});
+
+const POSIX_HOME = "/home/alice";
+const UNC_HOME = String.raw`\server\share\alice`;
+const DRIVE_HOME = String.raw`C:\Users\alice`;
+const HOME_CASES = [
+  [POSIX_HOME, "open '/home/alice/x'", "open '~/x'"],
+  [POSIX_HOME, "file:///home/alice/x", "file://~/x"],
+  [POSIX_HOME, "A=/home/alice:/home/alice/bin", "A=~:~/bin"],
+  [POSIX_HOME, "clangd -I/home/alice/include", "clangd -I~/include"],
+  [POSIX_HOME, "nothing in /home/alice.", "nothing in ~."],
+  [POSIX_HOME, "/var/backups/home/alice/x", "/var/backups/home/alice/x"],
+  [POSIX_HOME, "/srv/caf\u00e9/home/alice/x", "/srv/caf\u00e9/home/alice/x"],
+  [POSIX_HOME, "/home/alice2 /home/alice.bak /home/alice-old", "/home/alice2 /home/alice.bak /home/alice-old"],
+  [UNC_HOME, String.raw`open '\server\share\alice\x'`, String.raw`open '~\x'`],
+  [UNC_HOME, "file://server/share/alice/x", "file:~/x"],
+  [UNC_HOME, String.raw`D:\server\share\alice\x`, String.raw`D:\server\share\alice\x`],
+  [DRIVE_HOME, String.raw`'C:\Users\alice\x' 'C:\Users\alice\x' file:///C:/Users/alice/x`, String.raw`'~\x' '~\x' file:///~/x`],
+  ["/", "/usr/bin", "/usr/bin"],
+];
+
+for (const [home, text, expected] of HOME_CASES) {
+  test(`with the home folder ${home} the text ${text} becomes ${expected}`, () => {
+    assert.equal(hideHome(text, home), expected);
+  });
+}
+
+test("a long run of slashes does not slow down the search for the home folder", () => {
+  const slashes = "/".repeat(60_000);
+  const start = performance.now();
+  for (const home of [POSIX_HOME, UNC_HOME]) assert.equal(hideHome(slashes, home), slashes);
+  assert.ok(performance.now() - start < 1000);
+});
+
 const UNUSABLE = [
   ["there is no mcpls", null, "mcpls was not found."],
   ["mcpls prints no JSON", { stdout: "bad configuration" }, "mcpls gave no usable answer (exit code 1)."],
@@ -255,6 +295,23 @@ test("every language is unknown when mcpls cannot be started", async (t) => {
   const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
   assert.equal(row?.status, "unknown");
   assert.match(row.reason, /^mcpls did not start: /);
+});
+
+test("the reason names the signal that ended mcpls", async (t) => {
+  const pc = computer(t);
+  plantMcpls(pc, {});
+  const setup = `import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
+childProcess.spawn = () => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+  setImmediate(() => child.emit("close", null, "SIGKILL"));
+  return child;
+};
+syncBuiltinESMExports();`;
+  const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])', setup);
+  assert.deepEqual([row.status, row.reason], ["unknown", "mcpls gave no usable answer (signal SIGKILL)."]);
 });
 
 test("when the time is over every language is unknown, and no process and no folder is left", async (t) => {
