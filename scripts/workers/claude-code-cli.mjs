@@ -211,10 +211,12 @@ class ClaudeCodeSession {
     this._ended = true;
     const closing = this._closing;
     this._failAnswer(error);
-    void this.close();
-    try {
-      this.onExit({ code, signal, error: closing ? null : error });
-    } catch {}
+    const report = () => {
+      try {
+        this.onExit({ code, signal, error: closing ? null : error });
+      } catch {}
+    };
+    this.close().then(report, report);
   }
 
   _finishLater(code, signal, error = null) {

@@ -84,7 +84,7 @@ export class ClaudeCodeWorkerClient {
     this._messageId = null;
     this._streamedId = null;
     this._held = { type: null, text: "" };
-    this._rejectedUntil = null;
+    this._rejected = null;
   }
 
   _emit(type, data) {
@@ -211,8 +211,10 @@ export class ClaudeCodeWorkerClient {
       });
     }
     const extraUsage = Boolean(rate.isUsingOverage);
-    this._rejectedUntil = rate.status === "rejected" ? isoFromSeconds(rate.resetsAt) : null;
-    if (this._turn) this._turn.errorCode = rate.errorCode;
+    this._rejected =
+      rate.status === "rejected"
+        ? { needsCredits: rate.errorCode === "credits_required", resetsAt: isoFromSeconds(rate.resetsAt) }
+        : null;
     this._emit("info", { event: "plan_quota", windows, extraUsage });
     if (extraUsage && !this.allowExtraUsage) {
       this._finishTurn((turn) => turn.reject(new ClaudeCodeError("credits")));
@@ -222,10 +224,14 @@ export class ClaudeCodeWorkerClient {
   }
 
   _turnError(text) {
-    const { error, errorCode } = this._turn;
+    const { error } = this._turn;
     if (error === "authentication_failed") return new ClaudeCodeError("signed_out");
-    if (error === "billing_error" || errorCode === "credits_required") return new ClaudeCodeError("credits");
-    if (error === "rate_limit") return new ClaudeCodeError("quota", null, this._rejectedUntil);
+    if (error === "billing_error") return new ClaudeCodeError("credits");
+    if (error === "rate_limit") {
+      return this._rejected?.needsCredits
+        ? new ClaudeCodeError("credits")
+        : new ClaudeCodeError("quota", null, this._rejected?.resetsAt);
+    }
     return new ClaudeCodeError("failed", this._client.redact(text) || "Claude Code stopped with an error.");
   }
 
@@ -323,7 +329,7 @@ export class ClaudeCodeWorkerClient {
     }
     if (this._turn) throw new Error("Claude Code prompt already in flight");
     const promise = new Promise((resolve, reject) => {
-      this._turn = { resolve, reject, interrupted: false, error: null, errorCode: null };
+      this._turn = { resolve, reject, interrupted: false, error: null };
     });
     try {
       this._client.send(String(text ?? ""));
