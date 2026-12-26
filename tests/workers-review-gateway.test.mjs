@@ -210,6 +210,15 @@ test("an answer that close cuts off counts as a request without usage", async (t
 for (const [label, { step = STEP, spec = SPEC, env = { COMMANDCODE_API_KEY: KEY }, message }] of [
   ["without a key", { env: {}, message: /^COMMANDCODE_API_KEY not configured/ }],
   ["with an unknown provider", { step: { ...STEP, provider: "nobody" }, message: /^Unknown provider: nobody/ }],
+  [
+    "with Claude Code, which has no key",
+    {
+      step: { ...STEP, provider: "claude-code" },
+      env: {},
+      message:
+        /^Unknown provider: claude-code \(accepted providers: deepseek, openrouter, opencode, commandcode, anthropic\)$/,
+    },
+  ],
   ["with an unknown model", { step: { ...STEP, model: "maker/none" }, message: /^Command Code has no model "maker\/none"/ }],
   [
     "with an effort the model does not have",

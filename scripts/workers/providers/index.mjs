@@ -31,3 +31,8 @@ export function providerOf(id) {
   }
   return entry;
 }
+
+export const CLAUDE_CODE = Object.freeze({});
+export const WORKER_PROVIDERS = PROVIDERS;
+export const WORKER_PROVIDER_IDS = READY_PROVIDER_IDS;
+export const workerProviderOf = providerOf;
