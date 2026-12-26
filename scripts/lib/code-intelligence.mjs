@@ -12,7 +12,17 @@ import { secretVariableValues } from "./cli-credentials.mjs";
 import { boundedEcho, isPlainObject } from "./common.mjs";
 
 const WINDOWS = process.platform === "win32";
-const MCPLS_SCRIPTS_URL = "https://raw.githubusercontent.com/bug-ops/mcpls/main/scripts";
+const MCPLS_SHELL_INSTALL = "curl -fsSL https://raw.githubusercontent.com/bug-ops/mcpls/main/scripts/install.sh | sh";
+const MCPLS_POWERSHELL_INSTALL = `& { ${[
+  "$ErrorActionPreference = 'Stop'",
+  `$f = "mcpls-$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' })-pc-windows-msvc.zip"`,
+  '$u = "https://github.com/bug-ops/mcpls/releases/latest/download/$f"',
+  '$z = "$env:TEMP\\$f"',
+  "irm $u -OutFile $z",
+  `if ((irm "$u.sha256") -notmatch (Get-FileHash $z).Hash) { throw 'The checksum of mcpls does not match.' }`,
+  'Expand-Archive $z "$HOME\\.local\\bin" -Force',
+  '& "$HOME\\.local\\bin\\mcpls.exe" --version',
+].join("; ")} }`;
 export const MCPLS_TOOLS = ["get_definition", "get_references", "go_to_implementation", "get_diagnostics", "workspace_symbol_search"];
 const IDLE_STOP_SECONDS = 600;
 const DEFAULT_CHECK_TIMEOUT_MS = 45_000;
@@ -117,8 +127,10 @@ export function findMcpls() {
 
 export function mcplsInstall() {
   return {
-    command: WINDOWS ? `irm ${MCPLS_SCRIPTS_URL}/install.ps1 | iex` : `curl -fsSL ${MCPLS_SCRIPTS_URL}/install.sh | sh`,
-    note: "The command downloads the installer of the mcpls project and runs it.",
+    command: WINDOWS ? MCPLS_POWERSHELL_INSTALL : MCPLS_SHELL_INSTALL,
+    note: WINDOWS
+      ? "Run it in PowerShell. It downloads mcpls from the releases of its project, compares the checksum and puts it in .local\\bin of your home folder."
+      : "The command downloads the installer of the mcpls project and runs it.",
   };
 }
 
