@@ -234,6 +234,7 @@ async function cmdStatus({ home, dataDir, flags, asJson }) {
     lines.push("No active workers.");
   }
   if (res.diff?.stat) lines.push(res.diff.stat);
+  lines.push(...leftOutLines(res.diff ?? {}));
   if (res.diff?.patch) lines.push(res.diff.patch);
   printOutput(res, asJson, lines);
 }
