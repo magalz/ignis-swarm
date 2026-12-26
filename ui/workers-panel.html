@@ -1054,6 +1054,7 @@
   const PROTOCOL_VERSION = "2026-01-26";
   const APP_INFO = { name: "ignis-workers", version: "1.6.2" };
   const POLL_INTERVAL_MS = 3000;
+  const MAX_BOARD_MESSAGES = 100;
   const RPC_TIMEOUT_MS = 30_000;
   const MESSAGE_TIMEOUT_MS = 120_000;
   const MAX_LINK_CHARS = 2048;
@@ -1187,7 +1188,9 @@
       tab.classList.toggle("active", name === activeView);
       tab.setAttribute("aria-selected", String(name === activeView));
     }
-    handleVisibilityChange();
+    if (hostReady) syncPolling();
+    if (hostReady && activeView !== "settings") requestSnapshot({ userInitiated: true });
+    if (activeView === "workers") renderAll();
     if (activeView === "settings") {
       if (window.IgnisSettings) {
         window.IgnisSettings.show();
@@ -2353,7 +2356,8 @@
       const first = visible[0] || workers[0] || null;
       selectedId = first ? first.id : null;
     }
-    renderAll();
+    if (activeView === "swarm") renderTelemetry();
+    else renderAll();
     for (const listen of snapshotListeners) listen(snapshot);
   }
 
@@ -2362,9 +2366,12 @@
       ...next.swarm,
       boardMessages: next.feed.posts
         .filter((post) => post.source === "native")
+        .slice(-MAX_BOARD_MESSAGES)
         .map((post) => ({ seq: post.seq, agent: post.from.slice("native:".length), text: post.text, time: post.at || "" })),
     };
-    return { ...next, swarm, selected: next.selected || (snapshot && snapshot.selected) || null };
+    const isSameSwarm = snapshot?.swarm?.id === next.swarm?.id;
+    const isNative = getSelectedIdFromDetail(snapshot?.selected)?.startsWith("native:");
+    return { ...next, swarm, selected: (isSameSwarm || !isNative) && snapshot ? snapshot.selected : null };
   }
 
   function setSwarm(id) {
@@ -2432,7 +2439,10 @@
     try {
       const result = await callTool("worker_ui_action", args);
       if (result && result.structuredContent) {
-        applySnapshot(result.structuredContent, actionGen);
+        if (actionGen === viewGeneration) {
+          viewGeneration += 1;
+          applySnapshot(result.structuredContent);
+        }
         const answered = Array.isArray(result.structuredContent.workers) ? result.structuredContent.workers : [];
         const removed = answered.find((w) => w && w.id === worker.id);
         if (isRemoval && removed && removed.worktreeError) throw new Error(String(removed.worktreeError));

@@ -422,6 +422,7 @@
 
   function endFlight(animation) {
     const bee = flights.get(animation);
+    if (!bee) return;
     flights.delete(animation);
     stage.removeChild(bee);
   }

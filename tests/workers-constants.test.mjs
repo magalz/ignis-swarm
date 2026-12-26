@@ -40,6 +40,7 @@ import {
   validateWorkerProvider,
   validatePermissionAndIsolation,
   parseBoardItemId,
+  PANEL_USER_ID,
   validateBoardItemId,
   validateSwarmId,
   validateReviewRunId,
@@ -92,7 +93,7 @@ describe("workers/constants frozen exports", () => {
   });
 
   it("exports valid enum sets, limits, regex, and UI constants", () => {
-    assert.deepEqual(WORKER_ID_RE, /^[a-z0-9][a-z0-9_-]{0,31}$/);
+    assert.deepEqual(WORKER_ID_RE, /^(?!user$)[a-z0-9][a-z0-9_-]{0,31}$/);
     assert.deepEqual([...VALID_WORKER_MODELS], ["deepseek-flash", "deepseek-v4-pro"]);
     assert.deepEqual([...VALID_PERMISSION_MODES], ["accept-edits", "sandbox", "full"]);
     assert.deepEqual([...VALID_ISOLATION_MODES], ["worktree", "shared"]);
@@ -131,6 +132,12 @@ describe("validateWorkerId", () => {
     assert.equal(validateWorkerId("a"), "a");
     assert.equal(validateWorkerId("worker-01_test"), "worker-01_test");
     assert.equal(validateWorkerId("a".repeat(32)), "a".repeat(32));
+    assert.equal(validateWorkerId("user-1"), "user-1");
+  });
+
+  it("keeps the name of the user of the panel for the user", () => {
+    assert.throws(() => validateWorkerId(PANEL_USER_ID), { message: "Invalid worker ID: user" });
+    assert.throws(() => parseBoardItemId(PANEL_USER_ID), { message: "Invalid board item ID: user" });
   });
 
   it("rejects path traversal, uppercase, >32 chars, empty, and non-strings", () => {

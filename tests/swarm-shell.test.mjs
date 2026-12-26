@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildPanelHtml } from "../scripts/workers/panel-html.mjs";
 import { PANEL_PATH, bootPanelSandbox } from "./helpers/mock-dom.mjs";
-import { makeSwarmSnapshot } from "./helpers/swarm-feed.mjs";
+import { makeSwarmSnapshot, post } from "./helpers/swarm-feed.mjs";
 
 const flush = async () => {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
@@ -63,9 +63,79 @@ test("a snapshot with posts keeps the board and the open worker of the Workers t
   await flush();
   await panel.answer(panel.calls("worker_ui_snapshot").at(-1), makeSwarmSnapshot({ selectedId: "helper" }));
 
+  panel.byId.get("nav-workers").click();
   assert.match(panel.byId.get("pane-feed").textContent, /kept answer/);
   assert.match(panel.byId.get("pane-board").textContent, /#1 coordinator/);
   assert.doesNotMatch(panel.byId.get("pane-board").textContent, /helper-task-text/, "only native posts are on the native board");
+});
+
+test("the open native worker of one swarm is not shown as the worker of another swarm", async () => {
+  const panel = await openPanel();
+  const selected = { id: "native:builder", events: [{ seq: 1, ts: "2026-01-05T12:00:00.000Z", type: "message", data: { text: "kept answer" } }], diff: null };
+  const first = makeSwarmSnapshot({ feed: undefined, selectedId: "native:builder", selected });
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: first } });
+  assert.match(panel.byId.get("pane-feed").textContent, /kept answer/);
+  panel.byId.get("nav-swarm").click();
+  await flush();
+  const other = makeSwarmSnapshot({ selectedId: "native:builder" });
+  other.swarm = { ...other.swarm, id: "22222222-2222-4222-8222-222222222222" };
+  await panel.answer(panel.calls("worker_ui_snapshot").at(-1), other);
+  panel.byId.get("nav-workers").click();
+  assert.doesNotMatch(panel.byId.get("pane-feed").textContent, /kept answer/);
+});
+
+test("a change of tab asks for a snapshot also when Auto-poll is off", async () => {
+  const panel = await openPanel();
+  const poll = panel.byId.get("toggle-poll");
+  poll.checked = false;
+  poll.dispatchEvent({ type: "change" });
+  for (const call of panel.calls("worker_ui_snapshot")) await panel.answer(call, makeSwarmSnapshot({ feed: undefined }));
+  const before = panel.calls("worker_ui_snapshot").length;
+  panel.byId.get("nav-swarm").click();
+  await flush();
+  assert.equal(panel.calls("worker_ui_snapshot").length, before + 1);
+  assert.equal(panel.calls("worker_ui_snapshot").at(-1).params.arguments.posts, true);
+  await panel.answer(panel.calls("worker_ui_snapshot").at(-1), makeSwarmSnapshot());
+
+  panel.byId.get("nav-settings").click();
+  await flush();
+  assert.equal(panel.calls("worker_ui_snapshot").length, before + 1);
+  panel.byId.get("nav-workers").click();
+  await flush();
+  assert.equal(panel.calls("worker_ui_snapshot").length, before + 2);
+  assert.equal(panel.calls("worker_ui_snapshot").at(-1).params.arguments.posts, undefined);
+});
+
+test("a poll that was asked before an action does not undo what the action answered", async () => {
+  const panel = await openPanel();
+  await panel.openSwarm();
+  const { IgnisPanel } = panel.window;
+  panel.tickIntervals();
+  await flush();
+  const poll = panel.calls("worker_ui_snapshot").at(-1);
+  const done = IgnisPanel.runAction("helper", "send", { message: "one more thing" });
+  await flush();
+  await panel.answer(panel.calls("worker_ui_action").at(-1), makeSwarmSnapshot({ generatedAt: "after the action" }));
+  assert.equal(await done, true);
+  await panel.answer(poll, makeSwarmSnapshot({ generatedAt: "before the action" }));
+  assert.equal(IgnisPanel.snapshot().generatedAt, "after the action");
+});
+
+test("while the Swarm tab is open, a poll leaves the hidden Workers tab alone, and it is right when it is opened", async () => {
+  const panel = await openPanel();
+  await panel.openSwarm();
+  const pane = panel.byId.get("pane-board");
+  const before = [...pane.children];
+  const next = makeSwarmSnapshot();
+  next.feed.posts = Array.from({ length: 120 }, (_, i) => post("m" + i, "native:builder", [], "text " + i, { seq: i + 1 }));
+  panel.tickIntervals();
+  await flush();
+  await panel.answer(panel.calls("worker_ui_snapshot").at(-1), next);
+  assert.ok([...pane.children].every((node, i) => node === before[i]));
+  panel.byId.get("nav-workers").click();
+  assert.match(pane.textContent, /text 119/);
+  assert.match(pane.textContent, /text 20(?!\d)/);
+  assert.doesNotMatch(pane.textContent, /text 19(?!\d)/, "the board of this tab has the newest 100 posts, as before");
 });
 
 test("the panel gives its scripts the snapshot, now and after each change", async () => {

@@ -31,7 +31,7 @@ scope: [scripts/workers/swarm-feed.mjs, scripts/workers/board-aggregator.mjs, sc
 - With it the snapshot has a `feed`, `selected` is null and `swarm.boardMessages` is empty, so that no text is sent twice. The panel fills the board of its Workers tab from the native posts of the feed.
 - `feed` is `{ posts, leftOut, memberIds }`. A post is `{ key, source, seq, from, to, toAll, at, kind, text }`:
   - `key`: unique, and the same in every snapshot. `source`: `native`, `deepseek` (plugin worker) or `reviewer`, the side the post belongs to. `seq`: the number on the native board, else null.
-  - `from` and `to`: ids of board items. `native:coordinator` is also the sender of the tasks of plugin workers and reviews, even when there is no native swarm. `user` is the sender of a note from the panel. A sender on the native board who is no member any more keeps its `native:<name>`.
+  - `from` and `to`: ids of board items. `native:coordinator` is also the sender of the tasks of plugin workers and reviews, even when there is no native swarm. `user` is the sender of a note from the panel, so no worker can have that id. A sender on the native board who is no member any more keeps its `native:<name>`.
   - `to`: who a native post mentions with `@name`, by the display name of a native member or the id of a plugin worker, without the sender. `toAll`: the post has `@all`. Both are read before the text is cut.
   - `at`: ISO time in UTC, or null. `kind`: `post`; `task`, `note`, `answer`, `error`, `cancelled`, `stopped` of a plugin worker; `review`, `step`, `verdict` of a reviewer.
 - Posts are ordered by time; a post without a time stays after the one before it on its board; equal times keep the order of `seq`.
