@@ -130,7 +130,7 @@ describe("one feed of a native swarm, a plugin worker and a review", () => {
     assert.deepEqual(
       snap.feed.posts.map(({ source, seq, from, to, toAll, kind }) => [source, seq, from, to, toAll, kind]),
       [
-        ["native", 1, COORDINATOR, ["native:builder", "helper"], false, "post"],
+        ["native", 1, COORDINATOR, ["helper", "native:builder"], false, "post"],
         ["deepseek", null, COORDINATOR, ["helper"], false, "task"],
         ["deepseek", null, "helper", [COORDINATOR], false, "answer"],
         ["reviewer", null, COORDINATOR, [reviewer], false, "review"],

@@ -463,6 +463,16 @@ export function trimArrayTailToFit(payload, container, key, limit) {
   return jsonByteLength(payload) <= limit;
 }
 
+function trimFeedToFit(payload, limit) {
+  const { feed } = payload;
+  if (!feed) return false;
+  const total = feed.posts.length;
+  feed.leftOut = total;
+  const fits = trimArrayTailToFit(payload, feed, "posts", limit);
+  feed.leftOut = total - feed.posts.length;
+  return fits;
+}
+
 function trimStringFieldToFit(payload, container, key, limit, onTruncate) {
   if (!container || typeof container[key] !== "string" || container[key].length === 0) {
     return false;
@@ -493,6 +503,10 @@ export function boundSnapshotPayload(payload, maxBytes = MAX_SNAPSHOT_BYTES) {
   }
 
   if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
+    return payload;
+  }
+
+  if (trimFeedToFit(payload, limit)) {
     return payload;
   }
 

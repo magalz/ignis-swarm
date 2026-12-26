@@ -4,8 +4,11 @@ import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
 import {
+  COORDINATOR_ID,
   MAX_DIFF_PREVIEW_BYTES,
   MAX_EVENTS_PER_WORKER,
+  MAX_POSTS_PER_WORKER,
+  MAX_POST_BYTES,
   MAX_SNAPSHOT_BYTES,
   VALID_DIFF_MODES,
   WorkerError,
@@ -317,6 +320,24 @@ export class WorkerPool {
     worker.openTextId = null;
   }
 
+  #postText(text) {
+    return truncateUtf8(this.#redactEnded(text), MAX_POST_BYTES);
+  }
+
+  #pushPost(worker, kind, text, sender = null) {
+    if (sender !== null) worker.askedBy = sender;
+    worker.postSeq += 1;
+    worker.posts.push({
+      key: `p:${worker.id}:${Date.parse(worker.startedAt)}:${worker.postSeq}`,
+      from: sender ?? worker.id,
+      to: [sender === null ? worker.askedBy : worker.id],
+      at: new Date().toISOString(),
+      kind,
+      text: this.#postText(text),
+    });
+    if (worker.posts.length > MAX_POSTS_PER_WORKER) worker.posts.shift();
+  }
+
   #failWorker(worker, message) {
     worker.state = "error";
     worker.lastError = message;
@@ -465,6 +486,7 @@ export class WorkerPool {
         if (response) {
           worker.lastResponsePreview = truncateChars(response, MAX_RESPONSE_PREVIEW_CHARS);
         }
+        if (response.trim()) this.#pushPost(worker, "answer", response);
 
         if (worker.isolation === "worktree" && worker.worktreePath && !worker.worktreeRemoved) {
           this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
@@ -472,6 +494,7 @@ export class WorkerPool {
 
         if (worker.state === "working") {
           worker.state = "waiting";
+          if (result?.stopReason === "cancelled") this.#pushPost(worker, "cancelled", "The turn was cancelled.");
         }
         worker.updatedAt = new Date().toISOString();
         return {
@@ -483,7 +506,9 @@ export class WorkerPool {
       .catch((err) => {
         this.#commitTurnUsage(worker, worker.currentTurnUsage);
         if (worker.state !== "stopped") {
-          this.#failWorker(worker, this.#redact(err instanceof Error ? err.message : String(err)));
+          const message = this.#redact(err instanceof Error ? err.message : String(err));
+          if (worker.state !== "error") this.#pushPost(worker, "error", message);
+          this.#failWorker(worker, message);
         }
         throw err;
       })
@@ -625,6 +650,9 @@ export class WorkerPool {
         lastResponsePreview: "",
         eventSeq: 0,
         events: [],
+        postSeq: 0,
+        posts: [],
+        askedBy: COORDINATOR_ID,
         openTextId: null,
         heldText: { thought: "", message: "" },
         client: null,
@@ -664,8 +692,10 @@ export class WorkerPool {
             const msg = this.#redact(
               err?.message || `ACP worker exited (code=${info?.code}, signal=${info?.signal})`,
             );
+            if (worker.state === "working" || worker.state === "waiting") this.#pushPost(worker, "error", msg);
             this.#failWorker(worker, msg);
           } else {
+            if (worker.state !== "starting") this.#pushPost(worker, "stopped", "The worker ended.");
             worker.state = "stopped";
             worker.updatedAt = new Date().toISOString();
           }
@@ -674,6 +704,7 @@ export class WorkerPool {
 
       worker.client = client;
       this.#workers.set(id, worker);
+      this.#pushPost(worker, "task", task, COORDINATOR_ID);
     } catch (err) {
       if (routeToken) this.#closeRoute(routeToken);
       throw err;
@@ -686,6 +717,7 @@ export class WorkerPool {
     } catch (err) {
       if (worker.client === client) {
         const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
+        this.#pushPost(worker, "error", safeMsg);
         this.#failWorker(worker, safeMsg);
         this.#closeRoute(routeToken);
         try {
@@ -707,7 +739,7 @@ export class WorkerPool {
     return this.#workerSummary(worker);
   }
 
-  async send({ id, message, wait = false } = {}) {
+  async send({ id, message, wait = false, sender = COORDINATOR_ID } = {}) {
     const worker = this.#requireWorker(id);
     if (typeof message !== "string" || !message.trim()) {
       throw new WorkerError("validation", "Worker message must be a non-empty string");
@@ -719,6 +751,7 @@ export class WorkerPool {
       throw new WorkerError("conflict", `Worker "${id}" has no active ACP client`);
     }
 
+    this.#pushPost(worker, "note", message, sender);
     const turnPromise = this.#runTurn(worker, message);
     if (wait) {
       return await turnPromise;
@@ -814,6 +847,7 @@ export class WorkerPool {
   async #stopWorker({ id, removeWorktree: shouldRemove = false } = {}) {
     const worker = this.#requireWorker(id);
     this.#closeRoute(worker.routeToken);
+    if (worker.state !== "stopped") this.#pushPost(worker, "stopped", "The worker was stopped.");
     worker.state = "stopped";
     worker.updatedAt = new Date().toISOString();
 
@@ -888,7 +922,9 @@ export class WorkerPool {
   }
 
   workerPosts() {
-    return [];
+    return [...this.#workers.values()].flatMap((worker) =>
+      worker.posts.map((post) => ({ ...post, to: [...post.to], text: this.#postText(post.text) })),
+    );
   }
 
   async shutdown() {

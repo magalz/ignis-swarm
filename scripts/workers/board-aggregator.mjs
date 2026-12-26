@@ -297,10 +297,13 @@ export class BoardAggregator {
     const nowMs = typeof this.#now === "function" ? this.#now() : Date.now();
     const secrets = this.#collectSecrets(env);
 
+    const detailSource = posts ? null : requestedParsed?.source;
+    const askedPosts = posts ? { posts: true } : {};
+
     const dsPass1Id =
-      requestedParsed?.source === "deepseek"
+      detailSource === "deepseek"
         ? requestedParsed.rawId
-        : requestedSelectedId === null
+        : requestedSelectedId === null && !posts
           ? null
           : "";
 
@@ -310,16 +313,18 @@ export class BoardAggregator {
       env,
       cwd: normalizedCwd ?? undefined,
       swarmId: validatedSwarmId ?? undefined,
-      selectedId: requestedParsed?.source === "native" ? requestedSelectedId : undefined,
+      selectedId: detailSource === "native" ? requestedSelectedId : undefined,
       secrets,
       platform: this.#platform,
       now: () => nowMs,
+      ...askedPosts,
     });
     const reviewOpts = {
       dataDir: this.#dataDir,
-      selectedId: requestedParsed?.source === "reviewer" ? requestedSelectedId : null,
+      selectedId: detailSource === "reviewer" ? requestedSelectedId : null,
       nowMs,
       secrets,
+      ...askedPosts,
       ...(typeof this.#isPidAlive === "function" ? { isPidAlive: this.#isPidAlive } : {}),
     };
     const reviewSnap = this.#readReviewRuns(reviewOpts);
@@ -338,7 +343,7 @@ export class BoardAggregator {
     const resolvedSelectedId = resolveSelectedId(requestedSelectedId, workers);
 
     let selected = null;
-    if (resolvedSelectedId !== null) {
+    if (resolvedSelectedId !== null && !posts) {
       const selectedWorker = workers.find((w) => w.id === resolvedSelectedId) ?? null;
       if (selectedWorker) {
         if (selectedWorker.source === "deepseek") {
@@ -396,18 +401,28 @@ export class BoardAggregator {
       }
     }
 
+    const swarm = nativeSnap?.swarm ?? null;
     const payload = {
       version: 1,
       generatedAt: new Date(nowMs).toISOString(),
       gateway: normalizeGateway(dsSnap?.gateway),
       ...this.#readWorkersSetup(env),
       totals: computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers),
-      swarm: nativeSnap?.swarm ?? null,
+      swarm: posts && swarm ? { ...swarm, boardMessages: [] } : swarm,
       selectedId: resolvedSelectedId,
       sourceFilter: validatedFilter,
       workers,
       selected,
-      ...(posts ? { feed: buildSwarmFeed() } : {}),
+      ...(posts
+        ? {
+            feed: buildSwarmFeed({
+              native: { swarm, posts: nativeSnap?.posts ?? [] },
+              workers,
+              workerPosts: this.#workerPool?.workerPosts?.(),
+              reviewPosts: reviewSnap?.posts,
+            }),
+          }
+        : {}),
     };
 
     return boundSnapshotPayload(payload, this.#maxSnapshotBytes);
