@@ -418,12 +418,15 @@ export async function openClaudeCode({
     onExit,
     startupTimeoutMs,
   });
-  signal?.addEventListener("abort", () => void session.close(), { once: true });
+  const stop = () => void session.close();
+  signal?.addEventListener("abort", stop, { once: true });
   try {
     await session._start();
   } catch (err) {
     await session.close();
     throw err instanceof ClaudeCodeError ? err : new ClaudeCodeError("failed", session._redact(err.message));
+  } finally {
+    signal?.removeEventListener("abort", stop);
   }
   return {
     hello: session.hello,
@@ -460,11 +463,11 @@ export function checkInit(message) {
   }
 }
 
-export async function readClaudeStatus({ claudeCmd = null, timeoutMs = 15_000 } = {}) {
+export async function readClaudeStatus({ claudeCmd = null, timeoutMs = 15_000, signal = null } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-claude-status-"));
   let session = null;
   try {
-    session = await openClaudeCode({ cwd, claudeCmd, startupTimeoutMs: timeoutMs });
+    session = await openClaudeCode({ cwd, claudeCmd, startupTimeoutMs: timeoutMs, signal });
     const { version, plan, models } = session.hello;
     return { available: true, reason: null, message: null, version, plan, models };
   } catch (err) {

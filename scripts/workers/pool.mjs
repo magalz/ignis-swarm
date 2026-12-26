@@ -150,6 +150,7 @@ export class WorkerPool {
   #pendingSpawns = new Set();
   #closings = new Set();
   #shuttingDown = false;
+  #stopReads = new AbortController();
 
   constructor({
     home,
@@ -321,7 +322,7 @@ export class WorkerPool {
     requirePlanLimits({ permissionMode, isolation, sandbox });
 
     return async () => {
-      const status = await this.#trackClosing(this.#readClaude());
+      const status = await this.#trackClosing(this.#readClaude({ signal: this.#stopReads.signal }));
       this.#requireNotShuttingDown();
       const { model, effort, allowExtraUsage } = findPlanModel(choice, status, settings);
       return {
@@ -667,6 +668,7 @@ export class WorkerPool {
     this.#pendingSpawns.add(id);
     try {
       prepared = await prepare();
+      this.#requireNotShuttingDown();
       const targetCwd = path.resolve(cwd || process.cwd());
 
       let workerCwd = targetCwd;
@@ -996,6 +998,7 @@ export class WorkerPool {
 
   async shutdown() {
     this.#shuttingDown = true;
+    this.#stopReads.abort();
     if (this.#gatewayStartPromise) this.#trackClosing(this.#gatewayStartPromise);
     for (const worker of this.#workers.values()) {
       this.#closeRoute(worker.routeToken);

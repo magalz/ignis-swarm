@@ -45,6 +45,16 @@ function isoFromSeconds(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function usedUpError(resetsAt, allowExtraUsage) {
+  const reset = resetsAt ? ` The limit resets at ${resetsAt}.` : "";
+  const lastWay = allowExtraUsage ? "add credits to the Claude account" : "allow extra usage in settings";
+  return new ClaudeCodeError(
+    "credits",
+    `The Claude plan does not cover this turn: its limit is reached, or the model needs usage credits.${reset} Wait, choose another model, or ${lastWay}.`,
+    resetsAt,
+  );
+}
+
 export class ClaudeCodeWorkerClient {
   constructor({
     workerId,
@@ -84,6 +94,7 @@ export class ClaudeCodeWorkerClient {
     this._streamedId = null;
     this._held = { type: null, text: "" };
     this._rejected = null;
+    this._endError = null;
   }
 
   _emit(type, data) {
@@ -210,16 +221,26 @@ export class ClaudeCodeWorkerClient {
       });
     }
     const extraUsage = Boolean(rate.isUsingOverage);
+    const resetsAt = isoFromSeconds(rate.resetsAt);
     this._rejected =
       rate.status === "rejected"
-        ? { needsCredits: rate.errorCode === "credits_required", resetsAt: isoFromSeconds(rate.resetsAt) }
+        ? { needsCredits: rate.errorCode === "credits_required", resetsAt, turn: this._turn }
         : null;
     this._emit("info", { event: "plan_quota", windows, extraUsage });
     if (extraUsage && !this.allowExtraUsage) {
-      this._finishTurn((turn) => turn.reject(new ClaudeCodeError("credits")));
+      this._endError = usedUpError(resetsAt, this.allowExtraUsage);
+      const betweenTurns = !this._turn;
+      this._finishTurn((turn) => turn.reject(this._endError));
       this._client.interrupt();
-      void this.close();
+      const closed = this.close();
+      if (betweenTurns) void closed.then(() => this._handleExit({ code: null, signal: null, error: this._endError }));
     }
+  }
+
+  _currentRejection() {
+    const rejected = this._rejected;
+    if (!rejected || rejected.turn === this._turn || !rejected.resetsAt) return rejected;
+    return Date.parse(rejected.resetsAt) > Date.now() ? rejected : null;
   }
 
   _turnError(text) {
@@ -227,9 +248,10 @@ export class ClaudeCodeWorkerClient {
     if (error === "authentication_failed") return new ClaudeCodeError("signed_out");
     if (error === "billing_error") return new ClaudeCodeError("credits");
     if (error === "rate_limit") {
-      return this._rejected?.needsCredits
-        ? new ClaudeCodeError("credits")
-        : new ClaudeCodeError("quota", null, this._rejected?.resetsAt);
+      const rejected = this._currentRejection();
+      return rejected?.needsCredits
+        ? usedUpError(rejected.resetsAt, this.allowExtraUsage)
+        : new ClaudeCodeError("quota", null, rejected?.resetsAt);
     }
     return new ClaudeCodeError("failed", this._client.redact(text) || "Claude Code stopped with an error.");
   }
@@ -323,6 +345,7 @@ export class ClaudeCodeWorkerClient {
   }
 
   async prompt(text) {
+    if (this._endError) throw this._endError;
     if (!this._client || this._closing) {
       throw new Error("Claude Code worker client is not started");
     }
