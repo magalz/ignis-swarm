@@ -322,6 +322,11 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   ]) {
     assert.ok(toolMap.has(name), `missing MCP tool: ${name}`);
   }
+  for (const [name, tool] of toolMap) {
+    for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+      assert.equal(typeof tool.annotations?.[hint], "boolean", `${name}.${hint} must reach the host`);
+    }
+  }
   assert.equal(toolMap.get("worker_board")._meta?.ui?.resourceUri, WORKERS_UI_URI);
   assert.equal(toolMap.get("worker_board")._meta?.["com.google.antigravity/ui"]?.entrypoints?.length, 2);
   assert.equal(toolMap.get("worker_spawn")._meta?.ui?.resourceUri, WORKERS_UI_URI);
