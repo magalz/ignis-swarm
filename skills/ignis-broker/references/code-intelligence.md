@@ -3,6 +3,8 @@
 A code-intelligence server knows which code uses a symbol. Text search only knows where a word appears.
 
 ## 1. Find the server (once per session)
+**Your brief names a server and its kind: go straight to section 2.** Otherwise ask the broker.
+
 `<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`: from this file's folder, `../../../scripts/ignis-broker.mjs`.
 ```bash
 node "<broker-cli>" code-intelligence --json
@@ -36,14 +38,13 @@ node "<broker-cli>" code-intelligence --json
 
 With the broker tool:
 ```text
-broker_call({ server: "mcpls", tool: "get_references", cwd: "<worktree>",
+broker_call({ server: "<server>", tool: "get_references", cwd: "<worktree>",
   arguments: { file_path: "<worktree>/src/a.ts", symbol_name: "load", context: "enclosing_symbol" } })
 ```
-With a shell only:
+With a shell only (keep `--stdin`: older PowerShell breaks the quotes of `--args`):
 ```bash
-node "<broker-cli>" call mcpls get_references --cwd "<worktree>" --args '{"file_path":"<worktree>/src/a.ts","symbol_name":"load","context":"enclosing_symbol"}'
+echo '{"file_path":"<worktree>/src/a.ts","symbol_name":"load","context":"enclosing_symbol"}' | node "<broker-cli>" call "<server>" get_references --cwd "<worktree>" --stdin
 ```
-If the shell breaks the quotes (older PowerShell), write the JSON to a file outside the repository and pass `--args-file <file>`.
 
 ## 4. Rules
 - **`cwd` is always your own worktree**, never the main checkout: each worktree has its own index.
@@ -55,4 +56,4 @@ If the shell breaks the quotes (older PowerShell), write the JSON to a file outs
 Read the arguments first with `broker_describe` (shell: `describe <server> <tool>`).
 - **Memtrace:** `get_symbol_context` for callers and callees, `get_impact` before a change, `find_code` for a topic. Its index can be older than your worktree: read the file before you edit it.
 - **Serena:** `find_referencing_symbols` for callers, `find_symbol` for a definition. It must be registered with `--project-from-cwd` and per workspace; otherwise it can answer about another project.
-- **Any other:** `broker_list` with its name shows the tools.
+- **Any other:** `broker_list` with its name shows the tools (shell: `list <server>`).

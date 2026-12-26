@@ -310,6 +310,7 @@ export class Supervisor {
   _countCall(serverName, toolName) {
     const server = countedName(serverName);
     const tool = countedName(toolName);
+    if (!server || !tool) return;
     const key = JSON.stringify([server, tool]);
     const entry = this.callCounts.get(key);
     if (entry) entry.count += 1;
