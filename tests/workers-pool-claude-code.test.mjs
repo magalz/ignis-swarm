@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { chooseWorkerModel, findPlanModel } from "../scripts/workers/provider-models.mjs";
@@ -433,6 +434,31 @@ describe("a Claude Code worker in the pool", () => {
     assert.deepEqual(costOf(both), costOf(keyed.usage));
     assert.equal(both.totalTokens, 2_000_065);
     assert.deepEqual(costOf((await h.pool.snapshot()).totals), costOf(keyed.usage));
+  });
+
+  it("has the same total cost in the pool and on the board", async (t) => {
+    const usage = { inputTokens: 1_000_000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1_000_000, totalTokens: 2_000_000 };
+    const h = setup(t, {}, { env: { DEEPSEEK_API_KEY: "invented-secret-value" }, ...keyWorkerParts(usage) });
+    const folder = mk(t, "ignis-pool-claude-board-");
+    const board = new BoardAggregator({
+      workerPool: h.pool,
+      home: folder,
+      dataDir: folder,
+      env: {},
+      readNativeSwarm: () => ({ workers: [] }),
+      readReviewRuns: () => ({ workers: [] }),
+    });
+    const costOf = ({ totals }) => ({ estimatedCostUsd: totals.estimatedCostUsd, costIncomplete: totals.costIncomplete });
+    const costs = async () => [costOf(await h.pool.snapshot()), costOf(await board.snapshot())];
+    const none = { estimatedCostUsd: 0, costIncomplete: false };
+    assert.deepEqual(await costs(), [none, none]);
+
+    await h.spawn();
+    assert.deepEqual(await costs(), [PLAN_COST, PLAN_COST]);
+
+    const keyed = await h.spawn({ id: "w2", provider: "deepseek", model: "deepseek-flash" });
+    const paid = { estimatedCostUsd: keyed.usage.estimatedCostUsd, costIncomplete: false };
+    assert.deepEqual(await costs(), [paid, paid]);
   });
 
   it("says when a used-up quota resets, in the last error and in the post", async (t) => {
