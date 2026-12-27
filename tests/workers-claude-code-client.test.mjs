@@ -513,6 +513,7 @@ describe("ClaudeCodeWorkerClient", () => {
         const err = await rejectionOf(client.prompt("work"));
         assert.ok(err instanceof ClaudeCodeError);
         assert.equal(err.reason, "limits");
+        assert.match(err.message, /^Claude Code did not report its limits for this turn\./);
         assert.deepEqual(events.slice(shown), []);
         const { pid } = readRecord(cwd);
         await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
