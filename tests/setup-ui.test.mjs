@@ -876,6 +876,12 @@ test("each refused field leads to its own step", async () => {
     ["invalid onboarding state: workers.provider must be one of: deepseek", "Provider"],
     ["invalid onboarding state: workers.enabled must be a boolean", "Provider workers"],
     ["OpenRouter has no key; run ignis-workers.mjs key set openrouter", null],
+    ["This model needs usage credits. Choose another model, or allow extra usage in settings.", "Model and effort"],
+    ['Claude Code (your plan) has no model "***" for workers; choose one of: claude-one-5', "Model and effort"],
+    ['The model "***" has no effort "***" (accepted levels: low, high)', "Model and effort"],
+    ['The model "***" has no known effort levels, so no effort can be asked for; leave it out', "Model and effort"],
+    ['reviewRouting.fallbackChain[0]: OpenRouter has no model "***" for workers; list the models', "Code review"],
+    ["Claude Code is not signed in. Run `claude` in a terminal and sign in.", null],
   ];
   for (const [refusal, title] of cases) {
     const save = () => {
@@ -1362,4 +1368,16 @@ test("the own steps of a review in the setup do not offer Claude Code on the pla
   pick(panel, "My own steps");
   press(panel, "Add a step");
   assert.deepEqual(option(panel, "Provider").options.map((entry) => entry.textContent), ["Antigravity", "Claude Code", "Codex", "DeepSeek", "Anthropic"]);
+});
+
+test("the summary is silent about extra usage when Claude Code is saved but workers are off", async () => {
+  const workers = { ...DONE.workers, provider: "claude-code", defaultModel: "claude-one-5", allowExtraUsage: true };
+  const panel = await startFound({ settings: { ...DONE, workers }, answers: planAnswers() });
+  press(panel, "Next");
+  press(panel, "Next");
+  onStep(panel, "Provider workers");
+  pick(panel, "No");
+  for (let i = 0; i < 5; i += 1) press(panel, "Next");
+  onStep(panel, "Check your answers");
+  assert.doesNotMatch(textOf(panel), /[Ee]xtra usage/);
 });
