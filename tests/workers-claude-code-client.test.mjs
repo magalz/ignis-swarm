@@ -556,6 +556,22 @@ describe("ClaudeCodeWorkerClient", () => {
     assert.equal(err.resetsAt, null);
   });
 
+  it("keeps a rejected limit without a reset time for a later turn", async (t) => {
+    withIsolatedEnv(t);
+    const unknown = quotaInfo({ status: "rejected", errorCode: "credits_required", resetsAt: undefined });
+    const { client } = setup(t, {
+      turns: [
+        { lines: [initLine(), rateLimit(unknown), resultLine({ result: "Fine." })] },
+        { lines: failedTurn("rate_limit", "Limit.") },
+      ],
+    });
+    await client.start();
+    assert.equal((await client.prompt("one")).text, "Fine.");
+    const err = await rejectionOf(client.prompt("two"));
+    assert.equal(err.reason, "credits");
+    assert.equal(err.resetsAt, null);
+  });
+
   const settingAdvice = "Wait, choose another model, or allow extra usage in settings.";
   const creditAdvice = "Wait, choose another model, or add credits to the Claude account.";
   const creditsRequired = { status: "rejected", errorCode: "credits_required" };
@@ -983,6 +999,8 @@ describe("ClaudeCodeWorkerClient", () => {
       true,
     );
     await waitUntil("the fake claude to end", () => !isPidAlive(spawned[0].pid), 5000);
+    await stopped.client.close();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(stopped.exits, []);
 
     const allowed = setup(

@@ -218,6 +218,25 @@ describe("openClaudeCode", () => {
     assert.equal(fs.existsSync(recordPath(unused)), false);
   });
 
+  it("runs a turn after its signal aborts, when the start was already complete", async (t) => {
+    withIsolatedEnv(t);
+    const cwd = mk(t, "ignis-claude-work-");
+    writeConfig(cwd, { turns: [{ lines: [{ type: "result", result: "Done." }] }] });
+    const abort = new AbortController();
+    const events = [];
+    const session = await openClaudeCode({
+      cwd,
+      claudeCmd: FAKE_CLAUDE,
+      signal: abort.signal,
+      onEvent: (message) => events.push(message),
+    });
+    t.after(() => session.close());
+    abort.abort();
+    session.send("hello");
+    await waitUntil("the end of the turn", () => events.length > 0, 5000);
+    assert.equal(events[0].result, "Done.");
+  });
+
   it("removes the temp folder when the program ends by itself, before it reports the end", async (t) => {
     withIsolatedEnv(t);
     const cwd = mk(t, "ignis-claude-work-");
