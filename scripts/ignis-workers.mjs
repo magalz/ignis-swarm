@@ -126,8 +126,11 @@ function costText({ billing, usage }) {
 }
 
 function planQuotaParts({ windows, extraUsage }) {
-  const limits = windows.map(({ name, used }) => `${LIMIT_NAMES.get(name) ?? name.replaceAll("_", " ")} ${Math.round(used * 100)}%`);
-  return [...(limits.length > 0 ? [`plan="${limits.join(", ")}"`] : []), ...(extraUsage ? ["extra-usage=on"] : [])];
+  const limits = windows.map(({ name, used }) => {
+    const shown = LIMIT_NAMES.get(name) ?? name.replace(/[\W_]+/g, " ").trim();
+    return `${shown} ${Math.max(0, Math.round(used * 100))}%`;
+  });
+  return [...(limits.length > 0 ? [`plan="${limits.join(", ")}"`] : []), ...(extraUsage ? ["extra-usage=in-use"] : [])];
 }
 
 function formatWorkerLine(worker) {
