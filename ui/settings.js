@@ -206,6 +206,12 @@
   const store = {
     data: null,
     detected: null,
+    workerProviders() {
+      return [...store.data.providers, ...(store.data.planProviders ?? [])];
+    },
+    usesPlan(id) {
+      return (store.data.planProviders ?? []).some((provider) => provider.id === id);
+    },
     load() {
       reading ??= panel
         .callSettings("read", {})
@@ -488,12 +494,14 @@
     return "$" + (/\.\d\d/.test(short) ? short : usd.toFixed(2));
   }
 
-  function describeModel({ contextWindow, prices, efforts }) {
+  function formatPrices(prices) {
+    return prices ? formatUsd(prices.inputUsdPer1M) + " in, " + formatUsd(prices.outputUsdPer1M) + " out per 1M" : "price not known";
+  }
+
+  function describeModel({ contextWindow, prices, efforts, needsCredits }, usesPlan) {
     return [
       formatContext(contextWindow),
-      prices
-        ? formatUsd(prices.inputUsdPer1M) + " in, " + formatUsd(prices.outputUsdPer1M) + " out per 1M"
-        : "price not known",
+      usesPlan ? needsCredits && "needs usage credits" : formatPrices(prices),
       efforts ? "effort " + efforts.join(", ") : null,
     ]
       .filter(Boolean)
@@ -504,6 +512,7 @@
     let models = null;
     let isOpen = !model;
     let request = 0;
+    const usesPlan = store.usesPlan(providerId);
     const summary = el("div", { className: "model-summary" });
     const status = live();
     const listArea = el("div", { className: "settings-stack" });
@@ -598,7 +607,7 @@
             attrs: { type: "button", "aria-pressed": spec.id === model },
             on: { click: () => choose(spec) },
           },
-          [el("code", { text: spec.id }), el("span", { className: "settings-hint", text: describeModel(spec) })],
+          [el("code", { text: spec.id }), el("span", { className: "settings-hint", text: describeModel(spec, usesPlan) })],
         );
       }
 
@@ -620,16 +629,21 @@
       listArea.replaceChildren(search.node, rows, count);
     }
 
-    function renderFreeText(problem) {
+    function renderProblem(problem) {
       models = null;
       onEffortMissing(false);
       effortArea.replaceChildren();
       say(status, [problem], true);
+      const again = el("div", { className: "settings-actions" }, [button("Try again", openByUser)]);
+      listArea.replaceChildren(...(usesPlan ? [] : freeFields()), again);
+    }
+
+    function freeFields() {
       const change = () => {
         renderSummary();
         emit();
       };
-      listArea.replaceChildren(
+      return [
         textField({
           label: "Model id",
           value: model,
@@ -648,8 +662,7 @@
             change();
           },
         }).node,
-        el("div", { className: "settings-actions" }, [button("Try again", openByUser)]),
-      );
+      ];
     }
 
     function openByUser() {
@@ -681,7 +694,7 @@
         const answer = await store.models(providerId);
         if (isStale()) return;
         if (answer.models.length === 0) {
-          renderFreeText(answer.error || "The provider gave no models.");
+          renderProblem(answer.error || "The provider gave no models.");
           return;
         }
         models = offered(answer.models);
@@ -690,7 +703,7 @@
         renderList();
         renderEfforts();
       } catch (err) {
-        if (!isStale()) renderFreeText(errorText(err));
+        if (!isStale()) renderProblem(errorText(err));
       }
     }
 
@@ -1155,6 +1168,8 @@
     keyNote.setAttribute("tabindex", "-1");
     const keyArea = el("div", { className: "settings-stack" });
     const modelArea = el("div");
+    const extraArea = el("div");
+    const limitsArea = el("div");
     let shownKey;
 
     function renderModel() {
@@ -1173,6 +1188,26 @@
       );
     }
 
+    const showsExtraUsage = (id) => store.usesPlan(id) || base.workers.allowExtraUsage === true;
+
+    function renderLimits() {
+      const usesPlan = store.usesPlan(workers.provider);
+      const extraUsage = toggle({
+        label: "Allow extra usage",
+        hint: (usesPlan ? "" : "For Claude Code workers. ") + "Off: a worker stops when the limits of your plan are reached. On: it goes on, and your Claude account pays for it.",
+        checked: workers.allowExtraUsage === true,
+        onChange: (allowExtraUsage) => change({ allowExtraUsage }),
+      });
+      const sandbox = toggle({
+        label: "Sandbox",
+        hint: "Limits what the commands of a worker can reach. Off: they run with your rights on this computer.",
+        checked: workers.sandbox,
+        onChange: (sandbox) => change({ sandbox }),
+      });
+      extraArea.replaceChildren(...(showsExtraUsage(workers.provider) ? [extraUsage] : []));
+      limitsArea.replaceChildren(usesPlan ? hintLine("These workers edit files in a worktree of their own and have no terminal.") : sandbox);
+    }
+
     function renderProvider() {
       const provider = providerOf(workers.provider);
       shownKey = provider && provider.key;
@@ -1185,6 +1220,7 @@
       say(keyNote, [shownKey === "none" && provider.label + " has no key. No worker can start without one."]);
       keyArea.replaceChildren(...(shownKey === "none" ? [keyForm({ provider, onChange: onSaved })] : []));
       renderModel();
+      renderLimits();
     }
 
     updateWorkersKey = () => {
@@ -1201,8 +1237,8 @@
     };
 
     renderProvider();
-    const providers = store.data.providers.map(({ id, label }) => ({ value: id, label }));
-    if (!providerOf(workers.provider)) providers.unshift({ value: workers.provider ?? "", label: workers.provider ?? "Choose a provider" });
+    const providers = store.workerProviders().map(({ id, label }) => ({ value: id, label }));
+    if (!providers.some(({ value }) => value === workers.provider)) providers.unshift({ value: workers.provider ?? "", label: workers.provider ?? "Choose a provider" });
     return [
       toggle({
         label: "Use plugin workers",
@@ -1220,6 +1256,8 @@
             provider: id || null,
             defaultModel: saved ? base.workers.defaultModel : null,
             defaultEffort: saved ? base.workers.defaultEffort : null,
+            ...(store.usesPlan(id) && { sandbox: base.workers.sandbox }),
+            ...(!showsExtraUsage(id) && { allowExtraUsage: base.workers.allowExtraUsage }),
           });
           renderProvider();
         },
@@ -1227,18 +1265,14 @@
       keyNote,
       keyArea,
       modelArea,
+      extraArea,
       selectField({
         label: "Workers at once",
         value: String(workers.maxWorkers),
         options: Array.from({ length: store.data.limits.maxWorkers }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })),
         onChange: (count) => change({ maxWorkers: Number(count) }),
       }),
-      toggle({
-        label: "Sandbox",
-        hint: "Limits what the commands of a worker can reach. Off: they run with your rights on this computer.",
-        checked: workers.sandbox,
-        onChange: (sandbox) => change({ sandbox }),
-      }),
+      limitsArea,
     ];
   }
 
