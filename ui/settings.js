@@ -23,6 +23,8 @@
     more: ["executionModes", "updateAlerts", "compaction"],
   };
   const DRAFT_KEYS = Object.values(SECTION_KEYS).flat();
+  const CHOICE_NAMES = ["provider", "defaultModel", "defaultEffort"];
+  const UNSURE_TEXT = "It is not known if your last save was made. Save again to set what this page shows.";
   const TYPED_FIELDS = ["model", "effort", "defaultModel", "defaultEffort"];
   const KEY_LIKE = /^sk-|(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{16,}/;
   const INSTALL_MCPLS = Symbol("install mcpls");
@@ -250,7 +252,11 @@
     },
     async save(patch) {
       const path = keyLikePath(patch, "");
-      if (path) throw new Error(path + " looks like a key, so nothing was sent. A key goes only in the field of its provider.");
+      if (path) {
+        const err = new Error(path + " looks like a key, so nothing was sent. A key goes only in the field of its provider.");
+        err.isUnsent = true;
+        throw err;
+      }
       const answer = await panel.callSettings("save", { patch }, SAVE_TIMEOUT_MS);
       store.patchData({ settings: answer.settings });
       return answer;
@@ -950,6 +956,7 @@
 
   let base = null;
   let draft = null;
+  let unsure = {};
   let bodies = {};
   let errors = {};
   let keyRows = [];
@@ -963,8 +970,20 @@
     return copy;
   }
 
+  function isSame(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  function isUnsure() {
+    return Object.keys(unsure).length > 0;
+  }
+
+  function isUnsureField(name) {
+    return Object.hasOwn(unsure.workers ?? {}, name);
+  }
+
   function isChanged(key) {
-    return JSON.stringify(draft[key]) !== JSON.stringify(base[key]);
+    return Object.hasOwn(unsure, key) || !isSame(draft[key], base[key]);
   }
 
   function changedSections() {
@@ -972,10 +991,9 @@
   }
 
   function workersPatch() {
-    const changed = Object.keys(draft.workers).filter((name) => draft.workers[name] !== base.workers[name]);
-    const choiceNames = ["provider", "defaultModel", "defaultEffort"];
-    const isNewChoice = choiceNames.some((name) => changed.includes(name));
-    const names = Object.keys(draft.workers).filter((name) => (choiceNames.includes(name) ? isNewChoice : changed.includes(name)));
+    const changed = Object.keys(draft.workers).filter((name) => isUnsureField(name) || draft.workers[name] !== base.workers[name]);
+    const isNewChoice = CHOICE_NAMES.some((name) => changed.includes(name));
+    const names = Object.keys(draft.workers).filter((name) => (CHOICE_NAMES.includes(name) ? isNewChoice : changed.includes(name)));
     return Object.fromEntries(names.map((name) => [name, draft.workers[name]]));
   }
 
@@ -1005,7 +1023,7 @@
   function renderBar({ lines = [], isError = false } = {}) {
     const count = changedSections().length;
     const result = live();
-    say(result, lines, isError);
+    say(result, [...lines, isUnsure() && !isSaving && UNSURE_TEXT], isError);
     result.setAttribute("tabindex", "-1");
     const saveButton = button(isSaving ? "Saving…" : "Save", save, { className: "btn btn-primary" });
     const discardButton = button("Discard", discard);
@@ -1033,7 +1051,47 @@
     }
   }
 
-  function discard() {
+  function rebase(settings) {
+    const next = draftOf(settings);
+    const isTouched = (name) => isUnsureField(name) || !isSame(draft.workers[name], base.workers[name]);
+    const isNewChoice = CHOICE_NAMES.some(isTouched);
+    const kept = Object.keys(draft.workers).filter((name) => (CHOICE_NAMES.includes(name) ? isNewChoice : isTouched(name)));
+    const merged = Object.fromEntries(DRAFT_KEYS.map((key) => [key, isChanged(key) ? draft[key] : next[key]]));
+    merged.workers = { ...next.workers, ...Object.fromEntries(kept.map((name) => [name, draft.workers[name]])) };
+    base = next;
+    if (isSame(merged, draft)) return;
+    draft = JSON.parse(JSON.stringify(merged));
+    renderDraft();
+  }
+
+  async function readAgain() {
+    const answer = await panel.callSettings("read", {}).catch(() => null);
+    if (!answer?.settings) return false;
+    store.patchData({ settings: answer.settings });
+    rebase(answer.settings);
+    const isMade = Object.entries(unsure).every(([key, fields]) =>
+      Object.entries(fields).every(([name, value]) => isSame(base[key][name], value)),
+    );
+    if (isMade) unsure = {};
+    return true;
+  }
+
+  async function settleFailure(err, patch) {
+    const before = unsure;
+    unsure = { ...before };
+    for (const [key, fields] of Object.entries(patch)) unsure[key] = { ...before[key], ...fields };
+    const isRead = await readAgain();
+    if (!isUnsure()) return "The settings were read again: the change is saved.";
+    if (isRead && !err.timedOut) unsure = before;
+    return null;
+  }
+
+  async function discard() {
+    if (isUnsure()) {
+      settingsRoot.inert = true;
+      await readAgain();
+      settingsRoot.inert = false;
+    }
     draft = draftOf(base);
     renderDraft();
     renderBar();
@@ -1047,18 +1105,21 @@
     for (const node of Object.values(errors)) say(node, []);
     renderBar();
     let report;
+    const patch = draftPatch();
     try {
-      const { settings, notices } = await store.save(draftPatch());
+      const { settings, notices } = await store.save(patch);
+      unsure = {};
       base = draftOf(settings);
       draft = draftOf(settings);
       renderDraft();
       report = { lines: ["Saved.", ...notices] };
     } catch (err) {
       const text = changeErrorText(err);
+      const outcome = err.isUnsent ? null : await settleFailure(err, patch);
       const named = NAMED_KEY.exec(text);
       const id = named && Object.keys(SECTION_KEYS).find((section) => SECTION_KEYS[section].includes(named[1]));
       if (id) say(errors[id], [text], true);
-      report = { lines: [text], isError: true };
+      report = { lines: [text, outcome], isError: true };
     }
     isSaving = false;
     settingsRoot.firstChild.inert = false;
@@ -1188,7 +1249,7 @@
       );
     }
 
-    const showsExtraUsage = (id) => store.usesPlan(id) || base.workers.allowExtraUsage === true;
+    const showsExtraUsage = (id) => store.usesPlan(id) || base.workers.allowExtraUsage === true || isUnsureField("allowExtraUsage");
 
     function renderLimits() {
       const usesPlan = store.usesPlan(workers.provider);
@@ -1647,7 +1708,8 @@
     const before = JSON.stringify(store.data);
     const answer = await panel.callSettings("read", {}).catch(() => null);
     if (!answer || !base || hasDraft() || !setupRoot.hidden) return;
-    if (JSON.stringify(store.data) !== before || JSON.stringify(answer) === before) return;
+    if (JSON.stringify(store.data) !== before) return;
+    if (JSON.stringify(answer) === before && isSame(draftOf(answer.settings), base)) return;
     store.data = answer;
     renderSetupNotice();
     renderPage();

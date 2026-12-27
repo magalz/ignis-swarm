@@ -34,6 +34,7 @@
     [/\bworkers\.(enabled|maxWorkers|sandbox)\b/, "workers"],
     [/\bexecutionModes\b/, "modes"],
     [/\bupdateAlerts\b/, "updates"],
+    [/\bneeds usage credits\b|\bhas no (model|effort) "|\bhas no known effort levels\b/, "model"],
   ];
 
   function button(text, onClick, { className = "btn", label } = {}) {
