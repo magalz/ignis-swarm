@@ -1188,11 +1188,13 @@
       );
     }
 
+    const showsExtraUsage = (id) => store.usesPlan(id) || base.workers.allowExtraUsage === true;
+
     function renderLimits() {
       const usesPlan = store.usesPlan(workers.provider);
       const extraUsage = toggle({
         label: "Allow extra usage",
-        hint: "Off: a worker stops when the limits of your plan are reached. On: it goes on, and your Claude account pays for it.",
+        hint: (usesPlan ? "" : "For Claude Code workers. ") + "Off: a worker stops when the limits of your plan are reached. On: it goes on, and your Claude account pays for it.",
         checked: workers.allowExtraUsage === true,
         onChange: (allowExtraUsage) => change({ allowExtraUsage }),
       });
@@ -1202,7 +1204,7 @@
         checked: workers.sandbox,
         onChange: (sandbox) => change({ sandbox }),
       });
-      extraArea.replaceChildren(...(usesPlan ? [extraUsage] : []));
+      extraArea.replaceChildren(...(showsExtraUsage(workers.provider) ? [extraUsage] : []));
       limitsArea.replaceChildren(usesPlan ? hintLine("These workers edit files in a worktree of their own and have no terminal.") : sandbox);
     }
 
@@ -1254,7 +1256,8 @@
             provider: id || null,
             defaultModel: saved ? base.workers.defaultModel : null,
             defaultEffort: saved ? base.workers.defaultEffort : null,
-            ...(store.usesPlan(id) ? { sandbox: base.workers.sandbox } : { allowExtraUsage: base.workers.allowExtraUsage }),
+            ...(store.usesPlan(id) && { sandbox: base.workers.sandbox }),
+            ...(!showsExtraUsage(id) && { allowExtraUsage: base.workers.allowExtraUsage }),
           });
           renderProvider();
         },
