@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
-import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { onboardingPath, saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { WorkerError } from "../scripts/workers/constants.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
@@ -193,6 +193,7 @@ function setup(t, config = {}, options = {}) {
   return {
     pool,
     repo,
+    dataDir,
     gateways,
     configure,
     record: () => readRecord(bin),
@@ -404,6 +405,57 @@ describe("a Claude Code worker in the pool", () => {
     assert.equal(isPidAlive(h.record().pid), false);
   });
 
+  const futureOverage = () => quotaLine(1, { isUsingOverage: true, resetsAt: Math.floor(Date.now() / 1000) + 86_400 });
+  const saveOption = (h, allowExtraUsage) => saveOnboardingState(h.dataDir, { workers: { allowExtraUsage } });
+
+  for (const [name, change] of [
+    ["is turned off", (h) => saveOption(h, false)],
+    ["cannot be read any more", (h) => fs.writeFileSync(onboardingPath(h.dataDir), "{ broken")],
+  ]) {
+    it(`sends nothing more to an open worker on extra usage when the saved option ${name}`, async (t) => {
+      const h = setup(t, { turns: [{ lines: [initLine(), futureOverage(), resultLine("Done.")] }] });
+      const temp = ownTemp(t);
+      Object.assign(process.env, temp.env);
+      saveOption(h, true);
+      assert.equal((await h.spawn()).response, "Done.");
+      const { pid } = h.record();
+
+      change(h);
+      const err = await rejectionOf(h.pool.send({ id: "w1", message: "second", wait: true }));
+      assert.equal(err.reason, "credits");
+      assert.match(err.message, /^The Claude plan does not cover this turn.*allow extra usage in settings\.$/);
+      assert.equal(h.sent().length, 1);
+      const { state, lastError } = await h.pool.status({ id: "w1" });
+      assert.deepEqual([state, lastError], ["error", err.message]);
+      assert.deepEqual(h.errorPosts(), [err.message]);
+      assert.deepEqual(await h.errorEvents(), [err.message]);
+      const leftovers = () => temp.names().filter((folder) => folder.startsWith("ignis-claude-"));
+      await waitUntil("the end of the program", () => !isPidAlive(pid) && leftovers().length === 0, 10_000);
+    });
+  }
+
+  it("lets an open worker go on with extra usage when the saved option is turned on", async (t) => {
+    const h = setup(t, { turns: [answerTurn("First."), { lines: [initLine(), futureOverage(), resultLine("Second.")] }] });
+    await h.spawn();
+    saveOption(h, true);
+    const second = await h.pool.send({ id: "w1", message: "second", wait: true });
+    assert.equal(second.response, "Second.");
+    assert.equal(second.planQuota.extraUsage, true);
+  });
+
+  it("refuses a model that needs credits at its start when the option is turned off during the read of the state", async (t) => {
+    const h = setup(t, {}, {
+      readClaude: async () => {
+        saveOption(h, false);
+        return STATUS;
+      },
+    });
+    saveOption(h, true);
+    assert.match((await rejectionOf(h.spawn({ model: "model-paid" }))).message, /^This model needs usage credits/);
+    assert.deepEqual(h.sent(), []);
+    await waitUntil("the end of the program", () => !isPidAlive(h.record().pid), 10_000);
+  });
+
   it("ends in error when wider limits come between two turns", async (t) => {
     const h = setup(t, { turns: [{ lines: [initLine(), resultLine("Done."), initLine({ tools: ["Bash"] })] }] });
     await h.spawn();
@@ -515,17 +567,16 @@ describe("the model of a plan worker", () => {
   const paid = { provider: "claude-code", model: "model-paid", effort: undefined };
 
   it("allows extra usage only when the saved option is exactly true", () => {
-    assert.deepEqual(findPlanModel(paid, STATUS, { allowExtraUsage: true }), { model: "model-paid", effort: null, allowExtraUsage: true });
+    assert.deepEqual(findPlanModel(paid, STATUS, { allowExtraUsage: true }), { model: "model-paid", effort: null });
     for (const allowExtraUsage of [undefined, false, "true", 1]) {
       assert.throws(() => findPlanModel(paid, STATUS, { allowExtraUsage }), /usage credits/);
-      const found = findPlanModel({ ...paid, model: "model-fast" }, STATUS, { allowExtraUsage });
-      assert.equal(found.allowExtraUsage, false);
+      assert.deepEqual(findPlanModel({ ...paid, model: "model-fast" }, STATUS, { allowExtraUsage }), { model: "model-fast", effort: null });
     }
   });
 
   it("uses the saved model and effort of Claude Code", () => {
     const saved = { provider: "claude-code", defaultModel: "model-fast", defaultEffort: "low" };
     const choice = chooseWorkerModel({}, saved);
-    assert.deepEqual(findPlanModel(choice, STATUS, saved), { model: "model-fast", effort: "low", allowExtraUsage: false });
+    assert.deepEqual(findPlanModel(choice, STATUS, saved), { model: "model-fast", effort: "low" });
   });
 });

@@ -135,6 +135,57 @@ describe("saving the choice of Claude Code", () => {
     assert.deepEqual([h.workers().defaultModel, h.workers().allowExtraUsage], ["model-fast", false]);
   });
 
+  it("does not turn extra usage on again when another writer turned it off during the read", async (t) => {
+    let afterOther = null;
+    const h = setup(t, {
+      workers: { ...CHOICE, allowExtraUsage: true },
+      readClaude: async () => {
+        saveOnboardingState(h.dataDir, { workers: { allowExtraUsage: false } });
+        afterOther = h.onDisk();
+        return STATUS;
+      },
+    });
+    await assert.rejects(async () => h.save({ defaultModel: "model-plain", defaultEffort: null, allowExtraUsage: true }), {
+      message: "Extra usage was turned off while this was being saved. Check the settings and save again.",
+    });
+    assert.equal(h.onDisk(), afterOther);
+    assert.equal(h.workers().allowExtraUsage, false);
+  });
+
+  it("saves the option that it turns on itself, and a choice without the option when another writer turned it off", async (t) => {
+    const h = setup(t, {
+      workers: { provider: "deepseek", defaultModel: "deepseek-flash" },
+      readClaude: async () => {
+        saveOnboardingState(h.dataDir, { workers: { allowExtraUsage: false } });
+        return STATUS;
+      },
+    });
+    await h.save({ ...CHOICE, allowExtraUsage: true });
+    assert.equal(h.workers().allowExtraUsage, true);
+    await h.save({ defaultEffort: "high" });
+    assert.deepEqual([h.workers().defaultEffort, h.workers().allowExtraUsage], ["high", false]);
+  });
+
+  it("checks a change of the provider alone, with the same model and effort", async (t) => {
+    const saved = { provider: "anthropic", defaultModel: "claude-opus-5-6", defaultEffort: "high" };
+    const h = setup(t, { workers: saved, status: SIGNED_OUT });
+    await assertRefused(h, { ...saved, provider: "claude-code" }, SIGNED_OUT.message);
+    assert.equal(h.reads(), 1);
+  });
+
+  it("does not check the plan when another writer leaves Claude Code during the read", async (t) => {
+    const h = setup(t, {
+      workers: CHOICE,
+      readClaude: async () => {
+        saveOnboardingState(h.dataDir, { workers: { provider: "openrouter", defaultModel: "maker/any" } });
+        return SIGNED_OUT;
+      },
+    });
+    await h.save({ defaultEffort: "high" });
+    const { provider, defaultModel, defaultEffort } = h.workers();
+    assert.deepEqual([provider, defaultModel, defaultEffort], ["openrouter", "maker/any", "high"]);
+  });
+
   it("writes nothing when its signal aborts during the read", async (t) => {
     const abort = new AbortController();
     const signals = [];

@@ -68,9 +68,12 @@ function setup(t, config = {}, options = {}) {
     effort: options.effort ?? null,
     permissionMode: options.permissionMode ?? "accept-edits",
     claudeCmd: FAKE_CLAUDE,
-    allowExtraUsage: options.allowExtraUsage ?? false,
+    allowExtraUsage: () => options.allowExtraUsage ?? false,
     startupTimeoutMs: options.startupTimeoutMs ?? 5000,
-    onEvent: (event) => events.push(event),
+    onEvent: (event) => {
+      events.push(event);
+      options.onEvent?.(event);
+    },
     onExit: (info) => exits.push(info),
   });
   t.after(async () => {
@@ -652,6 +655,132 @@ describe("ClaudeCodeWorkerClient", () => {
     assert.equal(exits.length, 1);
     assert.equal(exits[0].error.reason, "credits");
     assert.ok(exits[0].error.message.startsWith(USED_UP));
+  });
+
+  for (const [name, resetsAt, sentence] of [
+    ["is not past", 1_900_000_000, " The limit resets at 2030-03-17T17:46:40.000Z."],
+    ["is unknown", undefined, ""],
+  ]) {
+    it(`sends no turn after extra usage whose reset ${name}, once the option is turned off`, async (t) => {
+      withIsolatedEnv(t);
+      const overage = rateLimit(quotaInfo({ isUsingOverage: true, resetsAt }));
+      const option = { allowExtraUsage: true };
+      const { cwd, client, exits } = setup(t, { turns: [{ lines: [initLine(), overage, resultLine({ result: "Done." })] }] }, option);
+      await client.start();
+      assert.equal((await client.prompt("one")).text, "Done.");
+      const { pid, stdin } = readRecord(cwd);
+      const mcpDir = mcpDirOf(readRecord(cwd));
+
+      option.allowExtraUsage = false;
+      const err = await rejectionOf(client.prompt("two"));
+      assert.equal(err.reason, "credits");
+      assert.equal(err.message, `${USED_UP}${sentence} ${settingAdvice}`);
+      await waitUntil("the end of the program", () => !isPidAlive(pid) && !fs.existsSync(mcpDir), 5000);
+      assert.deepEqual(readRecord(cwd).stdin, stdin);
+      option.allowExtraUsage = true;
+      assert.equal(await rejectionOf(client.prompt("three")), err);
+      await client.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(exits, []);
+    });
+  }
+
+  for (const [name, events] of [
+    ["the reset of the extra usage is past", [{ isUsingOverage: true, resetsAt: 1_700_000_000 }]],
+    ["a later event reports no extra usage", [{ isUsingOverage: true, resetsAt: FUTURE_SECONDS }, { resetsAt: FUTURE_SECONDS }]],
+  ]) {
+    it(`sends the next turn with the option turned off when ${name}`, async (t) => {
+      withIsolatedEnv(t);
+      const option = { allowExtraUsage: true };
+      const quota = events.map((info) => rateLimit(quotaInfo(info)));
+      const { client } = setup(
+        t,
+        { turns: [{ lines: [initLine(), ...quota, resultLine()] }, { lines: [initLine(), resultLine({ result: "Second." })] }] },
+        option,
+      );
+      await client.start();
+      await client.prompt("one");
+      option.allowExtraUsage = false;
+      assert.equal((await client.prompt("two")).text, "Second.");
+    });
+  }
+
+  it("ends a running turn at the first extra usage after the option is turned off", async (t) => {
+    withIsolatedEnv(t);
+    const spawned = captureSpawns(t);
+    const overage = rateLimit(quotaInfo({ isUsingOverage: true, resetsAt: 1_900_000_000 }));
+    const option = {
+      allowExtraUsage: true,
+      onEvent: ({ type }) => {
+        if (type === "tool_call") option.allowExtraUsage = false;
+      },
+    };
+    const lines = [initLine(), overage, assistantTool("tool-1", "Read", { file_path: "a.txt" }), overage];
+    const { client, events, exits } = setup(t, { turns: [{ lines }] }, option);
+    await client.start();
+    const written = [];
+    const { stdin } = spawned[0];
+    const write = stdin.write.bind(stdin);
+    stdin.write = (line, ...rest) => {
+      written.push(JSON.parse(line));
+      return write(line, ...rest);
+    };
+    const err = await rejectionOf(client.prompt("work"));
+    assert.equal(err.reason, "credits");
+    assert.equal(err.message, `${USED_UP} The limit resets at 2030-03-17T17:46:40.000Z. ${settingAdvice}`);
+    assert.deepEqual(events.map(({ type }) => type), ["info", "tool_call", "info"]);
+    assert.deepEqual(written.map((message) => message.request?.subtype ?? message.type), ["user", "interrupt"]);
+    await client.close();
+    assert.equal(isPidAlive(spawned[0].pid), false);
+    assert.deepEqual(exits, []);
+  });
+
+  it("goes on with extra usage and advises credits once the option is turned on", async (t) => {
+    withIsolatedEnv(t);
+    const overage = quotaInfo({ isUsingOverage: true, resetsAt: FUTURE_SECONDS });
+    const option = { allowExtraUsage: false };
+    const { client } = setup(
+      t,
+      {
+        turns: [
+          { lines: [initLine(), rateLimit(overage), resultLine({ result: "Extra." })] },
+          { lines: failedTurn("billing_error", "Billing.") },
+        ],
+      },
+      option,
+    );
+    await client.start();
+    option.allowExtraUsage = true;
+    assert.equal((await client.prompt("one")).text, "Extra.");
+    assert.equal((await rejectionOf(client.prompt("two"))).message, `${USED_UP} ${creditAdvice}`);
+  });
+
+  it("sends no turn to a model that needs credits once the option is turned off", async (t) => {
+    withIsolatedEnv(t);
+    const option = { model: "model-paid", allowExtraUsage: true };
+    const { cwd, client } = setup(t, { turns: [{ lines: [initLine(), resultLine({ result: "Done." })] }] }, option);
+    await client.start();
+    assert.equal((await client.prompt("one")).text, "Done.");
+    const { pid, stdin } = readRecord(cwd);
+    option.allowExtraUsage = false;
+    const err = await rejectionOf(client.prompt("two"));
+    assert.equal(err.reason, "credits");
+    assert.equal(err.message, `${USED_UP} ${settingAdvice}`);
+    await waitUntil("the end of the program", () => !isPidAlive(pid), 5000);
+    assert.deepEqual(readRecord(cwd).stdin, stdin);
+  });
+
+  it("takes the option only as a function that answers true", async (t) => {
+    withIsolatedEnv(t);
+    for (const allowExtraUsage of [true, "yes", undefined, () => "yes", () => 1]) {
+      const cwd = mkTemp("ignis-claude-client-");
+      t.after(() => removeTree(cwd));
+      writeConfig(cwd, { account: HEALTHY_ACCOUNT, models: MODELS });
+      const client = new ClaudeCodeWorkerClient({ cwd, model: "model-paid", claudeCmd: FAKE_CLAUDE, allowExtraUsage });
+      const outcome = await client.start().then(() => "started", (err) => err.reason);
+      await client.close();
+      assert.equal(outcome, "credits", String(allowExtraUsage));
+    }
   });
 
   it("lets only the result line settle a turn whose plan limit is rejected", async (t) => {

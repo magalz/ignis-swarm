@@ -631,7 +631,6 @@ test("shutdown ends a detection that still runs", async (t) => {
   t.after(() => holder.cleanup());
   const agy = slowAgy(holder.dirs.root, 20_000);
   const { ask, service } = await setup(t, { env: { IGNIS_AGY_CMD: agy.command } });
-  await service.shutdown();
   const running = ask("detect");
   await waitUntil("the start of agy", () => agy.runs() > 0);
   const before = Date.now();
@@ -642,6 +641,28 @@ test("shutdown ends a detection that still runs", async (t) => {
   assert.equal(isAnswered, true, "the shutdown did not wait for the end of the detection");
   assert.match((await running).error ?? "", /could not be looked up/);
   assert.ok(Date.now() - before < 10_000, "the detection was not ended");
+});
+
+test("after a shutdown detect, models and save are refused before they start or ask anything", async (t) => {
+  const holder = isolatedEnv();
+  t.after(() => holder.cleanup());
+  const agy = slowAgy(holder.dirs.root, 0);
+  const { ask, change, service, provider, state } = await setup(t, {
+    dotenv: `DEEPSEEK_API_KEY="${OLD}"\n`,
+    env: { IGNIS_AGY_CMD: agy.command },
+  });
+  const before = state();
+  await service.shutdown();
+  for (const answer of [
+    await ask("detect"),
+    await ask("models", { provider: "deepseek" }),
+    await change("save", { patch: { reviewRouting: chainOf(NEXT_STEP) } }),
+  ]) {
+    assert.equal(answer.error, "The broker is stopping. Nothing was changed.");
+  }
+  assert.equal(agy.runs(), 0);
+  assert.deepEqual(provider.requests, []);
+  assert.deepEqual(state(), before);
 });
 
 test("detect that fails says so without the output of the child, and the next call can work", async (t) => {
