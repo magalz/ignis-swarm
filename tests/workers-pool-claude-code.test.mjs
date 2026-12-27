@@ -403,6 +403,18 @@ describe("a Claude Code worker in the pool", () => {
     assert.equal(isPidAlive(h.record().pid), false);
   });
 
+  it("ends in error when wider limits come between two turns", async (t) => {
+    const h = setup(t, { turns: [{ lines: [initLine(), resultLine("Done."), initLine({ tools: ["Bash"] })] }] });
+    await h.spawn();
+    await waitUntil("the end of the worker", () => h.errorPosts().length > 0, 10_000);
+    const { state, lastError } = await h.pool.status({ id: "w1" });
+    assert.equal(state, "error");
+    assert.match(lastError, /wider permissions/);
+    assert.deepEqual(h.errorPosts(), [lastError]);
+    assert.deepEqual(await h.errorEvents(), [lastError]);
+    assert.equal(isPidAlive(h.record().pid), false);
+  });
+
   it("stays out of the cost of the workers with a key", async (t) => {
     const usage = { inputTokens: 1_000_000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1_000_000, totalTokens: 2_000_000 };
     const h = setup(t, {}, { env: { DEEPSEEK_API_KEY: "invented-secret-value" }, ...keyWorkerParts(usage) });

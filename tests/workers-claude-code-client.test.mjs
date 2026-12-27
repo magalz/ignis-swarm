@@ -581,6 +581,42 @@ describe("ClaudeCodeWorkerClient", () => {
     }
   }
 
+  for (const [name, allowExtraUsage, advice] of [
+    ["off", false, settingAdvice],
+    ["on", true, creditAdvice],
+  ]) {
+    it(`says that the plan is used up after a billing error, option ${name}`, async (t) => {
+      withIsolatedEnv(t);
+      const rate = quotaInfo({ status: "rejected", resetsAt: 1_900_000_000 });
+      const turns = [{ lines: failedTurn("billing_error", "Billing.") }, { lines: failedTurn("billing_error", "Billing.", rate) }];
+      const { client } = setup(t, { turns }, { allowExtraUsage });
+      await client.start();
+      const unknown = await rejectionOf(client.prompt("one"));
+      assert.equal(unknown.reason, "credits");
+      assert.equal(unknown.message, `${USED_UP} ${advice}`);
+      assert.equal(unknown.resetsAt, null);
+      const known = await rejectionOf(client.prompt("two"));
+      assert.equal(known.message, `${USED_UP} The limit resets at 2030-03-17T17:46:40.000Z. ${advice}`);
+      assert.equal(known.resetsAt, "2030-03-17T17:46:40.000Z");
+    });
+  }
+
+  it("ends by itself and reports it once when wider limits come between two turns", async (t) => {
+    withIsolatedEnv(t);
+    const spawned = captureSpawns(t);
+    const { client, exits } = setup(t, {
+      turns: [{ lines: [initLine(), resultLine({ result: "Done." }), initLine({ tools: [...FIVE_TOOLS, "Bash"] })] }],
+    });
+    await client.start();
+    assert.equal((await client.prompt("work")).text, "Done.");
+    await waitUntil("the end of the client", () => exits.length > 0, 5000);
+    assert.equal(isPidAlive(spawned[0].pid), false);
+    assert.equal((await rejectionOf(client.prompt("next"))).reason, "limits");
+    await client.close();
+    assert.equal(exits.length, 1);
+    assert.equal(exits[0].error.reason, "limits");
+  });
+
   it("ends by itself and reports it once when extra usage starts between two turns", async (t) => {
     withIsolatedEnv(t);
     const spawned = captureSpawns(t);
