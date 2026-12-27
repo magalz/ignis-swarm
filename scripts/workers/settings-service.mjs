@@ -16,11 +16,12 @@ import { endChildTree } from "../broker/adapters.mjs";
 import { isPlainObject, pluginScript, workersCommand } from "../lib/common.mjs";
 import { createKeyBoxes } from "../lib/key-box.mjs";
 import { isDisallowedReviewModel, MAX_FALLBACK_CHAIN_LENGTH, VALID_REVIEW_EFFORTS } from "../lib/review-chain.mjs";
+import { readClaudeStatus } from "./claude-code-cli.mjs";
 import { MAX_WORKERS_LIMIT } from "./constants.mjs";
 import { isPanelToken } from "./panel-token.mjs";
 import { providerKeyStates, removeProviderKey, saveProviderKey } from "./provider-keys.mjs";
 import { readProviderModels } from "./provider-models.mjs";
-import { READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
+import { CLAUDE_CODE, READY_PROVIDER_IDS, WORKER_PROVIDER_IDS, workerProviderOf } from "./providers/index.mjs";
 
 const BROKER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "ignis-broker.mjs");
 const DETECT_TIMEOUT_MS = 60_000;
@@ -68,6 +69,7 @@ const PATCH_FIELDS = new Set([
   "defaultEffort",
   "maxWorkers",
   "sandbox",
+  "allowExtraUsage",
 ]);
 const FREE_TEXT_FIELDS = new Set(["model", "headlessModel", "defaultModel", "effort", "defaultEffort"]);
 
@@ -79,11 +81,11 @@ function settingsOf(state) {
   return pick(state, [...PATCH_KEYS, "brokerManagedServers", "codeIntelligence"]);
 }
 
-function requireProvider(id) {
-  if (!READY_PROVIDER_IDS.includes(id)) {
-    throw new Error(`The provider must be one of: ${READY_PROVIDER_IDS.join(", ")}.`);
+function requireProvider(id, accepted = READY_PROVIDER_IDS) {
+  if (!accepted.includes(id)) {
+    throw new Error(`The provider must be one of: ${accepted.join(", ")}.`);
   }
-  return providerOf(id);
+  return workerProviderOf(id);
 }
 
 function fieldsOf(value) {
@@ -114,10 +116,11 @@ function requireNames(names, label) {
   return [...new Set(names)];
 }
 
-function modelOf(model) {
+function modelOf(model, usesPlan) {
   return {
-    ...pick(model, ["id", "contextWindow", "maxOutputTokens", "efforts", "defaultEffort"]),
-    review: !isDisallowedReviewModel(model.id),
+    ...pick(model, ["id", "label", "contextWindow", "maxOutputTokens", "efforts", "defaultEffort"]),
+    needsCredits: model.needsCredits === true,
+    review: !usesPlan && !isDisallowedReviewModel(model.id),
     prices: model.prices ? pick(model.prices, ["inputUsdPer1M", "cachedReadUsdPer1M", "outputUsdPer1M"]) : null,
   };
 }
@@ -142,11 +145,34 @@ function detectedOf({ clis, agy, claude, codex, discoveredMcps }) {
   };
 }
 
-export function createSettingsService({ home, dataDir, env = process.env, mcpSourcePath = defaultMcpSourcePath() }) {
+export function createSettingsService({
+  home,
+  dataDir,
+  env = process.env,
+  mcpSourcePath = defaultMcpSourcePath(),
+  readClaude = readClaudeStatus,
+}) {
   const boxes = createKeyBoxes();
+  const stop = new AbortController();
+  const reads = new Set();
   let detection = null;
   let child = null;
   let isSettingUp = false;
+
+  const requireRunning = () => {
+    if (stop.signal.aborted) throw new Error("The broker is stopping. Nothing was changed.");
+  };
+
+  const trackedRead = async (options) => {
+    requireRunning();
+    const reading = readClaude(options);
+    reads.add(reading);
+    try {
+      return await reading;
+    } finally {
+      reads.delete(reading);
+    }
+  };
 
   const providers = () =>
     providerKeyStates({ home, env }).map((state) => ({ ...state, keyCommand: workersCommand(`key set ${state.id}`) }));
@@ -179,6 +205,7 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
       warnings: [],
       damaged: null,
       providers: providers(),
+      planProviders: [pick(CLAUDE_CODE, ["id", "label"])],
       limits: {
         maxWorkers: MAX_WORKERS_LIMIT,
         chainSteps: MAX_FALLBACK_CHAIN_LENGTH,
@@ -207,16 +234,29 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
   };
 
   const models = async ({ provider }) => {
-    const { id } = requireProvider(provider);
-    const [list] = await readProviderModels({ home, env, provider: id });
-    return { ...pick(list, ["id", "label", "source", "error", "incomplete"]), models: list.models.map(modelOf) };
+    requireRunning();
+    const { id, usesPlan } = requireProvider(provider, WORKER_PROVIDER_IDS);
+    const [list] = await readProviderModels({ home, env, provider: id, readClaude: trackedRead, signal: stop.signal });
+    return {
+      ...pick(list, ["id", "label", "source", "error", "incomplete"]),
+      models: list.models.map((model) => modelOf(model, usesPlan)),
+    };
   };
 
   const save = async ({ patch }) => {
+    requireRunning();
     requirePatch(patch);
     try {
       const input = parseOnboardingInput(JSON.stringify(patch));
-      const { state, notices } = await applyOnboardingInput({ home, dataDir, input, env, save: saveOnboardingState });
+      const { state, notices } = await applyOnboardingInput({
+        home,
+        dataDir,
+        input,
+        env,
+        save: saveOnboardingState,
+        readClaude: trackedRead,
+        signal: stop.signal,
+      });
       return { settings: settingsOf(state), notices };
     } catch (err) {
       throw new Error(withoutFreeText(err.message, patch));
@@ -324,6 +364,9 @@ export function createSettingsService({ home, dataDir, env = process.env, mcpSou
         return { content: [{ type: "text", text: err.message }], isError: true };
       }
     },
-    shutdown: () => endChildTree(child),
+    async shutdown() {
+      stop.abort();
+      await Promise.allSettled([endChildTree(child), detection, ...reads]);
+    },
   };
 }

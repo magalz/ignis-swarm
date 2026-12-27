@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { workersCommand } from "../lib/common.mjs";
-import { ClaudeCodeError } from "./claude-code-cli.mjs";
+import { ClaudeCodeError, readClaudeStatus } from "./claude-code-cli.mjs";
 import {
   DEEPSEEK_MODELS,
   EFFORT_RE,
@@ -231,7 +231,23 @@ export async function checkProviderSteps(steps, { home, env = process.env, listM
   return results.map(({ value }) => value).filter(Boolean);
 }
 
-export async function readProviderModels({ home, env, provider, listModels = listProviderModels }) {
+async function readPlanModels(readClaude, signal) {
+  const { id, label } = CLAUDE_CODE;
+  const { available, message, models } = await readClaude({ signal });
+  if (!available) throw new WorkerError("config", message);
+  const unknown = { contextWindow: null, maxOutputTokens: null, prices: null };
+  return { id, label, source: "live", error: null, models: models.map((model) => usableSpec({ ...model, ...unknown })) };
+}
+
+export async function readProviderModels({
+  home,
+  env,
+  provider,
+  listModels = listProviderModels,
+  readClaude = readClaudeStatus,
+  signal = null,
+}) {
+  if (provider === CLAUDE_CODE.id) return [await readPlanModels(readClaude, signal)];
   if (provider !== undefined) requireProviderKey(validateWorkerProvider(provider), home, env);
   const asked = (provider === undefined ? READY_PROVIDER_IDS : [provider])
     .map((id) => ({ id, apiKey: resolveProviderKey(id, home, env) }))

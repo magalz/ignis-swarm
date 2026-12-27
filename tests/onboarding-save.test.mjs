@@ -84,7 +84,7 @@ describe("saving the choice of Claude Code", () => {
   ]) {
     it(`is refused with the reason when the program ${name}, and the file stays as it is`, async (t) => {
       const bin = mk(t, "ignis-save-claude-");
-      const claudeCmd = path.join(bin, "claude.mjs");
+      const claudeCmd = path.join(bin, config ? "claude.mjs" : "absent-claude");
       if (config) {
         fs.copyFileSync(FAKE_CLAUDE, claudeCmd);
         writeConfig(bin, config);

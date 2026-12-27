@@ -1,7 +1,12 @@
 import { isProviderStep, reviewChainNotices } from "../lib/review-chain.mjs";
-import { checkProviderSteps } from "../workers/provider-models.mjs";
+import { readClaudeStatus } from "../workers/claude-code-cli.mjs";
+import { checkProviderSteps, chooseWorkerModel, findPlanModel } from "../workers/provider-models.mjs";
+import { CLAUDE_CODE } from "../workers/providers/index.mjs";
 import { importMcpConfig, storeImportedServers } from "./config.mjs";
-import { saveOnboardingInput } from "./onboarding.mjs";
+import { previewWorkers, saveOnboardingInput } from "./onboarding.mjs";
+
+const EXTRA_USAGE_NOTICE =
+  "Claude Code workers may now go on past the limits of your plan. Your Claude account pays for that extra usage.";
 
 function providerStepsOf(input) {
   return ["reviewRouting", "planReview"]
@@ -11,12 +16,40 @@ function providerStepsOf(input) {
     .filter(({ step }) => isProviderStep(step));
 }
 
-export async function applyOnboardingInput({ home, dataDir, input, env, listModels, save = saveOnboardingInput }) {
+function isNewPlanChoice({ current, next }) {
+  return (
+    next.provider === CLAUDE_CODE.id &&
+    ["provider", "defaultModel", "defaultEffort"].some((field) => next[field] !== current[field])
+  );
+}
+
+async function checkPlanChoice(preview, readClaude, signal) {
+  if (!isNewPlanChoice(preview())) return;
+  const status = await readClaude({ signal });
+  const latest = preview();
+  if (isNewPlanChoice(latest)) findPlanModel(chooseWorkerModel({}, latest.next), status, latest.next);
+}
+
+export async function applyOnboardingInput({
+  home,
+  dataDir,
+  input,
+  env,
+  listModels,
+  save = saveOnboardingInput,
+  readClaude = readClaudeStatus,
+  signal = null,
+}) {
   const unchecked = await checkProviderSteps(providerStepsOf(input), { home, env, listModels });
+  const preview = () => previewWorkers(dataDir, input.workers);
+  await checkPlanChoice(preview, readClaude, signal);
+  if (signal?.aborted) throw new Error("The broker is stopping. Nothing was changed.");
+  const { current } = preview();
   const state = save(dataDir, input);
   const notices = [
     ...reviewChainNotices([...(state.reviewRouting.fallbackChain ?? []), ...(state.planReview.fallbackChain ?? [])]),
     ...unchecked,
+    ...(state.workers.allowExtraUsage && !current.allowExtraUsage ? [EXTRA_USAGE_NOTICE] : []),
   ];
   return { state, notices };
 }

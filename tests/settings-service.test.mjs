@@ -444,6 +444,21 @@ test("shutdown waits for the read of a save, which writes nothing also when the 
   assert.deepEqual(state(), before);
 });
 
+test("a save that still checks a provider when the broker stops asks no Claude Code and writes nothing", async (t) => {
+  let service = null;
+  const made = await setup(t, {
+    dotenv: `DEEPSEEK_API_KEY="${OLD}"
+`,
+    answerOf: () => (void service.shutdown(), MODELS),
+    readClaude: () => assert.fail("Claude Code was started"),
+  });
+  service = made.service;
+  const before = made.state();
+  const patch = { reviewRouting: chainOf(NEXT_STEP), workers: PLAN_CHOICE };
+  assert.match((await made.change("save", { patch })).error ?? "", /stopping/);
+  assert.deepEqual(made.state(), before);
+});
+
 test("a sealed key is opened once, checked and saved", async (t) => {
   const { change, dotenvText, dataDir } = await setup(t);
   writeOnboardingState(dataDir, { workers: { enabled: true } });

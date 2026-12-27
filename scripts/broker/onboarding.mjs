@@ -29,7 +29,7 @@ import {
   VALID_WORKER_MODELS,
   resolveProviderKey,
 } from "../workers/constants.mjs";
-import { PROVIDER_IDS, READY_PROVIDER_IDS } from "../workers/providers/index.mjs";
+import { READY_PROVIDER_IDS, WORKER_PROVIDERS, WORKER_PROVIDER_IDS } from "../workers/providers/index.mjs";
 
 const VALID_TRACKER_KINDS = new Set(["none", "linear", "itsaplan", "github", "other"]);
 export const VALID_REVIEW_STRATEGIES = new Set([
@@ -126,6 +126,7 @@ export function defaultOnboardingState() {
       defaultModel: DEFAULT_WORKER_MODEL,
       maxWorkers: DEFAULT_MAX_WORKERS,
       sandbox: true,
+      allowExtraUsage: false,
     },
   };
 }
@@ -178,7 +179,7 @@ function normalizeWorkerChoice(stored) {
     const { provider, defaultModel } = defaultOnboardingState().workers;
     return { provider, defaultModel };
   }
-  const provider = PROVIDER_IDS.includes(stored.provider) ? stored.provider : null;
+  const provider = WORKER_PROVIDERS.has(stored.provider) ? stored.provider : null;
   if (!matches(stored.defaultModel, MODEL_ID_RE) || isRetiredWorkerModel(provider, stored.defaultModel)) {
     return { provider, defaultModel: provider === null || provider === "deepseek" ? DEFAULT_WORKER_MODEL : null };
   }
@@ -186,6 +187,20 @@ function normalizeWorkerChoice(stored) {
     provider,
     defaultModel: stored.defaultModel,
     ...(matches(stored.defaultEffort, EFFORT_RE) ? { defaultEffort: stored.defaultEffort } : {}),
+  };
+}
+
+function normalizeWorkers(stored) {
+  const base = defaultOnboardingState().workers;
+  return {
+    enabled: typeof stored?.enabled === "boolean" ? stored.enabled : base.enabled,
+    ...normalizeWorkerChoice(stored),
+    maxWorkers:
+      Number.isInteger(stored?.maxWorkers) && stored.maxWorkers >= 1 && stored.maxWorkers <= MAX_WORKERS_LIMIT
+        ? stored.maxWorkers
+        : base.maxWorkers,
+    sandbox: typeof stored?.sandbox === "boolean" ? stored.sandbox : base.sandbox,
+    allowExtraUsage: stored?.allowExtraUsage === true,
   };
 }
 
@@ -498,23 +513,7 @@ function normalizeState(raw, { tolerantPlanReviewStrategy = false, warnings = nu
       planOnly: raw.externalCli?.planOnly === true,
     },
     codeIntelligence: normalizeCodeIntelligence(raw),
-    workers: {
-      enabled:
-        typeof raw.workers?.enabled === "boolean"
-          ? raw.workers.enabled
-          : base.workers.enabled,
-      ...normalizeWorkerChoice(raw.workers),
-      maxWorkers:
-        Number.isInteger(raw.workers?.maxWorkers) &&
-        raw.workers.maxWorkers >= 1 &&
-        raw.workers.maxWorkers <= MAX_WORKERS_LIMIT
-          ? raw.workers.maxWorkers
-          : base.workers.maxWorkers,
-      sandbox:
-        typeof raw.workers?.sandbox === "boolean"
-          ? raw.workers.sandbox
-          : base.workers.sandbox,
-    },
+    workers: normalizeWorkers(raw.workers),
   };
 }
 
@@ -629,6 +628,11 @@ export function storedLegacyReviewRoutingStrategy(dataDir) {
   } catch {
     return null;
   }
+}
+
+export function previewWorkers(dataDir, patch) {
+  const current = normalizeWorkers(readStoredOnboarding(dataDir)?.workers);
+  return { current, next: normalizeWorkers(mergeWorkers(current, patch)) };
 }
 
 export function saveOnboardingState(dataDir, patch = {}) {
@@ -860,7 +864,7 @@ function firstInputError(input) {
       "workers",
       [
         ["enabled", isBoolean, "a boolean"],
-        ["provider", (v) => READY_PROVIDER_IDS.includes(v), oneOf(READY_PROVIDER_IDS)],
+        ["provider", (v) => WORKER_PROVIDER_IDS.includes(v), oneOf(WORKER_PROVIDER_IDS)],
         ["defaultModel", (v) => matches(v, MODEL_ID_RE), "a model id"],
         ["defaultEffort", (v) => v === null || matches(v, EFFORT_RE), "null or one word, such as high"],
         [
@@ -869,6 +873,7 @@ function firstInputError(input) {
           `an integer between 1 and ${MAX_WORKERS_LIMIT}`,
         ],
         ["sandbox", isBoolean, "a boolean"],
+        ["allowExtraUsage", isBoolean, "a boolean"],
       ],
       true
     )

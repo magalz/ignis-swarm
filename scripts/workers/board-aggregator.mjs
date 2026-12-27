@@ -14,7 +14,7 @@ import {
   validateSwarmId,
 } from "./constants.mjs";
 import { readNativeSwarmSnapshot } from "./native-swarm.mjs";
-import { PROVIDERS, READY_PROVIDER_IDS } from "./providers/index.mjs";
+import { CLAUDE_CODE, PROVIDERS, READY_PROVIDER_IDS } from "./providers/index.mjs";
 import { knownUsd, readReviewRunsSnapshot } from "./review-runs.mjs";
 import { buildSwarmFeed } from "./swarm-feed.mjs";
 
@@ -259,8 +259,9 @@ export class BoardAggregator {
     const workersProvider = settings.provider;
     if (settings.enabled !== true) return { workersSetup: "off", workersProvider, workersKeyCommand: null };
     const usable = workersProvider === null ? READY_PROVIDER_IDS : [workersProvider];
-    const hasKey = usable.some((id) => resolveProviderKey(id, this.#home, env) !== null);
-    if (hasKey) return { workersSetup: "ready", workersProvider, workersKeyCommand: null };
+    const canStart =
+      workersProvider === CLAUDE_CODE.id || usable.some((id) => resolveProviderKey(id, this.#home, env) !== null);
+    if (canStart) return { workersSetup: "ready", workersProvider, workersKeyCommand: null };
     return { workersSetup: "missing_key", workersProvider, workersKeyCommand: workersCommand(`key set ${workersProvider ?? "<provider>"}`) };
   }
 
