@@ -1230,3 +1230,136 @@ test("code intelligence: a late status after the setup was closed shows nothing"
   assert.match(step.textContent, /Looking for programs on this computer/);
   assert.equal(panel.document.activeElement, focused);
 });
+
+const planModel = (id, changes = {}) => ({
+  id,
+  label: id,
+  contextWindow: null,
+  maxOutputTokens: null,
+  efforts: ["low", "high"],
+  defaultEffort: null,
+  prices: null,
+  needsCredits: false,
+  review: false,
+  ...changes,
+});
+const PLAN_MODELS = [planModel("claude-one-5"), planModel("claude-two-5", { needsCredits: true })];
+const planAnswers = (answers = {}) => ({
+  read: (_, state) => ({
+    version: 1,
+    settings: state.settings,
+    warnings: [],
+    damaged: null,
+    providers: state.providers,
+    planProviders: [{ id: "claude-code", label: PLAN_NAME }],
+    limits: { maxWorkers: 8, chainSteps: 5, reviewEfforts: ["low", "medium", "high"] },
+  }),
+  models: ({ provider }) => ({ id: provider, label: provider, source: "live", error: null, incomplete: null, models: PLAN_MODELS }),
+  ...answers,
+});
+const PLAN_NAME = "Claude Code (your plan)";
+const listed = (panel) => rootOf(panel).querySelectorAll(".model-row");
+
+test("Claude Code is chosen in the setup without a key, and extra usage stays off", async () => {
+  const notice = "A notice of the save.";
+  const saveWithNotice = ({ patch }, state) => ({ settings: { ...state.settings, ...patch }, notices: [notice] });
+  const panel = await startFound({ answers: planAnswers({ save: saveWithNotice }) });
+  await toReview(panel, { workers: "Yes" });
+  assert.match(option(panel, PLAN_NAME).parentNode.textContent, /No key needed\./);
+  pick(panel, PLAN_NAME);
+  assert.doesNotMatch(rootOf(panel).querySelector(".setup-lines").textContent, /your own key/);
+  press(panel, "Next");
+  onStep(panel, "Model and effort");
+  await until("the models are listed", () => listed(panel).length === 2);
+  assert.deepEqual(listed(panel).map((node) => node.textContent), [
+    "claude-one-5effort low, high",
+    "claude-two-5needs usage credits · effort low, high",
+  ]);
+  assert.doesNotMatch(textOf(panel), /key|costs more/);
+  listed(panel)[0].click();
+  pick(panel, "high");
+  press(panel, "Next");
+  answer(panel, "Code review", "Gemini Neon in Antigravity only");
+  answer(panel, "Plan review", "Off");
+  answer(panel, "/boost and /teamwork", "No");
+  answer(panel, "Update alerts", "No");
+  assert.equal(rowText(panel, "key"), undefined);
+  assert.ok(rowText(panel, "provider").includes(PLAN_NAME));
+  assert.match(textOf(panel), /Extra usage is off.*You can change it in Settings\./);
+  await save(panel);
+  assert.deepEqual(lastPatch(panel).workers, { enabled: true, provider: "claude-code", defaultModel: "claude-one-5", defaultEffort: "high" });
+  onStep(panel, "Setup saved");
+  assert.doesNotMatch(textOf(panel), /no key/);
+  assert.ok(textOf(panel).includes(notice));
+});
+
+for (const [allowExtraUsage, said] of [[true, /Extra usage is on.*You can change it in Settings\./], [false, /Extra usage is off/]]) {
+  test(`a second run with Claude Code saved fills the answers in and keeps extra usage ${allowExtraUsage ? "on" : "off"}`, async () => {
+    const workers = { ...DONE.workers, provider: "claude-code", defaultModel: "claude-one-5", defaultEffort: "high", allowExtraUsage };
+    const panel = await startFound({ settings: { ...DONE, workers }, answers: planAnswers() });
+    assert.equal(countOf(panel), "Step 1 of 10");
+    for (let i = 0; i < 3; i += 1) press(panel, "Next");
+    onStep(panel, "Provider");
+    assert.equal(option(panel, PLAN_NAME).checked, true);
+    pick(panel, "DeepSeek");
+    pick(panel, PLAN_NAME);
+    press(panel, "Next");
+    onStep(panel, "Model and effort");
+    assert.match(textOf(panel), /claude-one-5.*Effort: high/);
+    for (let i = 0; i < 5; i += 1) press(panel, "Next");
+    onStep(panel, "Check your answers");
+    assert.match(textOf(panel), said);
+    await save(panel);
+    assert.deepEqual(lastPatch(panel).workers, { enabled: true, provider: "claude-code", defaultModel: "claude-one-5", defaultEffort: "high" });
+  });
+}
+
+test("a status error of Claude Code in the setup shows its message and Try again, without a free field", async () => {
+  const problem = "Claude Code was not found.";
+  const models = () => {
+    throw new Error(problem);
+  };
+  const panel = await startFound({ answers: planAnswers({ models }) });
+  await toReview(panel, { workers: "Yes" });
+  answer(panel, "Provider", PLAN_NAME);
+  await until("the problem is shown", () => textOf(panel).includes(problem));
+  assert.equal(rootOf(panel).querySelectorAll("input").length, 0);
+  assert.equal(isNextOff(panel), true);
+  press(panel, "Try again");
+  await until("it is asked again", () => panel.calls("models").length === 2);
+});
+
+test("workers without Antigravity: the setup names Claude Code as the exception only when it is offered", async () => {
+  const detect = () => ({ ...DETECTED, clis: { ...DETECTED.clis, agy: false } });
+  const atWorkers = async (answers) => {
+    const panel = await startFound({ settings: DONE, answers: { ...answers, detect } });
+    for (let i = 0; i < 2; i += 1) press(panel, "Next");
+    onStep(panel, "Provider workers");
+    return textOf(panel);
+  };
+  assert.match(await atWorkers(planAnswers()), /Workers need it, except the ones on Claude Code\./);
+  assert.match(await atWorkers({}), /Workers need it\./);
+});
+
+test("the setup speaks of a plan and of extra usage only when they matter", async () => {
+  const panel = await startFound({ settings: DONE, answers: planAnswers() });
+  for (let i = 0; i < 9; i += 1) press(panel, "Next");
+  onStep(panel, "Check your answers");
+  assert.doesNotMatch(textOf(panel), /[Ee]xtra usage/);
+
+  const old = await startFound({ settings: DONE });
+  for (let i = 0; i < 2; i += 1) press(old, "Next");
+  onStep(old, "Provider workers");
+  assert.doesNotMatch(textOf(old), /plan/);
+  press(old, "Next");
+  assert.equal(rootOf(old).querySelectorAll(".settings-choice-card").length, PROVIDERS.length);
+  assert.match(textOf(old), /It bills your own key, under its own terms\./);
+});
+
+test("the own steps of a review in the setup do not offer Claude Code on the plan", async () => {
+  const panel = await startFound({ answers: planAnswers() });
+  await toReview(panel);
+  pick(panel, "My own steps");
+  press(panel, "Add a step");
+  assert.deepEqual(option(panel, "Provider").options.map((entry) => entry.textContent), ["Antigravity", "Claude Code", "Codex", "DeepSeek", "Anthropic"]);
+});

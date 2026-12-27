@@ -1455,3 +1455,160 @@ test("a status that cannot be read gets the focus", async () => {
   assert.equal(panel.document.activeElement.textContent, "servers.json cannot be read.");
   assert.equal(button(code, "Change code intelligence").disabled, false);
 });
+
+const EXTRA_HINT = "Off: a worker stops when the limits of your plan are reached. On: it goes on, and your Claude account pays for it.";
+const NO_TERMINAL = "These workers edit files in a worktree of their own and have no terminal.";
+const planModel = (id, changes = {}) => ({
+  id,
+  label: id,
+  contextWindow: null,
+  maxOutputTokens: null,
+  efforts: ["low", "high"],
+  defaultEffort: null,
+  prices: null,
+  needsCredits: false,
+  review: false,
+  ...changes,
+});
+const PLAN_MODELS = [planModel("claude-one-5"), planModel("claude-two-5", { needsCredits: true }), planModel("claude-three-5", { efforts: null })];
+const planAnswers = (workers = {}, answers = {}) => ({
+  read: (_, state) => {
+    state.settings = { ...state.settings, workers: { ...state.settings.workers, allowExtraUsage: false, ...workers } };
+    return {
+      ...fakeBroker().answer({ action: "read" }),
+      settings: state.settings,
+      providers: state.providers,
+      planProviders: [{ id: "claude-code", label: "Claude Code (your plan)" }],
+    };
+  },
+  models: ({ provider }) => ({
+    id: provider,
+    label: provider,
+    source: "live",
+    error: null,
+    incomplete: null,
+    models: provider === "claude-code" ? PLAN_MODELS : [model("deepseek-flash")],
+  }),
+  ...answers,
+});
+const SAVED_PLAN = { provider: "claude-code", defaultModel: "claude-one-5", defaultEffort: "high" };
+const hasField = (scope, name) => scope.querySelectorAll("label").filter(isShown).some((node) => node.textContent.startsWith(name));
+const modelRows = (scope) => scope.querySelectorAll(".model-row");
+const providerNames = (scope) => labelled(scope, "Provider").options.map((option) => option.textContent);
+
+test("Claude Code is chosen without a key, with its models, efforts and extra usage", async () => {
+  const panel = await openSettings({ answers: planAnswers() });
+  const workers = () => section(panel, "workers");
+  assert.deepEqual(providerNames(workers()), ["DeepSeek", "OpenRouter", "Anthropic", "Claude Code (your plan)"]);
+  assert.equal(hasField(workers(), "Allow extra usage"), false);
+  assert.equal(row(panel, "claude-code"), null, "it has no row for a key");
+
+  pick(labelled(workers(), "Provider"), "claude-code");
+  await until("the models are listed", () => modelRows(workers()).length === 3);
+  assert.doesNotMatch(workers().textContent, /[Kk]ey/);
+  assert.deepEqual(modelRows(workers()).map((node) => node.textContent), [
+    "claude-one-5effort low, high",
+    "claude-two-5needs usage credits · effort low, high",
+    "claude-three-5",
+  ]);
+  assert.equal(labelled(workers(), "Allow extra usage").checked, false);
+  assert.ok(workers().textContent.includes(EXTRA_HINT));
+  assert.equal(hasField(workers(), "Sandbox"), false);
+  assert.ok(workers().textContent.includes(NO_TERMINAL));
+
+  modelRows(workers())[1].click();
+  check(labelled(workers(), "high"));
+  check(labelled(workers(), "Allow extra usage"));
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), {
+    workers: { provider: "claude-code", defaultModel: "claude-two-5", defaultEffort: "high", allowExtraUsage: true },
+  });
+  assert.equal(labelled(workers(), "Allow extra usage").checked, true);
+  assert.equal(panel.broker.state.settings.workers.sandbox, true);
+});
+
+test("the switch of extra usage is saved alone, in both directions", async () => {
+  const panel = await openSettings({ answers: planAnswers(SAVED_PLAN) });
+  const extra = () => labelled(section(panel, "workers"), "Allow extra usage");
+  check(extra());
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: true } });
+  check(extra(), false);
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+  assert.equal(panel.calls("models").length, 0, "Claude Code is not asked for it");
+});
+
+test("a change of provider takes back what the new one does not show, and the saved one brings its model back", async () => {
+  const panel = await openSettings({ answers: planAnswers(SAVED_PLAN) });
+  const workers = () => section(panel, "workers");
+  check(labelled(workers(), "Allow extra usage"));
+  pick(labelled(workers(), "Provider"), "deepseek");
+  assert.equal(hasField(workers(), "Allow extra usage"), false);
+  assert.doesNotMatch(workers().textContent, /have no terminal/);
+  check(labelled(workers(), "Sandbox"), false);
+  pick(labelled(workers(), "Provider"), "claude-code");
+  assert.match(workers().textContent, /claude-one-5.*Effort: high/);
+  assert.equal(labelled(workers(), "Allow extra usage").checked, false);
+  assert.equal(bar(panel).hidden, true, "nothing is left to save");
+
+  check(labelled(workers(), "Allow extra usage"));
+  pick(labelled(workers(), "Provider"), "deepseek");
+  await until("the models are listed", () => modelRows(workers()).length === 1);
+  modelRows(workers())[0].click();
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: null } });
+});
+
+test("a status error of Claude Code shows its message and Try again, without a free field", async () => {
+  const problem = "Claude Code is not signed in. Run `claude` in a terminal and sign in. <b>now</b>";
+  let isSignedIn = false;
+  const { models } = planAnswers();
+  const answers = planAnswers({}, {
+    models: (args) => {
+      if (!isSignedIn) throw new Error(problem);
+      return models(args);
+    },
+  });
+  const panel = await openSettings({ answers });
+  const workers = section(panel, "workers");
+  pick(labelled(workers, "Provider"), "claude-code");
+  await until("the problem is shown", () => workers.textContent.includes(problem));
+  assert.equal(hasField(workers, "Model id"), false);
+  assert.equal(hasField(workers, "Effort level"), false);
+  button(workers, "Try again").click();
+  await until("it is asked again", () => panel.calls("models").length === 2 && workers.textContent.includes(problem));
+  isSignedIn = true;
+  button(workers, "Try again").click();
+  await until("the models are listed", () => modelRows(workers).length === 3);
+  assert.equal(workers.textContent.includes(problem), false);
+});
+
+test("the models of Claude Code that come after another provider was chosen are not shown", async () => {
+  const { models } = planAnswers();
+  const panel = await openSettings({ answers: planAnswers({}, { models: (args) => (args.provider === "claude-code" ? undefined : models(args)) }) });
+  const workers = section(panel, "workers");
+  pick(labelled(workers, "Provider"), "claude-code");
+  await until("the models are asked", () => panel.calls("models").length === 1);
+  pick(labelled(workers, "Provider"), "deepseek");
+  const { id } = panel.postedMessages.find(({ msg }) => msg.params?.arguments?.action === "models").msg;
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent: models({ provider: "claude-code" }) } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.doesNotMatch(workers.textContent, /claude-|usage credits/);
+  assert.match(workers.textContent, /deepseek-flash/);
+});
+
+test("a review step does not offer Claude Code on the plan as a provider", async () => {
+  const panel = await openSettings({ answers: planAnswers(SAVED_PLAN) });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  assert.deepEqual(providerNames(steps(review)[0]), ["Antigravity", "Claude Code", "Codex", "DeepSeek", "Anthropic"]);
+});
+
+test("without planProviders the workers offer only the providers with a key", async () => {
+  const panel = await openSettings();
+  const workers = section(panel, "workers");
+  assert.deepEqual(providerNames(workers), ["DeepSeek", "OpenRouter", "Anthropic"]);
+  assert.equal(hasField(workers, "Sandbox"), true);
+  assert.equal(hasField(workers, "Allow extra usage"), false);
+});
