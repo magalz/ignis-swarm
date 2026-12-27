@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { ClaudeCodeError } from "../scripts/workers/claude-code-cli.mjs";
 import { ClaudeCodeWorkerClient } from "../scripts/workers/claude-code-client.mjs";
-import { mkTemp, removeTree, waitUntil } from "./helpers.mjs";
+import { killIfOwn, mkTemp, removeTree, waitUntil } from "./helpers.mjs";
 import {
   FAKE_CLAUDE,
   mcpDirOf,
@@ -855,9 +855,7 @@ describe("ClaudeCodeWorkerClient", () => {
       ],
     });
     let childPid = null;
-    t.after(() => {
-      if (childPid && isPidAlive(childPid)) process.kill(childPid);
-    });
+    t.after(() => killIfOwn(childPid, cwd));
     await client.start();
     const turn = client.prompt("work");
     turn.catch(() => {});
@@ -866,7 +864,7 @@ describe("ClaudeCodeWorkerClient", () => {
     assert.equal(isPidAlive(childPid), true);
     assert.equal(exits.length, 1);
     assert.equal(exits[0].code, 3);
-    process.kill(childPid);
+    assert.equal(killIfOwn(childPid, cwd), true, "the child was not killed");
     await waitUntil("the child to end", () => !isPidAlive(childPid), 5000);
     await client.close();
     assert.equal(exits.length, 1);

@@ -87,7 +87,7 @@ function stopWith(exitSpec) {
   if (!exitSpec) return;
   if (exitSpec.stderr) fs.writeSync(2, `${exitSpec.stderr}\n`);
   if (exitSpec.childHoldsOutput) {
-    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", configDir], {
       cwd: os.tmpdir(),
       detached: true,
       windowsHide: true,
