@@ -125,9 +125,16 @@ export class ClaudeCodeWorkerClient {
     try {
       checkInit(message);
     } catch (err) {
-      this._finishTurn((turn) => turn.reject(err));
-      void this.close();
+      this._endWith(err);
     }
+  }
+
+  _endWith(error) {
+    this._endError = error;
+    const betweenTurns = !this._turn;
+    this._finishTurn((turn) => turn.reject(error));
+    const closed = this.close();
+    if (betweenTurns) void closed.then(() => this._handleExit({ code: null, signal: null, error }));
   }
 
   _showText(type, text) {
@@ -228,12 +235,8 @@ export class ClaudeCodeWorkerClient {
         : null;
     this._emit("info", { event: "plan_quota", windows, extraUsage });
     if (extraUsage && !this.allowExtraUsage) {
-      this._endError = usedUpError(resetsAt, this.allowExtraUsage);
-      const betweenTurns = !this._turn;
-      this._finishTurn((turn) => turn.reject(this._endError));
       this._client.interrupt();
-      const closed = this.close();
-      if (betweenTurns) void closed.then(() => this._handleExit({ code: null, signal: null, error: this._endError }));
+      this._endWith(usedUpError(resetsAt, this.allowExtraUsage));
     }
   }
 
@@ -246,13 +249,12 @@ export class ClaudeCodeWorkerClient {
   _turnError(text) {
     const { error } = this._turn;
     if (error === "authentication_failed") return new ClaudeCodeError("signed_out");
-    if (error === "billing_error") return new ClaudeCodeError("credits");
-    if (error === "rate_limit") {
-      const rejected = this._currentRejection();
-      return rejected?.needsCredits
-        ? usedUpError(rejected.resetsAt, this.allowExtraUsage)
-        : new ClaudeCodeError("quota", null, rejected?.resetsAt);
+    const rejected = this._currentRejection();
+    const resetsAt = rejected?.resetsAt ?? null;
+    if (error === "billing_error" || (error === "rate_limit" && rejected?.needsCredits)) {
+      return usedUpError(resetsAt, this.allowExtraUsage);
     }
+    if (error === "rate_limit") return new ClaudeCodeError("quota", null, resetsAt);
     return new ClaudeCodeError("failed", this._client.redact(text) || "Claude Code stopped with an error.");
   }
 
