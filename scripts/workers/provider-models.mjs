@@ -231,10 +231,9 @@ export async function checkProviderSteps(steps, { home, env = process.env, listM
   return results.map(({ value }) => value).filter(Boolean);
 }
 
-async function readPlanModels(readClaude, signal) {
+function planReport({ available, message, models }) {
   const { id, label } = CLAUDE_CODE;
-  const { available, message, models } = await readClaude({ signal });
-  if (!available) throw new WorkerError("config", message);
+  if (!available) return { id, label, source: null, error: message, models: [] };
   const unknown = { contextWindow: null, maxOutputTokens: null, prices: null };
   return { id, label, source: "live", error: null, models: models.map((model) => usableSpec({ ...model, ...unknown })) };
 }
@@ -247,29 +246,35 @@ export async function readProviderModels({
   readClaude = readClaudeStatus,
   signal = null,
 }) {
-  if (provider === CLAUDE_CODE.id) return [await readPlanModels(readClaude, signal)];
+  if (provider === CLAUDE_CODE.id) {
+    const status = await readClaude({ signal });
+    if (!status.available) throw new WorkerError("config", status.message);
+    return [planReport(status)];
+  }
   if (provider !== undefined) requireProviderKey(validateWorkerProvider(provider), home, env);
   const asked = (provider === undefined ? READY_PROVIDER_IDS : [provider])
     .map((id) => ({ id, apiKey: resolveProviderKey(id, home, env) }))
     .filter(({ apiKey }) => apiKey);
-  if (asked.length === 0) {
+  const lists = asked.map(async ({ id, apiKey }) => {
+    const { label } = providerOf(id);
+    try {
+      const { models, source, error, incomplete } = await listModels(id, { apiKey, env });
+      return { id, label, source, error, ...(incomplete && { incomplete }), models };
+    } catch (err) {
+      return { id, label, source: null, error: err.message, models: [] };
+    }
+  });
+  const [plan, ...reports] = await Promise.all([provider === undefined ? readClaude({ signal }) : null, ...lists]);
+  if (plan && plan.reason !== "missing") reports.push(planReport(plan));
+  if (reports.length === 0) {
     throw new WorkerError("config", `No provider has a key; save one with: ${workersCommand("key set <provider>")}`);
   }
-  return Promise.all(
-    asked.map(async ({ id, apiKey }) => {
-      const { label } = providerOf(id);
-      try {
-        const { models, source, error, incomplete } = await listModels(id, { apiKey, env });
-        return { id, label, source, error, ...(incomplete && { incomplete }), models };
-      } catch (err) {
-        return { id, label, source: null, error: err.message, models: [] };
-      }
-    }),
-  );
+  return reports;
 }
 
-function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices }) {
+function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices, needsCredits }, usesPlan) {
   const levels = efforts ? `effort ${efforts.join(", ")}${defaultEffort ? ` (default ${defaultEffort})` : ""}` : "no known effort levels";
+  if (usesPlan) return `  ${id}: ${levels}; included in your plan${needsCredits ? "; needs usage credits" : ""}`;
   const cached = prices && prices.cachedReadUsdPer1M !== null ? `, cached ${prices.cachedReadUsdPer1M}` : "";
   const price = prices
     ? `USD per 1M tokens: input ${prices.inputUsdPer1M}${cached}, output ${prices.outputUsdPer1M}`
@@ -287,7 +292,7 @@ export function modelLines(providers) {
     const note = error ?? (incomplete ? missingPart(label, incomplete) : null);
     return [
       `${title}: ${models.length} ${source === "builtin" ? "built-in " : ""}models${note ? `. ${note}` : ""}`,
-      ...shown.map(modelLine),
+      ...shown.map((model) => modelLine(model, id === CLAUDE_CODE.id)),
       ...(left > 0 ? [`  and ${left} more; --json shows all of them`] : []),
     ];
   });
