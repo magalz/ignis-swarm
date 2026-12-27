@@ -4,7 +4,7 @@ title: "Failed Panel Actions and Finished Review Verdicts"
 status: accepted
 date: 2026-12-22
 superseded_by: null
-issues: [AGYSWM-208, AGYSWM-278]
+issues: [AGYSWM-208, AGYSWM-278, AGYSWM-376]
 scope: [ui/workers-panel.html, scripts/workers/review-runs.mjs]
 ---
 
@@ -24,7 +24,7 @@ The panel could report a refused action as sent, wait without end for an answer 
 - `tools/call` and `ui/initialize` have 30 s, `ui/message` has 120 s. A late answer is ignored. For an action the message says that it may still have run.
 - The typed text is cleared only after a send that worked, and only when the field did not change. Send is disabled while a send runs.
 - A successful snapshot clears the snapshot error.
-- A snapshot reads a record again before it writes `blocked` or `cancelled`. For `blocked`, this read comes after the check that the processes are dead.
+- The clean-up at the start of a review reads a record again before it writes `blocked` or `cancelled`. A snapshot also reads it again, but writes nothing (AGYSWM-376, ADR-025). For `blocked`, this read comes after the check that the processes are dead.
 - A cancel writes the cancel file first, then reads the record again. If the review finished meanwhile, it removes the file and ends with a conflict; the verdict stays.
 - A failed removal of a worktree can be repeated from the Diff tab (AGYSWM-278). The button repeats the stop with `removeWorktree`, once at a time. When the folder is still there afterwards, the banner reports the action as failed, with the new reason.
 
@@ -37,6 +37,6 @@ The panel could report a refused action as sent, wait without end for an answer 
 - When the host answers `ui/initialize` after 30 s, the panel does not start its updates until it is opened again.
 
 ## Verification & Links
-- **Code / Contracts:** `ui/workers-panel.html` (`rpcRequest`, `callTool`, `runWorkerAction`, `sendSteeringNote`), `scripts/workers/review-runs.mjs` (`readReviewRunsSnapshot`, `cancelReviewRun`)
+- **Code / Contracts:** `ui/workers-panel.html` (`rpcRequest`, `callTool`, `runWorkerAction`, `sendSteeringNote`), `scripts/workers/review-runs.mjs` (`readReviewRunsSnapshot`, `removeOldReviewRuns`, `cancelReviewRun`)
 - **Tests:** `tests/workers-ui.test.mjs`, `tests/workers-review-runs.test.mjs`
-- **Tracker:** AGYSWM-208, AGYSWM-278
+- **Tracker:** AGYSWM-208, AGYSWM-278, AGYSWM-376

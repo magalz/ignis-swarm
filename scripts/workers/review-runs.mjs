@@ -896,6 +896,7 @@ export function readReviewRunsSnapshot({
   isPidAlive = defaultIsPidAlive,
   secrets = [],
   posts = false,
+  cleanUp = false,
 } = {}) {
   const emptyResult = { workers: [], selected: null, ...(posts ? { posts: [] } : {}) };
   if (typeof dataDir !== "string" || !dataDir.trim()) {
@@ -940,15 +941,14 @@ export function readReviewRunsSnapshot({
           record.state = cancelRequested ? "cancelled" : "blocked";
           record.reason = record.reason || (cancelRequested ? CANCEL_REASON_DEFAULT : STALE_PID_REASON);
           record.childPid = null;
-          record.finishedAt = record.finishedAt ?? nowIso;
-          record.updatedAt = nowIso;
+          record.finishedAt ??= record.updatedAt ?? nowIso;
           reconcileRunningAttempts(
             record.attempts,
             cancelRequested ? "cancelled" : "failed",
             record.reason,
-            nowIso,
+            record.finishedAt,
           );
-          if (cancelRequested || !fs.existsSync(cPath)) {
+          if (cleanUp && (cancelRequested || !fs.existsSync(cPath))) {
             try {
               writeJsonAtomic(filePath, record);
             } catch {}
@@ -964,12 +964,17 @@ export function readReviewRunsSnapshot({
     }
   }
 
+  const remove = ({ runId }) => {
+    if (!cleanUp) return;
+    removeQuietly(runFilePath(dataDir, runId));
+    removeQuietly(cancelFilePath(dataDir, runId));
+  };
+
   const freshFinished = [];
   for (const record of finishedRecords) {
     const tsMs = recordTimestampMs(record, nowMs);
     if (nowMs - tsMs > REVIEW_RUN_TTL_MS) {
-      removeQuietly(runFilePath(dataDir, record.runId));
-      removeQuietly(cancelFilePath(dataDir, record.runId));
+      remove(record);
     } else {
       freshFinished.push(record);
     }
@@ -986,12 +991,7 @@ export function readReviewRunsSnapshot({
 
   const finishedAllowance = Math.max(0, MAX_REVIEW_RUNS - runningRecords.length);
   const keptFinished = freshFinished.slice(0, finishedAllowance);
-  const prunedFinished = freshFinished.slice(finishedAllowance);
-
-  for (const record of prunedFinished) {
-    removeQuietly(runFilePath(dataDir, record.runId));
-    removeQuietly(cancelFilePath(dataDir, record.runId));
-  }
+  freshFinished.slice(finishedAllowance).forEach(remove);
 
   const keptRecords = [...runningRecords, ...keptFinished];
   const workers = [];
@@ -1023,9 +1023,9 @@ export function readReviewRunsSnapshot({
   return { workers, selected, ...(posts ? { posts: keptRecords.flatMap(toReviewPosts) } : {}) };
 }
 
-export function removeOldReviewRuns(dataDir) {
+export function removeOldReviewRuns(dataDir, { nowMs, isPidAlive } = {}) {
   try {
-    readReviewRunsSnapshot({ dataDir });
+    readReviewRunsSnapshot({ dataDir, nowMs, isPidAlive, cleanUp: true });
   } catch {}
 }
 
