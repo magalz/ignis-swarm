@@ -224,6 +224,14 @@ export class WorkerPool {
     }
   }
 
+  #allowsExtraUsage() {
+    try {
+      return loadOnboardingState(this.#dataDir).workers.allowExtraUsage;
+    } catch {
+      return false;
+    }
+  }
+
   #requireEnabledSettings() {
     let settings;
     try {
@@ -324,7 +332,7 @@ export class WorkerPool {
     return async () => {
       const status = await this.#trackClosing(this.#readClaude({ signal: this.#stopReads.signal }));
       this.#requireNotShuttingDown();
-      const { model, effort, allowExtraUsage } = findPlanModel(choice, status, settings);
+      const { model, effort } = findPlanModel(choice, status, settings);
       return {
         model,
         effort,
@@ -333,7 +341,8 @@ export class WorkerPool {
         costs: { read: () => PLAN_COSTS },
         routeToken: null,
         message: `${task}\n\n${PLAN_NOTE}`,
-        openClient: (options) => this.#claudeFactory({ ...options, effort, allowExtraUsage }),
+        openClient: (options) =>
+          this.#claudeFactory({ ...options, effort, allowExtraUsage: () => this.#allowsExtraUsage() }),
       };
     };
   }

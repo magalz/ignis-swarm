@@ -24,9 +24,13 @@ function isNewPlanChoice({ current, next }) {
 }
 
 async function checkPlanChoice(preview, readClaude, signal) {
-  if (!isNewPlanChoice(preview())) return;
+  const first = preview();
+  if (!isNewPlanChoice(first)) return;
   const status = await readClaude({ signal });
   const latest = preview();
+  if (first.current.allowExtraUsage && !latest.current.allowExtraUsage && latest.next.allowExtraUsage) {
+    throw new Error("Extra usage was turned off while this was being saved. Check the settings and save again.");
+  }
   if (isNewPlanChoice(latest)) findPlanModel(chooseWorkerModel({}, latest.next), status, latest.next);
 }
 

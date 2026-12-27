@@ -182,9 +182,8 @@ export function findPlanModel({ model, effort = null }, { available, message, mo
     throw new WorkerError("validation", `${CLAUDE_CODE.label} has no model "${model}" for workers; choose one of: ${known}`);
   }
   if (effort !== null) requireOfferedEffort(model, offered.efforts, effort);
-  const allowExtraUsage = settings.allowExtraUsage === true;
-  if (offered.needsCredits && !allowExtraUsage) throw new ClaudeCodeError("credits");
-  return { model, effort, allowExtraUsage };
+  if (offered.needsCredits && settings.allowExtraUsage !== true) throw new ClaudeCodeError("credits");
+  return { model, effort };
 }
 
 export function requireProviderKey(provider, home, env) {

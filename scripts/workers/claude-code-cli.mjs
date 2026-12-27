@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { endChildTree } from "../broker/adapters.mjs";
+import "../lib/program-lookup.mjs";
 import { isPlainObject } from "../lib/common.mjs";
 import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import { compareSemver, parseStableSemver } from "../lib/update-check.mjs";

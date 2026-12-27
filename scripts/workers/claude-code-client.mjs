@@ -45,6 +45,10 @@ function isoFromSeconds(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function isStillInForce({ resetsAt }) {
+  return !resetsAt || Date.parse(resetsAt) > Date.now();
+}
+
 function usedUpError(resetsAt, allowExtraUsage) {
   const reset = resetsAt ? ` The limit resets at ${resetsAt}.` : "";
   const lastWay = allowExtraUsage ? "add credits to the Claude account" : "allow extra usage in settings";
@@ -63,7 +67,7 @@ export class ClaudeCodeWorkerClient {
     effort = null,
     permissionMode = "accept-edits",
     claudeCmd = null,
-    allowExtraUsage = false,
+    allowExtraUsage = () => false,
     startupTimeoutMs = 30_000,
     onEvent = () => {},
     onExit = () => {},
@@ -74,7 +78,7 @@ export class ClaudeCodeWorkerClient {
     this.effort = effort;
     this.permissionMode = permissionMode;
     this.claudeCmd = typeof claudeCmd === "string" && claudeCmd.trim() ? claudeCmd.trim() : null;
-    this.allowExtraUsage = Boolean(allowExtraUsage);
+    this.allowExtraUsage = typeof allowExtraUsage === "function" ? allowExtraUsage : () => false;
     this.startupTimeoutMs =
       typeof startupTimeoutMs === "number" && Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
         ? startupTimeoutMs
@@ -94,6 +98,8 @@ export class ClaudeCodeWorkerClient {
     this._streamedId = null;
     this._held = { type: null, text: "" };
     this._rejected = null;
+    this._overage = null;
+    this._needsCredits = false;
     this._endError = null;
   }
 
@@ -119,6 +125,10 @@ export class ClaudeCodeWorkerClient {
     this._releaseText();
     this._turn = null;
     finish(turn);
+  }
+
+  _allowsExtraUsage() {
+    return this.allowExtraUsage() === true;
   }
 
   _handleInit(message) {
@@ -233,17 +243,24 @@ export class ClaudeCodeWorkerClient {
       rate.status === "rejected"
         ? { needsCredits: rate.errorCode === "credits_required", resetsAt, turn: this._turn }
         : null;
+    this._overage = extraUsage ? { resetsAt } : null;
     this._emit("info", { event: "plan_quota", windows, extraUsage });
-    if (extraUsage && !this.allowExtraUsage) {
+    if (extraUsage && !this._allowsExtraUsage()) {
       this._client.interrupt();
-      this._endWith(usedUpError(resetsAt, this.allowExtraUsage));
+      this._endWith(usedUpError(resetsAt, false));
     }
   }
 
   _currentRejection() {
     const rejected = this._rejected;
-    if (!rejected || rejected.turn === this._turn || !rejected.resetsAt) return rejected;
-    return Date.parse(rejected.resetsAt) > Date.now() ? rejected : null;
+    if (!rejected || rejected.turn === this._turn) return rejected;
+    return isStillInForce(rejected) ? rejected : null;
+  }
+
+  _unpaidTurnError() {
+    const overage = this._overage && isStillInForce(this._overage) ? this._overage : null;
+    if ((!overage && !this._needsCredits) || this._allowsExtraUsage()) return null;
+    return usedUpError(overage?.resetsAt ?? null, false);
   }
 
   _turnError(text) {
@@ -252,7 +269,7 @@ export class ClaudeCodeWorkerClient {
     const rejected = this._currentRejection();
     const resetsAt = rejected?.resetsAt ?? null;
     if (error === "billing_error" || (error === "rate_limit" && rejected?.needsCredits)) {
-      return usedUpError(resetsAt, this.allowExtraUsage);
+      return usedUpError(resetsAt, this._allowsExtraUsage());
     }
     if (error === "rate_limit") return new ClaudeCodeError("quota", null, resetsAt);
     return new ClaudeCodeError("failed", this._client.redact(text) || "Claude Code stopped with an error.");
@@ -340,7 +357,8 @@ export class ClaudeCodeWorkerClient {
         "Claude Code does not offer this model. Choose another model.",
       );
     }
-    if (offered.needsCredits && !this.allowExtraUsage) {
+    this._needsCredits = offered.needsCredits;
+    if (this._needsCredits && !this._allowsExtraUsage()) {
       await this.close();
       throw new ClaudeCodeError("credits");
     }
@@ -355,6 +373,11 @@ export class ClaudeCodeWorkerClient {
     const promise = new Promise((resolve, reject) => {
       this._turn = { resolve, reject, interrupted: false, error: null };
     });
+    const unpaid = this._unpaidTurnError();
+    if (unpaid) {
+      this._endWith(unpaid);
+      return await promise;
+    }
     try {
       this._client.send(String(text ?? ""));
     } catch (err) {

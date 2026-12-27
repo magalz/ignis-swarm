@@ -227,6 +227,7 @@ export function createSettingsService({
   };
 
   const detect = () => {
+    requireRunning();
     detection ??= probe().finally(() => {
       detection = null;
     });

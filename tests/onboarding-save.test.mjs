@@ -275,7 +275,9 @@ describe("the saved choice in the pool", () => {
       t.after(() => pool.shutdown());
       await pool.spawn({ id: "w1", task: "Change one to two.", cwd: h.home });
       const { model, effort, allowExtraUsage } = clients[0];
-      assert.deepEqual({ model, effort, allowExtraUsage }, { model: "model-fast", effort: "low", allowExtraUsage: expected });
+      assert.deepEqual([model, effort, allowExtraUsage()], ["model-fast", "low", expected]);
+      saveOnboardingState(h.dataDir, { workers: { allowExtraUsage: !expected } });
+      assert.equal(allowExtraUsage(), !expected);
     });
   }
 });
