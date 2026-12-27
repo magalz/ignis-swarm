@@ -498,6 +498,77 @@ describe("ClaudeCodeWorkerClient", () => {
     await waitUntil("the fake claude to end", () => !isPidAlive(record.pid), 5000);
   });
 
+  for (const [name, lines] of [
+    ["a stream event", [textDelta("Unchecked."), resultLine({ result: "Unchecked." })]],
+    ["an assistant message", [assistantTool("tool-1", "Read", { file_path: "a.txt" }), resultLine({ result: "Unchecked." })]],
+    ["a successful result", [resultLine({ result: "Unchecked." })]],
+  ]) {
+    for (const [turn, before] of [["first", []], ["second", [{ lines: [initLine(), resultLine({ result: "Fine." })] }]]]) {
+      it(`ends with limits, and shows nothing of it, at ${name} before the init of the ${turn} turn`, async (t) => {
+        withIsolatedEnv(t);
+        const { cwd, client, events, exits } = setup(t, { turns: [...before, { lines }] });
+        await client.start();
+        for (const _ of before) assert.equal((await client.prompt("one")).text, "Fine.");
+        const shown = events.length;
+        const err = await rejectionOf(client.prompt("work"));
+        assert.ok(err instanceof ClaudeCodeError);
+        assert.equal(err.reason, "limits");
+        assert.deepEqual(events.slice(shown), []);
+        const { pid } = readRecord(cwd);
+        await waitUntil("the fake claude to end", () => !isPidAlive(pid), 5000);
+        assert.equal(await rejectionOf(client.prompt("next")), err);
+        assert.deepEqual(exits, []);
+      });
+    }
+  }
+
+  it("keeps the reason of a turn that fails before its init, and shows no message of that turn", async (t) => {
+    withIsolatedEnv(t);
+    const withoutInit = (...failure) => ({ lines: failedTurn(...failure).slice(1) });
+    const { client, events } = setup(t, {
+      turns: [
+        withoutInit("authentication_failed", "Not logged in"),
+        withoutInit("rate_limit", "Limit."),
+        { lines: [resultLine({ is_error: true, result: "Example failure." })] },
+      ],
+    });
+    await client.start();
+    assert.equal((await rejectionOf(client.prompt("one"))).reason, "signed_out");
+    assert.equal((await rejectionOf(client.prompt("two"))).reason, "quota");
+    assert.equal((await rejectionOf(client.prompt("three"))).message, "Example failure.");
+    assert.deepEqual(events.filter(({ type }) => type !== "usage"), []);
+  });
+
+  it("ends with limits when a turn without init reports an error in a message and then succeeds", async (t) => {
+    withIsolatedEnv(t);
+    const lines = [{ ...assistantText("msg-1", "Unchecked."), error: "server_error" }, resultLine({ result: "Unchecked." })];
+    const { client, events } = setup(t, { turns: [{ lines }] });
+    await client.start();
+    assert.equal((await rejectionOf(client.prompt("work"))).reason, "limits");
+    assert.deepEqual(events, []);
+  });
+
+  it("goes on after a late result and a quota event between two turns", async (t) => {
+    withIsolatedEnv(t);
+    const done = resultLine({ result: "Done." });
+    const { client, exits } = setup(t, { turns: [{ lines: [initLine(), done, done, rateLimit(quotaInfo())] }] });
+    await client.start();
+    assert.equal((await client.prompt("one")).text, "Done.");
+    assert.equal((await client.prompt("two")).text, "Done.");
+    assert.deepEqual(exits, []);
+  });
+
+  it("runs against a fake program that replaces its record and never rewrites it in place", async (t) => {
+    withIsolatedEnv(t);
+    const { cwd, client } = setup(t, { turns: [{ lines: [initLine(), resultLine()] }] });
+    await client.start();
+    const inode = () => fs.statSync(recordPath(cwd), { bigint: true }).ino;
+    const before = inode();
+    await client.prompt("work");
+    assert.equal(readRecord(cwd).stdin.length, 2);
+    assert.notEqual(inode(), before);
+  });
+
   it("takes the reason of a failed turn from the error of the assistant line, whatever the text says", async (t) => {
     withIsolatedEnv(t);
     const rejected = quotaInfo({ status: "rejected", resetsAt: FUTURE_SECONDS });

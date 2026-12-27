@@ -542,6 +542,27 @@ describe("a Claude Code worker in the pool", () => {
     assert.equal(planQuota.windows[0].used, 1);
   });
 
+  it("closes the program of a failed turn, and keeps its error, diff, apply and stop", async (t) => {
+    const failed = { lines: [initLine(), resultLine("Example failure.", { is_error: true })] };
+    const h = setup(t, { turns: [failed] });
+    saveOnboardingState(h.dataDir, { workers: { maxWorkers: 1 } });
+    await rejectionOf(h.spawn());
+    const { pid } = h.record();
+    h.configure({});
+    assert.equal((await h.spawn({ id: "w2" })).state, "waiting");
+    await waitUntil("the end of the program", () => !isPidAlive(pid), 10_000);
+
+    const { state, lastError } = await h.pool.status({ id: "w1" });
+    assert.deepEqual([state, lastError], ["error", "Example failure."]);
+    assert.match((await h.pool.diff({ id: "w1" })).patch, /-one\n\+two/);
+    assert.equal((await h.pool.diff({ id: "w1", mode: "apply" })).ok, true);
+    assert.equal(fs.readFileSync(path.join(h.repo, "app.txt"), "utf8"), "two\n");
+    const stopped = await h.pool.stop({ id: "w1", removeWorktree: true });
+    assert.deepEqual([stopped.state, stopped.worktreeRemoved, stopped.lastError], ["stopped", true, "Example failure."]);
+    assert.deepEqual(h.errorPosts(), ["Example failure."]);
+    assert.deepEqual(await h.errorEvents(), ["Example failure."]);
+  });
+
   it("records the real reason once when the client refuses the start", async (t) => {
     const other = { ...STATUS, models: [{ id: "model-gone", label: "Gone", efforts: [], needsCredits: false }] };
     const h = setup(t, {}, { readClaude: async () => other });
