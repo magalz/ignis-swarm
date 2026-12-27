@@ -1612,3 +1612,28 @@ test("without planProviders the workers offer only the providers with a key", as
   assert.equal(hasField(workers, "Sandbox"), true);
   assert.equal(hasField(workers, "Allow extra usage"), false);
 });
+
+test("extra usage that is saved as on stays in sight with another provider, and is turned off alone", async () => {
+  const saved = { allowExtraUsage: true };
+  const panel = await openSettings({ answers: planAnswers(saved) });
+  const workers = () => section(panel, "workers");
+  const extra = () => labelled(workers(), "Allow extra usage");
+  assert.equal(extra().checked, true);
+  assert.ok(workers().textContent.includes(`For Claude Code workers. ${EXTRA_HINT}`));
+  assert.equal(hasField(workers(), "Sandbox"), true);
+
+  check(extra(), false);
+  assert.equal(extra().checked, false, "it stays until the save");
+  check(extra());
+  assert.equal(bar(panel).hidden, true, "it can be turned on again");
+
+  check(extra(), false);
+  pick(labelled(workers(), "Provider"), "claude-code");
+  assert.equal(extra().checked, false, "a toggle that stays keeps its change");
+  assert.doesNotMatch(workers().textContent, /For Claude Code workers\./);
+  pick(labelled(workers(), "Provider"), "deepseek");
+  assert.equal(extra().checked, false);
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+  assert.equal(hasField(workers(), "Allow extra usage"), false, "saved as off, it is only for Claude Code");
+});
