@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/release-v2.0.0-orange" alt="Release v2.0.0" width="94" height="20" /></a>
+  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/release-v2.1.0-orange" alt="Release v2.1.0" width="94" height="20" /></a>
   <a href="https://codecov.io/gh/magalz/ignis-swarm"><img src="https://codecov.io/gh/magalz/ignis-swarm/graph/badge.svg" alt="Codecov Coverage" width="112" height="20" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" width="78" height="20" />
   <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" width="118" height="20" />
@@ -33,6 +33,7 @@ Most multi-agent setups rely on verbose personas and hope the model remembers ev
 - **Auditable decision trails** — Technical choices (`docs/adr/ADR-NNN-*.md`) and business rules (`docs/bdr/BDR-NNN-*.md`) live in 1 file per decision with a lean `INDEX.md`, enforced by a deterministic `Stop` hook.
 - **Unbiased 3-lens final audit** — Configurable multi-step fallback chains (`claude`, `codex`, `agy`, and [worker provider](#worker-providers) steps; among Gemini models only Neon and Carbon) drive both the diff-only blind reviewer (`scripts/run-blind-review.mjs` / `@blind-edge-hunter`) and the independent acceptance auditor (`scripts/run-acceptance-review.mjs` / `@acceptance-auditor`), using hybrid `/swarm` handoffs (`--execution-context swarm`) in swarm sessions and headless `agy` CLI execution in standalone runs.
 - **Resilient local MCP broker (`ignis-swarm_broker`)** — Supervises `stdio` and Streamable HTTP MCP servers behind 4 compact meta-tools with auto-reconnect, per-workspace pooling, local-first/global-fallback config, and spill-to-file output truncation.
+- **Code intelligence, if you want it:** Agents can ask the language servers of your computer for definitions, uses and errors, through [mcpls or a server you already have](#code-intelligence). Each project names the servers it lacks; the plugin installs nothing by itself.
 - **One panel for the whole team:** The Ignis Workers panel shows native `/swarm` workers, optional workers on [your own provider key](#worker-providers) and external reviewers side by side. Its **Swarm** tab has a board, the members and a graph with a replay; its **Settings** tab holds the setup, one question per screen.
 
 ---
@@ -59,7 +60,7 @@ agy plugin install ./ignis-swarm
 agy plugin list
 ```
 
-You should see `ignis-swarm (enabled, 2.0.0)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
+You should see `ignis-swarm (enabled, 2.1.0)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
 
 ### Updating & Opt-In Update Alerts
 

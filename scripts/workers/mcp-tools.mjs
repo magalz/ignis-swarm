@@ -260,6 +260,12 @@ export function workerToolsCatalog() {
           },
         },
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       _meta: {
         ui: { resourceUri: WORKERS_UI_URI },
         "com.google.antigravity/ui": {
@@ -314,6 +320,12 @@ export function workerToolsCatalog() {
         },
         required: ["id", "task"],
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       _meta: {
         ui: { resourceUri: WORKERS_UI_URI },
       },
@@ -330,6 +342,12 @@ export function workerToolsCatalog() {
         },
         required: ["id", "message"],
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
     },
     {
       name: "worker_cancel",
@@ -340,6 +358,12 @@ export function workerToolsCatalog() {
           id: { type: "string", description: "Worker identifier." },
         },
         required: ["id"],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
       },
     },
     {
@@ -353,6 +377,12 @@ export function workerToolsCatalog() {
           includeDiff: { type: "boolean", description: "Include worktree diff preview." },
           includeEvents: { type: "boolean", description: "Include event stream for single worker." },
         },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     {
@@ -371,6 +401,12 @@ export function workerToolsCatalog() {
         },
         required: ["id"],
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     {
       name: "worker_stop",
@@ -385,6 +421,12 @@ export function workerToolsCatalog() {
           },
         },
         required: ["id"],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     {
@@ -413,6 +455,12 @@ export function workerToolsCatalog() {
           },
           posts: { type: "boolean", description: POSTS_DESCRIPTION },
         },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
       _meta: {
         ui: { visibility: ["app"] },
@@ -455,6 +503,12 @@ export function workerToolsCatalog() {
         },
         required: ["action", "id"],
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       _meta: {
         ui: { visibility: ["app"] },
       },
@@ -479,6 +533,12 @@ export function workerToolsCatalog() {
           server: { type: ["string", "null"] },
         },
         required: ["action"],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
       },
       _meta: {
         ui: { visibility: ["app"] },

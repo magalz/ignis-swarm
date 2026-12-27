@@ -813,3 +813,37 @@ describe("handleWorkerToolCall unified routing", () => {
     }
   });
 });
+
+describe("the board tools marked as read-only", () => {
+  for (const tool of ["worker_board", "worker_ui_snapshot"]) {
+    it(`${tool} leaves the records of the reviews as they are`, async () => {
+      const root = makeTempDir();
+      try {
+        const dataDir = path.join(root, "data");
+        const runsDir = path.join(dataDir, "review-runs");
+        const old = "2026-01-01T00:00:00.000Z";
+        const recent = new Date().toISOString();
+        const run = { role: "blind", startedAt: old, runnerPid: 4242 };
+        writeJson(path.join(runsDir, "blind-dead-1.json"), { ...run, runId: "blind-dead-1", state: "running", updatedAt: recent });
+        writeJson(path.join(runsDir, "blind-old-1.json"), { ...run, runId: "blind-old-1", state: "passed", updatedAt: old, finishedAt: old });
+        const files = () => fs.readdirSync(runsDir).sort().map((name) => [name, fs.readFileSync(path.join(runsDir, name), "utf8")]);
+        const before = files();
+        const boardAggregator = new BoardAggregator({
+          workerPool: createFakeWorkerPool(),
+          home: root,
+          dataDir,
+          brainDir: path.join(root, "brain"),
+          env: {},
+          isPidAlive: () => false,
+        });
+
+        const { structuredContent } = await handleWorkerToolCall(null, tool, {}, { boardAggregator });
+
+        assert.deepEqual(structuredContent.workers.map(({ id, state }) => [id, state]), [["reviewer:blind-dead-1", "blocked"]]);
+        assert.deepEqual(files(), before);
+      } finally {
+        removeTree(root);
+      }
+    });
+  }
+});

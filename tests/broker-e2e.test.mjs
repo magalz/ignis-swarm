@@ -7,6 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { metaToolsCatalog } from "../scripts/broker/server.mjs";
+import { workerToolsCatalog } from "../scripts/workers/mcp-tools.mjs";
 import { isolatedEnv, killIfOwn, waitUntil, writeMockStdioServer } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,13 +41,73 @@ const EXPECTED_ANNOTATIONS = {
     idempotentHint: true,
     openWorldHint: false,
   },
+  worker_board: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  worker_spawn: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  worker_send: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  worker_cancel: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  worker_status: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  worker_apply_diff: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  worker_stop: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  worker_ui_snapshot: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  worker_ui_action: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  worker_ui_settings: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
 };
 
-test("metaToolsCatalog declares all four boolean MCP annotation hints on every tool", () => {
-  const tools = metaToolsCatalog();
+test("every tool of the broker declares all four boolean MCP annotation hints", () => {
+  const tools = [...metaToolsCatalog(), ...workerToolsCatalog()];
   assert.deepEqual(
     tools.map((t) => t.name),
-    ["broker_list", "broker_describe", "broker_call", "broker_status"]
+    Object.keys(EXPECTED_ANNOTATIONS)
   );
   for (const tool of tools) {
     assert.ok(tool.annotations && typeof tool.annotations === "object", `${tool.name} missing annotations`);

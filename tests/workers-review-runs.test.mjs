@@ -21,6 +21,7 @@ import {
   createReviewRunRecorder,
   readReviewRunsSnapshot,
   redactCliOutput,
+  removeOldReviewRuns,
 } from "../scripts/workers/review-runs.mjs";
 import { isolatedEnv, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
@@ -512,6 +513,7 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     assert.equal(aliveWorker.state, "running");
     assert.equal(aliveWorker.capabilities.cancel, true);
 
+    removeOldReviewRuns(dataDir, { isPidAlive: (pid) => pid === 50004 });
     const persistedDead = JSON.parse(
       fs.readFileSync(path.join(dataDir, "review-runs", `${deadRec.runId}.json`), "utf8"),
     );
@@ -532,7 +534,58 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
     assert.deepEqual(fresh.workers.map((worker) => worker.state), ["handoff"]);
     const old = readReviewRunsSnapshot({ dataDir, nowMs: Date.now() + REVIEW_RUN_TTL_MS + 60_000 });
     assert.deepEqual(old.workers, []);
+    removeOldReviewRuns(dataDir, { nowMs: Date.now() + REVIEW_RUN_TTL_MS + 60_000 });
     assert.deepEqual(fs.readdirSync(runsDir), []);
+  });
+
+  it("changes no file when it is read, whatever the state of the runs", () => {
+    const dataDir = makeTempDir();
+    const runsDir = path.join(dataDir, "review-runs");
+    fs.mkdirSync(runsDir);
+    const nowMs = Date.parse("2026-06-01T12:00:00.000Z");
+    const at = (msAgo) => new Date(nowMs - msAgo).toISOString();
+    const write = (runId, state, msAgo) =>
+      fs.writeFileSync(
+        path.join(runsDir, `${runId}.json`),
+        JSON.stringify({
+          runId,
+          role: "blind",
+          state,
+          runnerPid: 4242,
+          durationMs: 1000,
+          startedAt: at(msAgo + 1000),
+          updatedAt: at(msAgo),
+          finishedAt: state === "running" ? null : at(msAgo),
+        }),
+      );
+    write("blind-dead-1", "running", 60_000);
+    write("blind-cancelled-1", "running", 30_000);
+    fs.writeFileSync(path.join(runsDir, "blind-cancelled-1.cancel"), "{}");
+    write("blind-expired-1", "passed", REVIEW_RUN_TTL_MS + 60_000);
+    fs.writeFileSync(path.join(runsDir, "blind-expired-1.cancel"), "{}");
+    for (let i = 0; i < MAX_REVIEW_RUNS + 2; i += 1) write(`plan-many-${i}`, "passed", 100_000 + i);
+    const files = () => fs.readdirSync(runsDir).sort().map((name) => [name, fs.readFileSync(path.join(runsDir, name), "utf8")]);
+    const before = files();
+
+    const read = (later) =>
+      readReviewRunsSnapshot({ dataDir, nowMs: nowMs + later, isPidAlive: () => false, posts: true });
+    const first = read(0);
+    const second = read(5000);
+
+    assert.deepEqual(files(), before);
+    const stateOf = (id) => first.workers.find((worker) => worker.id === `reviewer:${id}`)?.state;
+    assert.equal(stateOf("blind-dead-1"), "blocked");
+    assert.equal(stateOf("blind-cancelled-1"), "cancelled");
+    assert.equal(stateOf("blind-expired-1"), undefined);
+    assert.equal(first.workers.length, MAX_REVIEW_RUNS);
+    assert.deepEqual(second, first);
+
+    removeOldReviewRuns(dataDir, { nowMs, isPidAlive: () => false });
+    const kept = fs.readdirSync(runsDir).filter((name) => name.endsWith(".json"));
+    assert.equal(kept.length, MAX_REVIEW_RUNS);
+    assert.equal(kept.includes("blind-expired-1.json"), false);
+    assert.equal(fs.existsSync(path.join(runsDir, "blind-expired-1.cancel")), false);
+    assert.deepEqual(read(0), first);
   });
 
   it("prunes finished runs past TTL or MAX_REVIEW_RUNS while never pruning active running runs", () => {
@@ -644,6 +697,8 @@ describe("workers/review-runs reconciliation, pruning, corrupt files, and transi
 
     assert.equal(snap.workers.some((w) => w.id === `reviewer:${activeRunId}`), true);
     assert.equal(snap.workers.some((w) => w.id === `reviewer:${expiredRunId}`), false);
+    removeOldReviewRuns(dataDir, { nowMs, isPidAlive: (pid) => pid === 77777 });
+    assert.equal(fs.existsSync(path.join(runsDir, `${activeRunId}.json`)), true);
     assert.equal(fs.existsSync(path.join(runsDir, `${expiredRunId}.json`)), false);
     assert.equal(snap.workers.length <= MAX_REVIEW_RUNS, true);
     const newestId = recentFinishedIds[recentFinishedIds.length - 1];
@@ -1058,6 +1113,7 @@ describe("workers/review-runs Phase 4 audit regressions", () => {
     assert.equal(cancelSnap.selected.review.attempts[0].status, "cancelled");
     assert.ok(cancelSnap.selected.review.attempts[0].finishedAt);
 
+    removeOldReviewRuns(dataDir, { isPidAlive: (pid) => pid === 99102 });
     const saved = (rec) =>
       JSON.parse(fs.readFileSync(path.join(dataDir, "review-runs", `${rec.runId}.json`), "utf8")).state;
     assert.equal(saved(staleRec), "blocked");
@@ -1246,6 +1302,35 @@ describe("workers/review-runs keeps the result of a review that finishes during 
     assert.equal(fs.existsSync(runFile), false);
   });
 
+  it("the clean-up keeps a verdict written just before the runner exited and does not recreate a removed record", () => {
+    const dataDir = makeTempDir();
+    const finished = startRun(dataDir);
+    let finalText = null;
+    removeOldReviewRuns(dataDir, {
+      isPidAlive: () => {
+        if (finalText === null) {
+          finished.recorder.finish({ state: "passed", verdict: "PASS", durationMs: 42 });
+          finalText = fs.readFileSync(finished.runFile, "utf8");
+        }
+        return false;
+      },
+    });
+    assert.equal(JSON.parse(finalText).state, "passed");
+    assert.equal(fs.readFileSync(finished.runFile, "utf8"), finalText);
+
+    const removed = startRun(dataDir);
+    let looked = false;
+    removeOldReviewRuns(dataDir, {
+      isPidAlive: () => {
+        looked = true;
+        fs.rmSync(removed.runFile, { force: true });
+        return false;
+      },
+    });
+    assert.equal(looked, true);
+    assert.equal(fs.existsSync(removed.runFile), false);
+  });
+
   it("throws conflict, keeps the verdict and removes the cancel file when the review finishes during the cancel", () => {
     const dataDir = makeTempDir();
     const run = startRun(dataDir);
@@ -1261,12 +1346,12 @@ describe("workers/review-runs keeps the result of a review that finishes during 
     assert.equal(fs.existsSync(run.cancelFile), false);
   });
 
-  it("completes the cancel when a snapshot already applied the cancel file", () => {
+  it("completes the cancel when the clean-up already applied the cancel file", () => {
     const dataDir = makeTempDir();
     const run = startRun(dataDir);
 
     const error = cancelWhile(dataDir, run, () =>
-      readReviewRunsSnapshot({ dataDir, isPidAlive: () => true }),
+      removeOldReviewRuns(dataDir, { isPidAlive: () => true }),
     );
 
     assert.equal(error, null);
