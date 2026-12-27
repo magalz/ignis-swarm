@@ -230,11 +230,11 @@ describe("openClaudeCode", () => {
       signal: abort.signal,
       onEvent: (message) => events.push(message),
     });
-    t.after(() => session.close());
     abort.abort();
     session.send("hello");
     await waitUntil("the end of the turn", () => events.length > 0, 5000);
     assert.equal(events[0].result, "Done.");
+    await session.close();
   });
 
   it("removes the temp folder when the program ends by itself, before it reports the end", async (t) => {
