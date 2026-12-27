@@ -12,6 +12,7 @@ import {
   countGit,
   describeRun,
   initGitRepo,
+  isOwnProcess,
   isolatedEnv,
   killIfOwn,
   mk,
@@ -308,6 +309,22 @@ function withoutQuery(t, fn) {
   const result = withProcessEnv({ PATH: mk(t) }, fn);
   return { result, warnings: mock.calls.map((call) => call.arguments[0]) };
 }
+
+test("isOwnProcess is true for a live process with the marker, and false for the same number without it", async (t) => {
+  const own = mk(t);
+  const child = await startSleeper(t, path.join(own, "own.mjs"));
+  assert.deepEqual([own, mk(t), "", undefined].map((marker) => isOwnProcess(child.pid, marker)), [true, false, false, false]);
+  assert.equal(killIfOwn(child.pid, own), true);
+  await waitUntil("the process to end", () => !isPidAlive(child.pid), 10_000);
+  assert.equal(isOwnProcess(child.pid, own), false);
+});
+
+test("isOwnProcess is false and warns when the command line cannot be read", async (t) => {
+  const child = await startSleeper(t, "own-marker");
+  const { result, warnings } = withoutQuery(t, () => isOwnProcess(child.pid, "own-marker"));
+  assert.equal(result, false);
+  assert.equal(warnings.length, 1);
+});
 
 test("killIfOwn does nothing for a process that is gone, and asks nothing", (t) => {
   const { pid } = spawnSync(process.execPath, ["-e", ""], { windowsHide: true });

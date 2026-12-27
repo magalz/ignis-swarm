@@ -5,9 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
-import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { mcplsConfigText, mcplsInstall } from "../scripts/lib/code-intelligence.mjs";
-import { BROKER_ENTRY, describeRun, isolatedEnv, pathKey, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
+import { BROKER_ENTRY, describeRun, isOwnProcess, isolatedEnv, pathKey, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const SECRET = "hidden-value-of-the-user";
@@ -113,7 +112,7 @@ const filesOf = (pc) => Object.fromEntries(["servers", "toml", "onboarding"].map
 
 function assertNothingLeft(pc, starts) {
   assert.deepEqual(fs.readdirSync(pc.temp), [], "a temp folder was left");
-  assert.deepEqual(starts().filter(({ pid }) => isPidAlive(pid)), [], "a server was left running");
+  assert.deepEqual(starts().filter(({ pid }) => isOwnProcess(pid, pc.root)), [], "a server was left running");
 }
 
 test("a fresh home has no choice, no server and nothing set up", async (t) => {
@@ -476,6 +475,6 @@ test("setting up again leaves the running server of another workspace", DAEMON_T
   const listed = await pc.broker("list", "mcpls", "--cwd", workspace);
   assert.equal(listed.status, 0, describeRun(listed));
   await pc.json("--set-up-mcpls");
-  assert.deepEqual(starts().map(({ pid }) => isPidAlive(pid)), [false, true, false]);
+  assert.deepEqual(starts().map(({ pid }) => isOwnProcess(pid, pc.root)), [false, true, false]);
   assert.deepEqual(fs.readdirSync(pc.temp), []);
 });
