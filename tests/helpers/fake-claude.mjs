@@ -70,8 +70,19 @@ const record = {
   stdin: [],
 };
 
+/** Replaces the record as a whole; Windows refuses that for a moment while a test reads the old one. */
 function saveRecord() {
-  fs.writeFileSync(recordFile, JSON.stringify(record));
+  const temp = `${recordFile}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(record));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.renameSync(temp, recordFile);
+      return;
+    } catch (err) {
+      if (attempt >= 50 || !["EPERM", "EACCES", "EBUSY"].includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
 }
 
 function writeLine(line) {
