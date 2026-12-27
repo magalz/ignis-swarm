@@ -3,6 +3,9 @@ import { extractText } from "./acp-client.mjs";
 import { checkInit, ClaudeCodeError, CLOSED_MESSAGE, openClaudeCode } from "./claude-code-cli.mjs";
 import { endHeldText, WorkerError } from "./constants.mjs";
 
+const UNREPORTED_LIMITS =
+  "Claude Code did not report its limits for this turn. Start a new worker. If it happens again, check the Claude Code setup.";
+
 const TOOL_KINDS = {
   Read: "read",
   Glob: "search",
@@ -305,7 +308,7 @@ export class ClaudeCodeWorkerClient {
   _handleMessage(message) {
     if (!this._client || this._closing) return;
     if (this._lacksInit(message)) {
-      this._endWith(new ClaudeCodeError("limits"));
+      this._endWith(new ClaudeCodeError("limits", UNREPORTED_LIMITS));
       return;
     }
     switch (message.type) {
