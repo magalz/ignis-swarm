@@ -17,6 +17,8 @@ const SPEC = {
   prices: { inputUsdPer1M: 1, cachedReadUsdPer1M: 0.1, outputUsdPer1M: 2 },
 };
 
+const noClaude = async () => ({ available: false, reason: "missing", message: "Claude Code was not found.", models: [] });
+
 const readData = ({ models }) => {
   if (!models) throw new Error("no list, says the provider");
   return models.data;
@@ -166,6 +168,7 @@ test("the report has every ready provider with a key, and one that fails does no
       if (id === "openrouter") throw new Error("The model list of OpenRouter could not be read: HTTP 503");
       return { models: [SPEC], source: "live", error: null };
     },
+    readClaude: noClaude,
   });
   assert.deepEqual(asked, [["deepseek", "sk-deepseek"], ["openrouter", "sk-from-file"]]);
   assert.deepEqual(report, [
@@ -223,14 +226,72 @@ test("a Claude Code that cannot be used gives its own message instead of a list"
   });
 });
 
-test("a report of every provider does not start Claude Code", async (t) => {
+test("a report of every provider has Claude Code last, and reads it side by side with the lists", { timeout: 10_000 }, async (t) => {
+  const { signal } = new AbortController();
+  const asked = [];
+  let listAsked;
+  const listing = new Promise((resolve) => (listAsked = resolve));
   const report = await readProviderModels({
     home: mk(t, "ignis-models-"),
     env: { OPENROUTER_API_KEY: KEY },
-    listModels: async () => listOf(SPEC),
-    readClaude: () => assert.fail("Claude Code was started"),
+    listModels: async () => {
+      listAsked();
+      await new Promise((resolve) => setImmediate(resolve));
+      asked.push("list answered");
+      return listOf(SPEC);
+    },
+    readClaude: async (options) => {
+      asked.push(options.signal);
+      await listing;
+      return PLAN_STATUS;
+    },
+    signal,
   });
+  assert.deepEqual(asked, [signal, "list answered"]);
+  assert.deepEqual(report.map(({ id, source, models }) => [id, source, models.map((model) => model.id)]), [
+    ["openrouter", "live", [SPEC.id]],
+    ["claude-code", "live", ["model-fast", "model-paid"]],
+  ]);
+});
+
+test("a report of every provider needs no key when Claude Code can be used", async (t) => {
+  const report = await readProviderModels({ home: mk(t, "ignis-models-"), env: {}, readClaude: async () => PLAN_STATUS });
+  assert.deepEqual(report.map(({ id }) => id), ["claude-code"]);
+});
+
+test("a report of every provider leaves out a Claude Code that is not installed", async (t) => {
+  const options = { home: mk(t, "ignis-models-"), listModels: async () => listOf(SPEC), readClaude: noClaude };
+  const report = await readProviderModels({ ...options, env: { OPENROUTER_API_KEY: KEY } });
   assert.deepEqual(report.map(({ id }) => id), ["openrouter"]);
+  await assert.rejects(readProviderModels({ ...options, env: {} }), { kind: "config", message: /^No provider has a key; save one with: / });
+});
+
+for (const reason of ["signed_out", "too_old", "not_plan", "limits", "failed"]) {
+  test(`a report of every provider says why Claude Code cannot be used: ${reason}`, async (t) => {
+    const message = `Invented message of ${reason}.`;
+    const report = await readProviderModels({
+      home: mk(t, "ignis-models-"),
+      env: { OPENROUTER_API_KEY: KEY },
+      listModels: async () => listOf(SPEC),
+      readClaude: async () => ({ ...PLAN_STATUS, available: false, reason, message, models: [] }),
+    });
+    assert.deepEqual(report.slice(1), [{ id: "claude-code", label: "Claude Code (your plan)", source: null, error: message, models: [] }]);
+    assert.equal(modelLines(report).at(-1), `Claude Code (your plan) (claude-code): ${message}`);
+  });
+}
+
+test("the text of a plan model says that the plan includes it, without a price and without what is not known", async (t) => {
+  const report = await readProviderModels({
+    home: mk(t, "ignis-models-"),
+    env: {},
+    provider: "claude-code",
+    readClaude: async () => PLAN_STATUS,
+  });
+  assert.deepEqual(modelLines(report), [
+    "Claude Code (your plan) (claude-code): 2 models",
+    "  model-fast: effort low, high; included in your plan",
+    "  model-paid: no known effort levels; included in your plan; needs usage credits",
+  ]);
 });
 
 const BARE_SPEC = { ...SPEC, id: "maker/bare", efforts: null, defaultEffort: null };
@@ -291,6 +352,7 @@ test("the report says that a part of a list is missing", async (t) => {
     home: mk(t, "ignis-models-"),
     env: { OPENROUTER_API_KEY: KEY },
     listModels: async () => HALF_LIST,
+    readClaude: noClaude,
   });
   assert.equal(report[0].incomplete, "HTTP 500");
   assert.match(modelLines(report)[0], /1 models\. A part of the model list of OpenRouter could not be read: HTTP 500$/);
