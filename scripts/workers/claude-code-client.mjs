@@ -134,9 +134,16 @@ export class ClaudeCodeWorkerClient {
   _handleInit(message) {
     try {
       checkInit(message);
+      if (this._turn) this._turn.checked = true;
     } catch (err) {
       this._endWith(err);
     }
+  }
+
+  _lacksInit({ type, error, is_error: isError }) {
+    if (!this._turn || this._turn.checked) return false;
+    if (type === "assistant") return typeof error !== "string";
+    return type === "stream_event" || (type === "result" && !isError);
   }
 
   _endWith(error) {
@@ -196,6 +203,7 @@ export class ClaudeCodeWorkerClient {
   _handleAssistant({ message, error }) {
     this._releaseText();
     if (this._turn && typeof error === "string") this._turn.error = error;
+    if (this._turn && !this._turn.checked) return;
     if (!message || typeof message !== "object") return;
     const streamed = message.id === this._streamedId;
     this._streamedId = null;
@@ -295,6 +303,10 @@ export class ClaudeCodeWorkerClient {
 
   _handleMessage(message) {
     if (!this._client || this._closing) return;
+    if (this._lacksInit(message)) {
+      this._endWith(new ClaudeCodeError("limits"));
+      return;
+    }
     switch (message.type) {
       case "system":
         if (message.subtype === "init") this._handleInit(message);
@@ -371,7 +383,7 @@ export class ClaudeCodeWorkerClient {
     }
     if (this._turn) throw new Error("Claude Code prompt already in flight");
     const promise = new Promise((resolve, reject) => {
-      this._turn = { resolve, reject, interrupted: false, error: null };
+      this._turn = { resolve, reject, interrupted: false, checked: false, error: null };
     });
     const unpaid = this._unpaidTurnError();
     if (unpaid) {
