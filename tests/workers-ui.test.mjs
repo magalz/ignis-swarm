@@ -1845,10 +1845,12 @@ for (const [label, totals, value, sub] of [
   ["no estimate when no price is known", { estimatedCostUsd: null, costIncomplete: true }, "no estimate", "Plugin workers only"],
   ["zero without workers", { estimatedCostUsd: 0, costIncomplete: false }, "Est. $0.0000", "Plugin workers only"],
   ["in the plan with only plan workers", { estimatedCostUsd: null, costIncomplete: false }, "Included in your plan", "Plugin workers only"],
+  ["no estimate from an older broker without costIncomplete", { estimatedCostUsd: null, costIncomplete: undefined }, "no estimate", "Plugin workers only"],
 ]) {
   test("the total cost is " + label, async () => {
     const board = await showBoard((snapshot) => Object.assign(snapshot.totals, totals));
     assert.deepEqual([board.text("metric-cost"), board.text("metric-cost-sub")], [value, sub]);
+    assert.equal(board.byId.get("metric-cost").classList.contains("plan-only"), value === "Included in your plan");
   });
 }
 
