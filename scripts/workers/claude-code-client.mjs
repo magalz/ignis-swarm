@@ -218,6 +218,7 @@ export class ClaudeCodeWorkerClient {
   }
 
   _handleToolResults(message) {
+    if (this._turn && !this._turn.checked) return;
     const content = message && Array.isArray(message.content) ? message.content : [];
     for (const block of content) {
       if (!block || typeof block !== "object" || block.type !== "tool_result") continue;
