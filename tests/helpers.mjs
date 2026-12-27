@@ -81,7 +81,7 @@ function commandLineOf(pid) {
       ? spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: "utf8", timeout: 20_000, windowsHide: true })
       : spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000, windowsHide: true });
   const text = comparablePath(query.stdout ?? "").trim();
-  if (!text) process.emitWarning(`could not read the command line of pid ${pid}, so it is left running`);
+  if (!text) process.emitWarning(`could not read the command line of pid ${pid}, so it does not count as a process of this test`);
   return text;
 }
 
@@ -137,18 +137,16 @@ function descendantsOf(pid) {
  * of the calling test has (a path in its temp folder): the system may have given the number of
  * a process that ended to another program.
  */
-export function isOwnProcess(pid) {
-  return isPidAlive(pid);
+export function isOwnProcess(pid, marker) {
+  return Number.isInteger(pid) && pid > 0 && isPidAlive(pid) && holdsMarker(commandLineOf(pid), marker);
 }
 
 /**
- * End the process `pid` only when its command line holds `marker`, a text that only a process
- * of the calling test has (a path in its temp folder): the system may have given the number of
- * a process that ended to another program.
+ * End the process `pid` only when it is the test's own by `marker` (see isOwnProcess).
  * @returns {boolean} whether the process was killed
  */
 export function killIfOwn(pid, marker) {
-  if (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid) || !holdsMarker(commandLineOf(pid), marker)) return false;
+  if (!isOwnProcess(pid, marker)) return false;
   try {
     process.kill(pid, "SIGKILL");
     return true;
