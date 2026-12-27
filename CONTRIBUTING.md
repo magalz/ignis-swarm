@@ -57,7 +57,7 @@ If you added or changed an architectural decision:
    - Exact test & validation commands run (and observed results).
    - Linked issue number (if applicable).
 
-All PRs to `main` require passing CI checks (Node 22 and 24 on `ubuntu-latest` and `windows-latest`, plus Node 24 on `macos-latest`), resolved review threads, and maintainer approval.
+All PRs to `main` require passing CI checks (Node 22, 24 and 26 on `ubuntu-latest` and `windows-latest`, plus Node 24 on `macos-latest`), resolved review threads, and maintainer approval.
 
 ---
 
