@@ -12,6 +12,7 @@ import {
   MAX_POSTS_PER_WORKER,
   MAX_POST_BYTES,
   MAX_SNAPSHOT_BYTES,
+  PLAN_COSTS,
   VALID_DIFF_MODES,
   WorkerError,
   boundSnapshotPayload,
@@ -19,7 +20,7 @@ import {
   openRequestCosts,
   redactSecretValues,
   splitRedactedText,
-  sumWorkerCosts,
+  sumPaidWorkerCosts,
   trimArrayTailToFit,
   truncateUtf8,
   validatePermissionAndIsolation,
@@ -50,7 +51,6 @@ const SANDBOX_WRITE_NOTE =
   "Note from ignis-swarm, not part of the task: create and change files with the file edit tools, because a terminal command may be unable to write in this folder.";
 const PLAN_NOTE =
   "Note from ignis-swarm, not part of the task: first read AGENTS.md and CLAUDE.md of the project when they exist, because they are not loaded for you. You have no terminal, so say at the end which checks remain to be run.";
-const PLAN_COSTS = Object.freeze({ estimatedCostUsd: null, costIncomplete: false });
 
 function firstMessage(task, permissionMode, sandbox) {
   const sandboxed = permissionMode === "sandbox" || (permissionMode !== "full" && sandbox);
@@ -478,7 +478,7 @@ export class WorkerPool {
     let cachedReadTokens = 0;
     let outputTokens = 0;
     let totalTokens = 0;
-    const usages = [];
+    const costs = [];
 
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) active += 1;
@@ -489,7 +489,7 @@ export class WorkerPool {
       cachedReadTokens += usage.cachedReadTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
-      if (worker.billing === "key") usages.push(usage);
+      costs.push({ billing: worker.billing, usage });
     }
 
     return {
@@ -500,7 +500,7 @@ export class WorkerPool {
       cachedReadTokens,
       outputTokens,
       totalTokens,
-      ...(usages.length === 0 && this.#workers.size > 0 ? PLAN_COSTS : sumWorkerCosts(usages)),
+      ...sumPaidWorkerCosts(costs),
     };
   }
 
