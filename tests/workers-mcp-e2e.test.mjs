@@ -9,9 +9,10 @@ import { isPidAlive, readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../scripts/workers/constants.mjs";
 import { validateSpawnInput, workerToolsCatalog } from "../scripts/workers/mcp-tools.mjs";
-import { READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
+import { PROVIDER_KEY_NAMES, WORKER_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
-import { isolatedEnv, mkTemp, removeTree } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, mkTemp, removeTree, runNodeAsync } from "./helpers.mjs";
+import { FAKE_CLAUDE, readRecord, writeConfig } from "./helpers/claude-setup.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKERS_CLI = path.join(ROOT, "scripts", "ignis-workers.mjs");
@@ -852,12 +853,185 @@ test("validateSpawnInput passes model and sandbox only when the caller gave them
   const { properties } = workerToolsCatalog().find((tool) => tool.name === "worker_spawn").inputSchema;
   assert.match(properties.model.description, /\/ignis-onboarding/);
   assert.equal(properties.model.enum, undefined);
-  assert.deepEqual(properties.provider?.enum, [...READY_PROVIDER_IDS]);
+  assert.deepEqual(properties.provider?.enum, [...WORKER_PROVIDER_IDS]);
   assert.equal(properties.effort?.type, "string");
   for (const name of ["worker_spawn", "worker_send", "worker_cancel"]) {
     assert.doesNotMatch(workerToolsCatalog().find((tool) => tool.name === name).description, /DeepSeek/);
   }
   assert.match(properties.sandbox.description, /\/ignis-onboarding/);
+});
+
+test("worker_spawn says what claude-code cannot do, and gives no way to allow extra usage", () => {
+  const base = { id: "w1", task: "x", cwd: ROOT, isolation: "shared", provider: "claude-code" };
+  assert.deepEqual(validateSpawnInput({ ...base, allowExtraUsage: true }), validateSpawnInput(base));
+
+  const tool = workerToolsCatalog().find(({ name }) => name === "worker_spawn");
+  const { properties } = tool.inputSchema;
+  assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
+  assert.deepEqual(Object.keys(properties).sort(), [
+    "cwd",
+    "effort",
+    "id",
+    "isolation",
+    "model",
+    "permissionMode",
+    "provider",
+    "sandbox",
+    "task",
+    "wait",
+  ]);
+  assert.doesNotMatch(JSON.stringify(tool), /extra|credit/i);
+  assert.match(tool.description, /claude-code.*Claude plan.*accept-edits.*worktree.*no terminal.*run the checks/);
+  assert.match(properties.provider.description, /claude-code.*Claude plan/);
+  for (const name of ["isolation", "permissionMode", "sandbox"]) assert.match(properties[name].description, /claude-code/);
+});
+
+const PLAN_RESET_SECONDS = 1_800_000_000;
+const PLAN_MODELS = [
+  { value: "fast", resolvedModel: "model-fast", displayName: "Fast", description: "Fast model", supportedEffortLevels: ["low"] },
+  { value: "paid", resolvedModel: "model-paid", displayName: "Paid", description: "Paid model needs usage credits" },
+];
+const PLAN_INIT = {
+  type: "system",
+  subtype: "init",
+  tools: ["Edit", "Glob", "Grep", "Read", "Write"],
+  mcp_servers: [],
+  permissionMode: "acceptEdits",
+  apiKeySource: "none",
+};
+
+function planQuotaLine(status, used) {
+  const unifiedWindows = { five_hour: { utilization: used, resetsAt: PLAN_RESET_SECONDS } };
+  return { type: "rate_limit_event", rate_limit_info: { status, resetsAt: PLAN_RESET_SECONDS, isUsingOverage: false, unifiedWindows } };
+}
+
+function planResult(result, isError = false) {
+  const usage = { input_tokens: 10, output_tokens: 5 };
+  return { type: "result", subtype: "success", is_error: isError, result, usage, total_cost_usd: 0.5 };
+}
+
+const CLAUDE_WITH_EDIT = `import fs from "node:fs";
+import "./fake-claude.mjs";
+process.stdin.prependListener("data", (chunk) => {
+  if (String(chunk).includes('"type":"user"')) fs.writeFileSync("app.txt", "two\\n");
+});
+`;
+
+/** A daemon without any key, whose Claude Code is the fake one; that one writes "two" to app.txt on each message. */
+async function startPlanDaemon(t) {
+  const iso = isolatedEnv(Object.fromEntries(PROVIDER_KEY_NAMES.map((name) => [name, ""])));
+  const workDir = mkTemp("ignis-workers-plan-");
+  fs.copyFileSync(FAKE_CLAUDE, path.join(workDir, "fake-claude.mjs"));
+  const claude = path.join(workDir, "claude.mjs");
+  fs.writeFileSync(claude, CLAUDE_WITH_EDIT);
+  const configure = (config) => {
+    const turns = [{ lines: [PLAN_INIT, planQuotaLine("allowed", 0.5), planResult("Done.")] }];
+    writeConfig(workDir, { models: PLAN_MODELS, turns, ...config });
+  };
+  configure({});
+  const repo = initGitRepo(path.join(workDir, "repo"), { env: iso.env, files: { "app.txt": "one\n" } });
+  const saveWorkers = (workers) => saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: true, maxWorkers: 4, ...workers } });
+  saveWorkers({});
+
+  const { child, getStderr } = startDaemonHarness(iso, workDir, { IGNIS_CLAUDE_CMD: claude, IGNIS_AGY_CMD: "ignis-missing-agy" });
+  t.after(async () => {
+    child.kill("SIGKILL");
+    await waitFor(() => child.exitCode !== null || child.signalCode !== null, 5_000);
+    iso.cleanup();
+    removeTree(workDir);
+  });
+  assert.equal(await waitFor(() => Boolean(readDaemonInfo(iso.dirs.brokerData))), true, `daemon did not start: ${getStderr()}`);
+  const info = readDaemonInfo(iso.dirs.brokerData);
+
+  return {
+    repo,
+    configure,
+    saveWorkers,
+    record: () => readRecord(workDir),
+    cli: (...args) => runNodeAsync(WORKERS_CLI, args, { env: iso.env }),
+    async tool(name, args) {
+      const { result } = await mcpRpc(info, 1, "tools/call", { name, arguments: args });
+      return { isError: result.isError, text: result.content[0].text };
+    },
+    async shutdown() {
+      await postRoute(info, "/admin/shutdown", {});
+      assert.equal(await waitFor(() => child.exitCode !== null), true, "the daemon did not end");
+    },
+  };
+}
+
+test("a Claude Code worker edits a file through the CLI and the MCP tool, and the saved choice needs no provider and no model", { timeout: 120_000 }, async (t) => {
+  const h = await startPlanDaemon(t);
+  const line =
+    'state=waiting model=model-fast isolation=worktree permission=accept-edits turns=1 files=1 tokens=15 (included in your plan) plan="5-hour limit 50%"';
+
+  const byCli = async (id, ...choice) => {
+    const spawned = await h.cli("spawn", "--id", id, "--task", "Change one to two.", "--cwd", h.repo, "--wait", ...choice);
+    assert.deepEqual([spawned.status, spawned.stdout.trim()], [0, `spawned ${id} ${line}`], spawned.stderr);
+    assert.equal((await h.cli("status", "--id", id)).stdout.trim(), `${id} ${line}`);
+    assert.match((await h.cli("diff", "--id", id)).stdout, /-one\n\+two/);
+  };
+  const byTool = async (id, choice) => {
+    const spawned = await h.tool("worker_spawn", { id, task: "Change one to two.", cwd: h.repo, wait: true, ...choice });
+    assert.equal(spawned.isError, false, spawned.text);
+    const { provider, model, billing, usage } = JSON.parse(spawned.text);
+    assert.deepEqual([provider, model, billing, usage.estimatedCostUsd], ["claude-code", "model-fast", "plan", null]);
+    const diff = await h.tool("worker_apply_diff", { id, mode: "diff" });
+    assert.match(JSON.parse(diff.text).patch, /-one\n\+two/);
+  };
+
+  await byTool("tool-asked", { provider: "claude-code", model: "model-fast" });
+  await byCli("cli-asked", "--provider", "claude-code", "--model", "model-fast");
+  h.saveWorkers({ provider: "claude-code", defaultModel: "model-fast" });
+  await byTool("tool-saved", {});
+  await byCli("cli-saved");
+
+  assert.equal(JSON.parse((await h.tool("worker_status", {})).text).gateway.running, false);
+  assert.equal(fs.readFileSync(path.join(h.repo, "app.txt"), "utf8"), "one\n");
+  const { pid } = h.record();
+  await h.shutdown();
+  assert.equal(await waitFor(() => !isPidAlive(pid), 10_000), true, "Claude Code still runs");
+});
+
+test("the user of the CLI and of the MCP tool reads why Claude Code cannot run, and an argument cannot allow extra usage", { timeout: 120_000 }, async (t) => {
+  const h = await startPlanDaemon(t);
+  const signedOut = { account: { tokenSource: "none", apiProvider: "firstParty" } };
+  const limitReached = { role: "assistant", content: [{ type: "text", text: "Limit reached." }] };
+  const usedUp = {
+    turns: [
+      {
+        lines: [
+          PLAN_INIT,
+          planQuotaLine("rejected", 1),
+          { type: "assistant", error: "rate_limit", message: limitReached },
+          planResult("Limit reached.", true),
+        ],
+      },
+    ],
+  };
+  const reset = new Date(PLAN_RESET_SECONDS * 1000).toISOString();
+  const cases = [
+    [signedOut, {}, "Claude Code is not signed in. Run `claude` in a terminal and sign in."],
+    [{}, { permissionMode: "full" }, 'Claude Code workers only run with the permission mode "accept-edits"'],
+    [{}, { model: "model-paid" }, "This model needs usage credits. Choose another model, or allow extra usage in settings."],
+    [usedUp, {}, `The Claude plan limit is reached. It resets at ${reset}; try again after that.`],
+  ];
+  for (const [i, [config, asked, message]] of cases.entries()) {
+    h.configure(config);
+    const { model, permissionMode } = { model: "model-fast", permissionMode: "accept-edits", ...asked };
+    const cli = await h.cli(
+      ...["spawn", "--id", `cli-${i}`, "--task", "x", "--provider", "claude-code", "--model", model],
+      ...["--permission-mode", permissionMode, "--cwd", h.repo, "--wait", "--allow-extra-usage"],
+    );
+    assert.deepEqual([cli.status, cli.stdout], [1, ""]);
+    assert.equal(cli.stderr.trim(), `error: HTTP 400: ${JSON.stringify({ error: message })}`);
+
+    const request = { id: `tool-${i}`, task: "x", provider: "claude-code", model, permissionMode, cwd: h.repo, wait: true };
+    const tool = await h.tool("worker_spawn", { ...request, allowExtraUsage: true });
+    assert.equal(tool.isError, true);
+    assert.ok(tool.text.includes(message), tool.text);
+  }
+  await h.shutdown();
 });
 
 test("the saved worker settings gate spawn through MCP, HTTP and the CLI, and a change applies without a restart", { timeout: 60_000 }, async (t) => {
