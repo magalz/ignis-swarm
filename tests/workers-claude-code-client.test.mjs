@@ -551,9 +551,10 @@ describe("ClaudeCodeWorkerClient", () => {
   it("goes on after a late result and a quota event between two turns", async (t) => {
     withIsolatedEnv(t);
     const done = resultLine({ result: "Done." });
-    const { client, exits } = setup(t, { turns: [{ lines: [initLine(), done, done, rateLimit(quotaInfo())] }] });
+    const { client, events, exits } = setup(t, { turns: [{ lines: [initLine(), done, done, rateLimit(quotaInfo())] }] });
     await client.start();
     assert.equal((await client.prompt("one")).text, "Done.");
+    await waitUntil("the late lines", () => events.some(({ type }) => type === "info"), 5000);
     assert.equal((await client.prompt("two")).text, "Done.");
     assert.deepEqual(exits, []);
   });
