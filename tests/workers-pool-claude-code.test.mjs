@@ -443,17 +443,29 @@ describe("a Claude Code worker in the pool", () => {
     assert.equal(second.planQuota.extraUsage, true);
   });
 
-  it("refuses a model that needs credits at its start when the option is turned off during the read of the state", async (t) => {
+  const setupWithSwitch = (t, during) => {
     const h = setup(t, {}, {
       readClaude: async () => {
-        saveOption(h, false);
+        saveOption(h, during);
         return STATUS;
       },
     });
-    saveOption(h, true);
+    saveOption(h, !during);
+    return h;
+  };
+
+  it("refuses a model that needs credits, and starts nothing, when the option is turned off during the read of the state", async (t) => {
+    const h = setupWithSwitch(t, false);
     assert.match((await rejectionOf(h.spawn({ model: "model-paid" }))).message, /^This model needs usage credits/);
-    assert.deepEqual(h.sent(), []);
-    await waitUntil("the end of the program", () => !isPidAlive(h.record().pid), 10_000);
+    assert.equal(h.started(), null);
+    assert.equal(h.worktrees(), 1);
+    assert.deepEqual((await h.pool.status()).workers, []);
+  });
+
+  it("accepts a model that needs credits when the option is turned on during the read of the state", async (t) => {
+    const h = setupWithSwitch(t, true);
+    const done = await h.spawn({ model: "model-paid" });
+    assert.deepEqual([done.state, done.model, done.response], ["waiting", "model-paid", "Done."]);
   });
 
   it("ends in error when wider limits come between two turns", async (t) => {
