@@ -285,7 +285,7 @@ The key is not shown while you type it. It is checked with the provider and save
 
 `ANTHROPIC_API_KEY` is often already set for other tools. Anthropic then counts as having a key: `models` asks it too. No worker, and no review step on the `anthropic` provider, runs on it unless you name it or save it. A `claude` step is different: Claude Code itself uses the variable (see **Who pays for a `claude` or `codex` review** below).
 
-**2. List the models.** This asks every provider that has a key, or the one you name:
+**2. List the models.** This asks every provider that has a key and your Claude Code, when it is installed, or only the one you name:
 
 ```bash
 node "<plugin-root>/scripts/ignis-workers.mjs" models [--provider <provider>]
@@ -306,10 +306,10 @@ node "<plugin-root>/scripts/ignis-workers.mjs" spawn --id <id> --task "<text>" -
 
 - **What you need:** no key. Run `claude` in a terminal and sign in with a Claude plan. The version must be 2.1.358 or newer. The plugin does not install or update it. The messages of 2.1.358 were recorded on Windows; other versions and systems were not tested.
 - **Models:** `node "<plugin-root>/scripts/ignis-workers.mjs" models --provider claude-code` lists what your Claude Code offers. Some models need usage credits.
-- **Cost:** it uses your plan. The panel says `included in your plan` and shows the limits of the plan as Claude Code reports them. No amount is shown.
+- **Cost:** it uses your plan. The panel says `included in your plan` and shows the limits of the plan as Claude Code reports them. No amount is shown. A worker that stops at a limit has ended, and its changes stay in its worktree: apply them or stop it, and start a new worker after the reset.
 - **Allow extra usage** (`workers.allowExtraUsage`) is off by default. Off: a worker stops when the limits of your plan are reached, and models that need usage credits are refused. On: it goes on, and your Claude account pays. Only Settings in the panel turns it on; `ignis-broker onboarding` can keep it or turn it off, and a spawn has no option for it. A program that runs with your rights can still change the settings file itself.
 - **Turning it off** also reaches workers that are already open: the next message is refused when the model needs usage credits or extra usage was already in use, and a running turn is stopped at the next report of its use, so part of that turn can be paid. A worker refused that way ends; start a new one.
-- **Limits:** only `permissionMode: "accept-edits"`, in a worktree of its own. It has no terminal, so it cannot run tests or git: you or the review run the checks. The sandbox setting is not for it. Claude Code does not load your settings, hooks, MCP servers, skills, `CLAUDE.md` or `AGENTS.md`; the first message tells the worker to read the project's files.
+- **Limits:** only `permissionMode: "accept-edits"`, in a worktree of its own. It has no terminal, so it cannot run tests or git: you or the review run the checks. The sandbox setting is not for it. Claude Code does not load your settings, hooks, MCP servers, skills, `CLAUDE.md` or `AGENTS.md`; the first message tells the worker to read the project's files. The name of your organisation is masked with `***` in all its texts, also where a project or a folder has the same name.
 - A step of a review chain cannot use it. The `claude` step of a chain is a separate thing and does not change.
 
 **What each provider needs, and what was tested** (24 and 25 December 2026, on Windows):
