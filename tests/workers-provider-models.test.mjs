@@ -178,6 +178,61 @@ test("the report has every ready provider with a key, and one that fails does no
   assert.match(lines[2], /OpenRouter.*HTTP 503/);
 });
 
+const PLAN_STATUS = {
+  available: true,
+  reason: null,
+  message: null,
+  version: "2.1.358",
+  plan: "Example Plan",
+  models: [
+    { id: "model-fast", label: "Fast", efforts: ["low", "high"], needsCredits: false },
+    { id: "model-paid", label: "Paid", efforts: [], needsCredits: true },
+  ],
+};
+
+test("the models of Claude Code come from the installed program, without a key", async (t) => {
+  const { signal } = new AbortController();
+  const asked = [];
+  const report = await readProviderModels({
+    home: mk(t, "ignis-models-"),
+    env: {},
+    provider: "claude-code",
+    listModels: () => assert.fail("a provider with a key was asked"),
+    readClaude: async (options) => {
+      asked.push(options.signal);
+      return PLAN_STATUS;
+    },
+    signal,
+  });
+  const unknown = { contextWindow: null, maxOutputTokens: null, defaultEffort: null, prices: null };
+  const models = [
+    { id: "model-fast", label: "Fast", efforts: ["low", "high"], needsCredits: false, ...unknown },
+    { id: "model-paid", label: "Paid", efforts: null, needsCredits: true, ...unknown },
+  ];
+  assert.deepEqual(report, [{ id: "claude-code", label: "Claude Code (your plan)", source: "live", error: null, models }]);
+  assert.deepEqual(asked, [signal]);
+});
+
+test("a Claude Code that cannot be used gives its own message instead of a list", async (t) => {
+  const message = "Claude Code is not signed in. Run `claude` in a terminal and sign in.";
+  const readClaude = async () => ({ ...PLAN_STATUS, available: false, reason: "signed_out", message, models: [] });
+  await assert.rejects(readProviderModels({ home: mk(t, "ignis-models-"), env: {}, provider: "claude-code", readClaude }), {
+    name: "WorkerError",
+    kind: "config",
+    message,
+  });
+});
+
+test("a report of every provider does not start Claude Code", async (t) => {
+  const report = await readProviderModels({
+    home: mk(t, "ignis-models-"),
+    env: { OPENROUTER_API_KEY: KEY },
+    listModels: async () => listOf(SPEC),
+    readClaude: () => assert.fail("Claude Code was started"),
+  });
+  assert.deepEqual(report.map(({ id }) => id), ["openrouter"]);
+});
+
 const BARE_SPEC = { ...SPEC, id: "maker/bare", efforts: null, defaultEffort: null };
 const STEP = { provider: "openrouter", model: SPEC.id, effort: "low" };
 const TWO_KEYS = { OPENROUTER_API_KEY: KEY, OPENCODE_API_KEY: "sk-other" };

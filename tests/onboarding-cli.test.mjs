@@ -26,7 +26,8 @@ import { resolveEffectiveChain } from "../scripts/lib/review-chain.mjs";
 import { DEEPSEEK_MODELS } from "../scripts/workers/constants.mjs";
 import { chooseWorkerModel, findWorkerModel } from "../scripts/workers/provider-models.mjs";
 import { PROVIDER_KEY_NAMES, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
-import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, listServer, runNode, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
+import { BROKER_ENTRY as BROKER_BIN, initGitRepo, isolatedEnv, listServer, mk, runNode, runNodeAsync, writeOnboardingState } from "./helpers.mjs";
+import { FAKE_CLAUDE, writeConfig } from "./helpers/claude-setup.mjs";
 
 const T = { timeoutMs: 30_000 };
 const ISO_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -414,6 +415,7 @@ test("onboarding --get on a fresh install returns the defaults", () => {
       defaultModel: "deepseek-flash",
       maxWorkers: 4,
       sandbox: true,
+      allowExtraUsage: false,
     });
   });
 });
@@ -667,7 +669,7 @@ const REJECTED = [
   ["codeIntelligence unknown nested key", { codeIntelligence: { server: null, extra: 1 } }, /unknown key.*codeIntelligence\.extra/],
   ["workers not an object", { workers: true }, /workers.*object/],
   ["workers.enabled not a boolean", { workers: { enabled: "yes" } }, /workers\.enabled.*boolean/],
-  ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode, anthropic/],
+  ["workers.provider not a ready provider", { workers: { provider: "openai", defaultModel: "gpt-4" } }, /workers\.provider must be one of: deepseek, openrouter, opencode, commandcode, anthropic, claude-code/],
   ["workers.defaultModel not a model id", { workers: { defaultModel: "a b" } }, /workers\.defaultModel must be a model id/],
   ["workers.defaultModel null", { workers: { defaultModel: null } }, /workers\.defaultModel must be a model id/],
   ["workers.defaultModel a retired model", { workers: { defaultModel: "deepseek-chat" } }, /workers\.defaultModel "deepseek-chat" is retired.*deepseek-flash, deepseek-v4-pro/],
@@ -680,6 +682,10 @@ const REJECTED = [
   ["workers.maxWorkers non-integer", { workers: { maxWorkers: 2.5 } }, /workers\.maxWorkers/],
   ["workers.maxWorkers non-number", { workers: { maxWorkers: "4" } }, /workers\.maxWorkers/],
   ["workers.sandbox not a boolean", { workers: { sandbox: "true" } }, /workers\.sandbox.*boolean/],
+  ["workers.allowExtraUsage a string", { workers: { allowExtraUsage: "true" } }, /workers.allowExtraUsage must be a boolean/],
+  ["workers.allowExtraUsage a number", { workers: { allowExtraUsage: 1 } }, /workers.allowExtraUsage must be a boolean/],
+  ["workers.allowExtraUsage null", { workers: { allowExtraUsage: null } }, /workers.allowExtraUsage must be a boolean/],
+  ["the provider claude-code without a model", { workers: { provider: "claude-code" } }, /workers.defaultModel.*claude-code/],
   ["workers unknown nested key", { workers: { enabled: true, extra: 1 } }, /unknown key.*workers\.extra/],
 ];
 
@@ -1463,6 +1469,7 @@ test("legacy onboarding.json without workers loads and validates with default wo
       defaultModel: "deepseek-flash",
       maxWorkers: 4,
       sandbox: true,
+      allowExtraUsage: false,
     });
   });
 });
@@ -1487,6 +1494,7 @@ test("parseOnboardingInput and saveOnboardingInput persist workers config and pr
       defaultModel: "deepseek-flash",
       maxWorkers: 6,
       sandbox: false,
+      allowExtraUsage: false,
     });
 
     const patched = saveOnboardingInput(
@@ -1499,6 +1507,7 @@ test("parseOnboardingInput and saveOnboardingInput persist workers config and pr
       defaultModel: "deepseek-flash",
       maxWorkers: 2,
       sandbox: false,
+      allowExtraUsage: false,
     });
   });
 });
@@ -1551,6 +1560,7 @@ const OPENROUTER_WORKERS = {
   defaultEffort: "low",
   maxWorkers: 3,
   sandbox: false,
+  allowExtraUsage: false,
 };
 
 for (const provider of READY_PROVIDER_IDS) {
@@ -1562,6 +1572,58 @@ for (const provider of READY_PROVIDER_IDS) {
     });
   });
 }
+
+test("extra usage is allowed only when the stored value is exactly true, and the rest loads as before", () => {
+  const { allowExtraUsage, ...older } = OPENROUTER_WORKERS;
+  assert.equal(allowExtraUsage, false);
+  for (const [stored, expected] of [
+    [older, false],
+    ...["yes", "true", 1, null, {}, false].map((value) => [{ ...older, allowExtraUsage: value }, false]),
+    [{ ...older, allowExtraUsage: true }, true],
+  ]) {
+    withIso((iso) => {
+      writeOnboardingState(iso.dirs.brokerData, { workers: stored });
+      const { workers } = loadOnboardingState(iso.dirs.brokerData);
+      assert.deepEqual(workers, { ...older, allowExtraUsage: expected }, JSON.stringify(stored));
+    });
+  }
+});
+
+test("Claude Code loads as the saved provider, and without a model when its own is damaged", () => {
+  withIso((iso) => {
+    const workers = { ...OPENROUTER_WORKERS, provider: "claude-code", defaultModel: "model-fast" };
+    writeOnboardingState(iso.dirs.brokerData, { workers });
+    assert.deepEqual(loadOnboardingState(iso.dirs.brokerData).workers, workers);
+    writeOnboardingState(iso.dirs.brokerData, { workers: { ...workers, defaultModel: "a b" } });
+    const { provider, defaultModel } = loadOnboardingState(iso.dirs.brokerData).workers;
+    assert.deepEqual([provider, defaultModel], ["claude-code", null]);
+  });
+});
+
+test("onboarding --save asks the installed Claude Code before it saves the choice, and the probe lists no key for it", (t) => {
+  withIso((iso) => {
+    const bin = mk(t, "ignis-onboarding-claude-");
+    const script = path.join(bin, "claude.mjs");
+    fs.copyFileSync(FAKE_CLAUDE, script);
+    const env = { ...noAgyEnv(iso), IGNIS_CLAUDE_CMD: script };
+    const file = writeOnboardingState(iso.dirs.brokerData);
+    const before = fs.readFileSync(file, "utf8");
+    const choice = JSON.stringify({ workers: { provider: "claude-code", defaultModel: "model-fast", defaultEffort: "high" } });
+
+    writeConfig(bin, { account: { tokenSource: "none", apiProvider: "firstParty" } });
+    const refused = onb(iso, ["--save", choice], { env });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /Claude Code is not signed in. Run `claude` in a terminal and sign in./);
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+
+    writeConfig(bin, {});
+    const { provider, defaultModel, defaultEffort } = onbJson(iso, ["--save", choice], { env }).workers;
+    assert.deepEqual([provider, defaultModel, defaultEffort], ["claude-code", "model-fast", "high"]);
+    const probe = onbJson(iso, ["--probe"], { env });
+    assert.deepEqual(Object.keys(probe.workers.keys), [...READY_PROVIDER_IDS]);
+    assert.equal(probe.onboarding.workers.provider, "claude-code");
+  });
+});
 
 test("a save of another section keeps the worker settings, a provider of none included", () => {
   for (const [stored, expected] of [
@@ -1636,6 +1698,7 @@ test("loadOnboardingState normalizes invalid stored workers fields back to defau
       defaultModel: "gpt-4",
       maxWorkers: 4,
       sandbox: true,
+      allowExtraUsage: false,
     });
   });
 });
@@ -1662,6 +1725,7 @@ test("stored retired worker models load as deepseek-flash without a diagnostic a
       defaultModel: "deepseek-flash",
       maxWorkers: 6,
       sandbox: false,
+      allowExtraUsage: false,
     };
     const loaded = loadOnboardingWithDiagnostics(iso.dirs.brokerData);
     assert.deepEqual(loaded.state.workers, migrated);
@@ -1687,7 +1751,7 @@ test("a stored retired worker model maps to deepseek-flash and deepseek-v4-pro s
   }
 });
 
-const KEPT_WORKERS = { enabled: true, provider: "deepseek", defaultModel: "deepseek-v4-pro", maxWorkers: 6, sandbox: false };
+const KEPT_WORKERS = { enabled: true, provider: "deepseek", defaultModel: "deepseek-v4-pro", maxWorkers: 6, sandbox: false, allowExtraUsage: false };
 
 for (const [label, reasoningModel] of [
   ["a valid model", "deepseek-v4-pro"],

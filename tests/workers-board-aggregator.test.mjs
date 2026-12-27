@@ -8,7 +8,8 @@ import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
-import { removeTree } from "./helpers.mjs";
+import { mk, removeTree } from "./helpers.mjs";
+import { FAKE_CLAUDE, recordPath, withIsolatedEnv, writeConfig } from "./helpers/claude-setup.mjs";
 
 function makeTempDir(prefix = "ignis-board-agg-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -613,6 +614,16 @@ describe("BoardAggregator worker setup", () => {
       { stored: saved({ enabled: true }), env: { [KEYS.commandcode]: secret } },
       ["ready", null],
     ],
+    [
+      "ready on Claude Code without any key",
+      { stored: saved({ enabled: true, provider: "claude-code", defaultModel: "model-fast" }) },
+      ["ready", "claude-code"],
+    ],
+    [
+      "off on Claude Code when the workers are off",
+      { stored: saved({ enabled: false, provider: "claude-code", defaultModel: "model-fast" }) },
+      ["off", "claude-code"],
+    ],
     ["unknown when the settings cannot be read", { stored: "{", env: { [KEYS.deepseek]: secret } }, [null, null]],
   ]) {
     it(`is ${label}`, async (t) => {
@@ -623,6 +634,17 @@ describe("BoardAggregator worker setup", () => {
       assert.equal(snap.workersKeyCommand, setup === "missing_key" ? command : null);
     });
   }
+
+  it("starts no program for the saved choice of Claude Code", async (t) => {
+    const bin = mk(t, "ignis-board-claude-");
+    const script = path.join(bin, "claude.mjs");
+    fs.copyFileSync(FAKE_CLAUDE, script);
+    writeConfig(bin, {});
+    withIsolatedEnv(t, { IGNIS_CLAUDE_CMD: script });
+    const { workersSetup } = await setupOf(t, { stored: saved({ enabled: true, provider: "claude-code", defaultModel: "model-fast" }) });
+    assert.equal(workersSetup, "ready");
+    assert.equal(fs.existsSync(recordPath(bin)), false);
+  });
 
   it("names the provider of each worker by its label and keeps the source, the model and the effort", async (t) => {
     const { workers } = await setupOf(t, {

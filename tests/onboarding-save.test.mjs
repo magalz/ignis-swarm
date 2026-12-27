@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { applyOnboardingInput } from "../scripts/broker/onboarding-save.mjs";
+import { loadOnboardingState, onboardingPath, parseOnboardingInput, saveOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { readClaudeStatus } from "../scripts/workers/claude-code-cli.mjs";
+import { WorkerPool } from "../scripts/workers/pool.mjs";
+import { isolatedEnv, mk, writeOnboardingState } from "./helpers.mjs";
+import { FAKE_CLAUDE, withIsolatedEnv, writeConfig } from "./helpers/claude-setup.mjs";
+
+const STATUS = {
+  available: true,
+  reason: null,
+  message: null,
+  version: "2.1.358",
+  plan: "Example Plan",
+  models: [
+    { id: "model-fast", label: "Fast", efforts: ["low", "high"], needsCredits: false },
+    { id: "model-plain", label: "Plain", efforts: [], needsCredits: false },
+    { id: "model-paid", label: "Paid", efforts: ["high"], needsCredits: true },
+  ],
+};
+const SIGNED_OUT = { available: false, reason: "signed_out", message: "Claude Code is not signed in.", version: null, plan: null, models: [] };
+const EXTRA_USAGE_NOTICE =
+  "Claude Code workers may now go on past the limits of your plan. Your Claude account pays for that extra usage.";
+const CHOICE = { provider: "claude-code", defaultModel: "model-fast", defaultEffort: "low" };
+
+/** The settings of a user in folders of their own; `reads` counts how often Claude Code was asked. */
+function setup(t, { workers, status = STATUS, readClaude = async () => status } = {}) {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { brokerHome: home, brokerData: dataDir } = iso.dirs;
+  writeOnboardingState(dataDir, workers ? { workers: { enabled: true, ...workers } } : {});
+  let reads = 0;
+  const save = (patch, more = {}) =>
+    applyOnboardingInput({
+      home,
+      dataDir,
+      env: {},
+      input: parseOnboardingInput(JSON.stringify({ workers: patch })),
+      readClaude: (options) => {
+        reads += 1;
+        return readClaude(options);
+      },
+      ...more,
+    });
+  return {
+    home,
+    dataDir,
+    save,
+    reads: () => reads,
+    onDisk: () => fs.readFileSync(onboardingPath(dataDir), "utf8"),
+    workers: () => loadOnboardingState(dataDir).workers,
+  };
+}
+
+async function assertRefused(h, patch, message, more) {
+  const before = h.onDisk();
+  await assert.rejects(async () => h.save(patch, more), { message });
+  assert.equal(h.onDisk(), before);
+}
+
+describe("saving the choice of Claude Code", () => {
+  it("keeps the provider, the model and the effort, after one read of its state", async (t) => {
+    const h = setup(t);
+    const { state, notices } = await h.save(CHOICE);
+    assert.deepEqual(notices, []);
+    assert.equal(h.reads(), 1);
+    assert.deepEqual(h.workers(), state.workers);
+    const { provider, defaultModel, defaultEffort, allowExtraUsage } = state.workers;
+    assert.deepEqual({ provider, defaultModel, defaultEffort, allowExtraUsage }, { ...CHOICE, allowExtraUsage: false });
+  });
+
+  for (const [name, config, message] of [
+    ["is missing", null, /^Claude Code was not found\./],
+    ["is too old", { version: "2.0.0" }, /^Claude Code is too old\./],
+    ["is signed out", { account: { tokenSource: "none", apiProvider: "firstParty" } }, /^Claude Code is not signed in\./],
+    [
+      "is signed in on a key",
+      { account: { email: "key@example.invalid", organization: "Example", apiProvider: "firstParty" } },
+      /^Claude Code is not signed in with a Claude plan\./,
+    ],
+  ]) {
+    it(`is refused with the reason when the program ${name}, and the file stays as it is`, async (t) => {
+      const bin = mk(t, "ignis-save-claude-");
+      const claudeCmd = path.join(bin, "claude.mjs");
+      if (config) {
+        fs.copyFileSync(FAKE_CLAUDE, claudeCmd);
+        writeConfig(bin, config);
+      }
+      withIsolatedEnv(t);
+      const h = setup(t, { readClaude: (options) => readClaudeStatus({ ...options, claudeCmd }) });
+      await assertRefused(h, CHOICE, message);
+    });
+  }
+
+  it("refuses a model or an effort that the plan does not have", async (t) => {
+    const h = setup(t, { workers: CHOICE });
+    await assertRefused(h, { defaultModel: "model-gone" }, /has no model "model-gone".*model-fast, model-plain, model-paid/);
+    await assertRefused(h, { defaultEffort: "max" }, /"model-fast" has no effort "max" \(accepted levels: low, high\)/);
+    await assertRefused(h, { defaultModel: "model-plain", defaultEffort: "low" }, /"model-plain" has no known effort levels/);
+  });
+
+  it("refuses a model that needs credits until extra usage is allowed, in the same patch or before", async (t) => {
+    const h = setup(t, { workers: CHOICE });
+    await assertRefused(h, { defaultModel: "model-paid" }, /^This model needs usage credits/);
+    await h.save({ defaultModel: "model-paid", allowExtraUsage: true });
+    assert.equal(h.workers().defaultModel, "model-paid");
+
+    await h.save(CHOICE);
+    await h.save({ defaultModel: "model-paid" });
+    assert.equal(h.workers().defaultModel, "model-paid");
+    await assertRefused(h, { defaultEffort: "high", allowExtraUsage: false }, /^This model needs usage credits/);
+  });
+
+  it("checks a cleared effort as a change of the choice", async (t) => {
+    const h = setup(t, { workers: CHOICE });
+    await h.save({ defaultEffort: null });
+    assert.equal(h.reads(), 1);
+    assert.equal(h.workers().defaultEffort, undefined);
+    await h.save({ defaultEffort: null });
+    assert.equal(h.reads(), 1);
+  });
+
+  it("checks against the settings as they are after the read, not as they were before", async (t) => {
+    const h = setup(t, {
+      workers: { ...CHOICE, allowExtraUsage: true },
+      readClaude: async () => {
+        saveOnboardingState(h.dataDir, { workers: { allowExtraUsage: false } });
+        return STATUS;
+      },
+    });
+    await assert.rejects(async () => h.save({ defaultModel: "model-paid" }), { message: /^This model needs usage credits/ });
+    assert.deepEqual([h.workers().defaultModel, h.workers().allowExtraUsage], ["model-fast", false]);
+  });
+
+  it("writes nothing when its signal aborts during the read", async (t) => {
+    const abort = new AbortController();
+    const signals = [];
+    const h = setup(t, {
+      workers: CHOICE,
+      readClaude: async ({ signal }) => {
+        signals.push(signal);
+        abort.abort();
+        return STATUS;
+      },
+    });
+    await assertRefused(h, { defaultEffort: "high" }, /stopping/, { signal: abort.signal });
+    assert.deepEqual(signals, [abort.signal]);
+  });
+});
+
+describe("saving other worker settings", () => {
+  for (const [name, workers] of [
+    ["with a model of the plan", { ...CHOICE, allowExtraUsage: true }],
+    ["with a model that needs credits", { ...CHOICE, defaultModel: "model-paid", defaultEffort: "high", allowExtraUsage: true }],
+  ]) {
+    it(`never asks a signed-out Claude Code, ${name}`, async (t) => {
+      const h = setup(t, { workers, status: SIGNED_OUT });
+      const { provider, defaultModel, defaultEffort } = workers;
+      for (const patch of [
+        { maxWorkers: 2 },
+        { enabled: false },
+        { sandbox: false },
+        { allowExtraUsage: false },
+        { provider, defaultModel, defaultEffort, maxWorkers: 3 },
+      ]) {
+        await h.save(patch);
+      }
+      assert.equal(h.reads(), 0);
+      assert.deepEqual(h.workers(), {
+        enabled: false,
+        provider,
+        defaultModel,
+        defaultEffort,
+        maxWorkers: 3,
+        sandbox: false,
+        allowExtraUsage: false,
+      });
+    });
+  }
+
+  it("never asks Claude Code for another provider, also when the choice leaves Claude Code", async (t) => {
+    const h = setup(t, { workers: CHOICE, status: SIGNED_OUT });
+    await h.save({ provider: "openrouter", defaultModel: "maker/any" });
+    await h.save({ defaultModel: "maker/other", defaultEffort: "high" });
+    await h.save({ allowExtraUsage: true });
+    assert.equal(h.reads(), 0);
+    assert.equal(h.workers().provider, "openrouter");
+  });
+
+  it("says once that extra usage was turned on, for every provider", async (t) => {
+    for (const workers of [CHOICE, { provider: "deepseek", defaultModel: "deepseek-flash" }]) {
+      const h = setup(t, { workers });
+      assert.deepEqual((await h.save({ allowExtraUsage: true })).notices, [EXTRA_USAGE_NOTICE]);
+      assert.deepEqual((await h.save({ allowExtraUsage: true })).notices, []);
+      assert.deepEqual((await h.save({ allowExtraUsage: false })).notices, []);
+      assert.deepEqual((await h.save({ allowExtraUsage: true })).notices, [EXTRA_USAGE_NOTICE]);
+    }
+  });
+});
+
+describe("the saved choice in the pool", () => {
+  for (const [name, option, expected] of [
+    ["with extra usage saved", { allowExtraUsage: true }, true],
+    ["without the option", {}, false],
+  ]) {
+    it(`reaches the client, ${name}`, async (t) => {
+      const h = setup(t);
+      await h.save({ enabled: true, ...CHOICE, ...option });
+      const clients = [];
+      const pool = new WorkerPool({
+        home: h.home,
+        dataDir: h.dataDir,
+        env: {},
+        readClaude: async () => STATUS,
+        claudeFactory: (options) => {
+          clients.push(options);
+          return { start: async () => {}, prompt: () => new Promise(() => {}), close: async () => {} };
+        },
+        worktreeOps: { createWorktree: () => ({ worktreePath: h.home, repoRoot: h.home, baseSha: "abc1234" }) },
+      });
+      t.after(() => pool.shutdown());
+      await pool.spawn({ id: "w1", task: "Change one to two.", cwd: h.home });
+      const { model, effort, allowExtraUsage } = clients[0];
+      assert.deepEqual({ model, effort, allowExtraUsage }, { model: "model-fast", effort: "low", allowExtraUsage: expected });
+    });
+  }
+});

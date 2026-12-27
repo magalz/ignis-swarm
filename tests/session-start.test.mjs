@@ -21,6 +21,7 @@ import { addBacklogItem } from "../scripts/lib/backlog.mjs";
 import { computeFingerprint } from "../scripts/lib/project-detect.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
+import { FAKE_CLAUDE, recordPath, writeConfig } from "./helpers/claude-setup.mjs";
 import {
   readInstalledVersion,
   readUpdateState,
@@ -2499,6 +2500,27 @@ test("the Workers notice names the chosen provider, its model and whether its ow
     const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
     assert.equal(nonRoutingText(out), workersNotice({ ...openrouter, hasKey: false }));
   });
+});
+
+test("the Workers notice of Claude Code says whether extra usage is on, asks for no key and starts no program", () => {
+  const workers = { enabled: true, provider: "claude-code", defaultModel: "model-fast", maxWorkers: 2 };
+  const notice = (extraUsage, model = "model-fast") =>
+    `[ignis-swarm][Workers] enabled (provider=Claude Code (your plan), extraUsage=${extraUsage}, defaultModel=${model}, maxWorkers=2). ` +
+    "These workers edit files in a worktree of their own and have no terminal: run the checks yourself. Unified board tool: `worker_board`.";
+  withIso((iso) => {
+    const dir = projectDir(iso, { markers: [".git"] });
+    const script = path.join(iso.dirs.root, "claude.mjs");
+    fs.copyFileSync(FAKE_CLAUDE, script);
+    writeConfig(iso.dirs.root, {});
+    writeOnboardingState(iso.dirs.brokerData, { workers });
+    const env = { ...envWithoutProviderKeys(iso.env), IGNIS_CLAUDE_CMD: script };
+    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
+    assert.equal(nonRoutingText(out), notice("off"));
+    assert.equal(fs.existsSync(recordPath(iso.dirs.root)), false);
+  });
+  assert.equal(buildWorkersNotice({ ...workers, allowExtraUsage: true }, {}, ""), notice("on"));
+  assert.equal(buildWorkersNotice({ ...workers, allowExtraUsage: "yes" }, {}, ""), notice("off"));
+  assert.equal(buildWorkersNotice({ ...workers, defaultModel: null }, {}, ""), notice("off", "none"));
 });
 
 test("the Workers notice sends a model without a saved provider to /ignis-onboarding", () => {
