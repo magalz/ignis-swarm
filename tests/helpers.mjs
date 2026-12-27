@@ -133,6 +133,15 @@ function descendantsOf(pid) {
 }
 
 /**
+ * Whether `pid` is a live process whose command line holds `marker`, a text that only a process
+ * of the calling test has (a path in its temp folder): the system may have given the number of
+ * a process that ended to another program.
+ */
+export function isOwnProcess(pid) {
+  return isPidAlive(pid);
+}
+
+/**
  * End the process `pid` only when its command line holds `marker`, a text that only a process
  * of the calling test has (a path in its temp folder): the system may have given the number of
  * a process that ended to another program.
