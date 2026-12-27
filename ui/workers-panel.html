@@ -1160,7 +1160,7 @@
       .map((item) => (item && typeof item.text === "string" ? item.text : ""))
       .filter(Boolean)
       .join("\n");
-    throw new Error(text || "the request was refused without a message");
+    throw Object.assign(new Error(text || "the request was refused without a message"), { isRefusal: true });
   }
 
   function callTool(name, args, timeoutMs) {

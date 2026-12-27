@@ -443,17 +443,29 @@ describe("a Claude Code worker in the pool", () => {
     assert.equal(second.planQuota.extraUsage, true);
   });
 
-  it("refuses a model that needs credits at its start when the option is turned off during the read of the state", async (t) => {
+  const setupWithSwitch = (t, during) => {
     const h = setup(t, {}, {
       readClaude: async () => {
-        saveOption(h, false);
+        saveOption(h, during);
         return STATUS;
       },
     });
-    saveOption(h, true);
+    saveOption(h, !during);
+    return h;
+  };
+
+  it("refuses a model that needs credits, and starts nothing, when the option is turned off during the read of the state", async (t) => {
+    const h = setupWithSwitch(t, false);
     assert.match((await rejectionOf(h.spawn({ model: "model-paid" }))).message, /^This model needs usage credits/);
-    assert.deepEqual(h.sent(), []);
-    await waitUntil("the end of the program", () => !isPidAlive(h.record().pid), 10_000);
+    assert.equal(h.started(), null);
+    assert.equal(h.worktrees(), 1);
+    assert.deepEqual((await h.pool.status()).workers, []);
+  });
+
+  it("accepts a model that needs credits when the option is turned on during the read of the state", async (t) => {
+    const h = setupWithSwitch(t, true);
+    const done = await h.spawn({ model: "model-paid" });
+    assert.deepEqual([done.state, done.model, done.response], ["waiting", "model-paid", "Done."]);
   });
 
   it("ends in error when wider limits come between two turns", async (t) => {
@@ -534,10 +546,27 @@ describe("a Claude Code worker in the pool", () => {
     const other = { ...STATUS, models: [{ id: "model-gone", label: "Gone", efforts: [], needsCredits: false }] };
     const h = setup(t, {}, { readClaude: async () => other });
     const reason = "Claude Code does not offer this model. Choose another model.";
-    assert.equal((await rejectionOf(h.spawn({ model: "model-gone" }))).message, reason);
+    const err = await rejectionOf(h.spawn({ model: "model-gone" }));
+    assert.equal(err.message, reason);
+    assert.ok(err instanceof WorkerError);
+    assert.equal(err.kind, "config");
     assert.equal((await h.pool.status({ id: "w1" })).lastError, reason);
     assert.deepEqual(h.errorPosts(), [reason]);
     assert.deepEqual(await h.errorEvents(), [reason]);
+  });
+
+  it("keeps the kind of a refused start, without the secrets of its text", async (t) => {
+    const secret = "invented-secret-value";
+    const start = async () => {
+      throw new WorkerError("validation", `refused with ${secret}`);
+    };
+    const acpFactory = () => ({ start, close: async () => {} });
+    const h = setup(t, {}, { env: { DEEPSEEK_API_KEY: secret }, ...keyWorkerParts({}), acpFactory });
+    const err = await rejectionOf(h.spawn({ provider: "deepseek", model: "deepseek-flash" }));
+    assert.ok(err instanceof WorkerError);
+    assert.equal(err.kind, "validation");
+    assert.match(err.message, /^refused with /);
+    assert.ok(!err.stack.includes(secret), "the secret was shown");
   });
 
   it("records the real reason once when the program ends during the start", async (t) => {

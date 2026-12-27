@@ -465,16 +465,17 @@ export function checkInit(message) {
 }
 
 export async function readClaudeStatus({ claudeCmd = null, timeoutMs = 15_000, signal = null } = {}) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-claude-status-"));
+  let cwd = null;
   let session = null;
   try {
+    cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-claude-status-"));
     session = await openClaudeCode({ cwd, claudeCmd, startupTimeoutMs: timeoutMs, signal });
     const { version, plan, models } = session.hello;
     return { available: true, reason: null, message: null, version, plan, models };
   } catch (err) {
     return {
       available: false,
-      reason: err.reason,
+      reason: err.reason ?? "failed",
       message: err.message,
       version: null,
       plan: null,

@@ -257,6 +257,7 @@ export function createSettingsService({
         save: saveOnboardingState,
         readClaude: trackedRead,
         signal: stop.signal,
+        canAllowExtraUsage: true,
       });
       return { settings: settingsOf(state), notices };
     } catch (err) {

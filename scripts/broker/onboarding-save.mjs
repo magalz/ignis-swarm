@@ -24,14 +24,20 @@ function isNewPlanChoice({ current, next }) {
 }
 
 async function checkPlanChoice(preview, readClaude, signal) {
-  const first = preview();
-  if (!isNewPlanChoice(first)) return;
+  if (!isNewPlanChoice(preview())) return;
   const status = await readClaude({ signal });
   const latest = preview();
-  if (first.current.allowExtraUsage && !latest.current.allowExtraUsage && latest.next.allowExtraUsage) {
+  if (isNewPlanChoice(latest)) findPlanModel(chooseWorkerModel({}, latest.next), status, latest.next);
+}
+
+function requireMayAllowExtraUsage({ current, next }, { wasAllowed, canAllowExtraUsage }) {
+  if (current.allowExtraUsage || !next.allowExtraUsage) return;
+  if (!canAllowExtraUsage) {
+    throw new Error("Extra usage can be turned on only in Settings of the panel. Nothing was changed.");
+  }
+  if (wasAllowed) {
     throw new Error("Extra usage was turned off while this was being saved. Check the settings and save again.");
   }
-  if (isNewPlanChoice(latest)) findPlanModel(chooseWorkerModel({}, latest.next), status, latest.next);
 }
 
 export async function applyOnboardingInput({
@@ -43,17 +49,20 @@ export async function applyOnboardingInput({
   save = saveOnboardingInput,
   readClaude = readClaudeStatus,
   signal = null,
+  canAllowExtraUsage = false,
 }) {
-  const unchecked = await checkProviderSteps(providerStepsOf(input), { home, env, listModels });
   const preview = () => previewWorkers(dataDir, input.workers);
+  const wasAllowed = preview().current.allowExtraUsage;
+  const unchecked = await checkProviderSteps(providerStepsOf(input), { home, env, listModels });
   await checkPlanChoice(preview, readClaude, signal);
   if (signal?.aborted) throw new Error("The broker is stopping. Nothing was changed.");
-  const { current } = preview();
+  const latest = preview();
+  requireMayAllowExtraUsage(latest, { wasAllowed, canAllowExtraUsage });
   const state = save(dataDir, input);
   const notices = [
     ...reviewChainNotices([...(state.reviewRouting.fallbackChain ?? []), ...(state.planReview.fallbackChain ?? [])]),
     ...unchecked,
-    ...(state.workers.allowExtraUsage && !current.allowExtraUsage ? [EXTRA_USAGE_NOTICE] : []),
+    ...(state.workers.allowExtraUsage && !latest.current.allowExtraUsage ? [EXTRA_USAGE_NOTICE] : []),
   ];
   return { state, notices };
 }

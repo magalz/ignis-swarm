@@ -658,7 +658,7 @@ describe("ClaudeCodeWorkerClient", () => {
   });
 
   for (const [name, resetsAt, sentence] of [
-    ["is not past", 1_900_000_000, " The limit resets at 2030-03-17T17:46:40.000Z."],
+    ["is not past", FUTURE_SECONDS, ` The limit resets at ${new Date(FUTURE_SECONDS * 1000).toISOString()}.`],
     ["is unknown", undefined, ""],
   ]) {
     it(`sends no turn after extra usage whose reset ${name}, once the option is turned off`, async (t) => {

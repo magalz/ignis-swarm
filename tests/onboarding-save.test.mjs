@@ -25,8 +25,10 @@ const SIGNED_OUT = { available: false, reason: "signed_out", message: "Claude Co
 const EXTRA_USAGE_NOTICE =
   "Claude Code workers may now go on past the limits of your plan. Your Claude account pays for that extra usage.";
 const CHOICE = { provider: "claude-code", defaultModel: "model-fast", defaultEffort: "low" };
+const TURNED_OFF = "Extra usage was turned off while this was being saved. Check the settings and save again.";
+const ONLY_IN_PANEL = "Extra usage can be turned on only in Settings of the panel. Nothing was changed.";
 
-/** The settings of a user in folders of their own; `reads` counts how often Claude Code was asked. */
+/** The settings of a user in folders of their own, saved as the panel does; `reads` counts how often Claude Code was asked. */
 function setup(t, { workers, status = STATUS, readClaude = async () => status } = {}) {
   const iso = isolatedEnv();
   t.after(() => iso.cleanup());
@@ -43,6 +45,7 @@ function setup(t, { workers, status = STATUS, readClaude = async () => status } 
         reads += 1;
         return readClaude(options);
       },
+      canAllowExtraUsage: true,
       ...more,
     });
   return {
@@ -146,7 +149,7 @@ describe("saving the choice of Claude Code", () => {
       },
     });
     await assert.rejects(async () => h.save({ defaultModel: "model-plain", defaultEffort: null, allowExtraUsage: true }), {
-      message: "Extra usage was turned off while this was being saved. Check the settings and save again.",
+      message: TURNED_OFF,
     });
     assert.equal(h.onDisk(), afterOther);
     assert.equal(h.workers().allowExtraUsage, false);
@@ -199,6 +202,77 @@ describe("saving the choice of Claude Code", () => {
     });
     await assertRefused(h, { defaultEffort: "high" }, /stopping/, { signal: abort.signal });
     assert.deepEqual(signals, [abort.signal]);
+  });
+});
+
+describe("saving with a review step whose model list is read, while another writer turns extra usage off", () => {
+  const step = { provider: "openrouter", model: "maker/any", effort: "high" };
+
+  function setupWithList(t, allowExtraUsage) {
+    const h = setup(t, { workers: { ...CHOICE, allowExtraUsage } });
+    let afterOther = null;
+    const listModels = async () => {
+      saveOnboardingState(h.dataDir, { workers: { allowExtraUsage: false } });
+      afterOther = h.onDisk();
+      return { models: [{ id: "maker/any", efforts: ["high"], defaultEffort: "high" }], source: "live", error: null };
+    };
+    const save = (workers, more = {}) => {
+      const input = parseOnboardingInput(JSON.stringify({ workers, planReview: { strategy: "chain", fallbackChain: [step] } }));
+      return h.save({}, { input, env: { OPENROUTER_API_KEY: "invented-secret-value" }, listModels, ...more });
+    };
+    return { ...h, save, afterOther: () => afterOther };
+  }
+
+  for (const [name, patch, reads] of [
+    ["without a start of Claude Code", { allowExtraUsage: true }, 0],
+    ["with a new choice of Claude Code", { defaultModel: "model-plain", defaultEffort: null, allowExtraUsage: true }, 1],
+  ]) {
+    it(`does not turn it on again, ${name}`, async (t) => {
+      const h = setupWithList(t, true);
+      await assert.rejects(async () => h.save(patch), { message: TURNED_OFF });
+      assert.notEqual(h.afterOther(), null);
+      assert.equal(h.onDisk(), h.afterOther());
+      assert.equal(h.workers().allowExtraUsage, false);
+      assert.equal(h.reads(), reads);
+    });
+  }
+
+  it("saves the option that it turns on itself, and a save without the option", async (t) => {
+    const turnsOn = setupWithList(t, false);
+    await turnsOn.save({ allowExtraUsage: true });
+    assert.equal(turnsOn.workers().allowExtraUsage, true);
+
+    const other = setupWithList(t, true);
+    await other.save({ maxWorkers: 2 });
+    assert.deepEqual([other.workers().maxWorkers, other.workers().allowExtraUsage], [2, false]);
+  });
+
+  it("refuses a save outside the panel whose saved option is off at the write", async (t) => {
+    const h = setupWithList(t, true);
+    await assert.rejects(async () => h.save({ allowExtraUsage: true }, { canAllowExtraUsage: undefined }), { message: ONLY_IN_PANEL });
+    assert.equal(h.onDisk(), h.afterOther());
+  });
+});
+
+describe("saving extra usage outside the panel", () => {
+  const outside = { canAllowExtraUsage: undefined };
+
+  it("never turns it on, alone or with a new choice", async (t) => {
+    for (const workers of [CHOICE, { provider: "deepseek", defaultModel: "deepseek-flash" }]) {
+      const h = setup(t, { workers });
+      await assertRefused(h, { allowExtraUsage: true }, ONLY_IN_PANEL, outside);
+      await assertRefused(h, { ...CHOICE, defaultEffort: "high", allowExtraUsage: true }, ONLY_IN_PANEL, outside);
+    }
+  });
+
+  it("keeps a saved option that is on, and always turns it off", async (t) => {
+    const h = setup(t, { workers: { ...CHOICE, allowExtraUsage: true } });
+    assert.deepEqual((await h.save({ allowExtraUsage: true, maxWorkers: 2 }, outside)).notices, []);
+    assert.deepEqual([h.workers().maxWorkers, h.workers().allowExtraUsage], [2, true]);
+    for (let i = 0; i < 2; i += 1) {
+      await h.save({ allowExtraUsage: false }, outside);
+      assert.equal(h.workers().allowExtraUsage, false);
+    }
   });
 });
 

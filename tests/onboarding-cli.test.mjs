@@ -1751,6 +1751,37 @@ test("a stored retired worker model maps to deepseek-flash and deepseek-v4-pro s
   }
 });
 
+for (const [flag, argsFor] of [
+  ["--save", (json) => [["--save", json]]],
+  ["--save-file", (json, file) => (fs.writeFileSync(file, json), [["--save-file", file]])],
+  ["--stdin", (json) => [["--stdin"], { input: json }]],
+]) {
+  test(`onboarding ${flag} keeps extra usage or turns it off, and never turns it on`, () => {
+    withIso((iso) => {
+      const save = (state) => onb(iso, ...argsFor(JSON.stringify(state), path.join(iso.dirs.root, "input.json")));
+      const refused = (res) => {
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /Extra usage can be turned on only in Settings of the panel\. Nothing was changed\./);
+      };
+      refused(save({ workers: { allowExtraUsage: true } }));
+      assert.equal(fs.existsSync(stateFile(iso)), false);
+
+      const file = writeOnboardingState(iso.dirs.brokerData, { workers: OPENROUTER_WORKERS });
+      const before = fs.readFileSync(file);
+      refused(save({ workers: { allowExtraUsage: true, maxWorkers: 2 } }));
+      assert.deepEqual(fs.readFileSync(file), before);
+
+      const on = { ...OPENROUTER_WORKERS, allowExtraUsage: true };
+      writeOnboardingState(iso.dirs.brokerData, { workers: on });
+      for (const state of [{ workers: on }, { workers: OPENROUTER_WORKERS }, { workers: OPENROUTER_WORKERS }]) {
+        const res = save(state);
+        assert.equal(res.status, 0, res.stderr);
+        assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).workers, state.workers);
+      }
+    });
+  });
+}
+
 const KEPT_WORKERS = { enabled: true, provider: "deepseek", defaultModel: "deepseek-v4-pro", maxWorkers: 6, sandbox: false, allowExtraUsage: false };
 
 for (const [label, reasoningModel] of [

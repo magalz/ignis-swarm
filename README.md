@@ -19,6 +19,7 @@
   <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" width="134" height="20" /></a>
   <a href="https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme"><img src="https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db" alt="M8ven Score" width="245" height="20" /></a>
   <a href="https://github.com/hashgraph-online/hol-guard"><img src="https://img.shields.io/badge/HOL%20Guard-passing-00a67e" alt="HOL Guard Scanner" width="122" height="20" /></a>
+  <a href="https://hol.org/registry/plugins/magalz%2Fignis-swarm"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dmagalz%252Fignis-swarm%26metric%3Dverified" alt="HOL verified" width="97" height="20" /></a>
 </p>
 
 ---
@@ -41,7 +42,7 @@ Most multi-agent setups rely on verbose personas and hope the model remembers ev
 ## Prerequisites & Installation
 
 - **Google Antigravity** (App or `agy` CLI)
-- **Node.js `>= 22`** (powers the zero-dependency hooks and bundled MCP broker). CI runs Node 22 and 24 on Ubuntu and Windows, and Node 24 on macOS.
+- **Node.js `>= 22`** (powers the zero-dependency hooks and bundled MCP broker). CI runs Node 22, 24 and 26 on Ubuntu and Windows, and Node 24 on macOS.
 
 ### Install via Antigravity CLI
 

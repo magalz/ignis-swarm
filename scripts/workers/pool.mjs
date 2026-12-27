@@ -326,13 +326,13 @@ export class WorkerPool {
     };
   }
 
-  #preparePlanWorker({ task, choice, settings, permissionMode, isolation, sandbox }) {
+  #preparePlanWorker({ task, choice, permissionMode, isolation, sandbox }) {
     requirePlanLimits({ permissionMode, isolation, sandbox });
 
     return async () => {
       const status = await this.#trackClosing(this.#readClaude({ signal: this.#stopReads.signal }));
       this.#requireNotShuttingDown();
-      const { model, effort } = findPlanModel(choice, status, settings);
+      const { model, effort } = findPlanModel(choice, status, { allowExtraUsage: this.#allowsExtraUsage() });
       return {
         model,
         effort,
@@ -802,7 +802,7 @@ export class WorkerPool {
           await client.close();
         } catch {}
         worker.client = null;
-        throw new Error(safeMsg);
+        throw err instanceof WorkerError ? new WorkerError(err.kind, safeMsg) : new Error(safeMsg);
       }
     }
     if (worker.client !== client) {
