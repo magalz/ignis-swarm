@@ -481,6 +481,16 @@ describe("readClaudeStatus", () => {
     assert.deepEqual(temp.names().filter((name) => /^ignis-claude-(status|mcp)-/.test(name)), []);
   });
 
+  it("gives the reason failed, and does not throw, when the temp folder cannot be used", async (t) => {
+    const { dir, script } = fixture(t, {});
+    const missing = path.join(dir, "missing");
+    withIsolatedEnv(t, { TEMP: missing, TMP: missing, TMPDIR: missing });
+    const { available, reason, message, models } = await readClaudeStatus({ claudeCmd: script, timeoutMs: 5000 });
+    assert.deepEqual([available, reason, models], [false, "failed", []]);
+    assert.match(message, /ENOENT/);
+    assert.equal(tryRecord(dir), null);
+  });
+
   it("reads the handshake, never sends a message and never throws for an unhealthy CLI", async (t) => {
     const temp = ownTemp(t);
     withIsolatedEnv(t, temp.env);

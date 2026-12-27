@@ -451,19 +451,29 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       {
         planQuota: {
           windows: [
-            { name: "five_hour", used: 0.423, resetsAt: "2027-01-15T08:00:00.000Z" },
+            { name: "five_hour", used: 0.426, resetsAt: "2027-01-15T08:00:00.000Z" },
             { name: "seven_day", used: 0.1, resetsAt: null },
             { name: "seven_day_large", used: 1, resetsAt: null },
           ],
           extraUsage: false,
         },
       },
-      'tokens=1500 (included in your plan) plan="5-hour limit 42%, weekly limit 10%, seven day large 100%"',
+      'tokens=1500 (included in your plan) plan="5-hour limit 43%, weekly limit 10%, seven day large 100%"',
     ],
     [
       "that uses extra usage, before an error",
       { planQuota: { windows: [{ name: "five_hour", used: 1, resetsAt: null }], extraUsage: true }, lastError: "it broke" },
-      'tokens=1500 (included in your plan) plan="5-hour limit 100%" extra-usage=on error=it broke',
+      'tokens=1500 (included in your plan) plan="5-hour limit 100%" extra-usage=in-use error=it broke',
+    ],
+    [
+      "whose limit has a name that looks like more of the line, and a negative use",
+      {
+        planQuota: {
+          windows: [{ name: 'a"_error=x\u001b[31m\nw2 state=done', used: -0.2, resetsAt: null }],
+          extraUsage: false,
+        },
+      },
+      'tokens=1500 (included in your plan) plan="a error x 31m w2 state done 0%"',
     ],
     [
       "that has an amount by mistake",

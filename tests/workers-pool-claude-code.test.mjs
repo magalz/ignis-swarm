@@ -534,10 +534,27 @@ describe("a Claude Code worker in the pool", () => {
     const other = { ...STATUS, models: [{ id: "model-gone", label: "Gone", efforts: [], needsCredits: false }] };
     const h = setup(t, {}, { readClaude: async () => other });
     const reason = "Claude Code does not offer this model. Choose another model.";
-    assert.equal((await rejectionOf(h.spawn({ model: "model-gone" }))).message, reason);
+    const err = await rejectionOf(h.spawn({ model: "model-gone" }));
+    assert.equal(err.message, reason);
+    assert.ok(err instanceof WorkerError);
+    assert.equal(err.kind, "config");
     assert.equal((await h.pool.status({ id: "w1" })).lastError, reason);
     assert.deepEqual(h.errorPosts(), [reason]);
     assert.deepEqual(await h.errorEvents(), [reason]);
+  });
+
+  it("keeps the kind of a refused start, without the secrets of its text", async (t) => {
+    const secret = "invented-secret-value";
+    const start = async () => {
+      throw new WorkerError("validation", `refused with ${secret}`);
+    };
+    const acpFactory = () => ({ start, close: async () => {} });
+    const h = setup(t, {}, { env: { DEEPSEEK_API_KEY: secret }, ...keyWorkerParts({}), acpFactory });
+    const err = await rejectionOf(h.spawn({ provider: "deepseek", model: "deepseek-flash" }));
+    assert.ok(err instanceof WorkerError);
+    assert.equal(err.kind, "validation");
+    assert.match(err.message, /^refused with /);
+    assert.ok(!err.stack.includes(secret), "the secret was shown");
   });
 
   it("records the real reason once when the program ends during the start", async (t) => {

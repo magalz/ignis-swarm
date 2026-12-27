@@ -234,7 +234,8 @@ function planReport({ available, message, models }) {
   const { id, label } = CLAUDE_CODE;
   if (!available) return { id, label, source: null, error: message, models: [] };
   const unknown = { contextWindow: null, maxOutputTokens: null, prices: null };
-  return { id, label, source: "live", error: null, models: models.map((model) => usableSpec({ ...model, ...unknown })) };
+  const usable = models.filter((model) => MODEL_ID_RE.test(model.id)).map((model) => usableSpec({ ...model, ...unknown }));
+  return { id, label, source: "live", error: null, models: usable };
 }
 
 export async function readProviderModels({

@@ -917,23 +917,27 @@ process.stdin.prependListener("data", (chunk) => {
 });
 `;
 
-/** A daemon without any key, whose Claude Code is the fake one; that one writes "two" to app.txt on each message. */
-async function startPlanDaemon(t) {
-  const iso = isolatedEnv(Object.fromEntries(PROVIDER_KEY_NAMES.map((name) => [name, ""])));
+/** A daemon without any key, whose Claude Code is the fake one; that one writes "two" to app.txt on each message. `files` are more files of the repository. */
+async function startPlanDaemon(t, files = {}) {
   const workDir = mkTemp("ignis-workers-plan-");
-  fs.copyFileSync(FAKE_CLAUDE, path.join(workDir, "fake-claude.mjs"));
   const claude = path.join(workDir, "claude.mjs");
+  const iso = isolatedEnv({
+    ...Object.fromEntries(PROVIDER_KEY_NAMES.map((name) => [name, ""])),
+    IGNIS_CLAUDE_CMD: claude,
+    IGNIS_AGY_CMD: "ignis-missing-agy",
+  });
+  fs.copyFileSync(FAKE_CLAUDE, path.join(workDir, "fake-claude.mjs"));
   fs.writeFileSync(claude, CLAUDE_WITH_EDIT);
   const configure = (config) => {
     const turns = [{ lines: [PLAN_INIT, planQuotaLine("allowed", 0.5), planResult("Done.")] }];
     writeConfig(workDir, { models: PLAN_MODELS, turns, ...config });
   };
   configure({});
-  const repo = initGitRepo(path.join(workDir, "repo"), { env: iso.env, files: { "app.txt": "one\n" } });
+  const repo = initGitRepo(path.join(workDir, "repo"), { env: iso.env, files: { "app.txt": "one\n", ...files } });
   const saveWorkers = (workers) => saveOnboardingState(iso.dirs.brokerData, { workers: { enabled: true, maxWorkers: 4, ...workers } });
   saveWorkers({});
 
-  const { child, getStderr } = startDaemonHarness(iso, workDir, { IGNIS_CLAUDE_CMD: claude, IGNIS_AGY_CMD: "ignis-missing-agy" });
+  const { child, getStderr } = startDaemonHarness(iso, workDir, {});
   t.after(async () => {
     child.kill("SIGKILL");
     await waitFor(() => child.exitCode !== null || child.signalCode !== null, 5_000);
@@ -1031,6 +1035,16 @@ test("the user of the CLI and of the MCP tool reads why Claude Code cannot run, 
     assert.equal(tool.isError, true);
     assert.ok(tool.text.includes(message), tool.text);
   }
+  await h.shutdown();
+});
+
+test("a login that ends between the check and the start of the worker is a refusal with its reason", { timeout: 60_000 }, async (t) => {
+  const signedOut = JSON.stringify({ account: { tokenSource: "none", apiProvider: "firstParty" } });
+  const h = await startPlanDaemon(t, { ".fake-claude.json": signedOut });
+  const res = await h.cli("spawn", "--id", "w1", "--task", "x", "--provider", "claude-code", "--model", "model-fast", "--cwd", h.repo);
+  const error = "Claude Code is not signed in. Run `claude` in a terminal and sign in.";
+  assert.deepEqual([res.status, res.stderr.trim()], [1, `error: HTTP 400: ${JSON.stringify({ error })}`]);
+  assert.equal(JSON.parse((await h.tool("worker_status", { id: "w1" })).text).state, "error", "the first check did not pass");
   await h.shutdown();
 });
 

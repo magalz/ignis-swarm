@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { listServer, mk } from "./helpers.mjs";
+import { withIsolatedEnv } from "./helpers/claude-setup.mjs";
 import { checkProviderSteps, findWorkerModel, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
 
@@ -252,6 +253,37 @@ test("a report of every provider has Claude Code last, and reads it side by side
     ["openrouter", "live", [SPEC.id]],
     ["claude-code", "live", ["model-fast", "model-paid"]],
   ]);
+});
+
+test("the list of a provider with a key does not start Claude Code", async (t) => {
+  const report = await readProviderModels({
+    home: mk(t, "ignis-models-"),
+    env: { OPENROUTER_API_KEY: KEY },
+    provider: "openrouter",
+    listModels: async () => listOf(SPEC),
+    readClaude: () => assert.fail("Claude Code was started"),
+  });
+  assert.deepEqual(report.map(({ id }) => id), ["openrouter"]);
+});
+
+test("a temp folder that cannot be used does not cost the lists of the other providers", async (t) => {
+  const home = mk(t, "ignis-models-");
+  const missing = path.join(home, "missing");
+  withIsolatedEnv(t, { TEMP: missing, TMP: missing, TMPDIR: missing, IGNIS_CLAUDE_CMD: "ignis-missing-claude" });
+  const report = await readProviderModels({ home, env: { OPENROUTER_API_KEY: KEY }, listModels: async () => listOf(SPEC) });
+  assert.deepEqual(report.map(({ id, source }) => [id, source]), [["openrouter", "live"], ["claude-code", null]]);
+});
+
+test("a model of Claude Code with an id that no spawn accepts is left out", async (t) => {
+  const [model] = PLAN_STATUS.models;
+  const models = [{ ...model, id: "a\u001b[31m\nb" }, model, { ...model, id: "a b" }];
+  const [{ models: listed }] = await readProviderModels({
+    home: mk(t, "ignis-models-"),
+    env: {},
+    provider: "claude-code",
+    readClaude: async () => ({ ...PLAN_STATUS, models }),
+  });
+  assert.deepEqual(listed.map(({ id }) => id), ["model-fast"]);
 });
 
 test("a report of every provider needs no key when Claude Code can be used", async (t) => {

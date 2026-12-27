@@ -802,7 +802,7 @@ export class WorkerPool {
           await client.close();
         } catch {}
         worker.client = null;
-        throw new Error(safeMsg);
+        throw err instanceof WorkerError ? new WorkerError(err.kind, safeMsg) : new Error(safeMsg);
       }
     }
     if (worker.client !== client) {
