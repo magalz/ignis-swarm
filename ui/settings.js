@@ -254,7 +254,7 @@
       const path = keyLikePath(patch, "");
       if (path) {
         const err = new Error(path + " looks like a key, so nothing was sent. A key goes only in the field of its provider.");
-        err.isUnsent = true;
+        err.isRefusal = true;
         throw err;
       }
       const answer = await panel.callSettings("save", { patch }, SAVE_TIMEOUT_MS);
@@ -1051,6 +1051,24 @@
     }
   }
 
+  function showsExtraUsage(provider) {
+    return store.usesPlan(provider) || base.workers.allowExtraUsage === true || isUnsureField("allowExtraUsage");
+  }
+
+  function savedOfHidden(provider) {
+    return {
+      ...(store.usesPlan(provider) && !isUnsureField("sandbox") && { sandbox: base.workers.sandbox }),
+      ...(!showsExtraUsage(provider) && { allowExtraUsage: base.workers.allowExtraUsage }),
+    };
+  }
+
+  function settle() {
+    const isMade = Object.entries(unsure).every(([key, fields]) =>
+      Object.entries(fields).every(([name, values]) => values.every((value) => isSame(base[key][name], value))),
+    );
+    if (isMade) unsure = {};
+  }
+
   function rebase(settings) {
     const next = draftOf(settings);
     const isTouched = (name) => isUnsureField(name) || !isSame(draft.workers[name], base.workers[name]);
@@ -1058,8 +1076,11 @@
     const kept = Object.keys(draft.workers).filter((name) => (CHOICE_NAMES.includes(name) ? isNewChoice : isTouched(name)));
     const merged = Object.fromEntries(DRAFT_KEYS.map((key) => [key, isChanged(key) ? draft[key] : next[key]]));
     merged.workers = { ...next.workers, ...Object.fromEntries(kept.map((name) => [name, draft.workers[name]])) };
+    const hadExtraUsage = showsExtraUsage(draft.workers.provider);
     base = next;
-    if (isSame(merged, draft)) return;
+    settle();
+    Object.assign(merged.workers, savedOfHidden(merged.workers.provider));
+    if (isSame(merged, draft) && showsExtraUsage(draft.workers.provider) === hadExtraUsage) return;
     draft = JSON.parse(JSON.stringify(merged));
     renderDraft();
   }
@@ -1067,29 +1088,33 @@
   async function readAgain() {
     const answer = await panel.callSettings("read", {}).catch(() => null);
     if (!answer?.settings) return false;
+    const { brokerManagedServers } = store.data.settings;
     store.patchData({ settings: answer.settings });
+    updateCode();
+    if (!isSame(answer.settings.brokerManagedServers, brokerManagedServers)) updateManaged();
     rebase(answer.settings);
-    const isMade = Object.entries(unsure).every(([key, fields]) =>
-      Object.entries(fields).every(([name, value]) => isSame(base[key][name], value)),
-    );
-    if (isMade) unsure = {};
     return true;
   }
 
   async function settleFailure(err, patch) {
-    const before = unsure;
-    unsure = { ...before };
-    for (const [key, fields] of Object.entries(patch)) unsure[key] = { ...before[key], ...fields };
-    const isRead = await readAgain();
-    if (!isUnsure()) return "The settings were read again: the change is saved.";
-    if (isRead && !err.timedOut) unsure = before;
-    return null;
+    if (!err.isRefusal) {
+      for (const [key, fields] of Object.entries(patch)) {
+        unsure[key] ??= {};
+        for (const [name, value] of Object.entries(fields)) unsure[key][name] = [...(unsure[key][name] ?? []), value];
+      }
+    }
+    await readAgain();
+    return err.isRefusal || isUnsure() ? null : "The settings were read again: the change is saved.";
   }
 
   async function discard() {
     if (isUnsure()) {
       settingsRoot.inert = true;
-      await readAgain();
+      if (await readAgain()) {
+        const values = unsure.workers?.allowExtraUsage;
+        unsure = values ? { workers: { allowExtraUsage: values } } : {};
+        settle();
+      }
       settingsRoot.inert = false;
     }
     draft = draftOf(base);
@@ -1115,7 +1140,7 @@
       report = { lines: ["Saved.", ...notices] };
     } catch (err) {
       const text = changeErrorText(err);
-      const outcome = err.isUnsent ? null : await settleFailure(err, patch);
+      const outcome = await settleFailure(err, patch);
       const named = NAMED_KEY.exec(text);
       const id = named && Object.keys(SECTION_KEYS).find((section) => SECTION_KEYS[section].includes(named[1]));
       if (id) say(errors[id], [text], true);
@@ -1217,6 +1242,7 @@
 
   let updateWorkersKey = () => {};
   let updateManaged = () => {};
+  let updateCode = () => {};
   let isCodeBusy = false;
 
   function workersSection() {
@@ -1248,8 +1274,6 @@
           : []),
       );
     }
-
-    const showsExtraUsage = (id) => store.usesPlan(id) || base.workers.allowExtraUsage === true || isUnsureField("allowExtraUsage");
 
     function renderLimits() {
       const usesPlan = store.usesPlan(workers.provider);
@@ -1317,8 +1341,7 @@
             provider: id || null,
             defaultModel: saved ? base.workers.defaultModel : null,
             defaultEffort: saved ? base.workers.defaultEffort : null,
-            ...(store.usesPlan(id) && { sandbox: base.workers.sandbox }),
-            ...(!showsExtraUsage(id) && { allowExtraUsage: base.workers.allowExtraUsage }),
+            ...savedOfHidden(id),
           });
           renderProvider();
         },
@@ -1579,6 +1602,7 @@
       change.disabled = isOn;
     }
 
+    updateCode = renderState;
     renderState();
     return [state, el("div", { className: "settings-actions" }, [change]), result, area];
   }
