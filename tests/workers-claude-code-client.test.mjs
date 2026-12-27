@@ -539,6 +539,23 @@ describe("ClaudeCodeWorkerClient", () => {
     assert.deepEqual(events.filter(({ type }) => type !== "usage"), []);
   });
 
+  it("shows a tool result after the init and between turns, but not in a turn before its init, and goes on", async (t) => {
+    withIsolatedEnv(t);
+    const turn = (name) => [toolResult(`${name}-early`, "Unchecked."), initLine(), toolResult(`${name}-checked`, "Fine."), resultLine({ result: name })];
+    const { client, events, exits } = setup(t, {
+      turns: [{ lines: [...turn("first"), toolResult("between", "Late."), rateLimit(quotaInfo())] }, { lines: turn("second") }],
+    });
+    await client.start();
+    assert.equal((await client.prompt("one")).text, "first");
+    await waitUntil("the late lines", () => events.some(({ type }) => type === "info"), 5000);
+    assert.equal((await client.prompt("two")).text, "second");
+    assert.deepEqual(
+      events.filter(({ type }) => type === "tool_update").map(({ data }) => data.toolCallId),
+      ["first-checked", "between", "second-checked"],
+    );
+    assert.deepEqual(exits, []);
+  });
+
   it("ends with limits when a turn without init reports an error in a message and then succeeds", async (t) => {
     withIsolatedEnv(t);
     const lines = [{ ...assistantText("msg-1", "Unchecked."), error: "server_error" }, resultLine({ result: "Unchecked." })];
