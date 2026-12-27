@@ -25,7 +25,7 @@ const SIGNED_OUT = { available: false, reason: "signed_out", message: "Claude Co
 const EXTRA_USAGE_NOTICE =
   "Claude Code workers may now go on past the limits of your plan. Your Claude account pays for that extra usage.";
 const CHOICE = { provider: "claude-code", defaultModel: "model-fast", defaultEffort: "low" };
-const TURNED_OFF = "Extra usage was turned off while this was being saved. Check the settings and save again.";
+const CHANGED_MEANWHILE = "The settings changed while this was being saved, so nothing was saved. Check them and save again.";
 const ONLY_IN_PANEL = "Extra usage can be turned on only in Settings of the panel. Nothing was changed.";
 
 /** The settings of a user in folders of their own, saved as the panel does; `reads` counts how often Claude Code was asked. */
@@ -149,24 +149,69 @@ describe("saving the choice of Claude Code", () => {
       },
     });
     await assert.rejects(async () => h.save({ defaultModel: "model-plain", defaultEffort: null, allowExtraUsage: true }), {
-      message: TURNED_OFF,
+      message: CHANGED_MEANWHILE,
     });
     assert.equal(h.onDisk(), afterOther);
     assert.equal(h.workers().allowExtraUsage, false);
   });
 
-  it("saves the option that it turns on itself, and a choice without the option when another writer turned it off", async (t) => {
+  for (const [name, other] of [
+    ["a save of the panel that keeps extra usage off", (h) => h.save({ allowExtraUsage: false })],
+    ["a save of the command line that keeps extra usage off", (h) => h.save({ allowExtraUsage: false }, { canAllowExtraUsage: undefined })],
+    ["a save of other settings", (h) => h.save({ maxWorkers: 2 })],
+    ["a file that is gone", (h) => fs.rmSync(onboardingPath(h.dataDir))],
+  ]) {
+    it(`does not turn extra usage on after ${name} during the read`, async (t) => {
+      const file = () => (fs.existsSync(onboardingPath(h.dataDir)) ? h.onDisk() : null);
+      let afterOther;
+      const h = setup(t, {
+        workers: { provider: "deepseek", defaultModel: "deepseek-flash" },
+        readClaude: async () => {
+          await other(h);
+          afterOther = file();
+          return STATUS;
+        },
+      });
+      await assert.rejects(async () => h.save({ ...CHOICE, allowExtraUsage: true }), { message: CHANGED_MEANWHILE });
+      assert.equal(file(), afterOther);
+      assert.equal(h.workers().allowExtraUsage, false);
+    });
+  }
+
+  it("does not turn extra usage on when the first settings file appears during the read", async (t) => {
     const h = setup(t, {
-      workers: { provider: "deepseek", defaultModel: "deepseek-flash" },
       readClaude: async () => {
         saveOnboardingState(h.dataDir, { workers: { allowExtraUsage: false } });
         return STATUS;
       },
     });
-    await h.save({ ...CHOICE, allowExtraUsage: true });
-    assert.equal(h.workers().allowExtraUsage, true);
-    await h.save({ defaultEffort: "high" });
-    assert.deepEqual([h.workers().defaultEffort, h.workers().allowExtraUsage], ["high", false]);
+    fs.rmSync(onboardingPath(h.dataDir));
+    await assert.rejects(async () => h.save({ ...CHOICE, allowExtraUsage: true }), { message: CHANGED_MEANWHILE });
+    assert.deepEqual([h.workers().provider, h.workers().allowExtraUsage], ["deepseek", false]);
+  });
+
+  it("turns extra usage on when nothing else was saved, with and without a settings file at the start", async (t) => {
+    for (const hasFile of [true, false]) {
+      const h = setup(t);
+      if (!hasFile) fs.rmSync(onboardingPath(h.dataDir));
+      const { notices } = await h.save({ ...CHOICE, allowExtraUsage: true });
+      assert.deepEqual([h.reads(), h.workers().allowExtraUsage, notices], [1, true, [EXTRA_USAGE_NOTICE]]);
+    }
+  });
+
+  it("saves a choice that does not turn extra usage on, whatever else was saved during the read", async (t) => {
+    for (const patch of [{ defaultEffort: "high" }, { defaultEffort: "high", allowExtraUsage: false }]) {
+      const h = setup(t, {
+        workers: CHOICE,
+        readClaude: async () => {
+          saveOnboardingState(h.dataDir, { workers: { maxWorkers: 2 } });
+          return STATUS;
+        },
+      });
+      await h.save(patch);
+      const { defaultEffort, maxWorkers, allowExtraUsage } = h.workers();
+      assert.deepEqual([defaultEffort, maxWorkers, allowExtraUsage], ["high", 2, false]);
+    }
   });
 
   it("checks a change of the provider alone, with the same model and effort", async (t) => {
@@ -229,7 +274,7 @@ describe("saving with a review step whose model list is read, while another writ
   ]) {
     it(`does not turn it on again, ${name}`, async (t) => {
       const h = setupWithList(t, true);
-      await assert.rejects(async () => h.save(patch), { message: TURNED_OFF });
+      await assert.rejects(async () => h.save(patch), { message: CHANGED_MEANWHILE });
       assert.notEqual(h.afterOther(), null);
       assert.equal(h.onDisk(), h.afterOther());
       assert.equal(h.workers().allowExtraUsage, false);
@@ -237,10 +282,10 @@ describe("saving with a review step whose model list is read, while another writ
     });
   }
 
-  it("saves the option that it turns on itself, and a save without the option", async (t) => {
+  it("does not turn on an option that the other writer keeps off, and saves other settings", async (t) => {
     const turnsOn = setupWithList(t, false);
-    await turnsOn.save({ allowExtraUsage: true });
-    assert.equal(turnsOn.workers().allowExtraUsage, true);
+    await assert.rejects(async () => turnsOn.save({ allowExtraUsage: true }), { message: CHANGED_MEANWHILE });
+    assert.equal(turnsOn.onDisk(), turnsOn.afterOther());
 
     const other = setupWithList(t, true);
     await other.save({ maxWorkers: 2 });
