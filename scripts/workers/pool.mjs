@@ -218,6 +218,10 @@ export class WorkerPool {
     return closing;
   }
 
+  #closeClient(client) {
+    this.#trackClosing(Promise.resolve().then(() => client.close()));
+  }
+
   #requireNotShuttingDown() {
     if (this.#shuttingDown) {
       throw new WorkerError("conflict", "The broker is stopping and starts no worker");
@@ -595,6 +599,7 @@ export class WorkerPool {
           const message = this.#redact(err instanceof Error ? err.message : String(err));
           if (worker.state !== "error") this.#pushPost(worker, "error", message);
           this.#failWorker(worker, message);
+          this.#closeClient(worker.client);
         }
         throw err;
       })
@@ -764,7 +769,7 @@ export class WorkerPool {
           this.#closeRoute(worker.routeToken);
           worker.shownDiff = null;
           this.#releaseHeldText(worker);
-          if (worker.state === "stopped" || (worker.state === "error" && !info?.error)) return;
+          if (worker.state === "stopped" || worker.state === "error") return;
           const err = info?.error;
           if (err || (info?.code !== 0 && info?.code !== null && info?.code !== undefined)) {
             const msg = this.#redact(
@@ -1017,9 +1022,7 @@ export class WorkerPool {
       }
       const client = worker.client;
       worker.client = null;
-      if (client) {
-        this.#trackClosing(Promise.resolve().then(() => client.close()));
-      }
+      if (client) this.#closeClient(client);
     }
     await Promise.allSettled(this.#closings);
 
