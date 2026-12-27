@@ -22,7 +22,7 @@ import {
   validateWorkerId,
   validateWorkerProvider,
 } from "./constants.mjs";
-import { READY_PROVIDER_IDS } from "./providers/index.mjs";
+import { WORKER_PROVIDER_IDS } from "./providers/index.mjs";
 import { cancelReviewRun } from "./review-runs.mjs";
 
 const POSTS_DESCRIPTION =
@@ -279,7 +279,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_spawn",
       description:
-        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task.",
+        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task. The provider claude-code runs Claude Code on the Claude plan of the user: only with accept-edits in a worktree, and with no terminal, so run the checks yourself.",
       inputSchema: {
         type: "object",
         properties: {
@@ -287,9 +287,9 @@ export function workerToolsCatalog() {
           task: { type: "string", description: "Initial task prompt for the worker." },
           provider: {
             type: "string",
-            enum: [...READY_PROVIDER_IDS],
+            enum: [...WORKER_PROVIDER_IDS],
             description:
-              "Provider of the model. Defaults to deepseek for deepseek-flash and deepseek-v4-pro, and to the provider saved in /ignis-onboarding for every other model.",
+              "Provider of the model. Defaults to deepseek for deepseek-flash and deepseek-v4-pro, and to the provider saved in /ignis-onboarding for every other model. claude-code uses the Claude plan of the user and needs no key.",
           },
           model: {
             type: "string",
@@ -305,16 +305,16 @@ export function workerToolsCatalog() {
           isolation: {
             type: "string",
             enum: [...VALID_ISOLATION_MODES],
-            description: "Workspace isolation mode.",
+            description: "Workspace isolation mode. claude-code runs only in a worktree.",
           },
           permissionMode: {
             type: "string",
             enum: [...VALID_PERMISSION_MODES],
-            description: "ACP permission mode.",
+            description: "Permission mode. claude-code runs only with accept-edits.",
           },
           sandbox: {
             type: "boolean",
-            description: "Enable OS sandbox for ACP worker. Defaults to the choice saved in /ignis-onboarding.",
+            description: "Enable OS sandbox for ACP worker. Defaults to the choice saved in /ignis-onboarding. Not for claude-code, which has no terminal.",
           },
           wait: { type: "boolean", description: "Wait for the initial turn to complete." },
         },

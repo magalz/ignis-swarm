@@ -24,6 +24,11 @@ const BROKER_ENTRY_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url
 
 const MAX_NAMED_SUBMODULES = 20;
 
+const LIMIT_NAMES = new Map([
+  ["five_hour", "5-hour limit"],
+  ["seven_day", "weekly limit"],
+]);
+
 const BOOLEAN_FLAGS = new Set([
   "json",
   "check",
@@ -114,6 +119,20 @@ async function postWorkerDaemon(home, dataDir, endpoint, body) {
   return resp.json();
 }
 
+function costText({ billing, usage }) {
+  if (billing === "plan") return " (included in your plan)";
+  if (typeof usage.estimatedCostUsd !== "number") return "";
+  return ` (${usage.costIncomplete ? "at least " : "~"}$${usage.estimatedCostUsd.toFixed(4)})`;
+}
+
+function planQuotaParts({ windows, extraUsage }) {
+  const limits = windows.map(({ name, used }) => {
+    const shown = LIMIT_NAMES.get(name) ?? name.replace(/[\W_]+/g, " ").trim();
+    return `${shown} ${Math.max(0, Math.round(used * 100))}%`;
+  });
+  return [...(limits.length > 0 ? [`plan="${limits.join(", ")}"`] : []), ...(extraUsage ? ["extra-usage=in-use"] : [])];
+}
+
 function formatWorkerLine(worker) {
   const parts = [
     `${worker.id}`,
@@ -125,12 +144,9 @@ function formatWorkerLine(worker) {
   if (typeof worker.turns === "number") parts.push(`turns=${worker.turns}`);
   if (typeof worker.filesChanged === "number") parts.push(`files=${worker.filesChanged}`);
   if (worker.usage && typeof worker.usage.totalTokens === "number") {
-    const cost =
-      typeof worker.usage.estimatedCostUsd === "number"
-        ? ` (${worker.usage.costIncomplete ? "at least " : "~"}$${worker.usage.estimatedCostUsd.toFixed(4)})`
-        : "";
-    parts.push(`tokens=${worker.usage.totalTokens}${cost}`);
+    parts.push(`tokens=${worker.usage.totalTokens}${costText(worker)}`);
   }
+  if (worker.planQuota) parts.push(...planQuotaParts(worker.planQuota));
   if (worker.lastError) parts.push(`error=${worker.lastError}`);
   if (worker.worktreeError) parts.push(`(worktree not removed: ${worker.worktreeError})`);
   return parts.join(" ");
@@ -373,6 +389,7 @@ const USAGE_TEXT = [
   "  gateway [--port 0] [--dry-run] [--json]",
   "  status  [--id <id>] [--diff] [--json]",
   "  spawn   --id <id> --task <text> [--provider <provider>] [--model <model>] [--effort <level>] [--cwd <dir>] [--isolation worktree|shared] [--permission-mode accept-edits|sandbox|full] [--no-sandbox] [--wait] [--json]",
+  "          --provider claude-code runs Claude Code on your Claude plan: only accept-edits in a worktree, no sandbox and no terminal, so run the checks yourself",
   "  send    --id <id> --message <text> [--wait] [--json]",
   "  cancel  --id <id> [--json]   (fails when no turn is running)",
   "  diff    --id <id> [--mode diff|check|apply] [--json]",
@@ -380,7 +397,7 @@ const USAGE_TEXT = [
   "  key     set <provider>   (asks for the key; only in a terminal of your own)",
   "  key     status [<provider>] [--check] [--json]",
   "  key     remove <provider>",
-  "  models  [--provider <provider>] [--json]   (the models of every provider with a key)",
+  "  models  [--provider <provider>] [--json]   (the models of every provider with a key, and of Claude Code)",
 ].join("\n");
 
 export async function runCli(argv = process.argv.slice(2)) {

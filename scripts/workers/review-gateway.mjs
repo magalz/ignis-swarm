@@ -8,6 +8,7 @@ import {
 } from "./constants.mjs";
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import { findWorkerModel, listProviderModels, requireProviderKey } from "./provider-models.mjs";
+import { PROVIDERS } from "./providers/index.mjs";
 
 export async function openReviewGateway({
   step,
@@ -17,7 +18,7 @@ export async function openReviewGateway({
   createGateway = (options) => new DeepSeekGateway(options),
   now = () => new Date(),
 }) {
-  const provider = validateWorkerProvider(step.provider);
+  const provider = validateWorkerProvider(step.provider, PROVIDERS);
   const apiKey = requireProviderKey(provider, home, env);
   const choice = { provider, model: step.model, effort: step.effort ?? undefined };
 

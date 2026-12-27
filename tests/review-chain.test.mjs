@@ -514,6 +514,11 @@ for (const [label, step, error] of [
     `step.provider must be one of claude, codex, agy, ${READY_PROVIDER_IDS.join(", ")}`,
   ],
   [
+    "Claude Code, which only runs workers",
+    { ...FLASH_STEP, provider: "claude-code" },
+    "step.provider must be one of claude, codex, agy, deepseek, openrouter, opencode, commandcode, anthropic",
+  ],
+  [
     "agy and an id that only a provider step may have",
     { provider: "agy", model: "~maker/model" },
     `step.model must match ${MODEL_SLUG_RE}`,

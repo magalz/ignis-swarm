@@ -34,7 +34,7 @@ import {
   VALID_WORKER_MODELS,
   resolveProviderKey,
 } from "../scripts/workers/constants.mjs";
-import { providerOf } from "../scripts/workers/providers/index.mjs";
+import { CLAUDE_CODE, providerOf } from "../scripts/workers/providers/index.mjs";
 import { isHeadlessReviewSession, isInteractiveUserSession, readStdin, resolveWorkspace } from "./lib.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -426,6 +426,13 @@ export function buildWorkersNotice(workers, env = process.env, homeDir = brokerH
   const provider = savedProvider ?? (VALID_WORKER_MODELS.has(defaultModel) ? "deepseek" : null);
   if (provider === null) {
     return `[ignis-swarm][Workers] enabled (provider=none, ${details}). No provider is saved for this model; tell the user to choose one with /ignis-onboarding. ${board}`;
+  }
+  if (provider === CLAUDE_CODE.id) {
+    const extraUsage = workers.allowExtraUsage === true ? "on" : "off";
+    return (
+      `[ignis-swarm][Workers] enabled (provider=${CLAUDE_CODE.label}, extraUsage=${extraUsage}, ${details}). ` +
+      `These workers edit files in a worktree of their own and have no terminal: run the checks yourself. ${board}`
+    );
   }
   const { label } = providerOf(provider);
   if (resolveProviderKey(provider, homeDir, env) !== null) {

@@ -8,7 +8,8 @@ import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
-import { removeTree } from "./helpers.mjs";
+import { mk, removeTree } from "./helpers.mjs";
+import { FAKE_CLAUDE, recordPath, withIsolatedEnv, writeConfig } from "./helpers/claude-setup.mjs";
 
 function makeTempDir(prefix = "ignis-board-agg-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -529,10 +530,11 @@ describe("BoardAggregator", () => {
 
 describe("BoardAggregator worker costs", () => {
   const boardOf = (...usages) =>
+    boardOfWorkers(usages.map((usage, n) => ({ id: `w${n}`, state: "waiting", usage: { totalTokens: 10, ...usage } })));
+
+  const boardOfWorkers = (workers) =>
     new BoardAggregator({
-      workerPool: createFakeWorkerPool({
-        workers: usages.map((usage, n) => ({ id: `w${n}`, state: "waiting", usage: { totalTokens: 10, ...usage } })),
-      }),
+      workerPool: createFakeWorkerPool({ workers }),
       home: os.tmpdir(),
       dataDir: os.tmpdir(),
       env: {},
@@ -560,6 +562,34 @@ describe("BoardAggregator worker costs", () => {
     );
     assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [0.75, true]);
     assert.deepEqual(workers.slice(0, 2).map((w) => w.usage.costIncomplete), [true, false]);
+  });
+
+  const workerOf = (id, billing, estimatedCostUsd, costIncomplete = false) => ({
+    id,
+    state: "waiting",
+    ...(billing ? { billing } : {}),
+    usage: { totalTokens: 10, estimatedCostUsd, costIncomplete },
+  });
+
+  for (const [label, workers, total, costIncomplete] of [
+    ["exactly the paid cost beside a plan worker", [workerOf("w0", "plan", null), workerOf("w1", "key", 0.25)], 0.25, false],
+    ["null and complete with only plan workers", [workerOf("w0", "plan", null), workerOf("w1", "plan", null)], null, false],
+    ["incomplete when the paid one beside a plan worker is", [workerOf("w0", "plan", null), workerOf("w1", "key", 0.25, true)], 0.25, true],
+    ["null and incomplete when the paid one beside a plan worker has no known cost", [workerOf("w0", "plan", null), workerOf("w1", "key", null)], null, true],
+    ["those of paid workers when an older broker names no billing", [workerOf("w0", null, 0.25), workerOf("w1", null, null)], 0.25, true],
+  ]) {
+    it(`totals are ${label}`, async () => {
+      const { totals } = await boardOfWorkers(workers);
+      assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete, totals.totalTokens], [total, costIncomplete, 20]);
+    });
+  }
+
+  it("names the provider of a plan worker, and passes on its billing and its quota", async () => {
+    const planQuota = { windows: [{ name: "five_hour", used: 0.42, resetsAt: "2026-01-05T15:00:00.000Z" }], extraUsage: false };
+    const { workers } = await boardOfWorkers([{ ...workerOf("w0", "plan", null), provider: "claude-code", planQuota }]);
+    const [worker] = workers;
+    assert.deepEqual([worker.source, worker.providerLabel, worker.billing], ["deepseek", "Claude Code (your plan)", "plan"]);
+    assert.deepEqual(worker.planQuota, planQuota);
   });
 });
 
@@ -613,6 +643,16 @@ describe("BoardAggregator worker setup", () => {
       { stored: saved({ enabled: true }), env: { [KEYS.commandcode]: secret } },
       ["ready", null],
     ],
+    [
+      "ready on Claude Code without any key",
+      { stored: saved({ enabled: true, provider: "claude-code", defaultModel: "model-fast" }) },
+      ["ready", "claude-code"],
+    ],
+    [
+      "off on Claude Code when the workers are off",
+      { stored: saved({ enabled: false, provider: "claude-code", defaultModel: "model-fast" }) },
+      ["off", "claude-code"],
+    ],
     ["unknown when the settings cannot be read", { stored: "{", env: { [KEYS.deepseek]: secret } }, [null, null]],
   ]) {
     it(`is ${label}`, async (t) => {
@@ -623,6 +663,17 @@ describe("BoardAggregator worker setup", () => {
       assert.equal(snap.workersKeyCommand, setup === "missing_key" ? command : null);
     });
   }
+
+  it("starts no program for the saved choice of Claude Code", async (t) => {
+    const bin = mk(t, "ignis-board-claude-");
+    const script = path.join(bin, "claude.mjs");
+    fs.copyFileSync(FAKE_CLAUDE, script);
+    writeConfig(bin, {});
+    withIsolatedEnv(t, { IGNIS_CLAUDE_CMD: script });
+    const { workersSetup } = await setupOf(t, { stored: saved({ enabled: true, provider: "claude-code", defaultModel: "model-fast" }) });
+    assert.equal(workersSetup, "ready");
+    assert.equal(fs.existsSync(recordPath(bin)), false);
+  });
 
   it("names the provider of each worker by its label and keeps the source, the model and the effort", async (t) => {
     const { workers } = await setupOf(t, {

@@ -34,6 +34,7 @@
     [/\bworkers\.(enabled|maxWorkers|sandbox)\b/, "workers"],
     [/\bexecutionModes\b/, "modes"],
     [/\bupdateAlerts\b/, "updates"],
+    [/\bneeds usage credits\b|\bhas no (model|effort) "|\bhas no known effort levels\b/, "model"],
   ];
 
   function button(text, onClick, { className = "btn", label } = {}) {
@@ -65,11 +66,11 @@
   }
 
   function providerOf(id) {
-    return store.data.providers.find((provider) => provider.id === id);
+    return store.workerProviders().find((provider) => provider.id === id);
   }
 
-  function hasKey(id) {
-    return providerOf(id).key !== "none";
+  function lacksKey(id) {
+    return providerOf(id).key === "none";
   }
 
   function stepText({ provider, model, effort }) {
@@ -427,7 +428,7 @@
 
     function workersBody() {
       const { node, fill } = foundArea(({ clis, agy }) => [
-        !clis.agy && "Antigravity (agy) was not found on this computer. Workers need it.",
+        !clis.agy && "Antigravity (agy) was not found on this computer. Workers need it" + (offersPlan() ? ", except the ones on Claude Code." : "."),
         agy.workerNotice,
       ]);
       const options = [
@@ -438,10 +439,12 @@
     }
 
     function providerBody() {
-      const options = store.data.providers.map(({ id, label, key }) => ({
+      const options = store.workerProviders().map(({ id, label, key }) => ({
         value: id,
         label,
-        hint: [KEY_STATES[key] + ".", PROVIDER_NOTES[id]].filter(Boolean).join(" "),
+        hint: store.usesPlan(id)
+          ? "No key needed. It uses the Claude Code of this computer, with your sign-in."
+          : [KEY_STATES[key] + ".", PROVIDER_NOTES[id]].filter(Boolean).join(" "),
       }));
       const onChange = (id) => {
         const isSaved = saved.completed && id === saved.workers.provider;
@@ -457,7 +460,7 @@
       const provider = providerOf(answers.provider);
       shownKeys.add(provider.id);
       const form = () => keyForm({ provider, onChange: refresh, onBusy: setBusy });
-      return { nodes: [hasKey(provider.id) ? paragraph(provider.label + " has a key.") : form()] };
+      return { nodes: [lacksKey(provider.id) ? form() : paragraph(provider.label + " has a key.")] };
     }
 
     function modelBody() {
@@ -466,7 +469,7 @@
         Object.assign(answers, chosen);
         refresh();
       };
-      if (hasKey(provider)) {
+      if (!lacksKey(provider)) {
         return { nodes: [modelPicker({ providerId: provider, model, effort, needsEffort: false, onChange: change })] };
       }
       const pick = (id) => change({ model: id, effort: null });
@@ -597,6 +600,15 @@
 
     const always = () => true;
     const usesWorkers = () => answers.workers === true;
+    const offersPlan = () => store.workerProviders().some(({ id }) => store.usesPlan(id));
+    const extraUsageLine = () =>
+      saved.workers.allowExtraUsage === true
+        ? "Extra usage is on, as you saved it: a worker goes on past the limits of your plan, and your Claude account pays for it. You can change it in Settings."
+        : "Extra usage is off: a worker stops when the limits of your plan are reached. You can change it in Settings.";
+    const effortLine = () => {
+      if (store.usesPlan(answers.provider)) return "A higher effort thinks longer and uses more of your plan.";
+      return lacksKey(answers.provider) ? "With a key you can also choose an effort level, in Settings." : "A higher effort thinks longer and costs more.";
+    };
     const STEPS = [
       {
         id: "welcome",
@@ -639,6 +651,7 @@
           "Extra agents that run Antigravity (agy) with a model of another provider.",
           "The provider bills your own key. The panel shows an estimated cost when the prices are known.",
           "Ignis does not read your Antigravity sign-in.",
+          offersPlan() && "They can also run Claude Code on your Claude plan, without a key.",
         ],
         body: workersBody,
         isDone: () => answers.workers !== undefined,
@@ -648,7 +661,10 @@
         id: "provider",
         name: "Provider",
         title: "Provider",
-        lines: () => ["The workers use the models of this provider.", "It bills your own key, under its own terms."],
+        lines: () => [
+          "The workers use the models of this provider.",
+          store.usesPlan(answers.provider) ? "The usage counts against your Claude plan." : "It bills your own key, under its own terms.",
+        ],
         applies: usesWorkers,
         body: providerBody,
         isDone: () => Boolean(answers.provider),
@@ -659,20 +675,20 @@
         name: "Key",
         title: () => "Key for " + providerOf(answers.provider).label,
         lines: () =>
-          hasKey(answers.provider)
-            ? ["You can replace or remove this key in Settings."]
-            : ["No worker can start until a key is saved.", "You can also add it later in Settings."],
-        applies: () => usesWorkers() && Boolean(answers.provider) && (!hasKey(answers.provider) || shownKeys.has(answers.provider)),
+          lacksKey(answers.provider)
+            ? ["No worker can start until a key is saved.", "You can also add it later in Settings."]
+            : ["You can replace or remove this key in Settings."],
+        applies: () => usesWorkers() && Boolean(answers.provider) && (lacksKey(answers.provider) || shownKeys.has(answers.provider)),
         body: keyBody,
-        isDone: () => hasKey(answers.provider) || shownKeys.has(answers.provider),
+        isDone: () => !lacksKey(answers.provider) || shownKeys.has(answers.provider),
         summary: () => KEY_STATES[providerOf(answers.provider).key],
-        nextText: () => (hasKey(answers.provider) ? "Next" : "Later"),
+        nextText: () => (lacksKey(answers.provider) ? "Later" : "Next"),
       },
       {
         id: "model",
         name: "Model",
         title: "Model and effort",
-        lines: () => ["A worker uses this model when its task names no other.", hasKey(answers.provider) ? "A higher effort thinks longer and costs more." : "With a key you can also choose an effort level, in Settings."],
+        lines: () => ["A worker uses this model when its task names no other.", effortLine()],
         applies: usesWorkers,
         body: modelBody,
         isDone: () => Boolean(answers.model),
@@ -723,7 +739,7 @@
       {
         id: "summary",
         title: "Check your answers",
-        lines: () => ["Save writes these answers to the settings of Ignis."],
+        lines: () => ["Save writes these answers to the settings of Ignis.", usesWorkers() && store.usesPlan(answers.provider) && extraUsageLine()],
         body: summaryBody,
         nextText: () => "Save",
       },
@@ -914,7 +930,7 @@
 
     function showDone(notices, codeFailure) {
       const heading = el("h3", { text: "Setup saved", attrs: { tabindex: "-1" } });
-      const needsKey = answers.workers && !hasKey(answers.provider);
+      const needsKey = answers.workers && lacksKey(answers.provider);
       const open = needsKey && providerOf(answers.provider).label + " has no key yet. No worker can start until you add one in Settings.";
       screen = null;
       root.replaceChildren(

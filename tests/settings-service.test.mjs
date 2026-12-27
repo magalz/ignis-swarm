@@ -3,14 +3,15 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
+import { isPidAlive, readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { onboardingPath } from "../scripts/broker/onboarding.mjs";
 import { workersCommand } from "../scripts/lib/common.mjs";
 import { panelToken } from "../scripts/workers/panel-token.mjs";
 import { PROVIDER_KEY_NAMES, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { createSettingsService } from "../scripts/workers/settings-service.mjs";
 import { mcplsInstall } from "../scripts/lib/code-intelligence.mjs";
-import { BROKER_ENTRY, isolatedEnv, listServer, pathKey, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { BROKER_ENTRY, isolatedEnv, listServer, mk, pathKey, waitUntil, writeOnboardingState } from "./helpers.mjs";
+import { FAKE_CLAUDE, ownTemp, tryRecord, withIsolatedEnv, writeConfig } from "./helpers/claude-setup.mjs";
 
 const { subtle } = globalThis.crypto;
 const KEY = "sk-panel-typed-0123456789";
@@ -75,7 +76,7 @@ function filesUnder(dir) {
 }
 
 /** A service on folders of its own; `ask` checks what holds for every answer, and `state` is all that a change could write. */
-async function setup(t, { answerOf = working, dotenv, mcps, env = {} } = {}) {
+async function setup(t, { answerOf = working, dotenv, mcps, env = {}, readClaude } = {}) {
   const iso = isolatedEnv();
   t.after(() => iso.cleanup());
   const { brokerHome: home, brokerData: dataDir, root } = iso.dirs;
@@ -89,6 +90,7 @@ async function setup(t, { answerOf = working, dotenv, mcps, env = {} } = {}) {
     dataDir,
     env: { ...base, DEEPSEEK_BASE_URL: provider.url, ...env },
     mcpSourcePath,
+    readClaude,
   });
   const token = panelToken(dataDir);
   const ask = async (action, args = {}) => {
@@ -115,7 +117,7 @@ test("read gives the settings, the providers and the limits, and no part of them
   });
   const { error, said, data } = await ask("read");
   assert.equal(error, null);
-  assert.deepEqual(Object.keys(data).sort(), ["damaged", "limits", "providers", "settings", "version", "warnings"]);
+  assert.deepEqual(Object.keys(data).sort(), ["damaged", "limits", "planProviders", "providers", "settings", "version", "warnings"]);
   assert.equal(data.version, 1);
   assert.equal(data.damaged, null);
   assert.deepEqual(data.warnings, []);
@@ -124,6 +126,7 @@ test("read gives the settings, the providers and the limits, and no part of them
   assert.equal(data.settings.workers.maxWorkers, 3);
   assert.deepEqual(data.limits, { maxWorkers: 8, chainSteps: 5, reviewEfforts: ["low", "medium", "high", "xhigh", "max"] });
   assert.deepEqual(data.providers.map(({ id }) => id), READY_PROVIDER_IDS);
+  assert.deepEqual(data.planProviders, [{ id: "claude-code", label: "Claude Code (your plan)" }]);
   assert.deepEqual(data.providers.find(({ id }) => id === "deepseek"), {
     id: "deepseek",
     label: "DeepSeek",
@@ -303,8 +306,9 @@ test("models gives the list of one provider with the fields of the contract", as
     ["deepseek-next", ["low", "max"], "low"],
     ["deepseek-plain", null, null],
   ]);
-  const fields = ["contextWindow", "defaultEffort", "efforts", "id", "maxOutputTokens", "prices", "review"];
+  const fields = ["contextWindow", "defaultEffort", "efforts", "id", "label", "maxOutputTokens", "needsCredits", "prices", "review"];
   assert.deepEqual(Object.keys(data.models[0]).sort(), fields);
+  assert.deepEqual([data.models[0].label, data.models[0].needsCredits], [null, false]);
   assert.equal(data.models[0].review, true);
   answer = () => ({ json: { data: [{ id: "deepseek-flash" }, { id: "gemini-helium-high" }] } });
   const mixed = (await (await setup(t, { dotenv: `DEEPSEEK_API_KEY="${OLD}"\n`, answerOf: answer })).ask("models", { provider: "deepseek" })).data;
@@ -318,6 +322,141 @@ test("models gives the list of one provider with the fields of the contract", as
   const prices = ["cachedReadUsdPer1M", "inputUsdPer1M", "outputUsdPer1M"];
   for (const model of builtin.models) assert.deepEqual(Object.keys(model.prices).sort(), prices);
   assert.match((await ask("models", { provider: "openrouter" })).error ?? "", /OPENROUTER_API_KEY not configured/);
+});
+
+const PLAN_STATUS = {
+  available: true,
+  reason: null,
+  message: null,
+  version: "2.1.358",
+  plan: "Example Plan",
+  models: [
+    { id: "model-fast", label: "Fast", efforts: ["low", "high"], needsCredits: false },
+    { id: "model-paid", label: "Paid", efforts: [], needsCredits: true },
+  ],
+};
+const PLAN_CHOICE = { provider: "claude-code", defaultModel: "model-fast", defaultEffort: "high" };
+
+test("models gives the models of the plan without a key and marks those that need credits", async (t) => {
+  const { ask } = await setup(t, { readClaude: async () => PLAN_STATUS });
+  const { error, data } = await ask("models", { provider: "claude-code" });
+  assert.equal(error, null);
+  const unknown = { contextWindow: null, maxOutputTokens: null, defaultEffort: null, prices: null, review: false };
+  assert.deepEqual(data, {
+    id: "claude-code",
+    label: "Claude Code (your plan)",
+    source: "live",
+    error: null,
+    incomplete: null,
+    models: [
+      { id: "model-fast", label: "Fast", efforts: ["low", "high"], needsCredits: false, ...unknown },
+      { id: "model-paid", label: "Paid", efforts: null, needsCredits: true, ...unknown },
+    ],
+  });
+});
+
+test("a key action for Claude Code is refused and changes nothing", async (t) => {
+  const { change, state } = await setup(t, { readClaude: () => assert.fail("Claude Code was started") });
+  const before = state();
+  for (const [action, args] of [
+    ["key_open", {}],
+    ["key_save", { boxId: "x", panelKey: "x", iv: "x", data: "x" }],
+    ["key_remove", {}],
+  ]) {
+    const { error } = await change(action, { provider: "claude-code", ...args });
+    assert.equal(error, `The provider must be one of: ${READY_PROVIDER_IDS.join(", ")}.`, action);
+  }
+  assert.deepEqual(state(), before);
+});
+
+test("a save from Settings keeps the choice of Claude Code and the extra usage, and refuses what the plan does not have", async (t) => {
+  let status = PLAN_STATUS;
+  const { ask, change, state } = await setup(t, { readClaude: async () => status });
+  const saved = await change("save", { patch: { workers: { ...PLAN_CHOICE, allowExtraUsage: true } } });
+  assert.equal(saved.error, null);
+  const { provider, defaultModel, defaultEffort, allowExtraUsage } = saved.data.settings.workers;
+  assert.deepEqual({ provider, defaultModel, defaultEffort }, PLAN_CHOICE);
+  assert.equal(allowExtraUsage, true);
+  assert.equal(saved.data.notices.length, 1);
+  assert.deepEqual((await ask("read")).data.providers.map(({ id }) => id), READY_PROVIDER_IDS);
+
+  const before = state();
+  for (const [workers, said] of [
+    [{ defaultModel: "model-gone" }, /has no model .*model-fast, model-paid/],
+    [{ defaultEffort: "max" }, /has no effort .*accepted levels: low, high/],
+    [{ allowExtraUsage: "no" }, /workers.allowExtraUsage must be a boolean/],
+  ]) {
+    assert.match((await change("save", { patch: { workers } })).error ?? "", said);
+  }
+  status = { ...PLAN_STATUS, available: false, reason: "missing", message: "Claude Code was not found.", models: [] };
+  assert.equal((await change("save", { patch: { workers: { defaultEffort: null } } })).error, "Claude Code was not found.");
+  assert.deepEqual(state(), before);
+});
+
+for (const [action, args] of [
+  ["models", { provider: "claude-code" }],
+  ["save", { patch: { workers: PLAN_CHOICE } }],
+]) {
+  test(`shutdown during ${action} ends a Claude Code that never answers, and a later call is refused`, async (t) => {
+    const { service, ask, token, dataDir, state } = await setup(t);
+    const call = () => ask(action, action === "save" ? { token, ...args } : args);
+    writeOnboardingState(dataDir);
+    const before = state();
+    const bin = mk(t, "ignis-settings-claude-");
+    const script = path.join(bin, "claude.mjs");
+    fs.copyFileSync(FAKE_CLAUDE, script);
+    writeConfig(bin, { hangInitialize: true });
+    const temp = ownTemp(t);
+    withIsolatedEnv(t, { ...temp.env, IGNIS_CLAUDE_CMD: script });
+
+    const running = call();
+    const started = waitUntil("the handshake", () => tryRecord(bin)?.stdin.length === 1, 10_000).then(() => "started");
+    started.catch(() => {});
+    assert.equal(await Promise.race([running.then(({ error }) => error), started]), "started");
+    const from = Date.now();
+    await service.shutdown();
+    assert.ok(Date.now() - from < 10_000, "the shutdown waited for the time limit of the read");
+    const { pid } = tryRecord(bin);
+    assert.equal(isPidAlive(pid), false);
+    assert.deepEqual(temp.names().filter((name) => name.startsWith("ignis-claude-")), []);
+    assert.ok((await running).error);
+
+    assert.match((await call()).error ?? "", /stopping/);
+    assert.equal(tryRecord(bin).pid, pid, "Claude Code was started after the shutdown");
+    assert.deepEqual(state(), before);
+  });
+}
+
+test("shutdown waits for the read of a save, which writes nothing also when the read gave its answer", async (t) => {
+  let answer = null;
+  const { service, change, state } = await setup(t, { readClaude: () => new Promise((resolve) => (answer = resolve)) });
+  const before = state();
+  const saving = change("save", { patch: { workers: PLAN_CHOICE } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(answer, "the save did not read the state of Claude Code");
+  let isDown = false;
+  const down = service.shutdown().then(() => (isDown = true));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(isDown, false);
+  answer(PLAN_STATUS);
+  await down;
+  assert.match((await saving).error ?? "", /stopping/);
+  assert.deepEqual(state(), before);
+});
+
+test("a save that still checks a provider when the broker stops asks no Claude Code and writes nothing", async (t) => {
+  let service = null;
+  const made = await setup(t, {
+    dotenv: `DEEPSEEK_API_KEY="${OLD}"
+`,
+    answerOf: () => (void service.shutdown(), MODELS),
+    readClaude: () => assert.fail("Claude Code was started"),
+  });
+  service = made.service;
+  const before = made.state();
+  const patch = { reviewRouting: chainOf(NEXT_STEP), workers: PLAN_CHOICE };
+  assert.match((await made.change("save", { patch })).error ?? "", /stopping/);
+  assert.deepEqual(made.state(), before);
 });
 
 test("a sealed key is opened once, checked and saved", async (t) => {
@@ -492,13 +631,38 @@ test("shutdown ends a detection that still runs", async (t) => {
   t.after(() => holder.cleanup());
   const agy = slowAgy(holder.dirs.root, 20_000);
   const { ask, service } = await setup(t, { env: { IGNIS_AGY_CMD: agy.command } });
-  await service.shutdown();
   const running = ask("detect");
   await waitUntil("the start of agy", () => agy.runs() > 0);
   const before = Date.now();
+  let isAnswered = false;
+  void running.then(() => (isAnswered = true));
   await service.shutdown();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(isAnswered, true, "the shutdown did not wait for the end of the detection");
   assert.match((await running).error ?? "", /could not be looked up/);
   assert.ok(Date.now() - before < 10_000, "the detection was not ended");
+});
+
+test("after a shutdown detect, models and save are refused before they start or ask anything", async (t) => {
+  const holder = isolatedEnv();
+  t.after(() => holder.cleanup());
+  const agy = slowAgy(holder.dirs.root, 0);
+  const { ask, change, service, provider, state } = await setup(t, {
+    dotenv: `DEEPSEEK_API_KEY="${OLD}"\n`,
+    env: { IGNIS_AGY_CMD: agy.command },
+  });
+  const before = state();
+  await service.shutdown();
+  for (const answer of [
+    await ask("detect"),
+    await ask("models", { provider: "deepseek" }),
+    await change("save", { patch: { reviewRouting: chainOf(NEXT_STEP) } }),
+  ]) {
+    assert.equal(answer.error, "The broker is stopping. Nothing was changed.");
+  }
+  assert.equal(agy.runs(), 0);
+  assert.deepEqual(provider.requests, []);
+  assert.deepEqual(state(), before);
 });
 
 test("detect that fails says so without the output of the child, and the next call can work", async (t) => {

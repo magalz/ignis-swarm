@@ -10,14 +10,16 @@ import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { nestedReposNote } from "../scripts/lib/git-changes.mjs";
 import { PROVIDER_KEY_NAMES } from "../scripts/workers/providers/index.mjs";
 import { listServer, mk } from "./helpers.mjs";
+import { FAKE_CLAUDE, readRecord, writeConfig } from "./helpers/claude-setup.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const CLI_SCRIPT = path.join(REPO_ROOT, "scripts", "ignis-workers.mjs");
+const NO_CLAUDE = "ignis-missing-claude";
 
 function runCliSubprocess(args, { env = {}, cwd = REPO_ROOT } = {}) {
   return new Promise((resolve) => {
-    const cleanEnv = { ...process.env };
+    const cleanEnv = { ...process.env, IGNIS_CLAUDE_CMD: NO_CLAUDE };
     delete cleanEnv.DEEPSEEK_API_KEY;
     delete cleanEnv.DEEPSEEK_BASE_URL;
     Object.assign(cleanEnv, env);
@@ -440,6 +442,69 @@ describe("ignis-workers CLI — daemon subcommands", () => {
       }
     });
   }
+
+  for (const [label, worker, shown] of [
+    ["without a quota yet", { planQuota: null }, "tokens=1500 (included in your plan)"],
+    ["with an empty quota", { planQuota: { windows: [], extraUsage: false } }, "tokens=1500 (included in your plan)"],
+    [
+      "with its limits",
+      {
+        planQuota: {
+          windows: [
+            { name: "five_hour", used: 0.426, resetsAt: "2027-01-15T08:00:00.000Z" },
+            { name: "seven_day", used: 0.1, resetsAt: null },
+            { name: "seven_day_large", used: 1, resetsAt: null },
+          ],
+          extraUsage: false,
+        },
+      },
+      'tokens=1500 (included in your plan) plan="5-hour limit 43%, weekly limit 10%, seven day large 100%"',
+    ],
+    [
+      "that uses extra usage, before an error",
+      { planQuota: { windows: [{ name: "five_hour", used: 1, resetsAt: null }], extraUsage: true }, lastError: "it broke" },
+      'tokens=1500 (included in your plan) plan="5-hour limit 100%" extra-usage=in-use error=it broke',
+    ],
+    [
+      "whose limit has a name that looks like more of the line, and a negative use",
+      {
+        planQuota: {
+          windows: [{ name: 'a"_error=x\u001b[31m\nw2 state=done', used: -0.2, resetsAt: null }],
+          extraUsage: false,
+        },
+      },
+      'tokens=1500 (included in your plan) plan="a error x 31m w2 state done 0%"',
+    ],
+    [
+      "that has an amount by mistake",
+      { planQuota: null, usage: { totalTokens: 1500, estimatedCostUsd: 0.5, costIncomplete: true } },
+      "tokens=1500 (included in your plan)",
+    ],
+  ]) {
+    it(`never shows an amount for a plan worker ${label}`, async () => {
+      const usage = { totalTokens: 1500, estimatedCostUsd: null, costIncomplete: false };
+      const plan = { id: "w1", model: "m", state: "waiting", billing: "plan", usage, ...worker };
+      const daemon = await startMockBrokerDaemon(() => ({ payload: { workers: [plan] } }));
+      try {
+        const res = await runCliSubprocess(["status"], { env: daemon.env });
+        assert.deepEqual([res.code, res.stdout.trim()], [0, `w1 state=waiting model=m ${shown}`], res.stderr);
+      } finally {
+        await daemon.close();
+      }
+    });
+  }
+
+  it("does not change the line of a worker with a key", async () => {
+    const usage = { totalTokens: 1500, estimatedCostUsd: 0.0012, costIncomplete: false };
+    const worker = { id: "w1", model: "m", state: "waiting", billing: "key", planQuota: null, usage };
+    const daemon = await startMockBrokerDaemon(() => ({ payload: { workers: [worker] } }));
+    try {
+      const res = await runCliSubprocess(["status"], { env: daemon.env });
+      assert.deepEqual([res.code, res.stdout.trim()], [0, "w1 state=waiting model=m tokens=1500 (~$0.0012)"], res.stderr);
+    } finally {
+      await daemon.close();
+    }
+  });
 
   it("shows the tokens of a worker without a cost when the cost is unknown", async () => {
     const usage = { totalTokens: 1500, estimatedCostUsd: null };
@@ -879,7 +944,98 @@ describe("ignis-workers CLI — models subcommand", () => {
   });
 });
 
+describe("ignis-workers CLI — models of Claude Code", () => {
+  const PLAN_MODELS = [
+    { value: "fast", resolvedModel: "model-fast", displayName: "Fast", description: "Fast model", supportedEffortLevels: ["low", "high"] },
+    { value: "paid", resolvedModel: "model-paid", displayName: "Paid", description: "Paid model needs usage credits" },
+  ];
+  const PLAN_TEXT = [
+    "Claude Code (your plan) (claude-code): 2 models",
+    "  model-fast: effort low, high; included in your plan",
+    "  model-paid: no known effort levels; included in your plan; needs usage credits",
+  ];
+  const SIGNED_OUT = { account: { tokenSource: "none", apiProvider: "firstParty" } };
+  const SIGN_IN = "Claude Code is not signed in. Run `claude` in a terminal and sign in.";
+
+  function setup(t, config) {
+    const home = mk(t, "ignis-workers-plan-");
+    const bin = mk(t, "ignis-workers-claude-");
+    const script = path.join(bin, "claude.mjs");
+    fs.copyFileSync(FAKE_CLAUDE, script);
+    writeConfig(bin, { models: PLAN_MODELS, ...config });
+    const noKeys = Object.fromEntries(PROVIDER_KEY_NAMES.map((name) => [name, ""]));
+    const env = { ...noKeys, IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home, IGNIS_CLAUDE_CMD: script };
+    const models = async (args = [], more = {}) => {
+      const { code, stdout, stderr } = await runCliSubprocess(["models", ...args], { env: { ...env, ...more } });
+      return { code, stderr: stderr.trim(), lines: stdout.trimEnd().split("\n") };
+    };
+    return { bin, models };
+  }
+
+  async function withDeepSeek(t) {
+    const server = await listServer(t, () => ({ json: { data: [{ id: "deepseek-new" }] } }));
+    return { DEEPSEEK_API_KEY: "sk-models-secret", DEEPSEEK_BASE_URL: server.url };
+  }
+
+  it("prints them with the words of the plan, with and without the provider, and sends no message", async (t) => {
+    const { bin, models } = setup(t);
+    for (const args of [["--provider", "claude-code"], []]) {
+      assert.deepEqual(await models(args), { code: 0, stderr: "", lines: PLAN_TEXT });
+      assert.equal(readRecord(bin).stdin.length, 1, "only the handshake");
+    }
+  });
+
+  it("gives them after the models of the providers with a key, also as JSON", async (t) => {
+    const { models } = setup(t);
+    const res = await models(["--json"], await withDeepSeek(t));
+    assert.equal(res.code, 0, res.stderr);
+    const { providers } = JSON.parse(res.lines.join("\n"));
+    assert.deepEqual(providers.map(({ id, source }) => [id, source]), [["deepseek", "live"], ["claude-code", "live"]]);
+    assert.deepEqual(providers[1].models.map(({ id, prices, needsCredits }) => [id, prices, needsCredits]), [
+      ["model-fast", null, false],
+      ["model-paid", null, true],
+    ]);
+  });
+
+  it("says that Claude Code is signed out, and ends with 1 only when no provider has a model", async (t) => {
+    const { models } = setup(t, SIGNED_OUT);
+    const line = `Claude Code (your plan) (claude-code): ${SIGN_IN}`;
+    assert.deepEqual(await models(), { code: 1, stderr: "", lines: [line] });
+    assert.deepEqual(await models(["--provider", "claude-code"]), { code: 1, stderr: `error: ${SIGN_IN}`, lines: [""] });
+    const both = await models([], await withDeepSeek(t));
+    assert.deepEqual([both.code, both.lines.length, both.lines.at(-1)], [0, 3, line], both.stderr);
+  });
+
+  it("says that Claude Code is missing only when it is asked for", async (t) => {
+    const { models } = setup(t);
+    const missing = { IGNIS_CLAUDE_CMD: NO_CLAUDE };
+    const asked = await models(["--provider", "claude-code"], missing);
+    assert.equal(asked.code, 1);
+    assert.match(asked.stderr, /^error: Claude Code was not found\./);
+    const nothing = await models([], missing);
+    assert.equal(nothing.code, 1);
+    assert.match(nothing.stderr, /^error: No provider has a key; save one with: /);
+  });
+
+  it("says in the help what a Claude Code worker cannot do, and offers nothing on extra usage", async () => {
+    const { stdout } = await runCliSubprocess(["--help"]);
+    assert.match(stdout, /claude-code.*Claude plan.*accept-edits.*worktree.*no terminal/);
+    assert.doesNotMatch(stdout, /extra/i);
+  });
+});
+
 describe("ignis-workers CLI — key subcommand", () => {
+  it("says for Claude Code that there is no key, and writes no file", async (t) => {
+    const home = mk(t, "ignis-workers-key-");
+    const env = { IGNIS_BROKER_HOME: home, IGNIS_BROKER_DATA: home };
+    for (const cmd of ["set", "status", "remove"]) {
+      const res = await runCliSubprocess(["key", cmd, "claude-code"], { env });
+      assert.deepEqual([res.code, res.stdout], [1, ""]);
+      assert.match(res.stderr, /^error: Claude Code needs no key\. .*`claude` in a terminal/);
+    }
+    assert.deepEqual(fs.readdirSync(home), []);
+  });
+
   it("refuses key set without a terminal, and never repeats a key given as an argument", async () => {
     const home = makeTempDir("ignis-workers-key-");
     const secretKey = "sk-key-argument-never-repeated";

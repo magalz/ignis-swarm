@@ -25,8 +25,16 @@ Accepted values when `onboarding --save-file` or `--stdin` saves the answers.
 - `externalCli.planOnly` is a boolean. `true` starts Claude Code and Codex reviews without the API keys of the environment, so only the user's plan pays. No question asks for it: keep the saved value.
 - `codeIntelligence.server` is a server name, or `null` for none. The code-intelligence step of the panel and `ignis-broker code-intelligence` write it, after the other answers: leave it out of the JSON.
 - `workers.enabled` is a boolean.
-- `workers.provider` is `deepseek`, `openrouter`, `opencode`, `commandcode`, or `anthropic`, and a new one needs `workers.defaultModel` in the same save.
+- `workers.provider` is `deepseek`, `openrouter`, `opencode`, `commandcode`, `anthropic`, or `claude-code`, and a new one needs `workers.defaultModel` in the same save. A save that changes the choice of `claude-code` (provider, model or effort) reads Claude Code, and is refused when it cannot run or does not offer the choice.
 - `workers.defaultModel` is a model id of that provider.
 - `workers.defaultEffort` is an effort level of that model, or `null` for the default of the model (a new model without it drops the old one).
 - `workers.maxWorkers` is an integer between `1` and `8`.
-- `workers.sandbox` is a boolean.
+- `workers.sandbox` is a boolean. Claude Code workers ignore it.
+- `workers.allowExtraUsage` is a boolean, off by default. `true` lets Claude Code workers go on past the limits of the plan, and the Claude account pays. No question asks for it and you never set it: leave it out, which keeps the saved value. Only Settings in the panel turns it on: a save here that would turn it on is refused, and nothing is saved.
+
+## Save rules
+
+- A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. A `null` `completedAt` is filled in.
+- Leave out `tracker` and `trackers`: the save keeps the stored ones, which projects without setup still use.
+- Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, `codeIntelligence`, and `workers`.
+- Invalid JSON reports only a line and column, not the text; fix the file and save again.

@@ -4,11 +4,15 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  CLAUDE_CODE,
   PROVIDERS,
   PROVIDER_IDS,
   PROVIDER_KEY_NAMES,
   READY_PROVIDER_IDS,
+  WORKER_PROVIDERS,
+  WORKER_PROVIDER_IDS,
   providerOf,
+  workerProviderOf,
 } from "../scripts/workers/providers/index.mjs";
 
 const WORKERS_DIR = fileURLToPath(new URL("../scripts/workers/", import.meta.url));
@@ -97,6 +101,53 @@ describe("provider registry", () => {
     const loaded = filesLoadedBy(path.join(WORKERS_DIR, "providers", "index.mjs"));
     assert.ok(loaded.has(path.join(WORKERS_DIR, "providers", "deepseek.mjs")));
     assert.equal(loaded.has(path.join(WORKERS_DIR, "constants.mjs")), false);
+  });
+});
+
+describe("providers of workers", () => {
+  const KEY_IDS = ["deepseek", "openrouter", "opencode", "commandcode", "anthropic"];
+  const WORKER_IDS = [...KEY_IDS, "claude-code"];
+
+  it("keeps Claude Code out of every list of the providers with a key", () => {
+    assert.deepEqual([...PROVIDERS.keys()], KEY_IDS);
+    assert.deepEqual([...PROVIDER_IDS], KEY_IDS);
+    assert.deepEqual([...READY_PROVIDER_IDS], KEY_IDS);
+    assert.equal(PROVIDER_KEY_NAMES.length, KEY_IDS.length);
+    for (const name of PROVIDER_KEY_NAMES) assert.match(name, /^[A-Z]+_API_KEY$/);
+    assert.throws(() => providerOf("claude-code"), {
+      message: `Unknown provider: claude-code (known providers: ${KEY_IDS.join(", ")})`,
+    });
+  });
+
+  it("has the providers with a key, then Claude Code", () => {
+    assert.deepEqual(CLAUDE_CODE, { id: "claude-code", label: "Claude Code (your plan)", ready: true, usesPlan: true });
+    assert.deepEqual([...WORKER_PROVIDER_IDS], WORKER_IDS);
+    assert.deepEqual([...WORKER_PROVIDERS], [...PROVIDERS, ["claude-code", CLAUDE_CODE]]);
+  });
+
+  it("cannot be changed", () => {
+    assert.equal(WORKER_PROVIDERS.size, WORKER_IDS.length);
+    assert.throws(() => WORKER_PROVIDERS.set("other", {}), TypeError);
+    assert.throws(() => WORKER_PROVIDERS.delete("claude-code"), TypeError);
+    assert.throws(() => WORKER_PROVIDERS.clear(), TypeError);
+    for (const value of [WORKER_PROVIDERS, WORKER_PROVIDER_IDS, CLAUDE_CODE]) assert.equal(Object.isFrozen(value), true);
+  });
+
+  it("gives the entry of each id, and only Claude Code uses the plan", () => {
+    assert.deepEqual([...WORKER_PROVIDERS.values()].filter((entry) => entry.usesPlan).map((entry) => entry.id), ["claude-code"]);
+    for (const id of KEY_IDS) {
+      assert.equal(workerProviderOf(id), providerOf(id));
+      assert.equal("usesPlan" in workerProviderOf(id), false, id);
+    }
+    assert.equal(workerProviderOf("claude-code"), CLAUDE_CODE);
+  });
+
+  it("refuses an unknown id with the list of the known ones", () => {
+    for (const bad of ["other", "", "constructor", undefined, null]) {
+      assert.throws(() => workerProviderOf(bad), {
+        message: `Unknown provider: ${String(bad)} (known providers: ${WORKER_IDS.join(", ")})`,
+      });
+    }
   });
 });
 

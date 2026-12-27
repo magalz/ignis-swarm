@@ -23,6 +23,8 @@
     more: ["executionModes", "updateAlerts", "compaction"],
   };
   const DRAFT_KEYS = Object.values(SECTION_KEYS).flat();
+  const CHOICE_NAMES = ["provider", "defaultModel", "defaultEffort"];
+  const UNSURE_TEXT = "It is not known if your last save was made. Save again to set what this page shows.";
   const TYPED_FIELDS = ["model", "effort", "defaultModel", "defaultEffort"];
   const KEY_LIKE = /^sk-|(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{16,}/;
   const INSTALL_MCPLS = Symbol("install mcpls");
@@ -206,6 +208,12 @@
   const store = {
     data: null,
     detected: null,
+    workerProviders() {
+      return [...store.data.providers, ...(store.data.planProviders ?? [])];
+    },
+    usesPlan(id) {
+      return (store.data.planProviders ?? []).some((provider) => provider.id === id);
+    },
     load() {
       reading ??= panel
         .callSettings("read", {})
@@ -244,7 +252,11 @@
     },
     async save(patch) {
       const path = keyLikePath(patch, "");
-      if (path) throw new Error(path + " looks like a key, so nothing was sent. A key goes only in the field of its provider.");
+      if (path) {
+        const err = new Error(path + " looks like a key, so nothing was sent. A key goes only in the field of its provider.");
+        err.isRefusal = true;
+        throw err;
+      }
       const answer = await panel.callSettings("save", { patch }, SAVE_TIMEOUT_MS);
       store.patchData({ settings: answer.settings });
       return answer;
@@ -488,12 +500,14 @@
     return "$" + (/\.\d\d/.test(short) ? short : usd.toFixed(2));
   }
 
-  function describeModel({ contextWindow, prices, efforts }) {
+  function formatPrices(prices) {
+    return prices ? formatUsd(prices.inputUsdPer1M) + " in, " + formatUsd(prices.outputUsdPer1M) + " out per 1M" : "price not known";
+  }
+
+  function describeModel({ contextWindow, prices, efforts, needsCredits }, usesPlan) {
     return [
       formatContext(contextWindow),
-      prices
-        ? formatUsd(prices.inputUsdPer1M) + " in, " + formatUsd(prices.outputUsdPer1M) + " out per 1M"
-        : "price not known",
+      usesPlan ? needsCredits && "needs usage credits" : formatPrices(prices),
       efforts ? "effort " + efforts.join(", ") : null,
     ]
       .filter(Boolean)
@@ -504,6 +518,7 @@
     let models = null;
     let isOpen = !model;
     let request = 0;
+    const usesPlan = store.usesPlan(providerId);
     const summary = el("div", { className: "model-summary" });
     const status = live();
     const listArea = el("div", { className: "settings-stack" });
@@ -598,7 +613,7 @@
             attrs: { type: "button", "aria-pressed": spec.id === model },
             on: { click: () => choose(spec) },
           },
-          [el("code", { text: spec.id }), el("span", { className: "settings-hint", text: describeModel(spec) })],
+          [el("code", { text: spec.id }), el("span", { className: "settings-hint", text: describeModel(spec, usesPlan) })],
         );
       }
 
@@ -620,16 +635,21 @@
       listArea.replaceChildren(search.node, rows, count);
     }
 
-    function renderFreeText(problem) {
+    function renderProblem(problem) {
       models = null;
       onEffortMissing(false);
       effortArea.replaceChildren();
       say(status, [problem], true);
+      const again = el("div", { className: "settings-actions" }, [button("Try again", openByUser)]);
+      listArea.replaceChildren(...(usesPlan ? [] : freeFields()), again);
+    }
+
+    function freeFields() {
       const change = () => {
         renderSummary();
         emit();
       };
-      listArea.replaceChildren(
+      return [
         textField({
           label: "Model id",
           value: model,
@@ -648,8 +668,7 @@
             change();
           },
         }).node,
-        el("div", { className: "settings-actions" }, [button("Try again", openByUser)]),
-      );
+      ];
     }
 
     function openByUser() {
@@ -681,7 +700,7 @@
         const answer = await store.models(providerId);
         if (isStale()) return;
         if (answer.models.length === 0) {
-          renderFreeText(answer.error || "The provider gave no models.");
+          renderProblem(answer.error || "The provider gave no models.");
           return;
         }
         models = offered(answer.models);
@@ -690,7 +709,7 @@
         renderList();
         renderEfforts();
       } catch (err) {
-        if (!isStale()) renderFreeText(errorText(err));
+        if (!isStale()) renderProblem(errorText(err));
       }
     }
 
@@ -937,6 +956,7 @@
 
   let base = null;
   let draft = null;
+  let unsure = {};
   let bodies = {};
   let errors = {};
   let keyRows = [];
@@ -950,8 +970,20 @@
     return copy;
   }
 
+  function isSame(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  function isUnsure() {
+    return Object.keys(unsure).length > 0;
+  }
+
+  function isUnsureField(name) {
+    return Object.hasOwn(unsure.workers ?? {}, name);
+  }
+
   function isChanged(key) {
-    return JSON.stringify(draft[key]) !== JSON.stringify(base[key]);
+    return Object.hasOwn(unsure, key) || !isSame(draft[key], base[key]);
   }
 
   function changedSections() {
@@ -959,10 +991,9 @@
   }
 
   function workersPatch() {
-    const changed = Object.keys(draft.workers).filter((name) => draft.workers[name] !== base.workers[name]);
-    const choiceNames = ["provider", "defaultModel", "defaultEffort"];
-    const isNewChoice = choiceNames.some((name) => changed.includes(name));
-    const names = Object.keys(draft.workers).filter((name) => (choiceNames.includes(name) ? isNewChoice : changed.includes(name)));
+    const changed = Object.keys(draft.workers).filter((name) => isUnsureField(name) || draft.workers[name] !== base.workers[name]);
+    const isNewChoice = CHOICE_NAMES.some((name) => changed.includes(name));
+    const names = Object.keys(draft.workers).filter((name) => (CHOICE_NAMES.includes(name) ? isNewChoice : changed.includes(name)));
     return Object.fromEntries(names.map((name) => [name, draft.workers[name]]));
   }
 
@@ -992,7 +1023,7 @@
   function renderBar({ lines = [], isError = false } = {}) {
     const count = changedSections().length;
     const result = live();
-    say(result, lines, isError);
+    say(result, [...lines, isUnsure() && !isSaving && UNSURE_TEXT], isError);
     result.setAttribute("tabindex", "-1");
     const saveButton = button(isSaving ? "Saving…" : "Save", save, { className: "btn btn-primary" });
     const discardButton = button("Discard", discard);
@@ -1020,7 +1051,72 @@
     }
   }
 
-  function discard() {
+  function showsExtraUsage(provider) {
+    return store.usesPlan(provider) || base.workers.allowExtraUsage === true || isUnsureField("allowExtraUsage");
+  }
+
+  function savedOfHidden(provider) {
+    return {
+      ...(store.usesPlan(provider) && !isUnsureField("sandbox") && { sandbox: base.workers.sandbox }),
+      ...(!showsExtraUsage(provider) && { allowExtraUsage: base.workers.allowExtraUsage }),
+    };
+  }
+
+  function settle() {
+    const isMade = Object.entries(unsure).every(([key, fields]) =>
+      Object.entries(fields).every(([name, values]) => values.every((value) => isSame(base[key][name], value))),
+    );
+    if (isMade) unsure = {};
+  }
+
+  function rebase(settings) {
+    const next = draftOf(settings);
+    const isTouched = (name) => isUnsureField(name) || !isSame(draft.workers[name], base.workers[name]);
+    const isNewChoice = CHOICE_NAMES.some(isTouched);
+    const kept = Object.keys(draft.workers).filter((name) => (CHOICE_NAMES.includes(name) ? isNewChoice : isTouched(name)));
+    const merged = Object.fromEntries(DRAFT_KEYS.map((key) => [key, isChanged(key) ? draft[key] : next[key]]));
+    merged.workers = { ...next.workers, ...Object.fromEntries(kept.map((name) => [name, draft.workers[name]])) };
+    const hadExtraUsage = showsExtraUsage(draft.workers.provider);
+    base = next;
+    settle();
+    Object.assign(merged.workers, savedOfHidden(merged.workers.provider));
+    if (isSame(merged, draft) && showsExtraUsage(draft.workers.provider) === hadExtraUsage) return;
+    draft = JSON.parse(JSON.stringify(merged));
+    renderDraft();
+  }
+
+  async function readAgain() {
+    const answer = await panel.callSettings("read", {}).catch(() => null);
+    if (!answer?.settings) return false;
+    const { brokerManagedServers } = store.data.settings;
+    store.patchData({ settings: answer.settings });
+    updateCode();
+    if (!isSame(answer.settings.brokerManagedServers, brokerManagedServers)) updateManaged();
+    rebase(answer.settings);
+    return true;
+  }
+
+  async function settleFailure(err, patch) {
+    if (!err.isRefusal) {
+      for (const [key, fields] of Object.entries(patch)) {
+        unsure[key] ??= {};
+        for (const [name, value] of Object.entries(fields)) unsure[key][name] = [...(unsure[key][name] ?? []), value];
+      }
+    }
+    await readAgain();
+    return err.isRefusal || isUnsure() ? null : "The settings were read again: the change is saved.";
+  }
+
+  async function discard() {
+    if (isUnsure()) {
+      settingsRoot.inert = true;
+      if (await readAgain()) {
+        const values = unsure.workers?.allowExtraUsage;
+        unsure = values ? { workers: { allowExtraUsage: values } } : {};
+        settle();
+      }
+      settingsRoot.inert = false;
+    }
     draft = draftOf(base);
     renderDraft();
     renderBar();
@@ -1034,18 +1130,21 @@
     for (const node of Object.values(errors)) say(node, []);
     renderBar();
     let report;
+    const patch = draftPatch();
     try {
-      const { settings, notices } = await store.save(draftPatch());
+      const { settings, notices } = await store.save(patch);
+      unsure = {};
       base = draftOf(settings);
       draft = draftOf(settings);
       renderDraft();
       report = { lines: ["Saved.", ...notices] };
     } catch (err) {
       const text = changeErrorText(err);
+      const outcome = await settleFailure(err, patch);
       const named = NAMED_KEY.exec(text);
       const id = named && Object.keys(SECTION_KEYS).find((section) => SECTION_KEYS[section].includes(named[1]));
       if (id) say(errors[id], [text], true);
-      report = { lines: [text], isError: true };
+      report = { lines: [text, outcome], isError: true };
     }
     isSaving = false;
     settingsRoot.firstChild.inert = false;
@@ -1143,6 +1242,7 @@
 
   let updateWorkersKey = () => {};
   let updateManaged = () => {};
+  let updateCode = () => {};
   let isCodeBusy = false;
 
   function workersSection() {
@@ -1155,6 +1255,8 @@
     keyNote.setAttribute("tabindex", "-1");
     const keyArea = el("div", { className: "settings-stack" });
     const modelArea = el("div");
+    const extraArea = el("div");
+    const limitsArea = el("div");
     let shownKey;
 
     function renderModel() {
@@ -1173,6 +1275,24 @@
       );
     }
 
+    function renderLimits() {
+      const usesPlan = store.usesPlan(workers.provider);
+      const extraUsage = toggle({
+        label: "Allow extra usage",
+        hint: (usesPlan ? "" : "For Claude Code workers. ") + "Off: a worker stops when the limits of your plan are reached. On: it goes on, and your Claude account pays for it.",
+        checked: workers.allowExtraUsage === true,
+        onChange: (allowExtraUsage) => change({ allowExtraUsage }),
+      });
+      const sandbox = toggle({
+        label: "Sandbox",
+        hint: "Limits what the commands of a worker can reach. Off: they run with your rights on this computer.",
+        checked: workers.sandbox,
+        onChange: (sandbox) => change({ sandbox }),
+      });
+      extraArea.replaceChildren(...(showsExtraUsage(workers.provider) ? [extraUsage] : []));
+      limitsArea.replaceChildren(usesPlan ? hintLine("These workers edit files in a worktree of their own and have no terminal.") : sandbox);
+    }
+
     function renderProvider() {
       const provider = providerOf(workers.provider);
       shownKey = provider && provider.key;
@@ -1185,6 +1305,7 @@
       say(keyNote, [shownKey === "none" && provider.label + " has no key. No worker can start without one."]);
       keyArea.replaceChildren(...(shownKey === "none" ? [keyForm({ provider, onChange: onSaved })] : []));
       renderModel();
+      renderLimits();
     }
 
     updateWorkersKey = () => {
@@ -1201,8 +1322,8 @@
     };
 
     renderProvider();
-    const providers = store.data.providers.map(({ id, label }) => ({ value: id, label }));
-    if (!providerOf(workers.provider)) providers.unshift({ value: workers.provider ?? "", label: workers.provider ?? "Choose a provider" });
+    const providers = store.workerProviders().map(({ id, label }) => ({ value: id, label }));
+    if (!providers.some(({ value }) => value === workers.provider)) providers.unshift({ value: workers.provider ?? "", label: workers.provider ?? "Choose a provider" });
     return [
       toggle({
         label: "Use plugin workers",
@@ -1220,6 +1341,7 @@
             provider: id || null,
             defaultModel: saved ? base.workers.defaultModel : null,
             defaultEffort: saved ? base.workers.defaultEffort : null,
+            ...savedOfHidden(id),
           });
           renderProvider();
         },
@@ -1227,18 +1349,14 @@
       keyNote,
       keyArea,
       modelArea,
+      extraArea,
       selectField({
         label: "Workers at once",
         value: String(workers.maxWorkers),
         options: Array.from({ length: store.data.limits.maxWorkers }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })),
         onChange: (count) => change({ maxWorkers: Number(count) }),
       }),
-      toggle({
-        label: "Sandbox",
-        hint: "Limits what the commands of a worker can reach. Off: they run with your rights on this computer.",
-        checked: workers.sandbox,
-        onChange: (sandbox) => change({ sandbox }),
-      }),
+      limitsArea,
     ];
   }
 
@@ -1484,6 +1602,7 @@
       change.disabled = isOn;
     }
 
+    updateCode = renderState;
     renderState();
     return [state, el("div", { className: "settings-actions" }, [change]), result, area];
   }
@@ -1613,7 +1732,8 @@
     const before = JSON.stringify(store.data);
     const answer = await panel.callSettings("read", {}).catch(() => null);
     if (!answer || !base || hasDraft() || !setupRoot.hidden) return;
-    if (JSON.stringify(store.data) !== before || JSON.stringify(answer) === before) return;
+    if (JSON.stringify(store.data) !== before) return;
+    if (JSON.stringify(answer) === before && isSame(draftOf(answer.settings), base)) return;
     store.data = answer;
     renderSetupNotice();
     renderPage();

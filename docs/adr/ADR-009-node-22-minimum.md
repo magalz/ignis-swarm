@@ -4,7 +4,7 @@ title: "Node.js 22 Minimum and the CI Matrix"
 status: accepted
 date: 2026-11-27
 superseded_by: null
-issues: [AGYSWM-61, AGYSWM-10]
+issues: [AGYSWM-61, AGYSWM-10, AGYSWM-379]
 scope: [.github/workflows/ci.yml]
 ---
 
@@ -25,11 +25,13 @@ scope: [.github/workflows/ci.yml]
 
 ## Decision
 The minimum supported Node.js is 22. CI (`.github/workflows/ci.yml`, introduced under AGYSWM-10) runs the full suite on:
-- ubuntu on Node 22 and 24;
-- windows on Node 22 and 24;
+- ubuntu on Node 22, 24 and 26;
+- windows on Node 22, 24 and 26;
 - macOS on Node 24.
 
 The comment check (`.github/scripts/check-comments.mjs`) runs first. Coverage upload and `agy plugin validate` run on ubuntu with Node 24 only. Cells use `fail-fast: false`, and a final `ci` job requires every test cell to pass.
+
+Node 26 joined the matrix on 2026-12-26 (AGYSWM-379): it is the LTS release since 2026-10-28. Node 22 gets no more fixes after 2027-04-30, so the minimum has to be decided again before that date.
 
 ## Consequences
 - **Positive:** the oldest and newest maintained versions are tested on the two platforms where process and path handling differ most.
@@ -41,4 +43,4 @@ The comment check (`.github/scripts/check-comments.mjs`) runs first. Coverage up
 ## Verification & Links
 - **Code / Contracts:** `.github/workflows/ci.yml`
 - **Tests:** the whole `tests/*.test.mjs` suite, run by the matrix
-- **Tracker:** AGYSWM-61, AGYSWM-10
+- **Tracker:** AGYSWM-61, AGYSWM-10, AGYSWM-379

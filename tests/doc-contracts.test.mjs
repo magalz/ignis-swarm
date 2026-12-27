@@ -5,8 +5,9 @@ import path from "node:path";
 import { BROKER_VERSION } from "../scripts/broker/config.mjs";
 import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
 import { DEFAULT_WORKER_MODELS } from "../scripts/lib/review-chain.mjs";
-import { MODEL_ID_RE, PROVIDERS, READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
+import { MODEL_ID_RE, PROVIDERS, READY_PROVIDER_IDS, WORKER_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { validateManifest } from "../scripts/lib/workspace-state.mjs";
+import { MIN_CLAUDE_VERSION } from "../scripts/workers/claude-code-cli.mjs";
 import { PLAN_REVIEW_PROMPT } from "../scripts/run-plan-review.mjs";
 import { extractFencedBlocks } from "./helpers.mjs";
 
@@ -934,4 +935,30 @@ test("skills/ignis-plan checks the languages of the approved stack in Phase 0.5 
   ]) {
     assert.ok(phase.includes(text), `Step 5 must contain: ${text}`);
   }
+});
+
+function sectionOf(file, start, end) {
+  const content = readRepoFile(...file.split("/"));
+  const from = content.indexOf(start);
+  assert.notEqual(from, -1, `${file} must contain: ${start}`);
+  const to = content.indexOf(end, from + start.length);
+  return content.slice(from, to === -1 ? content.length : to);
+}
+
+test("every list of worker providers names every id, and says who may allow extra usage", () => {
+  for (const [file, start, end] of [
+    ["README.md", "### Worker providers", "\n### "],
+    ["SECURITY.md", "### DeepSeek ACP workers", "\n### "],
+    ["skills/ignis-onboarding/SKILL.md", "**Q7", "### Batch 2"],
+    ["skills/ignis-onboarding/references/saved-fields.md", "- `workers.enabled`", "\n## "],
+    ["skills/ignis-swarm/SKILL.md", "## Unified Mission Control", "\n## "],
+    ["skills/ignis-swarm/references/model-routing.md", "## 5. Unified Mission Control", "\n## "],
+  ]) {
+    const section = sectionOf(file, start, end);
+    for (const anchor of [...WORKER_PROVIDER_IDS.map((id) => `\`${id}\``), "allowExtraUsage"]) {
+      assert.ok(section.includes(anchor), `${file}, from "${start}", must contain: ${anchor}`);
+    }
+  }
+  const readme = sectionOf("README.md", "### Worker providers", "\n### ");
+  assert.ok(readme.includes(MIN_CLAUDE_VERSION), `README.md must state the minimum Claude Code version ${MIN_CLAUDE_VERSION}`);
 });

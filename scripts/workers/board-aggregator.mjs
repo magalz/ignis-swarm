@@ -8,13 +8,13 @@ import {
   collectBrokerSecrets,
   parseBoardItemId,
   resolveProviderKey,
-  sumWorkerCosts,
+  sumPaidWorkerCosts,
   validateBoardItemId,
   validateSourceFilter,
   validateSwarmId,
 } from "./constants.mjs";
 import { readNativeSwarmSnapshot } from "./native-swarm.mjs";
-import { PROVIDERS, READY_PROVIDER_IDS } from "./providers/index.mjs";
+import { CLAUDE_CODE, READY_PROVIDER_IDS, WORKER_PROVIDERS } from "./providers/index.mjs";
 import { knownUsd, readReviewRunsSnapshot } from "./review-runs.mjs";
 import { buildSwarmFeed } from "./swarm-feed.mjs";
 
@@ -93,7 +93,7 @@ function normalizeDeepSeekWorker(worker) {
     source: "deepseek",
     role: typeof worker?.role === "string" && worker.role ? worker.role : "worker",
     provider,
-    providerLabel: PROVIDERS.get(provider)?.label ?? provider,
+    providerLabel: WORKER_PROVIDERS.get(provider)?.label ?? provider,
     threadTitle: worker?.threadTitle ?? null,
     taskSummary: worker?.taskSummary ?? null,
     usage,
@@ -175,7 +175,7 @@ function computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers) {
     cachedReadTokens,
     outputTokens,
     totalTokens,
-    ...sumWorkerCosts(deepseekWorkers.map((w) => w.usage)),
+    ...sumPaidWorkerCosts(deepseekWorkers),
     allActive,
     allWorking,
     allWaiting,
@@ -259,8 +259,9 @@ export class BoardAggregator {
     const workersProvider = settings.provider;
     if (settings.enabled !== true) return { workersSetup: "off", workersProvider, workersKeyCommand: null };
     const usable = workersProvider === null ? READY_PROVIDER_IDS : [workersProvider];
-    const hasKey = usable.some((id) => resolveProviderKey(id, this.#home, env) !== null);
-    if (hasKey) return { workersSetup: "ready", workersProvider, workersKeyCommand: null };
+    const canStart =
+      workersProvider === CLAUDE_CODE.id || usable.some((id) => resolveProviderKey(id, this.#home, env) !== null);
+    if (canStart) return { workersSetup: "ready", workersProvider, workersKeyCommand: null };
     return { workersSetup: "missing_key", workersProvider, workersKeyCommand: workersCommand(`key set ${workersProvider ?? "<provider>"}`) };
   }
 

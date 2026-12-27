@@ -18,7 +18,7 @@ Quote the path (it may contain spaces). Run the commands from the user's reposit
 
 ## Step 1 — Probe Local Environment
 
-Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels` and `agy.geminiCarbonModels`, with refused reviewer models left out; `agy.geminiHeliumModels` for workers), which worker providers have a key (`workers.keys`), and any repository-local broker config:
+Run the broker probe to inspect discovered MCPs (secrets redacted), local CLIs (`claude`, `codex`, `memtrace`, `agy`), probed Codex `solModels` + `configDefaultModel`, probed `agy models` (`agy.claudeModels`, `agy.geminiNeonModels` and `agy.geminiCarbonModels`, with refused reviewer models left out; `agy.geminiHeliumModels` for workers), which providers have a key (`workers.keys`), and any repository-local broker config:
 
 ```bash
 node "<broker-cli>" onboarding --probe [--cwd <repo-dir>]
@@ -34,7 +34,7 @@ Parse the JSON output before asking any questions. Do **not** print raw secrets 
 - `agy`: `{ cliAvailable, available, error, claudeModels, geminiNeonModels, geminiCarbonModels, geminiHeliumModels, otherModels, allModels, reviewNotice, workerNotice }` parsed from `agy models`. Among Gemini models the reviewer lists hold only Neon and Carbon. The Helium models are only in `geminiHeliumModels`.
 - `agy.error`: why the model list could not be read; `null` when it was read, and when `agy` was not found (`cliAvailable: false`). `agy.reviewNotice`: the list was read and has no Gemini reviewer, so the review needs a Claude or Codex step; otherwise `null`. When either is a string, show it before the review questions (Q3, Q5). With `reviewNotice`, do not offer an `agy` step as the recommended choice.
 - `agy.workerNotice`: a sentence when the list was read and has no Helium model, otherwise `null`; show it like `reviewNotice`. One Helium model is enough to make it `null`, so when the list was read and `geminiHeliumModels` lacks `gemini-helium-medium` or `gemini-helium-low`, tell the user which model that kind of work uses instead (see `ignis-swarm/references/model-routing.md`). When `reviewNotice` is a string too, the account has no Neon either: say that workers need a model of another family.
-- `workers.keys`: `true` or `false` for each worker provider, `{ deepseek, openrouter, opencode, commandcode, anthropic }`. A key variable that is set for other tools, such as `ANTHROPIC_API_KEY`, counts too.
+- `workers.keys`: `true` or `false` for each provider with a key, `{ deepseek, openrouter, opencode, commandcode, anthropic }`. A key variable that is set for other tools, such as `ANTHROPIC_API_KEY`, counts too.
 - `localBrokerConfig`: `null` when the repository has no `.agents/ignis-broker.json`; otherwise `{ path, trusted, servers }` (servers redacted: `env` and header values are `***REDACTED***`, URLs have no credentials or query), or `{ path, trusted: false, servers: [], error }` when the file is unreadable.
 
 ### Damaged `onboarding.json`
@@ -83,7 +83,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      - `"Internal Quota Claude -> Gemini Neon High"` → `reviewRouting.strategy: "chain"` with 2 `agy` steps (probed `agy.claudeModels` slug → probed `agy.geminiNeonModels` slug; include Q8 if multiple models were probed)
      - `"External CLI -> Gemini Neon High"` → `reviewRouting.strategy: "chain"` with 2 steps (external CLI from Q9 → probed `agy.geminiNeonModels` slug)
      - `"Gemini Neon High only"` → `reviewRouting.strategy: "chain"`, `fallbackChain: [{ provider: "agy", model: "<probed-gemini-neon-high>", effort: null }]` (e.g. `gemini-4-neon-high`), `headlessBackend: null`, `headlessModel: null`
-     - `"Custom fallback chain"` → define 1–5 ordered steps (`claude`, `codex`, `agy`, or a worker provider) in Batch 2 (Q8–Q9); among Gemini models only Neon and Carbon
+     - `"Custom fallback chain"` → define 1–5 ordered steps (`claude`, `codex`, `agy`, or a provider with a key) in Batch 2 (Q8–Q9); among Gemini models only Neon and Carbon
    - **Carbon cost notice:** "Carbon reviews about as well as Neon and costs much more: Neon (high) matches Carbon (high) at less than half the cost per task (Artificial Analysis, 2026-11-18)."
 
 4. **Q4 — Antigravity Plan Tier (`is_multi_select: false`)**
@@ -112,22 +112,23 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      - `"No, keep update alerts off"` → `updateAlerts.enabled: false`
 
 7. **Q7 — Opt-In Provider Workers (`is_multi_select: false`)**
-   - Question: *"Enable opt-in workers on a model provider, with your own key?"* (note whether `--probe` detected `agy` on `PATH`; neutrally explain that workers run unmodified `agy acp` through a localhost gateway with zero OAuth extraction, that the provider bills the user's own key, and that the board shows estimated costs as `Est. USD` when the prices are known; say that no worker can be spawned until this is turned on, and that a spawn uses the saved provider, model, effort and sandbox when it names none)
+   - Question: *"Enable opt-in plugin workers, with your own key or on your Claude plan?"* (note whether `--probe` detected `agy` on `PATH`; neutrally explain that with a key workers run unmodified `agy acp` through a localhost gateway with zero OAuth extraction, the provider bills that key and the board shows `Est. USD` when prices are known; `claude-code` runs the user's `claude` on their Claude plan; say that no worker can be spawned until this is turned on, and that a spawn uses the saved provider, model, effort and sandbox when it names none)
    - Options:
      - `"No — use Antigravity native workers only"` → `workers.enabled: false`; save no other `workers` key, so a saved provider and model stay
      - `"Yes — enable opt-in provider workers"` → `workers.enabled: true`, then the steps below
    - After "Yes", go one step at a time:
-     1. **Provider.** Ask which one, and say which have a key in `workers.keys`: DeepSeek (`deepseek`); Command Code (`commandcode`), whose plan needs API access; or one that is not tested with a real account: OpenRouter (`openrouter`), OpenCode (`opencode`) or Anthropic (`anthropic`). Anthropic gives no cost estimate, and its key check does not see the balance. The key is the user's own, under the terms of that provider.
-     2. **Key.** When `workers.keys` is `false` for it, say that no worker can start until the key is saved, and show this command, with the real path, for a terminal of the user's own: `node "<broker-cli-dir>/ignis-workers.mjs" key set <id>`. Never ask for the key in the chat, and do not run the command yourself. Let the user save the key now or later; `key status <id>` of the same script says whether it is saved.
-     3. **Model and effort.** With the key saved, run `node "<broker-cli-dir>/ignis-workers.mjs" models --provider <id>`. Let the user pick a model from that list, then one of its effort levels, or `null` for the default of the model; a model without known levels gets no effort. For a long list, ask what they look for and show the few that fit.
-     4. **Later.** Without the key there is no list. For DeepSeek offer `deepseek-flash` and `deepseek-v4-pro`; for another provider ask for the exact model id, and say that the first spawn checks it. "Yes" can be saved like this; repeat at the end that no worker can start yet, with the command.
+     1. **Provider.** Ask which one, and say which have a key in `workers.keys`: DeepSeek (`deepseek`); Command Code (`commandcode`), whose plan needs API access; or one that is not tested with a real account: OpenRouter (`openrouter`), OpenCode (`opencode`) or Anthropic (`anthropic`). Anthropic gives no cost estimate, and its key check does not see the balance. A key is the user's own, under the terms of that provider. Or Claude Code (your plan) (`claude-code`): no key (the user runs `claude` and signs in), only `accept-edits` in a worktree, no terminal (run the checks yourself), no sandbox.
+     2. **Key** (not for `claude-code`). When `workers.keys` is `false` for it, say that no worker can start until the key is saved, and show this command, with the real path, for a terminal of the user's own: `node "<broker-cli-dir>/ignis-workers.mjs" key set <id>`. Never ask for the key in the chat, and do not run the command yourself. Let the user save the key now or later; `key status <id>` of the same script says whether it is saved.
+     3. **Model and effort.** With the key saved, run `node "<broker-cli-dir>/ignis-workers.mjs" models --provider <id>`. Let the user pick a model from that list, then one of its effort levels, or `null` for the default of the model; a model without known levels gets no effort. A new choice of `claude-code` needs this list to be saved. For a long list, ask what they look for and show the few that fit.
+     - **Never set `workers.allowExtraUsage`** (spending past the plan): only the user does, in Settings of the panel.
+     4. **Later** (not for `claude-code`). Without the key there is no list. For DeepSeek offer `deepseek-flash` and `deepseek-v4-pro`; for another provider ask for the exact model id, and say that the first spawn checks it. "Yes" can be saved like this; repeat at the end that no worker can start yet, with the command.
 
 ### Batch 2 (Q8–Q9 — ONLY when Q3 or Q5 needs a choice among several `agy` models, custom steps, or an external CLI)
 
 8. **Q8 — Internal Quota (`agy`) Models & Custom Chain Steps (`is_multi_select: false` — ONLY when Q3 or Q5 includes `agy` selection or a custom chain)**
    - Question: *"Which probed Antigravity (`agy`) model slugs should fill the internal-quota steps (or custom chain steps)?"*
    - Present the probed `agy.claudeModels` (e.g. `claude-opus-5-5-medium`), `agy.geminiNeonModels` (e.g. `gemini-4-neon-high`) and `agy.geminiCarbonModels` neutrally. When offering a Carbon slug, show the Carbon cost notice from Q3. If `--probe` found no allowed `agy` model, say so and let the user supply a slug the review accepts, or use a step on an external CLI or a worker provider instead.
-   - For `"Custom fallback chain"`, confirm 1–5 ordered steps (`{ provider, model, effort }`: `provider` is `claude`, `codex`, `agy`, or the id of a worker provider; `agy` takes no `effort`; `agy` requires an explicit model slug; among Gemini only Neon or Carbon).
+   - For `"Custom fallback chain"`, confirm 1–5 ordered steps (`{ provider, model, effort }`: `provider` is `claude`, `codex`, `agy`, or the id of a provider with a key, never `claude-code`; `agy` takes no `effort`; `agy` requires an explicit model slug; among Gemini only Neon or Carbon).
    - **A step on a worker provider** runs with the user's own key, and the provider bills each review; `workers.enabled` can stay `false`. Offer only providers that are `true` in `workers.keys`. For another one, show the `key set <id>` command of Q7 for a terminal of the user's own; the key never goes in the chat. Let the user pick a model from `node "<broker-cli-dir>/ignis-workers.mjs" models --provider <id>`. When it has effort levels, always ask for one and name its default, if it has one; otherwise save `effort: null`. The save checks these steps. Then offer the smoke test of Q9.
 
 9. **Q9 — External CLI Backend (`is_multi_select: false` — whenever Q3 or Q5 chain includes an external CLI step)**
@@ -202,16 +203,12 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      }
    }
    ```
-   - A save sets `completed: true` unless the input has `skipped: true`; an explicit `completed: false` is kept. A `null` `completedAt` is filled in.
    - `brokerManagedServers` replaces the saved list: keep its servers (`--get`) and add those registered in 3.1.
    - Leave out `codeIntelligence` and `memtrace`: 3.3 saves them.
    - No question asks for `externalCli`: leave it out to keep it.
-   - Leave out `tracker` and `trackers`: the save keeps the stored ones, which projects without setup still use.
-   - Unknown keys are rejected on save, at the top level and inside `reviewRouting`, `planReview`, `executionModes`, `updateAlerts`, `externalCli`, `codeIntelligence`, and `workers`.
-   - The accepted values of each field are in [saved-fields.md](./references/saved-fields.md); read it before writing the JSON.
+   - The accepted values and the save rules are in [saved-fields.md](./references/saved-fields.md); read it before writing the JSON.
    - When the save output has `notices`, show them to the user. A refusal that names a step, such as `reviewRouting.fallbackChain[0]`, saved nothing: ask for that step again.
    - A save refused with `not saved:` names a damaged stored chain. Show the message, ask Q3 (`reviewRouting`) or Q5 (`planReview`) if the user has not answered it, and save that answer. If the next refusal names the other chain, save both answers together. Never choose a chain for the user.
-   - Invalid JSON reports only a line and column, not the text; fix the file and save again.
    - If the user chose to skip onboarding entirely:
      ```bash
      node "<broker-cli>" onboarding --skip

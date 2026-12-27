@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { pluginScript } from "../scripts/lib/common.mjs";
+import { AcpWorkerClient } from "../scripts/workers/acp-client.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { DEEPSEEK_MODELS, MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
@@ -1545,6 +1546,114 @@ const pidFile = path.join(path.dirname(file), role + ".pid");
 fs.writeFileSync(pidFile + ".tmp", String(process.pid));
 fs.renameSync(pidFile + ".tmp", pidFile);
 `;
+
+const AGY_THAT_FAILS_A_TURN = `
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+setTimeout(() => process.exit(), 60000);
+const pidFile = path.join(import.meta.dirname, "agy.pid");
+fs.writeFileSync(pidFile + ".tmp", String(process.pid));
+fs.renameSync(pidFile + ".tmp", pidFile);
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const answer = method === "session/prompt" ? { error: { code: -32000, message: "example failure" } } : { result: { protocolVersion: 1, sessionId: "sess-1" } };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...answer }) + "\\n");
+});
+`;
+
+describe("WorkerPool after a failed turn", () => {
+  const errorPosts = (h) => h.pool.workerPosts().filter(({ kind }) => kind === "error").map(({ text }) => text);
+  const failTurn = async (h) => {
+    const client = h.acp.clients.get("w1");
+    let closes = 0;
+    const release = holdClose(client);
+    const { close } = client;
+    client.close = () => {
+      closes += 1;
+      return close();
+    };
+    client.rejectPrompt(new Error("first failure"));
+    await nextTick();
+    return { client, release, closes: () => closes };
+  };
+
+  it("closes the client, frees its place, and keeps the first message when that program ends", withDir(() => makeEnabledDir({ maxWorkers: 1 }), async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    const { client, release, closes } = await failTurn(h);
+    assert.equal(closes(), 1);
+    await h.spawn("w2");
+    for (const error of [null, new Error("the program ended")]) client.triggerExit({ code: 1, signal: null, error });
+    release();
+    await nextTick();
+    const { state, lastError, events } = await h.pool.status({ id: "w1" });
+    assert.deepEqual([state, lastError], ["error", "first failure"]);
+    assert.deepEqual(events.filter(({ type }) => type === "error").map(({ data }) => data.message), ["first failure"]);
+    assert.deepEqual(errorPosts(h), ["first failure"]);
+    assert.equal((await h.pool.diff({ id: "w1", mode: "apply" })).ok, true);
+    assert.equal((await h.pool.stop({ id: "w1", removeWorktree: true })).worktreeRemoved, true);
+    await h.pool.shutdown();
+  }));
+
+  for (const [name, end] of [
+    ["a stop", (h) => h.pool.stop({ id: "w1" })],
+    ["a shutdown", (h) => h.pool.shutdown()],
+    ["a stop and then a shutdown", (h) => Promise.all([h.pool.stop({ id: "w1" }), h.pool.shutdown()])],
+  ]) {
+    it(`makes ${name} wait for the client that is closing, and reports the failure once`, withDir(makeEnabledDir, async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1");
+      const { release, closes } = await failTurn(h);
+      assert.equal(closes(), 1);
+      const ending = end(h);
+      assert.equal(await hasSettled(ending), false);
+      release();
+      await ending;
+      assert.deepEqual(errorPosts(h), ["first failure"]);
+      await h.pool.shutdown();
+    }));
+  }
+
+  it("ends also when the client cannot be closed", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1");
+    const client = h.acp.clients.get("w1");
+    let closes = 0;
+    client.close = () => {
+      closes += 1;
+      throw new Error("kill failed");
+    };
+    client.rejectPrompt(new Error("first failure"));
+    await nextTick();
+    assert.equal(closes, 1);
+    assert.equal((await h.pool.status({ id: "w1" })).lastError, "first failure");
+    await h.pool.shutdown();
+  }));
+
+  it("ends a real agy that failed a turn and still runs", withDir(makeEnabledDir, async (tmp) => {
+    fs.writeFileSync(path.join(tmp, "agy.mjs"), AGY_THAT_FAILS_A_TURN);
+    const pool = new WorkerPool({
+      home: tmp,
+      dataDir: tmp,
+      env: { DEEPSEEK_API_KEY: "sk-test" },
+      gatewayFactory: makeFakeGatewayFactory(),
+      acpFactory: (options) => new AcpWorkerClient({ ...options, agyCmd: path.join(tmp, "agy.mjs") }),
+    });
+    try {
+      await assert.rejects(pool.spawn({ id: "w1", task: "Work", cwd: tmp, isolation: "shared", wait: true }), /^Error: example failure$/);
+      const pid = Number(fs.readFileSync(path.join(tmp, "agy.pid"), "utf8"));
+      await waitUntil("agy to end", () => !isPidAlive(pid), 10_000);
+      await nextTick();
+      const { state, lastError } = await pool.status({ id: "w1" });
+      assert.deepEqual([state, lastError], ["error", "example failure"]);
+      assert.equal(pool.workerPosts().filter(({ kind }) => kind === "error").length, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  }));
+});
 
 const isBrokerStopping = (err) =>
   err instanceof WorkerError && err.kind === "conflict" && /broker is stopping/.test(err.message);

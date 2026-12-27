@@ -463,6 +463,33 @@ test("a member that is closed by a change of swarm gives the focus to its tab, a
   assert.equal(stop.textContent, "Stop worker");
 });
 
+const FIVE_HOUR_RESET = "2026-01-05T15:00:00.000Z";
+
+for (const [label, planQuota, use] of [
+  ["no quota yet", null, undefined],
+  [
+    "each limit with its reset, and who pays the extra usage",
+    {
+      windows: [
+        { name: "five_hour", used: 0.42, resetsAt: FIVE_HOUR_RESET },
+        { name: "seven_day", used: 0.1, resetsAt: null },
+      ],
+      extraUsage: true,
+    },
+    `5-hour limit 42%, resets ${new Date(FIVE_HOUR_RESET).toLocaleString()} · weekly limit 10% · using extra usage, which your Claude account pays`,
+  ],
+]) {
+  test("the facts of a plan worker say that it is included in the plan: " + label, async () => {
+    const usage = { ...pluginWorker("helper").usage, estimatedCostUsd: null, costIncomplete: false };
+    const worker = pluginWorker("helper", { provider: "claude-code", providerLabel: "Claude Code (your plan)", billing: "plan", planQuota, usage });
+    const panel = await openSwarm({ snapshot: withWorkers([worker]) });
+    panel.openMember("helper");
+    const values = panel.members.querySelectorAll("dd").map((dd) => dd.textContent);
+    const facts = Object.fromEntries(panel.members.querySelectorAll("dt").map((dt, i) => [dt.textContent, values[i]]));
+    assert.deepEqual([facts.Provider, facts.Cost, facts["Plan use"]], ["Claude Code (your plan)", "included in your plan", use]);
+  });
+}
+
 test("an opened member shows its facts and posts, stays open over polls, and gives the focus back", async () => {
   const panel = await openSwarm();
   panel.openMember("helper");

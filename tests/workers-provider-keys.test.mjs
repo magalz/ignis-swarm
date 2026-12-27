@@ -514,6 +514,21 @@ test("a provider that is not ready is refused with its name, an unknown one with
   }
 });
 
+test("Claude Code has no key: set, status and remove say how to sign in, and touch no key file", async (t) => {
+  const before = `DEEPSEEK_API_KEY="${OLD}"\n`;
+  for (const dotenv of [before, undefined]) {
+    const { run, file, provider } = await setup(t, { dotenv });
+    for (const cmd of ["set", "status", "remove"]) {
+      const { error, text, terminal } = await run([cmd, "claude-code"], { replies: [`${KEY}\r`] });
+      assert.match(error ?? "", /^Claude Code needs no key\. .*`claude` in a terminal/);
+      assert.equal(text, "");
+      assert.deepEqual(terminal.rawModes, []);
+    }
+    assert.equal(file(), dotenv ?? null);
+    assert.deepEqual(provider.requests, []);
+  }
+});
+
 async function panelSetup(t, options = {}) {
   const { home, provider, file } = await setup(t, options);
   const env = { DEEPSEEK_BASE_URL: provider.url, ...options.env };

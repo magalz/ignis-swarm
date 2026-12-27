@@ -5,7 +5,7 @@ import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { workersCommand } from "../lib/common.mjs";
 import { resolveProviderKey } from "./constants.mjs";
 import { listProviderModels, providerBaseUrl } from "./provider-models.mjs";
-import { PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
+import { CLAUDE_CODE, PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
 
 const KEY_CHECK_TIMEOUT_MS = 15_000;
 const PASTE_SETTLE_MS = 50;
@@ -35,6 +35,9 @@ function parseKeyCommand(positional, flags, entryOf) {
   if (id === undefined) {
     if (cmd === "status") return { cmd, entries: READY_PROVIDER_IDS.map((ready) => entryOf(ready)) };
     throw new Error(`missing provider for key ${cmd} (known providers: ${PROVIDER_IDS.join(", ")})`);
+  }
+  if (id === CLAUDE_CODE.id) {
+    throw new Error("Claude Code needs no key. It uses your Claude plan: run `claude` in a terminal and sign in.");
   }
   if (!PROVIDER_IDS.includes(id)) {
     throw new Error(`unknown provider for key ${cmd} (known providers: ${PROVIDER_IDS.join(", ")})`);

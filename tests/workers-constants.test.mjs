@@ -184,6 +184,20 @@ describe("validateWorkerProvider", () => {
       );
     }
   });
+
+  it("accepts Claude Code", () => {
+    assert.doesNotThrow(() => validateWorkerProvider("claude-code"));
+    assert.equal(validateWorkerProvider("claude-code"), "claude-code");
+  });
+
+  it("names Claude Code among the accepted providers when it refuses an unknown one", () => {
+    assert.throws(() => validateWorkerProvider("nobody"), {
+      name: "WorkerError",
+      kind: "validation",
+      message:
+        "Unknown provider: nobody (accepted providers: deepseek, openrouter, opencode, commandcode, anthropic, claude-code)",
+    });
+  });
 });
 
 describe("validatePermissionAndIsolation", () => {

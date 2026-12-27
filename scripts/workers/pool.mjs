@@ -3,6 +3,8 @@ import path from "node:path";
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
+import { readClaudeStatus } from "./claude-code-cli.mjs";
+import { ClaudeCodeWorkerClient } from "./claude-code-client.mjs";
 import {
   COORDINATOR_ID,
   MAX_DIFF_PREVIEW_BYTES,
@@ -10,13 +12,15 @@ import {
   MAX_POSTS_PER_WORKER,
   MAX_POST_BYTES,
   MAX_SNAPSHOT_BYTES,
+  PLAN_COSTS,
   VALID_DIFF_MODES,
   WorkerError,
   boundSnapshotPayload,
+  endHeldText,
   openRequestCosts,
   redactSecretValues,
   splitRedactedText,
-  sumWorkerCosts,
+  sumPaidWorkerCosts,
   trimArrayTailToFit,
   truncateUtf8,
   validatePermissionAndIsolation,
@@ -27,7 +31,8 @@ import {
 } from "./constants.mjs";
 import { DeepSeekGateway } from "./deepseek-gateway.mjs";
 import { DIFF_CACHE_TTL_MS } from "./native-swarm.mjs";
-import { chooseWorkerModel, findWorkerModel, listProviderModels, requireProviderKey } from "./provider-models.mjs";
+import { chooseWorkerModel, findPlanModel, findWorkerModel, listProviderModels, requireProviderKey } from "./provider-models.mjs";
+import { workerProviderOf } from "./providers/index.mjs";
 import {
   applyWorktreeDiff,
   capNestedRepos,
@@ -41,14 +46,27 @@ const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
 const MAX_STATUS_EVENTS_BYTES = 64 * 1024;
-const MASKED_HELD_CHARS = 8;
 const WORKERS_OFF_ERROR = "Plugin workers are turned off; turn them on with /ignis-onboarding";
 const SANDBOX_WRITE_NOTE =
   "Note from ignis-swarm, not part of the task: create and change files with the file edit tools, because a terminal command may be unable to write in this folder.";
+const PLAN_NOTE =
+  "Note from ignis-swarm, not part of the task: first read AGENTS.md and CLAUDE.md of the project when they exist, because they are not loaded for you. You have no terminal, so say at the end which checks remain to be run.";
 
 function firstMessage(task, permissionMode, sandbox) {
   const sandboxed = permissionMode === "sandbox" || (permissionMode !== "full" && sandbox);
   return sandboxed ? `${task}\n\n${SANDBOX_WRITE_NOTE}` : task;
+}
+
+function requirePlanLimits({ permissionMode, isolation, sandbox }) {
+  if (permissionMode !== "accept-edits") {
+    throw new WorkerError("validation", 'Claude Code workers only run with the permission mode "accept-edits"');
+  }
+  if (isolation === "shared") {
+    throw new WorkerError("validation", 'Claude Code workers only run in a worktree of their own, not with isolation "shared"');
+  }
+  if (sandbox === true) {
+    throw new WorkerError("validation", "Claude Code workers have no terminal, so there is no sandbox to turn on; leave the sandbox out");
+  }
 }
 
 function nonNegativeInt(value) {
@@ -92,10 +110,6 @@ function truncateChars(text, maxChars) {
   return text.slice(0, maxChars);
 }
 
-function endHeldText(held, secrets) {
-  return held.length >= MASKED_HELD_CHARS ? "***" : redactSecretValues(held, secrets);
-}
-
 function sanitizeValue(value, secrets, maxStringBytes = Infinity, depth = 0) {
   if (depth > 8) return "[truncated]";
   if (typeof value === "string") {
@@ -122,6 +136,8 @@ export class WorkerPool {
   #now;
   #gatewayFactory;
   #acpFactory;
+  #claudeFactory;
+  #readClaude;
   #worktreeOps;
   #listModels;
   #gateway = null;
@@ -134,12 +150,15 @@ export class WorkerPool {
   #pendingSpawns = new Set();
   #closings = new Set();
   #shuttingDown = false;
+  #stopReads = new AbortController();
 
   constructor({
     home,
     dataDir,
     gatewayFactory,
     acpFactory,
+    claudeFactory = (opts) => new ClaudeCodeWorkerClient(opts),
+    readClaude = readClaudeStatus,
     worktreeOps,
     listModels = listProviderModels,
     env,
@@ -150,6 +169,8 @@ export class WorkerPool {
     this.#env = env;
     this.#now = now;
     this.#listModels = listModels;
+    this.#claudeFactory = claudeFactory;
+    this.#readClaude = readClaude;
     this.#gatewayFactory =
       typeof gatewayFactory === "function"
         ? gatewayFactory
@@ -197,9 +218,21 @@ export class WorkerPool {
     return closing;
   }
 
+  #closeClient(client) {
+    this.#trackClosing(Promise.resolve().then(() => client.close()));
+  }
+
   #requireNotShuttingDown() {
     if (this.#shuttingDown) {
       throw new WorkerError("conflict", "The broker is stopping and starts no worker");
+    }
+  }
+
+  #allowsExtraUsage() {
+    try {
+      return loadOnboardingState(this.#dataDir).workers.allowExtraUsage;
+    } catch {
+      return false;
     }
   }
 
@@ -260,7 +293,62 @@ export class WorkerPool {
   }
 
   #closeRoute(token) {
-    this.#gateway?.removeRoute(token);
+    if (token) this.#gateway?.removeRoute(token);
+  }
+
+  #prepareKeyWorker({ task, choice, settings, permissionMode, sandbox: requestedSandbox }) {
+    const { provider } = choice;
+    const sandbox = requestedSandbox ?? settings.sandbox;
+    const env = this.#env ?? process.env;
+    const apiKey = requireProviderKey(provider, this.#home, env);
+    this.#keyReads += 1;
+    const keyRead = this.#keyReads;
+
+    return async () => {
+      this.#usedSecrets.add(apiKey);
+      const { spec, effort } = await findWorkerModel(choice, this.#listModels, { apiKey, env });
+      this.#requireNotShuttingDown();
+      if (keyRead > (this.#providerKeys.get(provider)?.keyRead ?? 0)) {
+        this.#providerKeys.set(provider, { apiKey, keyRead });
+      }
+      const gwInfo = await this.#ensureGateway();
+      this.#requireNotShuttingDown();
+      this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider).apiKey);
+      const costs = openRequestCosts({ provider, spec, now: this.#now });
+      const routeToken = this.#openRoute({ provider, spec, effort, costs });
+      return {
+        model: spec.id,
+        effort,
+        sandbox,
+        billing: "key",
+        costs,
+        routeToken,
+        message: firstMessage(task, permissionMode, sandbox),
+        openClient: (options) =>
+          this.#acpFactory({ ...options, gatewayUrl: gwInfo.url, gatewayToken: routeToken, sandbox }),
+      };
+    };
+  }
+
+  #preparePlanWorker({ task, choice, permissionMode, isolation, sandbox }) {
+    requirePlanLimits({ permissionMode, isolation, sandbox });
+
+    return async () => {
+      const status = await this.#trackClosing(this.#readClaude({ signal: this.#stopReads.signal }));
+      this.#requireNotShuttingDown();
+      const { model, effort } = findPlanModel(choice, status, { allowExtraUsage: this.#allowsExtraUsage() });
+      return {
+        model,
+        effort,
+        sandbox: false,
+        billing: "plan",
+        costs: { read: () => PLAN_COSTS },
+        routeToken: null,
+        message: `${task}\n\n${PLAN_NOTE}`,
+        openClient: (options) =>
+          this.#claudeFactory({ ...options, effort, allowExtraUsage: () => this.#allowsExtraUsage() }),
+      };
+    };
   }
 
   #pushEvent(worker, type, data) {
@@ -372,6 +460,8 @@ export class WorkerPool {
       lastError: worker.lastError,
       worktreeError: worker.worktreeError,
       lastResponsePreview: worker.lastResponsePreview,
+      billing: worker.billing,
+      planQuota: worker.planQuota,
     };
   }
 
@@ -401,7 +491,7 @@ export class WorkerPool {
     let cachedReadTokens = 0;
     let outputTokens = 0;
     let totalTokens = 0;
-    const usages = [];
+    const costs = [];
 
     for (const worker of this.#workers.values()) {
       if (ACTIVE_STATES.has(worker.state)) active += 1;
@@ -412,7 +502,7 @@ export class WorkerPool {
       cachedReadTokens += usage.cachedReadTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
-      usages.push(usage);
+      costs.push({ billing: worker.billing, usage });
     }
 
     return {
@@ -423,7 +513,7 @@ export class WorkerPool {
       cachedReadTokens,
       outputTokens,
       totalTokens,
-      ...sumWorkerCosts(usages),
+      ...sumPaidWorkerCosts(costs),
     };
   }
 
@@ -509,6 +599,7 @@ export class WorkerPool {
           const message = this.#redact(err instanceof Error ? err.message : String(err));
           if (worker.state !== "error") this.#pushPost(worker, "error", message);
           this.#failWorker(worker, message);
+          this.#closeClient(worker.client);
         }
         throw err;
       })
@@ -549,12 +640,10 @@ export class WorkerPool {
       { provider: requestedProvider, model: requestedModel, effort: requestedEffort },
       settings,
     );
-    const { provider } = choice;
-    const sandbox = requestedSandbox ?? settings.sandbox;
-    const env = this.#env ?? process.env;
-    const apiKey = requireProviderKey(provider, this.#home, env);
-    this.#keyReads += 1;
-    const keyRead = this.#keyReads;
+    const request = { task, choice, settings, permissionMode, isolation, sandbox: requestedSandbox };
+    const prepare = workerProviderOf(choice.provider).usesPlan
+      ? this.#preparePlanWorker(request)
+      : this.#prepareKeyWorker(request);
 
     if (this.#pendingSpawns.has(id)) {
       throw new WorkerError("conflict", `Worker "${id}" is already starting`);
@@ -589,20 +678,11 @@ export class WorkerPool {
 
     let worker;
     let client;
-    let routeToken = null;
+    let prepared = null;
     this.#pendingSpawns.add(id);
     try {
-      this.#usedSecrets.add(apiKey);
-      const { spec, effort } = await findWorkerModel(choice, this.#listModels, { apiKey, env });
+      prepared = await prepare();
       this.#requireNotShuttingDown();
-      if (keyRead > (this.#providerKeys.get(provider)?.keyRead ?? 0)) {
-        this.#providerKeys.set(provider, { apiKey, keyRead });
-      }
-      const gwInfo = await this.#ensureGateway();
-      this.#requireNotShuttingDown();
-      this.#gateway.setProviderKey(provider, this.#providerKeys.get(provider).apiKey);
-      const costs = openRequestCosts({ provider, spec, now: this.#now });
-      routeToken = this.#openRoute({ provider, spec, effort, costs });
       const targetCwd = path.resolve(cwd || process.cwd());
 
       let workerCwd = targetCwd;
@@ -625,13 +705,15 @@ export class WorkerPool {
       const now = new Date().toISOString();
       worker = {
         id,
-        provider,
-        model: spec.id,
-        effort,
+        provider: choice.provider,
+        model: prepared.model,
+        effort: prepared.effort,
+        billing: prepared.billing,
+        planQuota: null,
         state: "starting",
         isolation,
         permissionMode,
-        sandbox,
+        sandbox: prepared.sandbox,
         cwd: workerCwd,
         repoRoot,
         worktreePath,
@@ -644,7 +726,7 @@ export class WorkerPool {
         filesChanged: 0,
         shownDiff: null,
         committedUsage: zeroUsage(),
-        costs,
+        costs: prepared.costs,
         currentTurnUsage: null,
         lastError: null,
         lastResponsePreview: "",
@@ -658,17 +740,14 @@ export class WorkerPool {
         heldText: { thought: "", message: "" },
         client: null,
         activeTurn: null,
-        routeToken,
+        routeToken: prepared.routeToken,
       };
 
-      client = this.#acpFactory({
+      client = prepared.openClient({
         workerId: id,
         cwd: workerCwd,
-        model: spec.id,
-        gatewayUrl: gwInfo.url,
-        gatewayToken: routeToken,
+        model: prepared.model,
         permissionMode,
-        sandbox,
         onEvent: (ev) => {
           if (!ev || typeof ev !== "object") return;
           if (ev.type === "usage" && worker.activeTurn) {
@@ -677,6 +756,9 @@ export class WorkerPool {
               worker.currentTurnUsage = parsed;
             }
           }
+          if (ev.type === "info" && ev.data?.event === "plan_quota") {
+            worker.planQuota = { windows: ev.data.windows, extraUsage: ev.data.extraUsage };
+          }
           if (Object.hasOwn(worker.heldText, ev.type) && typeof ev.data?.text === "string") {
             this.#pushText(worker, ev.type, ev.data);
             return;
@@ -684,10 +766,10 @@ export class WorkerPool {
           this.#pushEvent(worker, ev.type, ev.data);
         },
         onExit: (info) => {
-          this.#closeRoute(routeToken);
+          this.#closeRoute(worker.routeToken);
           worker.shownDiff = null;
           this.#releaseHeldText(worker);
-          if (worker.state === "stopped" || (worker.state === "error" && !info?.error)) return;
+          if (worker.state === "stopped" || worker.state === "error") return;
           const err = info?.error;
           if (err || (info?.code !== 0 && info?.code !== null && info?.code !== undefined)) {
             const msg = this.#redact(
@@ -707,7 +789,7 @@ export class WorkerPool {
       this.#workers.set(id, worker);
       this.#pushPost(worker, "task", task, COORDINATOR_ID);
     } catch (err) {
-      if (routeToken) this.#closeRoute(routeToken);
+      this.#closeRoute(prepared?.routeToken);
       throw err;
     } finally {
       this.#pendingSpawns.delete(id);
@@ -720,19 +802,19 @@ export class WorkerPool {
         const safeMsg = this.#redact(err instanceof Error ? err.message : String(err));
         this.#pushPost(worker, "error", safeMsg);
         this.#failWorker(worker, safeMsg);
-        this.#closeRoute(routeToken);
+        this.#closeRoute(worker.routeToken);
         try {
           await client.close();
         } catch {}
         worker.client = null;
-        throw new Error(safeMsg);
+        throw err instanceof WorkerError ? new WorkerError(err.kind, safeMsg) : new Error(safeMsg);
       }
     }
     if (worker.client !== client) {
       throw new WorkerError("conflict", `Worker "${id}" was stopped while it was starting`);
     }
 
-    const turnPromise = this.#runTurn(worker, firstMessage(task, permissionMode, sandbox));
+    const turnPromise = this.#runTurn(worker, prepared.message);
     if (wait) {
       return await turnPromise;
     }
@@ -930,6 +1012,7 @@ export class WorkerPool {
 
   async shutdown() {
     this.#shuttingDown = true;
+    this.#stopReads.abort();
     if (this.#gatewayStartPromise) this.#trackClosing(this.#gatewayStartPromise);
     for (const worker of this.#workers.values()) {
       this.#closeRoute(worker.routeToken);
@@ -939,9 +1022,7 @@ export class WorkerPool {
       }
       const client = worker.client;
       worker.client = null;
-      if (client) {
-        this.#trackClosing(Promise.resolve().then(() => client.close()));
-      }
+      if (client) this.#closeClient(client);
     }
     await Promise.allSettled(this.#closings);
 

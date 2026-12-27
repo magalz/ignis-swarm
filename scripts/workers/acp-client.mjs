@@ -18,7 +18,7 @@ import { detectCli } from "../broker/onboarding.mjs";
 
 const ACP_PROTOCOL_VERSION = 1;
 const STDERR_RING_LIMIT = 200;
-const EXIT_GRACE_MS = 2000;
+export const EXIT_GRACE_MS = 2000;
 const CLOSE_WAIT_MS = 1000;
 const READ_KINDS = new Set(["read", "search"]);
 const WRITE_KINDS = new Set(["edit", "write", "delete", "move"]);
@@ -50,7 +50,7 @@ const PATH_INPUT_KEYS = new Set([
 
 const MAX_CONTENT_DEPTH = 100;
 
-function extractText(content, depth = 0) {
+export function extractText(content, depth = 0) {
   if (typeof content === "string") return content;
   if (!content || typeof content !== "object" || depth >= MAX_CONTENT_DEPTH) return "";
   if (Array.isArray(content)) {
@@ -295,7 +295,7 @@ function buildCliArgs(permissionMode, sandbox) {
   return ["acp", ...(sandbox ? ["--sandbox"] : []), "--disable-telemetry"];
 }
 
-function resolveSpawnTarget(rawCmd, cliArgs, env) {
+export function resolveSpawnTarget(rawCmd, cliArgs, env) {
   if (/\.(mjs|cjs|js)$/i.test(rawCmd)) {
     return {
       command: process.execPath,
@@ -319,7 +319,7 @@ function resolveSpawnTarget(rawCmd, cliArgs, env) {
   return resolvePlatformCommand(resolvedCmd, cliArgs, env);
 }
 
-async function waitForExit(proc) {
+export async function waitForExit(proc) {
   if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
   await new Promise((resolve) => {
     const finish = () => {

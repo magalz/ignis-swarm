@@ -1455,3 +1455,588 @@ test("a status that cannot be read gets the focus", async () => {
   assert.equal(panel.document.activeElement.textContent, "servers.json cannot be read.");
   assert.equal(button(code, "Change code intelligence").disabled, false);
 });
+
+const EXTRA_HINT = "Off: a worker stops when the limits of your plan are reached. On: it goes on, and your Claude account pays for it.";
+const NO_TERMINAL = "These workers edit files in a worktree of their own and have no terminal.";
+const planModel = (id, changes = {}) => ({
+  id,
+  label: id,
+  contextWindow: null,
+  maxOutputTokens: null,
+  efforts: ["low", "high"],
+  defaultEffort: null,
+  prices: null,
+  needsCredits: false,
+  review: false,
+  ...changes,
+});
+const PLAN_MODELS = [planModel("claude-one-5"), planModel("claude-two-5", { needsCredits: true }), planModel("claude-three-5", { efforts: null })];
+const planAnswers = (workers = {}, answers = {}) => ({
+  read: (_, state) => {
+    state.settings = { ...state.settings, workers: { ...state.settings.workers, allowExtraUsage: false, ...workers } };
+    return {
+      ...fakeBroker().answer({ action: "read" }),
+      settings: state.settings,
+      providers: state.providers,
+      planProviders: [{ id: "claude-code", label: "Claude Code (your plan)" }],
+    };
+  },
+  models: ({ provider }) => ({
+    id: provider,
+    label: provider,
+    source: "live",
+    error: null,
+    incomplete: null,
+    models: provider === "claude-code" ? PLAN_MODELS : [model("deepseek-flash")],
+  }),
+  ...answers,
+});
+const SAVED_PLAN = { provider: "claude-code", defaultModel: "claude-one-5", defaultEffort: "high" };
+const hasField = (scope, name) => scope.querySelectorAll("label").filter(isShown).some((node) => node.textContent.startsWith(name));
+const modelRows = (scope) => scope.querySelectorAll(".model-row");
+const providerNames = (scope) => labelled(scope, "Provider").options.map((option) => option.textContent);
+
+test("Claude Code is chosen without a key, with its models, efforts and extra usage", async () => {
+  const panel = await openSettings({ answers: planAnswers() });
+  const workers = () => section(panel, "workers");
+  assert.deepEqual(providerNames(workers()), ["DeepSeek", "OpenRouter", "Anthropic", "Claude Code (your plan)"]);
+  assert.equal(hasField(workers(), "Allow extra usage"), false);
+  assert.equal(row(panel, "claude-code"), null, "it has no row for a key");
+
+  pick(labelled(workers(), "Provider"), "claude-code");
+  await until("the models are listed", () => modelRows(workers()).length === 3);
+  assert.doesNotMatch(workers().textContent, /[Kk]ey/);
+  assert.deepEqual(modelRows(workers()).map((node) => node.textContent), [
+    "claude-one-5effort low, high",
+    "claude-two-5needs usage credits · effort low, high",
+    "claude-three-5",
+  ]);
+  assert.equal(labelled(workers(), "Allow extra usage").checked, false);
+  assert.ok(workers().textContent.includes(EXTRA_HINT));
+  assert.equal(hasField(workers(), "Sandbox"), false);
+  assert.ok(workers().textContent.includes(NO_TERMINAL));
+
+  modelRows(workers())[1].click();
+  check(labelled(workers(), "high"));
+  check(labelled(workers(), "Allow extra usage"));
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), {
+    workers: { provider: "claude-code", defaultModel: "claude-two-5", defaultEffort: "high", allowExtraUsage: true },
+  });
+  assert.equal(labelled(workers(), "Allow extra usage").checked, true);
+  assert.equal(panel.broker.state.settings.workers.sandbox, true);
+});
+
+test("the switch of extra usage is saved alone, in both directions", async () => {
+  const panel = await openSettings({ answers: planAnswers(SAVED_PLAN) });
+  const extra = () => labelled(section(panel, "workers"), "Allow extra usage");
+  check(extra());
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: true } });
+  check(extra(), false);
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+  assert.equal(panel.calls("models").length, 0, "Claude Code is not asked for it");
+});
+
+test("a change of provider takes back what the new one does not show, and the saved one brings its model back", async () => {
+  const panel = await openSettings({ answers: planAnswers(SAVED_PLAN) });
+  const workers = () => section(panel, "workers");
+  check(labelled(workers(), "Allow extra usage"));
+  pick(labelled(workers(), "Provider"), "deepseek");
+  assert.equal(hasField(workers(), "Allow extra usage"), false);
+  assert.doesNotMatch(workers().textContent, /have no terminal/);
+  check(labelled(workers(), "Sandbox"), false);
+  pick(labelled(workers(), "Provider"), "claude-code");
+  assert.match(workers().textContent, /claude-one-5.*Effort: high/);
+  assert.equal(labelled(workers(), "Allow extra usage").checked, false);
+  assert.equal(bar(panel).hidden, true, "nothing is left to save");
+
+  check(labelled(workers(), "Allow extra usage"));
+  pick(labelled(workers(), "Provider"), "deepseek");
+  await until("the models are listed", () => modelRows(workers()).length === 1);
+  modelRows(workers())[0].click();
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: null } });
+});
+
+test("a status error of Claude Code shows its message and Try again, without a free field", async () => {
+  const problem = "Claude Code is not signed in. Run `claude` in a terminal and sign in. <b>now</b>";
+  let isSignedIn = false;
+  const { models } = planAnswers();
+  const answers = planAnswers({}, {
+    models: (args) => {
+      if (!isSignedIn) throw new Error(problem);
+      return models(args);
+    },
+  });
+  const panel = await openSettings({ answers });
+  const workers = section(panel, "workers");
+  pick(labelled(workers, "Provider"), "claude-code");
+  await until("the problem is shown", () => workers.textContent.includes(problem));
+  assert.equal(hasField(workers, "Model id"), false);
+  assert.equal(hasField(workers, "Effort level"), false);
+  button(workers, "Try again").click();
+  await until("it is asked again", () => panel.calls("models").length === 2 && workers.textContent.includes(problem));
+  isSignedIn = true;
+  button(workers, "Try again").click();
+  await until("the models are listed", () => modelRows(workers).length === 3);
+  assert.equal(workers.textContent.includes(problem), false);
+});
+
+test("the models of Claude Code that come after another provider was chosen are not shown", async () => {
+  const { models } = planAnswers();
+  const panel = await openSettings({ answers: planAnswers({}, { models: (args) => (args.provider === "claude-code" ? undefined : models(args)) }) });
+  const workers = section(panel, "workers");
+  pick(labelled(workers, "Provider"), "claude-code");
+  await until("the models are asked", () => panel.calls("models").length === 1);
+  pick(labelled(workers, "Provider"), "deepseek");
+  const { id } = panel.postedMessages.find(({ msg }) => msg.params?.arguments?.action === "models").msg;
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent: models({ provider: "claude-code" }) } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.doesNotMatch(workers.textContent, /claude-|usage credits/);
+  assert.match(workers.textContent, /deepseek-flash/);
+});
+
+test("a review step does not offer Claude Code on the plan as a provider", async () => {
+  const panel = await openSettings({ answers: planAnswers(SAVED_PLAN) });
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  assert.deepEqual(providerNames(steps(review)[0]), ["Antigravity", "Claude Code", "Codex", "DeepSeek", "Anthropic"]);
+});
+
+test("without planProviders the workers offer only the providers with a key", async () => {
+  const panel = await openSettings();
+  const workers = section(panel, "workers");
+  assert.deepEqual(providerNames(workers), ["DeepSeek", "OpenRouter", "Anthropic"]);
+  assert.equal(hasField(workers, "Sandbox"), true);
+  assert.equal(hasField(workers, "Allow extra usage"), false);
+});
+
+test("extra usage that is saved as on stays in sight with another provider, and is turned off alone", async () => {
+  const saved = { allowExtraUsage: true };
+  const panel = await openSettings({ answers: planAnswers(saved) });
+  const workers = () => section(panel, "workers");
+  const extra = () => labelled(workers(), "Allow extra usage");
+  assert.equal(extra().checked, true);
+  assert.ok(workers().textContent.includes(`For Claude Code workers. ${EXTRA_HINT}`));
+  assert.equal(hasField(workers(), "Sandbox"), true);
+
+  check(extra(), false);
+  assert.equal(extra().checked, false, "it stays until the save");
+  check(extra());
+  assert.equal(bar(panel).hidden, true, "it can be turned on again");
+
+  check(extra(), false);
+  pick(labelled(workers(), "Provider"), "claude-code");
+  assert.equal(extra().checked, false, "a toggle that stays keeps its change");
+  assert.doesNotMatch(workers().textContent, /For Claude Code workers\./);
+  pick(labelled(workers(), "Provider"), "deepseek");
+  assert.equal(extra().checked, false);
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+  assert.equal(hasField(workers(), "Allow extra usage"), false, "saved as off, it is only for Claude Code");
+});
+
+const UNKNOWN = /It is not known if your last save was made\. Save again to set what this page shows\./;
+const LANDED = /The settings were read again: the change is saved\./;
+
+/** `mode.save` is "land" (saved, the answer is lost), "lose" (not saved, no answer), "refuse" or "ok"; `mode.isDown` makes every read fail. */
+async function openUnsteady(workers = {}) {
+  const mode = { save: "land", isDown: false };
+  const apply = ({ patch }, state) => {
+    state.settings = { ...state.settings, ...patch, workers: { ...state.settings.workers, ...patch.workers } };
+  };
+  const panel = await openSettings({
+    answers: planAnswers({}, {
+      read: (_, state) => {
+        if (mode.isDown) throw new Error("The broker is busy.");
+        if (state.settings.workers.allowExtraUsage === undefined) apply({ patch: { workers: { allowExtraUsage: false, ...workers } } }, state);
+        return {
+          ...fakeBroker().answer({ action: "read" }),
+          settings: state.settings,
+          planProviders: [{ id: "claude-code", label: "Claude Code (your plan)" }],
+        };
+      },
+      save: (args, state) => {
+        if (mode.save === "refuse") throw new Error("workers.maxWorkers was refused");
+        if (mode.save !== "lose") apply(args, state);
+        return mode.save === "ok" ? { settings: state.settings, notices: [] } : undefined;
+      },
+    }),
+  });
+  const saveLost = async () => {
+    const before = panel.calls("save").length;
+    const reads = panel.calls("read").length;
+    button(bar(panel), "Save").click();
+    await until("the save is posted", () => panel.calls("save").length > before);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    panel.advanceTime(120_000);
+    await until("the settings are read again", () => panel.calls("read").length > reads && !/Saving/.test(bar(panel).textContent));
+  };
+  const extra = () => labelled(section(panel, "workers"), "Allow extra usage");
+  const hasSave = () => !bar(panel).hidden && buttons(bar(panel)).some((node) => node.textContent === "Save");
+  return { panel, mode, saveLost, extra, hasSave };
+}
+
+test("a save whose answer is lost is read again, and what it saved counts as saved", async () => {
+  const { panel, mode, saveLost, extra, hasSave } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  await saveLost();
+  assert.match(bar(panel).textContent, LANDED);
+  assert.equal(extra().checked, true);
+  assert.equal(hasSave(), false);
+
+  check(extra(), false);
+  assert.equal(hasSave(), true, "the way back is a change to save");
+  button(bar(panel), "Discard").click();
+  assert.equal(extra().checked, true, "Discard goes back to what is saved");
+  pick(labelled(section(panel, "workers"), "Provider"), "deepseek");
+  assert.equal(extra().checked, true, "it is in sight with another provider");
+  pick(labelled(section(panel, "workers"), "Provider"), "claude-code");
+  check(extra(), false);
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+});
+
+test("while it is not known what is saved, the page says so, keeps Save and sends the shown value", async () => {
+  const { panel, mode, saveLost, extra, hasSave } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  mode.isDown = true;
+  await saveLost();
+  assert.match(bar(panel).textContent, UNKNOWN);
+  check(extra(), false);
+  assert.equal(hasSave(), true);
+  assert.match(bar(panel).textContent, UNKNOWN);
+
+  button(bar(panel), "Discard").click();
+  await until("Discard has read", () => panel.calls("read").length === 3 && panel.document.activeElement.id === "settings-title");
+  assert.equal(hasSave(), true, "Discard does not hide it");
+  assert.match(bar(panel).textContent, UNKNOWN);
+  pick(labelled(section(panel, "workers"), "Provider"), "deepseek");
+  assert.equal(extra().checked, false, "the toggle stays in sight");
+  pick(labelled(section(panel, "workers"), "Provider"), "claude-code");
+
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+  assert.equal(hasSave(), false);
+  assert.doesNotMatch(bar(panel).textContent, UNKNOWN);
+});
+
+test("Discard reads again after a lost save and shows what is saved", async () => {
+  const { panel, mode, saveLost, extra } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  mode.isDown = true;
+  await saveLost();
+  check(extra(), false);
+  mode.isDown = false;
+  button(bar(panel), "Discard").click();
+  await until("the bar is gone", () => bar(panel).hidden);
+  assert.equal(extra().checked, true);
+});
+
+test("a save that lands after the second read can still be taken back", async () => {
+  const { panel, mode, saveLost, extra, hasSave } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  mode.save = "lose";
+  await saveLost();
+  assert.match(bar(panel).textContent, UNKNOWN);
+  const { state } = panel.broker;
+  state.settings = { ...state.settings, workers: { ...state.settings.workers, allowExtraUsage: true } };
+  check(extra(), false);
+  assert.equal(hasSave(), true);
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+  assert.equal(state.settings.workers.allowExtraUsage, false);
+});
+
+test("a refused save shows what was changed elsewhere, keeps the draft and does not undo the other change", async () => {
+  const { panel, mode, extra } = await openUnsteady({ ...SAVED_PLAN, allowExtraUsage: true });
+  const { state } = panel.broker;
+  state.settings = { ...state.settings, workers: { ...state.settings.workers, allowExtraUsage: false } };
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  mode.save = "refuse";
+  await save(panel);
+  assert.match(section(panel, "workers").textContent, /workers\.maxWorkers was refused/);
+  assert.doesNotMatch(bar(panel).textContent, UNKNOWN);
+  assert.equal(extra().checked, false);
+  assert.equal(labelled(section(panel, "workers"), "Workers at once").value, "7");
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { maxWorkers: 7 } });
+});
+
+test("a change from elsewhere that came with another answer is shown when the view is opened again", async () => {
+  const panel = await openSettings();
+  const mcp = section(panel, "mcp");
+  button(mcp, "Look for MCP servers").click();
+  await until("the servers are listed", () => /serena/.test(mcp.textContent));
+  panel.broker.state.settings = { ...panel.broker.state.settings, compaction: { transcriptThresholdKb: 900 } };
+  check(labelled(mcp.querySelectorAll(".mcp-row")[0], "serena"));
+  button(mcp, "Register").click();
+  await until("the server is managed", () => /Registered: serena/.test(mcp.textContent));
+  panel.byId.get("nav-workers").click();
+  panel.byId.get("nav-settings").click();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(labelled(section(panel, "more"), "Transcript size").value, "900");
+});
+
+test("the choice of the user stays when the save that takes a lost one back is lost too", async () => {
+  const { panel, mode, saveLost, extra } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  mode.isDown = true;
+  await saveLost();
+  check(extra(), false);
+  mode.isDown = false;
+  mode.save = "lose";
+  await saveLost();
+  assert.equal(extra().checked, false);
+  assert.match(bar(panel).textContent, UNKNOWN);
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+});
+
+test("a key that was typed as a model leaves no doubt about what is saved", async () => {
+  const { panel, mode } = await openUnsteady();
+  mode.isDown = true;
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  type(labelled(steps(review).at(-1), "Model"), "sk-abcdefghijklmnopqrst");
+  button(bar(panel), "Save").click();
+  await until("the refusal is shown", () => /looks like a key/.test(bar(panel).textContent));
+  assert.doesNotMatch(bar(panel).textContent, UNKNOWN);
+});
+
+const setWorkers = (panel, changes) => {
+  const { state } = panel.broker;
+  state.settings = { ...state.settings, workers: { ...state.settings.workers, ...changes } };
+};
+const pickProvider = (panel, id) => pick(labelled(section(panel, "workers"), "Provider"), id);
+const DEEPSEEK = { provider: "deepseek", defaultModel: "deepseek-flash", defaultEffort: "high" };
+
+for (const second of ["lose", "refuse"]) {
+  test(`a second save that fails (${second}) does not end the doubt about an older one`, async () => {
+    const { panel, mode, saveLost, extra, hasSave } = await openUnsteady(SAVED_PLAN);
+    check(extra());
+    mode.save = "lose";
+    await saveLost();
+    check(extra(), false);
+    mode.save = second;
+    if (second === "refuse") await save(panel);
+    else await saveLost();
+    assert.match(bar(panel).textContent, UNKNOWN);
+    assert.doesNotMatch(bar(panel).textContent, LANDED);
+    assert.equal(hasSave(), true);
+    setWorkers(panel, { allowExtraUsage: true });
+    mode.save = "ok";
+    await save(panel);
+    assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+    assert.equal(hasSave(), false);
+  });
+}
+
+test("a refused save of another field does not end an earlier doubt", async () => {
+  const { panel, mode, saveLost, extra } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  mode.save = "lose";
+  await saveLost();
+  check(extra(), false);
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  mode.save = "refuse";
+  await save(panel);
+  assert.match(bar(panel).textContent, UNKNOWN);
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { maxWorkers: 7, allowExtraUsage: false } });
+});
+
+for (const [label, reply] of [
+  ["an error of the host", { error: { code: -32001, message: "Request timed out" } }],
+  ["an answer without content", { result: {} }],
+]) {
+  test(`${label} is not a refusal: the doubt stays when the old value is read`, async () => {
+    const { panel, mode, extra, hasSave } = await openUnsteady(SAVED_PLAN);
+    check(extra());
+    mode.save = "lose";
+    button(bar(panel), "Save").click();
+    await until("the save is posted", () => panel.calls("save").length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { id } = panel.postedMessages.find(({ msg }) => msg.params?.arguments?.action === "save").msg;
+    panel.deliverFromHost({ jsonrpc: "2.0", id, ...reply });
+    await until("the failure is shown", () => /Request timed out|has no content/.test(bar(panel).textContent));
+    assert.match(bar(panel).textContent, UNKNOWN);
+    check(extra(), false);
+    assert.equal(hasSave(), true);
+  });
+}
+
+test("a refusal is a refusal also when the read after it fails", async () => {
+  const { panel, mode, hasSave } = await openUnsteady(SAVED_PLAN);
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  mode.save = "refuse";
+  mode.isDown = true;
+  await save(panel);
+  assert.match(bar(panel).textContent, /was refused/);
+  assert.doesNotMatch(bar(panel).textContent, UNKNOWN);
+  assert.doesNotMatch(bar(panel).textContent, LANDED);
+  pick(labelled(section(panel, "workers"), "Workers at once"), "4");
+  assert.equal(hasSave(), false);
+});
+
+test("Discard with a read ends every doubt but the one about extra usage", async () => {
+  const { panel, mode, saveLost, extra, hasSave } = await openUnsteady(DEEPSEEK);
+  const workers = section(panel, "workers");
+  pickProvider(panel, "claude-code");
+  await until("the models are listed", () => modelRows(workers).length === 3);
+  modelRows(workers)[0].click();
+  mode.save = "lose";
+  await saveLost();
+  assert.match(bar(panel).textContent, UNKNOWN);
+  button(bar(panel), "Discard").click();
+  await until("the bar is gone", () => bar(panel).hidden);
+  assert.equal(labelled(workers, "Provider").value, "deepseek");
+
+  pickProvider(panel, "claude-code");
+  await until("the models are listed", () => modelRows(workers).length === 3);
+  modelRows(workers)[0].click();
+  check(extra());
+  await saveLost();
+  button(bar(panel), "Discard").click();
+  await until("the draft is gone", () => labelled(workers, "Provider").value === "deepseek");
+  assert.equal(hasSave(), true);
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { allowExtraUsage: false } });
+});
+
+test("Discard locks the page while it reads, and unlocks it", async () => {
+  const { panel, mode, saveLost, extra } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  mode.isDown = true;
+  await saveLost();
+  button(bar(panel), "Discard").click();
+  assert.equal(rootOf(panel).inert, true);
+  await until("the read is answered", () => panel.document.activeElement.id === "settings-title");
+  assert.equal(rootOf(panel).inert, false);
+});
+
+test("a sandbox in doubt keeps the choice of the user when Claude Code is chosen", async () => {
+  const { panel, mode, saveLost } = await openUnsteady({ ...DEEPSEEK, sandbox: false });
+  const workers = section(panel, "workers");
+  check(labelled(workers, "Sandbox"));
+  mode.save = "lose";
+  await saveLost();
+  pickProvider(panel, "claude-code");
+  await until("the models are listed", () => modelRows(workers).length === 3);
+  modelRows(workers)[0].click();
+  mode.save = "ok";
+  await save(panel);
+  assert.equal(lastPatch(panel).workers.sandbox, true);
+});
+
+test("a failed save shows the MCP servers and the code intelligence that were read, and keeps the data", async () => {
+  const { panel, mode } = await openUnsteady(SAVED_PLAN);
+  const { state } = panel.broker;
+  state.settings = { ...state.settings, brokerManagedServers: ["context7", "notion"], codeIntelligence: { server: "serena" } };
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  mode.save = "refuse";
+  await save(panel);
+  assert.match(section(panel, "mcp").textContent, /Managed now: context7, notion/);
+  assert.match(section(panel, "code").textContent, /In use: serena/);
+  assert.deepEqual(panel.window.IgnisSettings.parts.store.data.settings.brokerManagedServers, ["context7", "notion"]);
+});
+
+test("a refused save keeps the MCP servers that were picked but not registered", async () => {
+  const { panel, mode } = await openUnsteady(SAVED_PLAN);
+  const mcp = section(panel, "mcp");
+  button(mcp, "Look for MCP servers").click();
+  await until("the servers are listed", () => /serena/.test(mcp.textContent));
+  check(labelled(mcp.querySelectorAll(".mcp-row")[0], "serena"));
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  mode.save = "refuse";
+  await save(panel);
+  assert.equal(labelled(mcp.querySelectorAll(".mcp-row")[0], "serena").checked, true);
+});
+
+test("provider, model and effort stay together when the provider changes elsewhere, and nothing is drawn again without news", async () => {
+  const { panel, mode } = await openUnsteady(SAVED_PLAN);
+  const workers = () => section(panel, "workers");
+  button(workers(), "Change the model").click();
+  await until("the effort levels are there", () => /Let the model decide/.test(workers().textContent));
+  check(labelled(workers(), "low"));
+  const shown = labelled(workers(), "Provider");
+  mode.save = "refuse";
+  await save(panel);
+  assert.equal(labelled(workers(), "Provider"), shown, "the same field is on the page");
+
+  setWorkers(panel, DEEPSEEK);
+  await save(panel);
+  assert.equal(labelled(workers(), "Provider").value, "claude-code");
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { ...SAVED_PLAN, defaultEffort: "low" } });
+});
+
+for (const before of [SAVED_PLAN, DEEPSEEK]) {
+  test(`extra usage that a lost save turned off leaves the page of another provider (before: ${before.provider})`, async () => {
+    const { panel, saveLost, extra } = await openUnsteady({ ...before, allowExtraUsage: true });
+    check(extra(), false);
+    setWorkers(panel, DEEPSEEK);
+    await saveLost();
+    assert.match(bar(panel).textContent, LANDED);
+    assert.equal(labelled(section(panel, "workers"), "Provider").value, "deepseek");
+    assert.equal(hasField(section(panel, "workers"), "Allow extra usage"), false);
+  });
+}
+
+test("a drafted extra usage goes back to the saved value when a refused save shows another provider", async () => {
+  const { panel, mode, extra } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  setWorkers(panel, DEEPSEEK);
+  mode.save = "refuse";
+  await save(panel);
+  assert.equal(labelled(section(panel, "workers"), "Provider").value, "deepseek");
+  assert.equal(hasField(section(panel, "workers"), "Allow extra usage"), false);
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  mode.save = "ok";
+  await save(panel);
+  assert.deepEqual(lastPatch(panel), { workers: { maxWorkers: 7 } });
+});
+
+test("a refusal of the tool is marked, and an error of the host is not", async () => {
+  const panel = await openSettings({
+    answers: {
+      models: () => {
+        throw new Error("The provider refused the key.");
+      },
+      detect: () => undefined,
+    },
+  });
+  const { callSettings } = panel.window.IgnisPanel;
+  const refused = await callSettings("models", { provider: "deepseek" }).catch((err) => err);
+  assert.deepEqual([refused.message, refused.isRefusal], ["The provider refused the key.", true]);
+  const waiting = callSettings("detect", {}).catch((err) => err);
+  const { id } = panel.postedMessages.find(({ msg }) => msg.params?.arguments?.action === "detect").msg;
+  panel.deliverFromHost({ jsonrpc: "2.0", id, error: { code: -32001, message: "Request timed out" } });
+  assert.equal((await waiting).isRefusal, undefined);
+});
+
+test("Discard ends the doubt about extra usage when what was sent is read", async () => {
+  const { panel, mode, saveLost, extra } = await openUnsteady(SAVED_PLAN);
+  check(extra());
+  mode.isDown = true;
+  await saveLost();
+  mode.isDown = false;
+  pick(labelled(section(panel, "workers"), "Workers at once"), "7");
+  mode.save = "lose";
+  await saveLost();
+  assert.match(bar(panel).textContent, UNKNOWN);
+  button(bar(panel), "Discard").click();
+  await until("the bar is gone", () => bar(panel).hidden);
+  assert.equal(extra().checked, true);
+  assert.equal(labelled(section(panel, "workers"), "Workers at once").value, "4");
+});

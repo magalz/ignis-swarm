@@ -385,6 +385,8 @@ describe("a snapshot without posts", () => {
       lastError: null,
       worktreeError: null,
       lastResponsePreview: "Ready",
+      billing: "key",
+      planQuota: null,
     };
     assert.deepEqual(poolSnap, {
       version: 1,

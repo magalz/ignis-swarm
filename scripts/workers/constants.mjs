@@ -1,5 +1,5 @@
 import { brokerHome, loadDotenv } from "../broker/config.mjs";
-import { EFFORT_RE, MODEL_ID_RE, PROVIDERS, PROVIDER_KEY_NAMES, providerOf } from "./providers/index.mjs";
+import { EFFORT_RE, MODEL_ID_RE, PROVIDER_KEY_NAMES, WORKER_PROVIDERS, providerOf } from "./providers/index.mjs";
 
 export { EFFORT_RE, MODEL_ID_RE };
 
@@ -49,6 +49,7 @@ export const MAX_REVIEW_OUTPUT_PREVIEW_CHARS = 8000;
 export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 export const MAX_POSTS_PER_WORKER = 40;
 export const MAX_POST_BYTES = 16 * 1024;
+export const MASKED_HELD_CHARS = 8;
 export const COORDINATOR_ID = "native:coordinator";
 export const PANEL_USER_ID = "user";
 export const REVIEW_RUN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -110,7 +111,7 @@ export function validateModelId(model) {
   return model;
 }
 
-export function validateWorkerProvider(provider, providers = PROVIDERS) {
+export function validateWorkerProvider(provider, providers = WORKER_PROVIDERS) {
   const entry = providers.get(provider);
   if (!entry) {
     const ready = [...providers.values()].filter((known) => known.ready).map((known) => known.id);
@@ -304,6 +305,13 @@ export function sumWorkerCosts(usages) {
   };
 }
 
+export const PLAN_COSTS = Object.freeze({ estimatedCostUsd: null, costIncomplete: false });
+
+export function sumPaidWorkerCosts(workers) {
+  const paid = workers.filter((worker) => worker.billing !== "plan");
+  return paid.length === 0 && workers.length > 0 ? PLAN_COSTS : sumWorkerCosts(paid.map((worker) => worker.usage));
+}
+
 export function resolveProviderKey(providerId, home = brokerHome(), env = process.env) {
   const { keyName } = providerOf(providerId);
   if (env && typeof env[keyName] === "string") {
@@ -437,6 +445,10 @@ export function heldSuffixLength(text, secrets) {
 export function splitRedactedText(text, secrets) {
   const cut = text.length - heldSuffixLength(text, secrets);
   return { shown: hideMarked(text.slice(0, cut), markSecrets(text, secrets)), held: text.slice(cut) };
+}
+
+export function endHeldText(held, secrets) {
+  return held.length >= MASKED_HELD_CHARS ? "***" : redactSecretValues(held, secrets);
 }
 
 function jsonByteLength(obj) {

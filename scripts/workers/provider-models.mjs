@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { workersCommand } from "../lib/common.mjs";
+import { ClaudeCodeError, readClaudeStatus } from "./claude-code-cli.mjs";
 import {
   DEEPSEEK_MODELS,
   EFFORT_RE,
@@ -10,7 +11,7 @@ import {
   validateWorkerProvider,
 } from "./constants.mjs";
 import { normalizeUpstreamBaseUrl } from "./deepseek-gateway.mjs";
-import { READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
+import { CLAUDE_CODE, READY_PROVIDER_IDS, WORKER_PROVIDER_IDS, providerOf, workerProviderOf } from "./providers/index.mjs";
 
 const LIST_TIMEOUT_MS = 15_000;
 const LIST_TTL_MS = 10 * 60_000;
@@ -122,14 +123,14 @@ export function chooseWorkerModel({ provider, model, effort }, saved) {
   if (chosenProvider === null) {
     throw new WorkerError(
       "validation",
-      `The model "${chosenModel}" needs a provider, and none is saved; give the provider (one of: ${READY_PROVIDER_IDS.join(", ")})`,
+      `The model "${chosenModel}" needs a provider, and none is saved; give the provider (one of: ${WORKER_PROVIDER_IDS.join(", ")})`,
     );
   }
   validateWorkerProvider(chosenProvider);
   if (!chosenModel) {
     throw new WorkerError(
       "validation",
-      `No model is saved for ${providerOf(chosenProvider).label}; give the model, and ${listHint(chosenProvider)}`,
+      `No model is saved for ${workerProviderOf(chosenProvider).label}; give the model, and ${listHint(chosenProvider)}`,
     );
   }
   return { provider: chosenProvider, model: chosenModel, effort: effort ?? (usesSaved ? saved.defaultEffort : undefined) };
@@ -155,18 +156,34 @@ async function findListedModel({ provider, model, effort }, listModels, options)
   throw new WorkerError("validation", `${providerOf(provider).label} has no model "${model}" for workers; ${listHint(provider)}`);
 }
 
+function requireOfferedEffort(model, efforts, effort) {
+  if (!efforts?.length) {
+    throw new WorkerError("validation", `The model "${model}" has no known effort levels, so no effort can be asked for; leave it out`);
+  }
+  if (!efforts.includes(effort)) {
+    throw new WorkerError("validation", `The model "${model}" has no effort "${effort}" (accepted levels: ${efforts.join(", ")})`);
+  }
+}
+
 export async function findWorkerModel(choice, listModels, options) {
   const { provider, model, effort } = choice;
   const isBuiltin = provider === "deepseek" && VALID_WORKER_MODELS.has(model);
   const spec = isBuiltin ? DEEPSEEK_MODELS[model] : await findListedModel(choice, listModels, options);
   if (effort === undefined) return { spec, effort: isBuiltin ? null : spec.defaultEffort };
-  if (!spec.efforts) {
-    throw new WorkerError("validation", `The model "${model}" has no known effort levels, so no effort can be asked for; leave it out`);
-  }
-  if (!spec.efforts.includes(effort)) {
-    throw new WorkerError("validation", `The model "${model}" has no effort "${effort}" (accepted levels: ${spec.efforts.join(", ")})`);
-  }
+  requireOfferedEffort(model, spec.efforts, effort);
   return { spec, effort };
+}
+
+export function findPlanModel({ model, effort = null }, { available, message, models }, settings) {
+  if (!available) throw new WorkerError("config", message);
+  const offered = models.find(({ id }) => id === model);
+  if (!offered) {
+    const known = models.map(({ id }) => id).join(", ");
+    throw new WorkerError("validation", `${CLAUDE_CODE.label} has no model "${model}" for workers; choose one of: ${known}`);
+  }
+  if (effort !== null) requireOfferedEffort(model, offered.efforts, effort);
+  if (offered.needsCredits && settings.allowExtraUsage !== true) throw new ClaudeCodeError("credits");
+  return { model, effort };
 }
 
 export function requireProviderKey(provider, home, env) {
@@ -213,29 +230,51 @@ export async function checkProviderSteps(steps, { home, env = process.env, listM
   return results.map(({ value }) => value).filter(Boolean);
 }
 
-export async function readProviderModels({ home, env, provider, listModels = listProviderModels }) {
+function planReport({ available, message, models }) {
+  const { id, label } = CLAUDE_CODE;
+  if (!available) return { id, label, source: null, error: message, models: [] };
+  const unknown = { contextWindow: null, maxOutputTokens: null, prices: null };
+  const usable = models.filter((model) => MODEL_ID_RE.test(model.id)).map((model) => usableSpec({ ...model, ...unknown }));
+  return { id, label, source: "live", error: null, models: usable };
+}
+
+export async function readProviderModels({
+  home,
+  env,
+  provider,
+  listModels = listProviderModels,
+  readClaude = readClaudeStatus,
+  signal = null,
+}) {
+  if (provider === CLAUDE_CODE.id) {
+    const status = await readClaude({ signal });
+    if (!status.available) throw new WorkerError("config", status.message);
+    return [planReport(status)];
+  }
   if (provider !== undefined) requireProviderKey(validateWorkerProvider(provider), home, env);
   const asked = (provider === undefined ? READY_PROVIDER_IDS : [provider])
     .map((id) => ({ id, apiKey: resolveProviderKey(id, home, env) }))
     .filter(({ apiKey }) => apiKey);
-  if (asked.length === 0) {
+  const lists = asked.map(async ({ id, apiKey }) => {
+    const { label } = providerOf(id);
+    try {
+      const { models, source, error, incomplete } = await listModels(id, { apiKey, env });
+      return { id, label, source, error, ...(incomplete && { incomplete }), models };
+    } catch (err) {
+      return { id, label, source: null, error: err.message, models: [] };
+    }
+  });
+  const [plan, ...reports] = await Promise.all([provider === undefined ? readClaude({ signal }) : null, ...lists]);
+  if (plan && plan.reason !== "missing") reports.push(planReport(plan));
+  if (reports.length === 0) {
     throw new WorkerError("config", `No provider has a key; save one with: ${workersCommand("key set <provider>")}`);
   }
-  return Promise.all(
-    asked.map(async ({ id, apiKey }) => {
-      const { label } = providerOf(id);
-      try {
-        const { models, source, error, incomplete } = await listModels(id, { apiKey, env });
-        return { id, label, source, error, ...(incomplete && { incomplete }), models };
-      } catch (err) {
-        return { id, label, source: null, error: err.message, models: [] };
-      }
-    }),
-  );
+  return reports;
 }
 
-function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices }) {
+function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices, needsCredits }, usesPlan) {
   const levels = efforts ? `effort ${efforts.join(", ")}${defaultEffort ? ` (default ${defaultEffort})` : ""}` : "no known effort levels";
+  if (usesPlan) return `  ${id}: ${levels}; included in your plan${needsCredits ? "; needs usage credits" : ""}`;
   const cached = prices && prices.cachedReadUsdPer1M !== null ? `, cached ${prices.cachedReadUsdPer1M}` : "";
   const price = prices
     ? `USD per 1M tokens: input ${prices.inputUsdPer1M}${cached}, output ${prices.outputUsdPer1M}`
@@ -253,7 +292,7 @@ export function modelLines(providers) {
     const note = error ?? (incomplete ? missingPart(label, incomplete) : null);
     return [
       `${title}: ${models.length} ${source === "builtin" ? "built-in " : ""}models${note ? `. ${note}` : ""}`,
-      ...shown.map(modelLine),
+      ...shown.map((model) => modelLine(model, id === CLAUDE_CODE.id)),
       ...(left > 0 ? [`  and ${left} more; --json shows all of them`] : []),
     ];
   });

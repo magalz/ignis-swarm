@@ -41,7 +41,7 @@ scope: [ui/workers-panel.html, ui/settings.js, ui/settings.css, ui/setup.js, scr
 - A panel without `crypto.subtle` shows no key field. It shows the `key set` command.
 
 ### One path for save and check
-- The panel, `onboarding --save*` and `register-mcp` use the same functions (`onboarding-save.mjs`). The panel and `key set` check and save a key with the same function.
+- The panel, `onboarding --save*` and `register-mcp` use the same functions (`onboarding-save.mjs`). The panel and `key set` check and save a key with the same function. Only the panel can turn on extra usage of Claude Code workers ([ADR-067](ADR-067-claude-code-as-a-worker.md)).
 - The panel can change only the listed sections. A change in Settings does not mark the setup as done. A refusal keeps the field path and shows `***` for a typed model or effort, because a key can be pasted there by mistake.
 - The model list of a review step leaves out the models that a review refuses.
 
