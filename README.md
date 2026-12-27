@@ -41,7 +41,7 @@ Most multi-agent setups rely on verbose personas and hope the model remembers ev
 ## Prerequisites & Installation
 
 - **Google Antigravity** (App or `agy` CLI)
-- **Node.js `>= 22`** (powers the zero-dependency hooks and bundled MCP broker). CI runs Node 22 and 24 on Ubuntu and Windows, and Node 24 on macOS.
+- **Node.js `>= 22`** (powers the zero-dependency hooks and bundled MCP broker). CI runs Node 22, 24 and 26 on Ubuntu and Windows, and Node 24 on macOS.
 
 ### Install via Antigravity CLI
 
