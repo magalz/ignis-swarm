@@ -255,6 +255,10 @@
     color: var(--ignis-ember-start);
   }
 
+  .metric-value.plan-only {
+    white-space: normal;
+  }
+
   .metric-sub {
     font-size: 10px;
     color: var(--text-secondary);
@@ -479,6 +483,12 @@
 
   .swarm-select[hidden] {
     display: none;
+  }
+
+  .plan-use {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
   }
 
   .review-summary {
@@ -1061,6 +1071,10 @@
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
   const VIEWS = ["workers", "swarm", "settings"];
+  const LIMIT_NAMES = new Map([
+    ["five_hour", "5-hour limit"],
+    ["seven_day", "weekly limit"],
+  ]);
   const KEY_VARIABLES = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CODEX_API_KEY"];
 
   let activeView = "workers";
@@ -1288,6 +1302,20 @@
   function formatEstUsd(usd, isIncomplete) {
     if (!Number.isFinite(usd)) return "no estimate";
     return (isIncomplete ? "at least $" : "Est. $") + usd.toFixed(4);
+  }
+
+  function planParts(worker, withResets) {
+    if (!worker || worker.billing !== "plan") return [];
+    const quota = worker.planQuota || {};
+    const limits = (quota.windows || []).map(({ name, used, resetsAt }) => {
+      const reset = withResets && resetsAt ? new Date(resetsAt) : null;
+      return (
+        (LIMIT_NAMES.get(name) || String(name).replaceAll("_", " ")) +
+        " " + Math.round(used * 100) + "%" +
+        (reset && !Number.isNaN(reset.getTime()) ? ", resets " + reset.toLocaleString() : "")
+      );
+    });
+    return ["included in your plan", ...limits, quota.extraUsage ? "using extra usage, which your Claude account pays" : ""].filter(Boolean);
   }
 
   function formatDuration(ms) {
@@ -1644,8 +1672,10 @@
     }
     const totalCost = totals ? totals.estimatedCostUsd : 0;
     const isPartial = Boolean(totals && totals.costIncomplete) && Number.isFinite(totalCost);
+    const isPlanOnly = Boolean(totals) && totalCost === null && totals.costIncomplete === false;
     if (elMetricCost) {
-      elMetricCost.textContent = formatEstUsd(totalCost, isPartial);
+      elMetricCost.textContent = isPlanOnly ? "Included in your plan" : formatEstUsd(totalCost, isPartial);
+      elMetricCost.classList.toggle("plan-only", isPlanOnly);
     }
     if (elMetricCostSub) {
       elMetricCostSub.textContent = isPartial ? "Partial: a price or a usage is unknown" : "Plugin workers only";
@@ -1777,7 +1807,8 @@
         metaParts.push("turns:" + String(worker.turns || 0));
         metaParts.push("files:" + String(worker.filesChanged || 0));
         metaParts.push(formatNumber(usage.totalTokens) + " tok");
-        metaParts.push(formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete));
+        if (worker.billing === "plan") metaParts.push(...planParts(worker, false));
+        else metaParts.push(formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete));
       } else if (source === "native") {
         if (worker.role) metaParts.push(String(worker.role));
         if (worker.workspaceMode) metaParts.push(String(worker.workspaceMode));
@@ -1950,6 +1981,13 @@
 
     if (source === "reviewer" && review) {
       elPaneFeed.appendChild(renderReviewerSection(worker, review));
+    }
+    const planText = planParts(worker, true).join(" · ");
+    if (planText) {
+      const planEl = document.createElement("div");
+      planEl.className = "plan-use";
+      planEl.textContent = planText;
+      elPaneFeed.appendChild(planEl);
     }
 
     if (events.length === 0) {
@@ -2674,6 +2712,7 @@
     capabilities: getWorkerCapabilities,
     sourceLabel: (worker) => getSourceLabel(getWorkerSource(worker)),
     providerLabel: getProviderLabel,
+    planParts,
     canMessageChat,
     messageChat,
     setText: setAnswerText,

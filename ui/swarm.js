@@ -654,6 +654,7 @@
   function factsOf({ source, model, worker }) {
     const usage = worker?.usage || {};
     const number = (value) => Number(value || 0).toLocaleString("en-US");
+    const [planCost, ...planUse] = panel.planParts(worker, true);
     const hasCost = source === "deepseek" && Number.isFinite(usage.estimatedCostUsd);
     return [
       ["Source", panel.sourceLabel({ source })],
@@ -662,7 +663,8 @@
       ["Effort", worker?.effort],
       ["Workspace", [worker?.isolation || worker?.workspaceMode, worker?.cwd || worker?.repoRoot].filter(Boolean).join(" · ")],
       ["Tokens", usage.totalTokens > 0 && `${number(usage.totalTokens)} (${number(usage.inputTokens)} in, ${number(usage.outputTokens)} out)`],
-      ["Cost", hasCost && (usage.costIncomplete ? "at least $" : "Est. $") + usage.estimatedCostUsd.toFixed(4)],
+      ["Cost", planCost || (hasCost && (usage.costIncomplete ? "at least $" : "Est. $") + usage.estimatedCostUsd.toFixed(4))],
+      ["Plan use", planUse.join(" · ")],
     ].filter(([, value]) => value);
   }
 

@@ -305,6 +305,13 @@ export function sumWorkerCosts(usages) {
   };
 }
 
+export const PLAN_COSTS = Object.freeze({ estimatedCostUsd: null, costIncomplete: false });
+
+export function sumPaidWorkerCosts(workers) {
+  const paid = workers.filter((worker) => worker.billing !== "plan");
+  return paid.length === 0 && workers.length > 0 ? PLAN_COSTS : sumWorkerCosts(paid.map((worker) => worker.usage));
+}
+
 export function resolveProviderKey(providerId, home = brokerHome(), env = process.env) {
   const { keyName } = providerOf(providerId);
   if (env && typeof env[keyName] === "string") {

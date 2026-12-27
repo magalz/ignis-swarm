@@ -530,10 +530,11 @@ describe("BoardAggregator", () => {
 
 describe("BoardAggregator worker costs", () => {
   const boardOf = (...usages) =>
+    boardOfWorkers(usages.map((usage, n) => ({ id: `w${n}`, state: "waiting", usage: { totalTokens: 10, ...usage } })));
+
+  const boardOfWorkers = (workers) =>
     new BoardAggregator({
-      workerPool: createFakeWorkerPool({
-        workers: usages.map((usage, n) => ({ id: `w${n}`, state: "waiting", usage: { totalTokens: 10, ...usage } })),
-      }),
+      workerPool: createFakeWorkerPool({ workers }),
       home: os.tmpdir(),
       dataDir: os.tmpdir(),
       env: {},
@@ -561,6 +562,34 @@ describe("BoardAggregator worker costs", () => {
     );
     assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete], [0.75, true]);
     assert.deepEqual(workers.slice(0, 2).map((w) => w.usage.costIncomplete), [true, false]);
+  });
+
+  const workerOf = (id, billing, estimatedCostUsd, costIncomplete = false) => ({
+    id,
+    state: "waiting",
+    ...(billing ? { billing } : {}),
+    usage: { totalTokens: 10, estimatedCostUsd, costIncomplete },
+  });
+
+  for (const [label, workers, total, costIncomplete] of [
+    ["exactly the paid cost beside a plan worker", [workerOf("w0", "plan", null), workerOf("w1", "key", 0.25)], 0.25, false],
+    ["null and complete with only plan workers", [workerOf("w0", "plan", null), workerOf("w1", "plan", null)], null, false],
+    ["incomplete when the paid one beside a plan worker is", [workerOf("w0", "plan", null), workerOf("w1", "key", 0.25, true)], 0.25, true],
+    ["null and incomplete when the paid one beside a plan worker has no known cost", [workerOf("w0", "plan", null), workerOf("w1", "key", null)], null, true],
+    ["those of paid workers when an older broker names no billing", [workerOf("w0", null, 0.25), workerOf("w1", null, null)], 0.25, true],
+  ]) {
+    it(`totals are ${label}`, async () => {
+      const { totals } = await boardOfWorkers(workers);
+      assert.deepEqual([totals.estimatedCostUsd, totals.costIncomplete, totals.totalTokens], [total, costIncomplete, 20]);
+    });
+  }
+
+  it("names the provider of a plan worker, and passes on its billing and its quota", async () => {
+    const planQuota = { windows: [{ name: "five_hour", used: 0.42, resetsAt: "2026-01-05T15:00:00.000Z" }], extraUsage: false };
+    const { workers } = await boardOfWorkers([{ ...workerOf("w0", "plan", null), provider: "claude-code", planQuota }]);
+    const [worker] = workers;
+    assert.deepEqual([worker.source, worker.providerLabel, worker.billing], ["deepseek", "Claude Code (your plan)", "plan"]);
+    assert.deepEqual(worker.planQuota, planQuota);
   });
 });
 

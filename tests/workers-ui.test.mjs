@@ -1844,12 +1844,76 @@ for (const [label, totals, value, sub] of [
   ["at least the known part when it is incomplete", { estimatedCostUsd: 0.0042, costIncomplete: true }, "at least $0.0042", "Partial: a price or a usage is unknown"],
   ["no estimate when no price is known", { estimatedCostUsd: null, costIncomplete: true }, "no estimate", "Plugin workers only"],
   ["zero without workers", { estimatedCostUsd: 0, costIncomplete: false }, "Est. $0.0000", "Plugin workers only"],
+  ["in the plan with only plan workers", { estimatedCostUsd: null, costIncomplete: false }, "Included in your plan", "Plugin workers only"],
 ]) {
   test("the total cost is " + label, async () => {
     const board = await showBoard((snapshot) => Object.assign(snapshot.totals, totals));
     assert.deepEqual([board.text("metric-cost"), board.text("metric-cost-sub")], [value, sub]);
   });
 }
+
+const FIVE_HOUR_RESET = "2026-01-05T15:00:00.000Z";
+const WEEKLY_RESET = "2026-01-10T01:30:00.000Z";
+const EXTRA_USAGE = "using extra usage, which your Claude account pays";
+
+const planQuotaOf = (changes = {}) => ({
+  windows: [
+    { name: "five_hour", used: 0.424, resetsAt: FIVE_HOUR_RESET },
+    { name: "seven_day", used: 0.1, resetsAt: WEEKLY_RESET },
+  ],
+  extraUsage: false,
+  ...changes,
+});
+
+function makePlanWorker(snapshot, planQuota) {
+  const [worker] = snapshot.workers;
+  Object.assign(worker, { provider: "claude-code", providerLabel: "Claude Code (your plan)", billing: "plan", planQuota });
+  Object.assign(worker.usage, { estimatedCostUsd: null, costIncomplete: false });
+  snapshot.selectedId = worker.id;
+  snapshot.selected = { id: worker.id, worker, events: [], diff: null };
+}
+
+for (const [label, planQuota, shown] of [
+  ["no quota yet", null, ""],
+  ["the use of each limit", planQuotaOf(), " · 5-hour limit 42% · weekly limit 10%"],
+  ["a limit of another name", planQuotaOf({ windows: [{ name: "seven_day_<b>big</b>", used: 1, resetsAt: null }] }), " · seven day <b>big</b> 100%"],
+  ["extra usage", planQuotaOf({ extraUsage: true }), " · 5-hour limit 42% · weekly limit 10% · " + EXTRA_USAGE],
+  ["extra usage without limits", planQuotaOf({ windows: [], extraUsage: true }), " · " + EXTRA_USAGE],
+]) {
+  test("the card of a plan worker says that it is included in the plan: " + label, async () => {
+    const board = await showBoard((snapshot) => makePlanWorker(snapshot, planQuota));
+    const card = board.card("w-ds-1");
+    const [meta] = card.querySelectorAll(".worker-meta");
+    assert.equal(meta.textContent, "worktree · accept-edits · turns:2 · files:1 · 10.5k tok · included in your plan" + shown);
+    assert.doesNotMatch(card.textContent, /[$]|no estimate/);
+    assert.equal(card.querySelectorAll("b").length, 0);
+  });
+}
+
+for (const zone of ["America/Fortaleza", "Asia/Kolkata"]) {
+  test("the detail of a plan worker shows the use of each limit and its reset in local time: " + zone, async (t) => {
+    withTimeZone(t, zone);
+    const local = (iso) => new Date(iso).toLocaleString();
+    const board = await showBoard((snapshot) => makePlanWorker(snapshot, planQuotaOf({ extraUsage: true })));
+    const [use] = board.document.getElementById("pane-feed").querySelectorAll(".plan-use");
+    assert.equal(
+      use?.textContent,
+      `included in your plan · 5-hour limit 42%, resets ${local(FIVE_HOUR_RESET)} · weekly limit 10%, resets ${local(WEEKLY_RESET)} · ${EXTRA_USAGE}`,
+    );
+  });
+}
+
+test("the detail leaves out a reset that is not known, and says nothing of a plan for other workers", async () => {
+  const windows = [{ name: "five_hour", used: 0, resetsAt: null }, { name: "seven_day", used: 0.5, resetsAt: "broken" }];
+  const useOf = (board) => board.document.getElementById("pane-feed").querySelectorAll(".plan-use").map((node) => node.textContent);
+  const plan = await showBoard((snapshot) => makePlanWorker(snapshot, planQuotaOf({ windows })));
+  assert.deepEqual(useOf(plan), ["included in your plan · 5-hour limit 0% · weekly limit 50%"]);
+  const paid = await showBoard((snapshot) => {
+    makePlanWorker(snapshot, null);
+    snapshot.workers[0].billing = "key";
+  });
+  assert.deepEqual(useOf(paid), []);
+});
 
 for (const costIncomplete of [false, true]) {
   test(`says no estimate for a worker without a known price, and no zero, with costIncomplete ${costIncomplete}`, async () => {
