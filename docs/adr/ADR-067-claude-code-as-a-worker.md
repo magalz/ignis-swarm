@@ -28,10 +28,10 @@ scope: [scripts/workers/claude-code-cli.mjs, scripts/workers/claude-code-client.
 - What the program reports is checked before the task is sent (version, login, model, mode) and again at the start of each turn (tools, servers, key, folders). A difference ends the worker.
 - Nothing is spent beyond the plan by default: a model that needs usage credits is refused, and a turn that starts to use extra usage is stopped. An option of the user allows both.
 - Nothing falls back from the plan to a paid key.
-- The saved option at the moment of use decides, for workers that are already open too. Settings that cannot be read count as off. A turn refused for this reason ends the worker.
-- A save that turns the option off and changes no choice reads no program, so neither the program nor the saved model can refuse or delay it. A save that reads the program never turns the option on again after someone else turned it off during that read.
+- The saved option at the moment of use decides, for workers that are already open too. A spawn checks the model against the option as saved at that moment. Settings that cannot be read count as off. A turn refused for this reason ends the worker.
+- A save that turns the option off and changes no choice reads no program, so neither the program nor the saved model can refuse or delay it. A save never turns the option back on when it was turned off while that save ran.
 - The choice is checked again after the program was read, on the settings as they are then.
-- A spawn cannot allow extra usage: neither the tool nor its command line has a parameter for it. The `onboarding` save command of the broker accepts the field like every saved setting; the skills tell agents not to set it.
+- Only Settings in the panel turns extra usage on. A spawn has no parameter for it, and the `onboarding` save commands of the broker refuse to turn it on; they may keep it or turn it off. A program that runs with the user's rights can change the settings file itself: the rule stops the normal commands, not a program that sets out to go around them.
 - A total made only of plan workers is `null` with `costIncomplete: false`. Plan workers are never added to the paid ones.
 
 ## Consequences

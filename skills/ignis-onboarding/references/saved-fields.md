@@ -30,7 +30,7 @@ Accepted values when `onboarding --save-file` or `--stdin` saves the answers.
 - `workers.defaultEffort` is an effort level of that model, or `null` for the default of the model (a new model without it drops the old one).
 - `workers.maxWorkers` is an integer between `1` and `8`.
 - `workers.sandbox` is a boolean. Claude Code workers ignore it.
-- `workers.allowExtraUsage` is a boolean, off by default. `true` lets Claude Code workers go on past the limits of the plan, and the Claude account pays. No question asks for it and you never set it: leave it out, which keeps the saved value. The user changes it in Settings.
+- `workers.allowExtraUsage` is a boolean, off by default. `true` lets Claude Code workers go on past the limits of the plan, and the Claude account pays. No question asks for it and you never set it: leave it out, which keeps the saved value. Only Settings in the panel turns it on: a save here that would turn it on is refused, and nothing is saved.
 
 ## Save rules
 
