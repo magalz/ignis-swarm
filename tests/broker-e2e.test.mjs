@@ -9,6 +9,7 @@ import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { metaToolsCatalog } from "../scripts/broker/server.mjs";
 import { workerToolsCatalog } from "../scripts/workers/mcp-tools.mjs";
 import { isolatedEnv, killIfOwn, waitUntil, writeMockStdioServer } from "./helpers.mjs";
+import { toolDefinitionProblems } from "./helpers/tool-definitions.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BROKER_ENTRY = path.resolve(__dirname, "..", "scripts", "ignis-broker.mjs");
@@ -116,6 +117,10 @@ test("every tool of the broker declares all four boolean MCP annotation hints", 
     }
     assert.deepEqual(tool.annotations, EXPECTED_ANNOTATIONS[tool.name], `${tool.name} annotations mismatch`);
   }
+});
+
+test("every tool of the broker has a definition a model can choose and fill", () => {
+  assert.deepEqual(toolDefinitionProblems([...metaToolsCatalog(), ...workerToolsCatalog()]), []);
 });
 
 test("isolatedEnv cleanup stops a daemon the test left running and removes its folder", { timeout: 120_000 }, async () => {
