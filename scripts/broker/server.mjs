@@ -99,7 +99,7 @@ export function metaToolsCatalog() {
     {
       name: "broker_list",
       description:
-        "List managed MCP servers or compact tool summaries for a server. Omit `server` to list servers; pass `server` to list its tools.",
+        "List managed MCP servers or compact tool summaries for a server. Use it first, to find out which server has the tool you need: omit `server` to list servers; pass `server` to list its tools.",
       inputSchema: {
         type: "object",
         properties: {
@@ -124,7 +124,7 @@ export function metaToolsCatalog() {
     {
       name: "broker_describe",
       description:
-        "Return the full JSON parameter schema and description for a single backend tool on demand.",
+        "Return the full JSON parameter schema and description for a single backend tool on demand. Use it after broker_list and before the first broker_call of a tool.",
       inputSchema: {
         type: "object",
         properties: {
@@ -144,7 +144,7 @@ export function metaToolsCatalog() {
     {
       name: "broker_call",
       description:
-        "Invoke a backend tool through the resilient supervisor (auto-reconnect, local->global failover, and spill-to-file truncation). A call that the server may already have run is not repeated, and the error says so.",
+        "Invoke a backend tool through the resilient supervisor (auto-reconnect, local->global failover, and spill-to-file truncation). Use it once broker_describe has given you the parameters. A call that the server may already have run is not repeated, and the error says so.",
       inputSchema: {
         type: "object",
         properties: {
@@ -166,7 +166,7 @@ export function metaToolsCatalog() {
     {
       name: "broker_status",
       description:
-        "Inspect daemon health, workspace pool entries, config warnings, and recent local->global fallback events.",
+        "Inspect daemon health, workspace pool entries, config warnings, and recent local->global fallback events. Use it when a server is missing or a broker_call fails.",
       inputSchema: {
         type: "object",
         properties: {

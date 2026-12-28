@@ -10,6 +10,8 @@ scope: [.github/workflows/hol-plugin-scanner.yml]
 
 # ADR-065: HOL Plugin Scanner CI with a Pinned Action and a Read-Only Token
 
+Refined by ADR-068, which puts `LICENSE` and `SECURITY.md` into every skill folder.
+
 ## Context
 - The `hashgraph-online/awesome-ai-plugins` catalog requires a centralized source scan with a normalized score of at least 75 before a listing can merge.
 - Projects that run the scanner in their own CI keep the full Registry trust score; projects without it receive a 10% reduction.

@@ -358,7 +358,8 @@ const PATH_SCHEMA = { type: "string", description: "Path relative to the reposit
 const TOOLS = [
   {
     name: "git_log",
-    description: "List commits, newest first: hash, author date, author name, subject.",
+    description:
+      "List commits, newest first: hash, author date, author name, subject. Use it to find the commit that changed something, or what a range holds.",
     inputSchema: {
       type: "object",
       properties: {
@@ -374,7 +375,7 @@ const TOOLS = [
   {
     name: "git_show",
     description:
-      "Without path: the message and the patch of a commit; a merge is shown as its diff against the first parent. With path: the content of that file at that revision, or the names in that folder.",
+      "Use it to read a commit, or a file as it was. Without path: the message and the patch of a commit; a merge is shown as its diff against the first parent. With path: the content of that file at that revision, or the names in that folder.",
     inputSchema: {
       type: "object",
       properties: {
@@ -394,10 +395,10 @@ if (checks.length > 0) {
   const names = checks.map(({ name }) => name);
   TOOLS.push({
     name: "run_check",
-    description: `Run one of the project's checks and return its exit code and output. Checks: ${names.join(", ")}.`,
+    description: `Run one of the project's checks and return its exit code and output. Use it to confirm a finding or that the change passes. Checks: ${names.join(", ")}.`,
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string", enum: names } },
+      properties: { name: { type: "string", enum: names, description: "Name of the check." } },
       required: ["name"],
       additionalProperties: false,
     },

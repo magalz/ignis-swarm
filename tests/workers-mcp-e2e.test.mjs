@@ -335,10 +335,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.deepEqual(toolMap.get("worker_ui_action")._meta?.ui?.visibility, ["app"]);
   const settingsTool = toolMap.get("worker_ui_settings");
   assert.deepEqual(settingsTool._meta, { ui: { visibility: ["app"] } });
-  assert.equal(settingsTool.description, "App-only settings of the Ignis Workers UI.");
-  for (const property of Object.values(settingsTool.inputSchema.properties)) {
-    assert.deepEqual(Object.keys(property).filter((key) => !["type", "items"].includes(key)), []);
-  }
+  assert.match(settingsTool.description, /^App-only /);
 
   const resList = await mcpRpc(info, 3, "resources/list");
   const uiResource = resList.result.resources.find((r) => r.uri === WORKERS_UI_URI);

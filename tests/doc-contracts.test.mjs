@@ -331,6 +331,38 @@ test("plugin.json version, BROKER_VERSION, README.md, issue template, and worker
   );
 });
 
+test("the manifest Antigravity reads and the root manifest differ only in the fields of the HOL listing", () => {
+  const { icon, documentationUrl, ...root } = JSON.parse(readRepoFile("plugin.json"));
+
+  assert.deepEqual(root, JSON.parse(readRepoFile(".antigravity-plugin", "plugin.json")));
+  assert.match(documentationUrl, /^https:\/\//);
+  assert.match(icon, /^\.\/assets\/[\w-]+\.png$/);
+  const png = fs.readFileSync(path.join(ROOT, icon));
+  assert.equal(png.toString("latin1", 1, 4), "PNG");
+  const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  assert.equal(width, height, "the icon must be square");
+  assert.ok(width >= 128, "the icon must have at least 128 pixels a side");
+});
+
+test("the plugin description has the length the Marketplace recommends", () => {
+  const { length } = JSON.parse(readRepoFile("plugin.json")).description;
+  assert.ok(length >= 120 && length <= 160, `the description has ${length} characters, not 120 to 160`);
+});
+
+test("every skill folder has the license of the plugin and says how to report a vulnerability", () => {
+  const reportUrl = "https://github.com/magalz/ignis-swarm/security/advisories/new";
+  const license = readRepoFile("LICENSE");
+  assert.ok(readRepoFile("SECURITY.md").includes(reportUrl));
+  const folders = fs.readdirSync(path.join(ROOT, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  const notices = folders.map(({ name: skill }) => {
+    assert.equal(readRepoFile("skills", skill, "LICENSE"), license, `skills/${skill}/LICENSE`);
+    return readRepoFile("skills", skill, "SECURITY.md");
+  });
+  assert.equal(new Set(notices).size, 1, "the SECURITY.md files of the skills must be equal");
+  assert.ok(notices[0].includes(reportUrl));
+  assert.ok(notices[0].includes("https://github.com/magalz/ignis-swarm/blob/main/SECURITY.md"));
+});
+
 test("every image of README.md states its width and height, so that Antigravity draws the badges in line", () => {
   const readme = readRepoFile("README.md");
   const images = readme.match(/<img\b(?:"[^"]*"|[^">])*>/g) ?? [];

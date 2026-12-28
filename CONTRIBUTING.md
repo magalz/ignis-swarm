@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **`ignis-swarm`**! This project i
 
 - **Node.js `>= 22`** (no `npm install` needed — zero external dependencies)
 - **Git**
-- **Google Antigravity CLI (`agy`)** for `agy plugin validate --strict .`
+- **Google Antigravity CLI (`agy`)** for `agy plugin validate .`
 
 ---
 
@@ -32,14 +32,16 @@ Before opening a pull request, run these checks locally; each must pass:
 # 1. Run the full automated test suite
 node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs
 
-# 2. Run strict Antigravity plugin validation (must pass with 0 errors and 0 warnings)
-agy plugin validate --strict .
+# 2. Run Antigravity plugin validation (0 errors; the only warning allowed is the ignored root plugin.json)
+agy plugin validate .
 
 # 3. Verify zero narrative inline comments in hooks/ and scripts/ (fails if any are found)
 node .github/scripts/check-comments.mjs hooks scripts
 ```
 
 Run one full test suite at a time on a machine, and do not split it into full runs in parallel: the suite starts many processes. `--test-concurrency=8` keeps the computer usable: Node's default is one test file less than the number of processors, and a Windows computer with 32 threads lagged with 31 files at a time but not with 8. On a computer with fewer than 10 processors leave the option out, as CI does: there the default is not higher than 8. Make test repositories with `initGitRepo` from `tests/helpers.mjs`: it copies one that it has already built when the files are the same (ADR-046).
+
+The plugin has two manifests (ADR-068). Antigravity reads `.antigravity-plugin/plugin.json`; the root `plugin.json` is the same plus `icon` and `documentationUrl`, for the HOL listing. Change both together, the version included: a test compares them. A new skill folder needs the `LICENSE` and `SECURITY.md` of the other ones.
 
 If you added or changed an architectural decision:
 - Create `docs/adr/ADR-NNN-kebab-slug.md` (1 file per decision).

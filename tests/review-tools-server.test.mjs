@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { readReviewToolsReport, writeReviewToolsFiles } from "../scripts/lib/review-tools.mjs";
 import { initGitRepo, isolatedEnv, killIfOwn, mk, mkTemp, pathKey, plant, removeTree, runGit, waitUntil } from "./helpers.mjs";
+import { toolDefinitionProblems } from "./helpers/tool-definitions.mjs";
 
 const WIN = process.platform === "win32";
 const LIMIT = 50_000;
@@ -388,8 +389,10 @@ test("a long file is read in parts through the offset the answer names", async (
 test("run_check is in the catalogue only when there are checks", async (t) => {
   const ctx = setup(t);
   const server = start(t, ctx, [script("unit", ""), script("lint", "")]);
-  const tool = (await server.request("tools/list")).result.tools.find(({ name }) => name === "run_check");
+  const { tools } = (await server.request("tools/list")).result;
+  const tool = tools.find(({ name }) => name === "run_check");
   assert.ok(tool, "run_check is listed");
+  assert.deepEqual(toolDefinitionProblems(tools), []);
   assert.match(tool.description, /unit.*lint/);
   assert.deepEqual(tool.inputSchema.properties.name.enum, ["unit", "lint"]);
   assert.equal(tool.inputSchema.additionalProperties, false);
