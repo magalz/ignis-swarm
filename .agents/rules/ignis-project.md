@@ -9,7 +9,7 @@ description: Project facts for this repository, kept by ignis-swarm. Commands, c
 
 ## Commands
 - Full test suite: `node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs`. Run one full suite at a time on a machine, never split into parallel full runs. The limit of 8 files keeps a computer with many threads usable; with fewer than 10 processors, and in CI, leave `--test-concurrency` at Node's default, which is not higher there.
-- Strict plugin validation (0 errors, 0 warnings): `agy plugin validate --strict .`
+- Plugin validation (0 errors; the only warning allowed is the ignored root `plugin.json`): `agy plugin validate .`
 - Zero inline comments check (CI gate): `node .github/scripts/check-comments.mjs hooks scripts`
 - Broker diagnostics: `node scripts/ignis-broker.mjs status` and `node scripts/ignis-broker.mjs discover-mcp`
 - DeepSeek ACP workers CLI: `node scripts/ignis-workers.mjs gateway --dry-run` and `node scripts/ignis-workers.mjs status`
@@ -18,7 +18,8 @@ description: Project facts for this repository, kept by ignis-swarm. Commands, c
 - `hooks/` and `hooks.json`: lifecycle hooks (`SessionStart`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) and `hooks/command-rules.mjs` command guard.
 - `scripts/`: zero-dependency Node.js ESM CLIs (`ignis-broker.mjs`, `ignis-workers.mjs`, `ignis-update.mjs`, `ignis-workspace.mjs`, `ignis-project.mjs`, `run-blind-review.mjs`, `run-acceptance-review.mjs`, `run-plan-review.mjs`), `scripts/lib/` (including `review-chain.mjs` and async/sync `headless-cli.mjs`), `scripts/broker/`, and `scripts/workers/` (`board-aggregator.mjs`, `native-swarm.mjs`, `review-runs.mjs`, `pool.mjs`, `swarm-feed.mjs`, `mcp-tools.mjs`, `constants.mjs`).
 - `ui/workers-panel.html`: single-file, zero-dependency SEP-1865 MCP App side panel served by `ignis-swarm_broker` at `ui://ignis-swarm/workers.html` (unified Mission Control across native `/swarm`, DeepSeek ACP workers, and reviewers). `scripts/workers/panel-html.mjs` puts the other scripts and styles of `ui/` (Settings, setup, Swarm tab) into it.
-- `agents/`, `rules/`, `skills/`: Antigravity plugin components validated by `agy plugin validate --strict .`.
+- `agents/`, `rules/`, `skills/`: Antigravity plugin components validated by `agy plugin validate .`.
+- `.antigravity-plugin/plugin.json`: the manifest Antigravity reads. The root `plugin.json` is the same plus `icon` and `documentationUrl` for the HOL listing (ADR-068); change both together.
 - `docs/adr/INDEX.md`: accepted Architecture Decision Records (1 file per decision).
 - `.github/scripts/check-comments.mjs`: enforces zero inline comments across `hooks/` and `scripts/`.
 

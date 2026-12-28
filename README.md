@@ -367,8 +367,8 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 ## Validation, Tests & Architecture Decisions
 
 ```bash
-# Strict Antigravity plugin validation
-agy plugin validate --strict .
+# Antigravity plugin validation (its one warning, the ignored root plugin.json, is expected: ADR-068)
+agy plugin validate .
 
 # Full automated test suite (hooks, broker, onboarding, workspace state, plan/blind review runners, doc contracts)
 node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs
