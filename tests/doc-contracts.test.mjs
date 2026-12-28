@@ -353,7 +353,8 @@ test("every skill folder has the license of the plugin and says how to report a 
   const reportUrl = "https://github.com/magalz/ignis-swarm/security/advisories/new";
   const license = readRepoFile("LICENSE");
   assert.ok(readRepoFile("SECURITY.md").includes(reportUrl));
-  const notices = fs.readdirSync(path.join(ROOT, "skills")).map((skill) => {
+  const folders = fs.readdirSync(path.join(ROOT, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  const notices = folders.map(({ name: skill }) => {
     assert.equal(readRepoFile("skills", skill, "LICENSE"), license, `skills/${skill}/LICENSE`);
     return readRepoFile("skills", skill, "SECURITY.md");
   });

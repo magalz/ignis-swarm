@@ -19,7 +19,8 @@ export function toolDefinitionProblems(tools) {
     seen.add(name);
     if (description.split(/\s+/).filter(Boolean).length < 8) add("description too short");
     if (tokensOf(description) > 300) add("description too long");
-    if (!tool._meta?.ui?.visibility && !/\bUse /.test(description)) add("description does not say when to use it");
+    const isForModels = tool._meta?.ui?.visibility?.includes("model") ?? true;
+    if (isForModels && !/\bUse /.test(description)) add("description does not say when to use it");
     if (inputSchema?.type !== "object") {
       add("inputSchema is not an object");
       continue;

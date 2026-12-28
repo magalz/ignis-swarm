@@ -236,7 +236,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_board",
       description:
-        "Open the Ignis Workers dashboard and return the current worker telemetry, event stream, and diff snapshot. Use it when the user wants to see the workers; to read the state of one worker yourself, worker_status is smaller.",
+        "Open the Ignis Workers dashboard and return the current worker telemetry, event stream, and diff snapshot. Use it when the user wants to see the workers; to read the state of one worker yourself, worker_status with includeEvents false is smaller.",
       inputSchema: {
         type: "object",
         properties: {
@@ -371,7 +371,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_status",
       description:
-        "Inspect status, usage, optional event history, and optional worktree diff for one or all workers. Use it to see whether a worker has finished and what it changed.",
+        "Inspect status, usage, optional event history, and optional worktree diff for one or all workers. Use it to see whether a worker has finished; includeDiff true also shows what it changed.",
       inputSchema: {
         type: "object",
         properties: {
@@ -519,7 +519,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_ui_settings",
       description:
-        "App-only settings call of the Ignis Workers UI: reads and changes the settings, the provider keys and the MCP servers. A change needs the token of the open panel.",
+        "App-only settings call of the Ignis Workers UI: reads and changes the settings, registers MCP servers, and saves or removes provider keys, which no answer shows. A change needs the token of the open panel.",
       inputSchema: {
         type: "object",
         properties: {

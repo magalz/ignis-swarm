@@ -5,7 +5,7 @@ status: accepted
 date: 2026-12-28
 superseded_by: null
 issues: [AGYSWM-384, AGYSWM-385]
-scope: [plugin.json, .antigravity-plugin/plugin.json, assets/icon.png, skills/*/LICENSE, skills/*/SECURITY.md]
+scope: [plugin.json, .antigravity-plugin/plugin.json, assets/icon.png, skills/*/LICENSE, skills/*/SECURITY.md, scripts/broker/server.mjs, scripts/workers/mcp-tools.mjs, scripts/review-tools-server.mjs]
 ---
 
 # ADR-068: A Second Manifest and Files per Skill for the HOL Listing
@@ -29,6 +29,7 @@ scope: [plugin.json, .antigravity-plugin/plugin.json, assets/icon.png, skills/*/
 - The two manifests are equal but for `icon` and `documentationUrl`, which only the root one has. The root one stays complete, because `ignis-update` reads its version.
 - Each folder of `skills/` has the `LICENSE` of the root, and the same short `SECURITY.md`: where to report a vulnerability, and the link to the full policy.
 - Tests compare the manifests and the files.
+- Every MCP tool a model can call says when to use it. The three tools of the panel (`visibility: ["app"]`) do not, because no model chooses them.
 - Validation runs without `--strict`, as CI already did.
 
 ## Consequences
@@ -38,7 +39,7 @@ scope: [plugin.json, .antigravity-plugin/plugin.json, assets/icon.png, skills/*/
 - The rest of the HOL score needs evidence that this repository cannot give by itself: a behavior check (15%), and maintenance (10%), which that scanner version always counts as 0.
 
 ## Verification & Links
-- **Tests:** `tests/doc-contracts.test.mjs`
+- **Tests:** `tests/doc-contracts.test.mjs`, `tests/broker-e2e.test.mjs`, `tests/review-tools-server.test.mjs`
 - **Checks:** `agy plugin validate .`, `uvx --from plugin-scanner plugin-scanner scan . --min-score 75`
 - **Guide:** https://antigravity.google/docs/build-plugins/
 - **Tracker:** AGYSWM-384, AGYSWM-385
