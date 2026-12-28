@@ -236,7 +236,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_board",
       description:
-        "Open the Ignis Workers dashboard and return the current worker telemetry, event stream, and diff snapshot.",
+        "Open the Ignis Workers dashboard and return the current worker telemetry, event stream, and diff snapshot. Use it when the user wants to see the workers; to read the state of one worker yourself, worker_status is smaller.",
       inputSchema: {
         type: "object",
         properties: {
@@ -279,7 +279,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_spawn",
       description:
-        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task. The provider claude-code runs Claude Code on the Claude plan of the user: only with accept-edits in a worktree, and with no terminal, so run the checks yourself.",
+        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task. Use it to hand over a self-contained task that can run beside your own work. The provider claude-code runs Claude Code on the Claude plan of the user: only with accept-edits in a worktree, and with no terminal, so run the checks yourself.",
       inputSchema: {
         type: "object",
         properties: {
@@ -332,7 +332,8 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_send",
-      description: "Send a follow-up message to a waiting ACP worker.",
+      description:
+        "Send a follow-up message to a waiting ACP worker. Use it to answer its question, or to ask for a correction with its context kept.",
       inputSchema: {
         type: "object",
         properties: {
@@ -351,7 +352,8 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_cancel",
-      description: "Cancel the currently running turn on an active ACP worker. Fails when no turn is running.",
+      description:
+        "Cancel the currently running turn on an active ACP worker. Use it when the turn goes the wrong way and the worker must stay open for a new message; worker_stop ends the worker. Fails when no turn is running.",
       inputSchema: {
         type: "object",
         properties: {
@@ -369,7 +371,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_status",
       description:
-        "Inspect status, usage, optional event history, and optional worktree diff for one or all workers.",
+        "Inspect status, usage, optional event history, and optional worktree diff for one or all workers. Use it to see whether a worker has finished and what it changed.",
       inputSchema: {
         type: "object",
         properties: {
@@ -388,7 +390,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_apply_diff",
       description:
-        "Preview, check, or apply a worktree-isolated worker's changes to the base repository. submodulesNotApplied names the submodules whose change is not applied; nestedRepos names new folders that are git repositories of their own and are left out.",
+        "Preview, check, or apply a worktree-isolated worker's changes to the base repository. Use it when the worker has finished: read the diff, check that it applies, then apply it. submodulesNotApplied names the submodules whose change is not applied; nestedRepos names new folders that are git repositories of their own and are left out.",
       inputSchema: {
         type: "object",
         properties: {
@@ -410,7 +412,8 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_stop",
-      description: "Stop a worker's ACP process and optionally remove its git worktree.",
+      description:
+        "Stop a worker's ACP process and optionally remove its git worktree. Use it when you need nothing more from the worker; removing the worktree deletes changes that were not applied.",
       inputSchema: {
         type: "object",
         properties: {
@@ -515,22 +518,34 @@ export function workerToolsCatalog() {
     },
     {
       name: "worker_ui_settings",
-      description: "App-only settings of the Ignis Workers UI.",
+      description:
+        "App-only settings call of the Ignis Workers UI: reads and changes the settings, the provider keys and the MCP servers. A change needs the token of the open panel.",
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string" },
-          token: { type: "string" },
-          provider: { type: "string" },
-          patch: { type: "object" },
-          boxId: { type: "string" },
-          panelKey: { type: "string" },
-          iv: { type: "string" },
-          data: { type: "string" },
-          unchecked: { type: "boolean" },
-          servers: { type: "array", items: { type: "string" } },
-          perWorkspace: { type: "array", items: { type: "string" } },
-          server: { type: ["string", "null"] },
+          action: { type: "string", description: "What to do, such as read, detect, models or save." },
+          token: { type: "string", description: "Token of the open panel; every change needs it." },
+          provider: { type: "string", description: "Provider ID, for models and the key actions." },
+          patch: { type: "object", description: "Settings to change, for save." },
+          boxId: { type: "string", description: "ID of the box that key_open gave, for key_save." },
+          panelKey: { type: "string", description: "Public key of the panel, for key_save." },
+          iv: { type: "string", description: "Initialization vector of the sealed key, for key_save." },
+          data: { type: "string", description: "The sealed provider key, for key_save; never a key in plain text." },
+          unchecked: { type: "boolean", description: "Save the key without a check at the provider." },
+          servers: {
+            type: "array",
+            items: { type: "string" },
+            description: "Names of the MCP servers to register, for register_mcps.",
+          },
+          perWorkspace: {
+            type: "array",
+            items: { type: "string" },
+            description: "Those of servers that run once per workspace.",
+          },
+          server: {
+            type: ["string", "null"],
+            description: "Code intelligence server to use, or null for none, for code_use.",
+          },
         },
         required: ["action"],
       },
