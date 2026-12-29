@@ -540,11 +540,18 @@ export class WorkerPool {
     };
   }
 
+  #keepLastDiff(worker) {
+    const diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
+    if (diff?.files?.length > 0 || diff?.nestedRepos?.length > 0) worker.lastDiff = diff;
+  }
+
   #getWorkerDiff(worker, maxBytes = MAX_DIFF_PREVIEW_BYTES) {
+    if (worker.worktreeRemoved) {
+      return worker.lastDiff && { ...worker.lastDiff, worktreeRemoved: true };
+    }
     if (
       worker.isolation !== "worktree" ||
       !worker.worktreePath ||
-      worker.worktreeRemoved ||
       worker.worktreeError
     ) {
       return null;
@@ -751,6 +758,7 @@ export class WorkerPool {
         turns: 0,
         filesChanged: 0,
         shownDiff: null,
+        lastDiff: null,
         committedUsage: zeroUsage(),
         costs: prepared.costs,
         currentTurnUsage: null,
@@ -1009,6 +1017,7 @@ export class WorkerPool {
     this.#releaseHeldText(worker);
 
     if (shouldRemove && worker.worktreePath && !worker.worktreeRemoved) {
+      this.#keepLastDiff(worker);
       worker.worktreeRemoved = this.#worktreeOps.removeWorktree({
         dataDir: this.#dataDir,
         repoRoot: worker.repoRoot,
