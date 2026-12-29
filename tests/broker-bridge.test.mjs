@@ -188,9 +188,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   return iso;
 }
 
-function startBridge(t, env) {
+function startBridge(t, env, cwd) {
   const bridge = spawn(process.execPath, [BROKER_ENTRY, "mcp-bridge"], {
     env,
+    cwd,
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
   });
@@ -251,6 +252,49 @@ test("e2e closing stdin waits for the in-flight reply and exits 0", { timeout: 1
   assert.equal(b.lines.length, 1);
   assert.equal(b.lines[0].id, 1);
   assert.equal(b.lines[0].result.content[0].text, "slow");
+});
+
+test("e2e the folder the bridge starts in can be renamed and stays the default cwd", { timeout: 150_000 }, async (t) => {
+  const iso = setupBroker(t);
+  const cwdScript = path.join(iso.dirs.root, "mock-cwd.mjs");
+  fs.writeFileSync(
+    cwdScript,
+    `
+import readline from "node:readline";
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
+  else if (msg.method === "tools/list") send({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "where", inputSchema: { type: "object" } }] } });
+  else if (msg.method === "tools/call") send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: process.cwd() }], isError: false } });
+});
+`
+  );
+  fs.writeFileSync(
+    path.join(iso.dirs.brokerHome, "servers.json"),
+    JSON.stringify({
+      version: 1,
+      defaults: {},
+      servers: { where: { transport: "stdio", command: process.execPath, args: [cwdScript], perWorkspace: true } },
+    })
+  );
+  const pluginDir = path.join(iso.dirs.root, "plugin");
+  const movedDir = path.join(iso.dirs.root, "plugin-moved");
+  fs.mkdirSync(pluginDir);
+  const b = startBridge(t, iso.env, pluginDir);
+  b.bridge.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })}\n`);
+  await b.waitFor(1);
+  fs.renameSync(pluginDir, movedDir);
+  fs.renameSync(movedDir, pluginDir);
+  const params = { name: "broker_call", arguments: { server: "where", tool: "where", arguments: {} } };
+  b.bridge.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params })}\n`);
+  assert.equal(await b.exited, 0);
+  const reported = b.lines.find((l) => l.id === 2).result.content[0].text;
+  const norm = (p) => {
+    const real = fs.realpathSync.native(p);
+    return process.platform === "win32" ? real.toLowerCase() : real;
+  };
+  assert.equal(norm(reported), norm(pluginDir));
 });
 
 test("an error of stdin rejects the bridge", () => {

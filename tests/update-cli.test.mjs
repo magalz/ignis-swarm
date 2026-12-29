@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isolatedEnv, killIfOwn, runNode, BROKER_ENTRY, waitUntil } from "./helpers.mjs";
+import { initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, BROKER_ENTRY, waitUntil } from "./helpers.mjs";
 import { resolveInstallTarget } from "../scripts/ignis-update.mjs";
 import { writeUpdateState, updateStatePath, PLUGIN_REPO_URL } from "../scripts/lib/update-check.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
@@ -380,6 +380,83 @@ test("install refuses local_checkout for outside dir, missing plugins dir, symli
     assert.equal(symRes.status, 1);
     assert.equal(JSON.parse(symRes.stdout).status, "local_checkout");
   }
+});
+
+test("install accepts a clean clone of the official repository and refuses a dirty, ahead, foreign or unverifiable one", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginsDir } = setupManagedPlugin(iso.dirs, "1.4.0");
+
+  const clone = (name, origin = `${PLUGIN_REPO_URL}.git`) => {
+    const root = path.join(pluginsDir, name);
+    initGitRepo(root, { env: iso.env, files: { "plugin.json": JSON.stringify({ name: "ignis-swarm", version: "1.4.0" }) } });
+    runGit(root, ["remote", "add", "origin", origin], { env: iso.env });
+    runGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"], { env: iso.env });
+    return root;
+  };
+  const install = (pluginRoot) => {
+    const { agyCmd, logFile } = createFakeAgy(path.join(iso.dirs.root, path.basename(pluginRoot)), {
+      pluginRoot,
+      listJson: [{ name: "ignis-swarm", source: "antigravity" }],
+      afterInstallPluginJson: JSON.stringify({ name: "ignis-swarm", version: "1.5.0" }),
+    });
+    const res = runNode(UPDATE_CLI, ["install", "--json"], {
+      env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd },
+    });
+    return { res, data: JSON.parse(res.stdout), calls: readAgyCalls(logFile) };
+  };
+
+  const clean = install(clone("clean"));
+  assert.equal(clean.res.status, 0, clean.res.stderr || clean.res.stdout);
+  assert.equal(clean.data.status, "installed");
+  assert.deepEqual(clean.calls[1].args, ["plugin", "install", PLUGIN_REPO_URL]);
+
+  const dirtyRoot = clone("dirty");
+  fs.writeFileSync(path.join(dirtyRoot, "local-edit.txt"), "work in progress");
+  const aheadRoot = clone("ahead");
+  runGit(aheadRoot, ["commit", "--allow-empty", "-m", "local work"], { env: iso.env });
+  const otherBranchRoot = clone("other-branch");
+  runGit(otherBranchRoot, ["checkout", "-b", "wip"], { env: iso.env });
+  runGit(otherBranchRoot, ["commit", "--allow-empty", "-m", "wip commit"], { env: iso.env });
+  runGit(otherBranchRoot, ["checkout", "main"], { env: iso.env });
+  const stashedRoot = clone("stashed");
+  fs.writeFileSync(path.join(stashedRoot, "plugin.json"), JSON.stringify({ name: "ignis-swarm", version: "1.4.1" }), "utf8");
+  runGit(stashedRoot, ["stash", "push", "-m", "wip"], { env: iso.env });
+  const taggedRoot = clone("tagged");
+  runGit(taggedRoot, ["checkout", "--detach"], { env: iso.env });
+  runGit(taggedRoot, ["commit", "--allow-empty", "-m", "tagged work"], { env: iso.env });
+  runGit(taggedRoot, ["tag", "local-wip"], { env: iso.env });
+  runGit(taggedRoot, ["checkout", "main"], { env: iso.env });
+  const foreignRoot = clone("foreign", "https://github.com/someone-else/ignis-swarm.git");
+  const noOriginRoot = path.join(pluginsDir, "no-origin");
+  initGitRepo(noOriginRoot, { env: iso.env, files: { "plugin.json": JSON.stringify({ version: "1.4.0" }) } });
+
+  for (const [pluginRoot, reason] of [
+    [dirtyRoot, /local changes/],
+    [aheadRoot, /local commits/],
+    [otherBranchRoot, /local commits/],
+    [stashedRoot, /local commits/],
+    [taggedRoot, /local commits/],
+    [foreignRoot, /not a clone of/],
+    [noOriginRoot, /not a clone of/],
+  ]) {
+    const refused = install(pluginRoot);
+    assert.equal(refused.res.status, 1, path.basename(pluginRoot));
+    assert.equal(refused.data.status, "local_checkout", path.basename(pluginRoot));
+    assert.match(refused.data.reason, reason, path.basename(pluginRoot));
+    assert.equal(refused.calls.length, 0, path.basename(pluginRoot));
+  }
+
+  const emptyPath = path.join(iso.dirs.root, "empty-path");
+  fs.mkdirSync(emptyPath);
+  const envWithoutPath = Object.fromEntries(Object.entries(iso.env).filter(([key]) => !/^path$/i.test(key)));
+  const withoutGit = runNode(UPDATE_CLI, ["install", "--json"], {
+    env: { ...envWithoutPath, IGNIS_PLUGIN_ROOT: clone("git-missing"), PATH: emptyPath },
+  });
+  assert.equal(withoutGit.status, 1);
+  const withoutGitData = JSON.parse(withoutGit.stdout);
+  assert.equal(withoutGitData.status, "local_checkout");
+  assert.match(withoutGitData.reason, /could not be verified/);
 });
 
 test("install returns manual_required when agy CLI is missing", (t) => {

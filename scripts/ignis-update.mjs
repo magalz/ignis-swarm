@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +28,7 @@ import {
 import { endChildTree, resolvePlatformCommand } from "./broker/adapters.mjs";
 import { brokerDataDir, brokerHome } from "./broker/config.mjs";
 import { stopDaemon } from "./broker/lifecycle.mjs";
+import { gitEnv } from "./lib/git-changes.mjs";
 import { detectCli, loadOnboardingState, saveOnboardingState } from "./broker/onboarding.mjs";
 import { parseJsonSafely } from "./broker/trust.mjs";
 
@@ -49,6 +50,8 @@ const MAX_CAPTURE_BYTES = 65_536;
 const STOP_SIGNALS = process.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
 const SAFE_MARKETPLACE_SOURCE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULT_MANUAL_COMMAND = `agy plugin install ${PLUGIN_REPO_URL}`;
+const GIT_PROBE_TIMEOUT_MS = 5000;
+const OFFICIAL_ORIGIN_RE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)magalz\/ignis-swarm(?:\.git)?\/?$/i;
 
 const USAGE = [
   "usage: ignis-update <command> [options]",
@@ -137,8 +140,8 @@ export function classifyInstallLocation(pluginRoot, homeDir = os.homedir()) {
     return { kind: "local_checkout", reason: "plugin root is a symbolic link" };
   }
   const gitStat = lstatOrNull(path.join(pluginRoot, ".git"), { missingCodes: ["ENOENT", "ENOTDIR"] });
-  if (gitStat !== null) {
-    return { kind: "local_checkout", reason: "plugin root contains a .git checkout" };
+  if (gitStat !== null && !gitStat.isDirectory()) {
+    return { kind: "local_checkout", reason: "plugin root contains a .git file of a worktree or submodule" };
   }
   const managedPluginsDir = path.join(homeDir, ".gemini", "config", "plugins");
   if (!fs.existsSync(managedPluginsDir)) {
@@ -159,7 +162,53 @@ export function classifyInstallLocation(pluginRoot, homeDir = os.homedir()) {
   if (!same) {
     return { kind: "local_checkout", reason: "plugin root is outside the managed Antigravity plugins directory" };
   }
+  if (gitStat !== null) {
+    const cloneProblem = officialCloneProblem(pluginRoot);
+    if (cloneProblem) return { kind: "local_checkout", reason: cloneProblem };
+  }
   return { kind: "managed_global", reason: null };
+}
+
+function probeGit(cwd, args) {
+  const res = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], {
+    cwd,
+    env: { ...gitEnv(), LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" },
+    encoding: "utf8",
+    timeout: GIT_PROBE_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout.trim();
+}
+
+function officialCloneProblem(pluginRoot) {
+  const unverified = "plugin root is a git checkout that could not be verified";
+  const inside = probeGit(pluginRoot, ["rev-parse", "--is-inside-work-tree"]);
+  if (inside === null) return unverified;
+  const top = probeGit(pluginRoot, ["rev-parse", "--show-toplevel"]);
+  if (inside !== "true" || top === null || !sameDir(top, pluginRoot)) return unverified;
+  const origin = probeGit(pluginRoot, ["config", "--local", "--get-all", "remote.origin.url"]);
+  const origins = origin ? origin.split(/\r?\n/).filter(Boolean) : [];
+  if (origins.length !== 1 || !OFFICIAL_ORIGIN_RE.test(origins[0])) {
+    return `plugin root is a git checkout that is not a clone of ${PLUGIN_REPO_URL}`;
+  }
+  const changes = probeGit(pluginRoot, ["status", "--porcelain", "--untracked-files=normal"]);
+  if (changes === null) return unverified;
+  if (changes !== "") return "plugin root is a git checkout with local changes";
+  const ahead = probeGit(pluginRoot, ["rev-list", "--count", "HEAD", "--branches", "--tags", "--glob=refs/stash*", "--not", "--remotes=origin"]);
+  if (ahead === null) return unverified;
+  if (ahead !== "0") return "plugin root is a git checkout with local commits";
+  return null;
+}
+
+function sameDir(a, b) {
+  try {
+    const left = fs.realpathSync.native(a);
+    const right = fs.realpathSync.native(b);
+    return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+  } catch {
+    return false;
+  }
 }
 
 function appendBounded(state, chunk) {
@@ -494,6 +543,13 @@ async function cmdInstall(flags) {
       `release: ${fallbackUrl}`,
     ]);
     return 1;
+  }
+
+  for (const getDir of [os.homedir, os.tmpdir]) {
+    try {
+      process.chdir(getDir());
+      break;
+    } catch {}
   }
 
   const installRes = await runCommandBounded(agyCmd, ["plugin", "install", installTarget], {
