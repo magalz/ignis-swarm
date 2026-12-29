@@ -7,9 +7,9 @@ import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { initGitRepo, isolatedEnv, killIfOwn, runGit, runNode, BROKER_ENTRY, waitUntil } from "./helpers.mjs";
-import { resolveInstallTarget } from "../scripts/ignis-update.mjs";
+import { classifyInstallLocation, resolveInstallTarget } from "../scripts/ignis-update.mjs";
 import { writeUpdateState, updateStatePath, PLUGIN_REPO_URL } from "../scripts/lib/update-check.mjs";
 import { loadOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { ensureDaemon, readDaemonInfo, isPidAlive } from "../scripts/broker/lifecycle.mjs";
@@ -427,6 +427,20 @@ test("install accepts a clean clone of the official repository and refuses a dir
   runGit(taggedRoot, ["commit", "--allow-empty", "-m", "tagged work"], { env: iso.env });
   runGit(taggedRoot, ["tag", "local-wip"], { env: iso.env });
   runGit(taggedRoot, ["checkout", "main"], { env: iso.env });
+  const resetRoot = clone("reset");
+  runGit(resetRoot, ["commit", "--allow-empty", "-m", "dropped work"], { env: iso.env });
+  runGit(resetRoot, ["reset", "--hard", "origin/main"], { env: iso.env });
+  const customRefRoot = clone("custom-ref");
+  runGit(customRefRoot, ["commit", "--allow-empty", "-m", "kept under a ref"], { env: iso.env });
+  runGit(customRefRoot, ["update-ref", "refs/wip/x", "HEAD"], { env: iso.env });
+  runGit(customRefRoot, ["reset", "--hard", "origin/main"], { env: iso.env });
+  runGit(customRefRoot, ["reflog", "expire", "--expire=now", "--all"], { env: iso.env });
+  const hiddenEdit = (flag) => {
+    const root = clone(flag);
+    runGit(root, ["update-index", `--${flag}`, "plugin.json"], { env: iso.env });
+    fs.writeFileSync(path.join(root, "plugin.json"), JSON.stringify({ name: "ignis-swarm", version: "1.4.2" }), "utf8");
+    return root;
+  };
   const foreignRoot = clone("foreign", "https://github.com/someone-else/ignis-swarm.git");
   const noOriginRoot = path.join(pluginsDir, "no-origin");
   initGitRepo(noOriginRoot, { env: iso.env, files: { "plugin.json": JSON.stringify({ version: "1.4.0" }) } });
@@ -437,6 +451,10 @@ test("install accepts a clean clone of the official repository and refuses a dir
     [otherBranchRoot, /local commits/],
     [stashedRoot, /local commits/],
     [taggedRoot, /local commits/],
+    [resetRoot, /local commits/],
+    [customRefRoot, /local commits/],
+    [hiddenEdit("assume-unchanged"), /local changes/],
+    [hiddenEdit("skip-worktree"), /local changes/],
     [foreignRoot, /not a clone of/],
     [noOriginRoot, /not a clone of/],
   ]) {
@@ -457,6 +475,39 @@ test("install accepts a clean clone of the official repository and refuses a dir
   const withoutGitData = JSON.parse(withoutGit.stdout);
   assert.equal(withoutGitData.status, "local_checkout");
   assert.match(withoutGitData.reason, /could not be verified/);
+});
+
+test("install accepts a shallow clone of the official repository", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginsDir } = setupManagedPlugin(iso.dirs, "1.4.0");
+  const upstream = path.join(iso.dirs.root, "upstream");
+  initGitRepo(upstream, { env: iso.env, files: { "plugin.json": JSON.stringify({ name: "ignis-swarm", version: "1.4.0" }) } });
+  runGit(upstream, ["commit", "--allow-empty", "-m", "second"], { env: iso.env });
+  const shallowRoot = path.join(pluginsDir, "shallow");
+  runGit(iso.dirs.root, ["clone", "--depth", "1", pathToFileURL(upstream).href, shallowRoot], { env: iso.env });
+  runGit(shallowRoot, ["remote", "set-url", "origin", `${PLUGIN_REPO_URL}.git`], { env: iso.env });
+  assert.deepEqual(classifyInstallLocation(shallowRoot, iso.dirs.home), { kind: "managed_global", reason: null });
+});
+
+test("install keeps a relative data folder where the update started", (t) => {
+  const iso = isolatedEnv();
+  t.after(() => iso.cleanup());
+  const { pluginRoot } = setupManagedPlugin(iso.dirs, "1.4.0");
+  const { agyCmd } = createFakeAgy(iso.dirs.root, {
+    pluginRoot,
+    listJson: [{ name: "ignis-swarm", source: "antigravity" }],
+    afterInstallPluginJson: JSON.stringify({ name: "ignis-swarm", version: "1.5.0" }),
+  });
+  const start = path.join(iso.dirs.root, "start");
+  fs.mkdirSync(start);
+  const res = runNode(UPDATE_CLI, ["install", "--json"], {
+    env: { ...iso.env, IGNIS_PLUGIN_ROOT: pluginRoot, IGNIS_AGY_CMD: agyCmd, IGNIS_BROKER_DATA: "relative-data" },
+    cwd: start,
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.equal(fs.existsSync(updateStatePath(path.join(start, "relative-data"))), true);
+  assert.equal(fs.existsSync(path.join(iso.dirs.home, "relative-data")), false);
 });
 
 test("install returns manual_required when agy CLI is missing", (t) => {
