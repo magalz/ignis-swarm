@@ -105,6 +105,13 @@ describe("saving the choice of Claude Code", () => {
     await assertRefused(h, { defaultModel: "model-plain", defaultEffort: "low" }, /"model-plain" has no known effort levels/);
   });
 
+  it("refuses a model id of another shape, also when Claude Code offers it", async (t) => {
+    const id = "sonnet[1m]";
+    const h = setup(t, { workers: CHOICE, status: { ...STATUS, models: [...STATUS.models, { ...STATUS.models[0], id }] } });
+    await assertRefused(h, { defaultModel: id }, /defaultModel/);
+    assert.equal(h.reads(), 0);
+  });
+
   it("refuses a model that needs credits until extra usage is allowed, in the same patch or before", async (t) => {
     const h = setup(t, { workers: CHOICE });
     await assertRefused(h, { defaultModel: "model-paid" }, /^This model needs usage credits/);
