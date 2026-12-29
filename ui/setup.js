@@ -25,6 +25,7 @@
   };
   const CARBON_NOTICE =
     "Carbon reviews about as well as Neon and costs much more: Neon (high) matches Carbon (high) at less than half the cost per task (Artificial Analysis, 2026-11-18).";
+  const DEFAULT_CLAUDE_EFFORT = "medium";
   const YES_NO = { true: "Yes", false: "No", null: "Not sure" };
   const FIELD_STEPS = [
     [/\breviewRouting\b/, "review"],
@@ -90,15 +91,11 @@
     return steps.length > 0 && steps.every(({ provider, model }) => model || (REVIEW_CLIS.includes(provider) && model !== undefined));
   }
 
-  function planStepsOf(reviewSteps) {
-    return reviewSteps.map((step) => (step.provider === "claude" ? { ...step, effort: "medium" } : { ...step }));
-  }
-
   function savedAnswers({ completed, workers, reviewRouting, planReview, executionModes, updateAlerts }) {
     if (!completed) return { review: { own: [], picks: {} }, plan: { own: [] } };
     const reviewSteps = reviewRouting.fallbackChain ?? [];
     const planSteps = planReview.fallbackChain ?? [];
-    const isSame = planSteps.length > 0 && JSON.stringify(planSteps) === JSON.stringify(planStepsOf(reviewSteps));
+    const isSame = planSteps.length > 0 && JSON.stringify(planSteps) === JSON.stringify(reviewSteps);
     const provider = providerOf(workers.provider)?.id;
     const planKinds = { disabled: "disabled", native_subagent: "native_subagent", chain: isSame ? "same" : "own" };
     return {
@@ -200,6 +197,7 @@
       if (slot === "external") return REVIEW_CLIS.filter((id) => clis[id]);
       if (slot === "claudeCode") return [null, ...claude.models];
       if (slot === "codex") return [null, ...codex.models];
+      if (slot === "claudeCodeEffort") return store.data.limits.reviewEfforts;
       if (slot === "codexEffort") return [null, ...store.data.limits.reviewEfforts];
       if (slot === "claude") return agy.claudeModels;
       return agy.geminiNeonModels.length > 0 ? [...agy.geminiNeonModels, ...agy.geminiCarbonModels] : [];
@@ -209,6 +207,7 @@
       const options = slotOptions(slot);
       const { picks } = answers.review;
       if (options.includes(picks[slot])) return picks[slot];
+      if (slot === "claudeCodeEffort") return DEFAULT_CLAUDE_EFFORT;
       if (options.length === 1 || slot === "claudeCode" || slot === "codexEffort") return options[0];
       return slot === "gemini" ? store.detected.agy.geminiNeonModels.find((id) => id.endsWith("-high")) : undefined;
     }
@@ -217,7 +216,7 @@
       return PRESETS[kind].map((slot) => {
         if (slot !== "external") return { provider: "agy", model: pickOf(slot), effort: null };
         const provider = pickOf("external");
-        if (provider === "claude") return { provider, model: pickOf("claudeCode"), effort: "medium" };
+        if (provider === "claude") return { provider, model: pickOf("claudeCode"), effort: pickOf("claudeCodeEffort") };
         return { provider, model: provider && pickOf("codex"), effort: provider ? pickOf("codexEffort") : null };
       });
     }
@@ -265,7 +264,12 @@
 
       function programFields() {
         const program = PRESETS[kind].includes("external") && pickOf("external");
-        if (program === "claude") return [pick("claudeCode", "Model of Claude Code", (id) => id ?? "The latest Opus")];
+        if (program === "claude") {
+          return [
+            pick("claudeCode", "Model of Claude Code", (id) => id ?? "The latest Opus"),
+            pick("claudeCodeEffort", "Effort of Claude Code", (level) => (level === DEFAULT_CLAUDE_EFFORT ? level + " (default)" : level)),
+          ];
+        }
         if (program !== "codex") return [];
         const configured = store.detected.codex.configDefaultModel;
         const ownModel = "The model of its own settings" + (configured ? " (" + configured + ")" : "");
@@ -319,7 +323,7 @@
     }
 
     function planSteps() {
-      if (answers.plan.kind === "same") return planStepsOf(reviewSteps());
+      if (answers.plan.kind === "same") return reviewSteps();
       return answers.plan.kind === "own" ? answers.plan.own : null;
     }
 
@@ -547,7 +551,7 @@
       const options = [
         { value: "disabled", label: "Off", hint: "Plans are not reviewed." },
         { value: "native_subagent", label: "Native subagent", hint: "A new Antigravity agent reviews the plan." },
-        { value: "same", label: "The same steps as the code review", hint: "A step of Claude Code uses medium effort here." },
+        { value: "same", label: "The same steps as the code review" },
         { value: "own", label: "My own steps", hint: "1 to " + store.data.limits.chainSteps + " steps, only for plans." },
       ];
       const onChange = (kind) => {
