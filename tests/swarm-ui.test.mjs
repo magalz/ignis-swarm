@@ -831,3 +831,35 @@ test("the review of a second reviewer can be told from the first in the author f
   const labels = part(panel.board, "select").options.map((option) => option.textContent);
   assert.equal(new Set(labels).size, labels.length);
 });
+
+test("the plan of the swarm is a closed part above the posts, with its goal, threads and members, and only when there is one", async () => {
+  const markup = "<b>x</b>";
+  const plan = {
+    goal: { title: "Ship the parser", summary: "One grammar " + markup },
+    threads: [{ id: "t1", title: "Parser", goal: "Write it", tasks: ["builder", "checker"] }, null, { id: "t2" }],
+  };
+  const withPlan = (next) => {
+    const base = makeSwarmSnapshot();
+    return { ...base, swarm: { ...base.swarm, plan: next } };
+  };
+  const panel = await openSwarm({ snapshot: withPlan(plan) });
+  const details = part(panel.board, "details");
+  assert.equal(panel.board.children[0], details, "it stands above the posts");
+  assert.deepEqual([isShown(details), Boolean(details.open), textOf(details, "summary")], [true, false, "Plan"]);
+  assert.equal(textOf(details, "p"), "Ship the parser\nOne grammar " + markup);
+  assert.deepEqual(details.querySelectorAll("li").map((node) => node.textContent), ["ParserWrite itMembers: builder, checker", "t2"]);
+  assert.equal(details.querySelectorAll("b").length, 0);
+
+  details.open = true;
+  const threads = details.querySelectorAll("li");
+  await panel.poll(withPlan(plan));
+  assert.equal(details.open, true);
+  assert.deepEqual(details.querySelectorAll("li"), threads, "a poll leaves it alone");
+
+  await panel.poll(withPlan({ goal: "Only words", threads: [] }));
+  assert.deepEqual([textOf(details, "p"), details.querySelectorAll("li").length], ["Only words", 0]);
+  for (const none of [null, { goal: null, threads: [] }]) {
+    await panel.poll(withPlan(none));
+    assert.equal(isShown(details), false);
+  }
+});
