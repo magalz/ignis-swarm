@@ -3516,10 +3516,39 @@ test("396: a note whose worker is gone keeps its text and has no target, also af
 
 test("396: a note without a target gets the worker that the user picks", async () => {
   const panel = await loseTarget();
+  hasNoTarget(panel);
   headOf(panel, "w-ds-1").click();
   assert.deepEqual([barOf(panel), panel.$("btn-send").disabled], ["To: w-ds-1", false]);
   assert.equal(panel.$("steering-input").value, "only for this worker");
 });
+
+for (const [label, turn] of [
+  ["stops taking notes", async (panel) => {
+    const next = makeUnifiedSnapshot();
+    next.workers[0].capabilities = { ...next.workers[0].capabilities, send: false };
+    await panel.poll(next);
+  }],
+  ["is a native worker that the user clicked", async (panel) => {
+    headOf(panel, "native:worker-w2").click();
+  }],
+]) {
+  test("396: the user can empty the note box when its target " + label + ", and nothing is sent", async () => {
+    const panel = await bootClosedPanel();
+    const input = panel.$("steering-input");
+    const state = () => [input.value, input.disabled, panel.$("btn-send").disabled];
+    input.value = "words";
+    await turn(panel);
+    assert.deepEqual(state(), ["words", false, true]);
+    input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    panel.$("btn-send").dispatchEvent({ type: "click" });
+    await flushPromises();
+    assert.equal(panel.postedMessages.some(({ msg }) => msg.params?.name === "worker_ui_action"), false);
+    assert.deepEqual(state(), ["words", false, true]);
+    input.value = "";
+    input.dispatchEvent({ type: "input" });
+    assert.deepEqual(state(), ["", true, true]);
+  });
+}
 
 test("396: the bar has a target again when the user empties the note box", async () => {
   const panel = await loseTarget();
