@@ -611,8 +611,7 @@ export function workerToolsCatalog() {
 export const WORKER_TOOL_NAMES = new Set(workerToolsCatalog().map((tool) => tool.name));
 
 function askedBoard({ selectedId, sourceFilter, swarmId }, args) {
-  const isFilterSent = args?.sourceFilter !== undefined && args?.sourceFilter !== null;
-  return { id: selectedId, sourceFilter: isFilterSent ? sourceFilter : null, swarmId };
+  return { id: selectedId, sourceFilter: args?.sourceFilter?.trim() ? sourceFilter : null, swarmId };
 }
 
 export async function handleWorkerToolCall(workerPool, toolName, args, context = {}) {

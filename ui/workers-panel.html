@@ -3052,7 +3052,7 @@
     return {
       id: id && hasWorkerIn(next, id) ? id : null,
       sourceFilter: VALID_FILTERS.has(asked.sourceFilter) ? asked.sourceFilter : null,
-      swarmId: nonEmptyText(asked.swarmId) || null,
+      swarmId: nonEmptyText(asked.swarmId) && next.swarm?.id === asked.swarmId ? asked.swarmId : null,
     };
   }
 
@@ -3073,17 +3073,21 @@
   function applyToolResult(next) {
     const asked = askedOf(next);
     const isHeld = isHeldByUser();
-    const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== next.swarm?.id;
-    const isTargetGone = selectedId !== null && !hasWorkerIn(next, selectedId);
+    const isLate = Date.parse(next.generatedAt) < Date.parse(snapshot?.generatedAt);
+    const shown = isLate ? snapshot : next;
+    const isOtherWorker = isNativeId(asked.id) && shown.swarm?.id !== next.swarm?.id;
+    const askedId = !isOtherWorker && hasWorkerIn(shown, asked.id) ? asked.id : null;
+    const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== shown.swarm?.id;
+    const isTargetGone = selectedId !== null && !hasWorkerIn(shown, selectedId);
     const isShown = !isHeld || (!isTargetGone && !isOtherSwarm);
     if (!isHeld) {
       activeSourceFilter = asked.sourceFilter || activeSourceFilter;
       if (asked.swarmId) activeSwarmId = chosenSwarmId = asked.swarmId;
     }
     viewGeneration += 1;
-    if (isShown) applySnapshot(next, viewGeneration, asked.id);
-    else if (!isOtherSwarm || !isNativeId(asked.id)) addName(asked.id, next);
-    if (!isShown || snapshotInFlight) requestSnapshot({ userInitiated: true });
+    if (isShown) applySnapshot(shown, viewGeneration, askedId);
+    else if (!isOtherSwarm || !isNativeId(askedId)) addName(askedId, shown);
+    if (!isShown || isLate || snapshotInFlight) requestSnapshot({ userInitiated: true });
   }
 
   function applySnapshot(nextSnapshot, expectedGeneration, askedId = null) {
