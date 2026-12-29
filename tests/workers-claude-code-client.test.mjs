@@ -1004,6 +1004,56 @@ describe("ClaudeCodeWorkerClient", () => {
     assert.equal(shownText(events.slice(before), "message"), "Ends in ***");
   });
 
+  for (const accountEmail of [EMAIL, "Tester@Example.Invalid"]) {
+    it(`redacts the account e-mail in any capitalization, with the account e-mail as ${accountEmail}`, async (t) => {
+      withIsolatedEnv(t);
+      const upper = EMAIL.toUpperCase();
+      const mixed = "Tester@Example.Invalid";
+      const { client, events, exits } = setup(t, {
+        account: { ...HEALTHY_ACCOUNT, email: accountEmail },
+        turns: [
+          {
+            lines: [
+              initLine(),
+              messageStart("msg-1"),
+              thinkingDelta(`Ask ${upper.slice(0, 5)}`),
+              thinkingDelta(`${mixed.slice(5)} first`),
+              textDelta(`I am ${upper.slice(0, 9)}`),
+              textDelta(`${mixed.slice(9)}. For exam`),
+              assistantText("msg-2", `Say ${mixed} and ${EMAIL}.`),
+              assistantTool("tool-1", "Edit", {
+                file_path: `${mixed}.txt`,
+                old_string: "one",
+                new_string: upper,
+              }),
+              toolResult("tool-1", [{ type: "text", text: mixed }]),
+              resultLine({ result: upper }),
+            ],
+          },
+          { lines: failedTurn("server_error", `Refused for ${mixed}`) },
+          {
+            lines: [initLine(), messageStart("msg-3"), textDelta(`Ends in ${upper.slice(0, 12)}`)],
+            exit: { code: 1, stderr: `No access for ${upper}` },
+          },
+        ],
+      });
+      await client.start();
+      assert.equal((await client.prompt("one")).text, "***");
+      assert.equal(shownText(events, "thought"), "Ask *** first");
+      assert.equal(shownText(events, "message"), "I am ***. For examSay *** and ***.");
+      const call = events.find((event) => event.type === "tool_call").data;
+      assert.deepEqual(call.locations, [{ path: "***.txt" }]);
+      assert.deepEqual(call.rawInput, { file_path: "***.txt", old_string: "one", new_string: "***" });
+      assert.equal(events.find((event) => event.type === "tool_update").data.content, "***");
+      assert.equal((await rejectionOf(client.prompt("two"))).message, "Refused for ***");
+      const before = events.length;
+      assert.equal((await rejectionOf(client.prompt("three"))).message, "No access for ***");
+      assert.equal(shownText(events.slice(before), "message"), "Ends in ***");
+      assert.equal(/tester@example\.invalid/i.test(JSON.stringify(events)), false);
+      assert.equal(exits.some((info) => /tester@example\.invalid/i.test(info.error?.message ?? "")), false);
+    });
+  }
+
   it("shows the held end of a text before the tool call or the usage that follows it", async (t) => {
     withIsolatedEnv(t);
     const cut = `Mail ${EMAIL.slice(0, 12)}`;

@@ -381,34 +381,69 @@ export function collectBrokerSecrets(home = brokerHome(), env = process.env, ext
   return [...secrets];
 }
 
+function foldCase(text) {
+  return text.replace(/[^\u0130]+/g, (part) => part.toLowerCase()).replaceAll("\u03c2", "\u03c3");
+}
+
 function redactionCandidates(secrets) {
   if (!secrets) return [];
   const list = typeof secrets === "string" ? [secrets] : [...secrets];
   return list
-    .filter((s) => typeof s === "string" && s.length >= 4)
-    .sort((a, b) => b.length - a.length);
+    .map((s) =>
+      s !== null && typeof s === "object"
+        ? { value: s.value, ignoreCase: s.ignoreCase === true }
+        : { value: s, ignoreCase: false },
+    )
+    .filter((s) => typeof s.value === "string" && s.value.length >= 4)
+    .map((s) => ({ ...s, needle: s.ignoreCase ? foldCase(s.value) : s.value }))
+    .sort((a, b) => b.value.length - a.value.length);
+}
+
+function haystackOf(text) {
+  let folded = null;
+  return (candidate) => {
+    if (!candidate.ignoreCase) return text;
+    folded ??= foldCase(text);
+    return folded;
+  };
+}
+
+function replaceFolded(text, needle) {
+  const hay = foldCase(text);
+  let out = "";
+  let last = 0;
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) {
+    out += `${text.slice(last, at)}***`;
+    last = at + needle.length;
+  }
+  return out + text.slice(last);
 }
 
 export function redactSecretValues(text, secrets) {
   if (typeof text !== "string" || !text) return text ?? "";
   let result = text;
   for (const secret of redactionCandidates(secrets)) {
-    result = result.replaceAll(secret, "***");
+    result = secret.ignoreCase ? replaceFolded(result, secret.needle) : result.replaceAll(secret.needle, "***");
   }
   return result;
 }
 
 export function cutsSecret(text, at, secrets) {
-  return redactionCandidates(secrets).some((s) => text.slice(Math.max(0, at - s.length + 1), at + s.length - 1).includes(s));
+  const haystack = haystackOf(text);
+  return redactionCandidates(secrets).some((s) =>
+    haystack(s).slice(Math.max(0, at - s.needle.length + 1), at + s.needle.length - 1).includes(s.needle),
+  );
 }
 
 export function markSecrets(text, secrets) {
   const marks = new Uint8Array(text.length);
+  const haystack = haystackOf(text);
   for (const secret of redactionCandidates(secrets)) {
+    const hay = haystack(secret);
     let end = 0;
-    for (let at = text.indexOf(secret); at !== -1; at = text.indexOf(secret, at + 1)) {
-      marks.fill(1, Math.max(at, end), at + secret.length);
-      end = at + secret.length;
+    for (let at = hay.indexOf(secret.needle); at !== -1; at = hay.indexOf(secret.needle, at + 1)) {
+      marks.fill(1, Math.max(at, end), at + secret.needle.length);
+      end = at + secret.needle.length;
     }
   }
   return marks;
@@ -428,16 +463,18 @@ export function hideMarked(text, marks) {
 
 export function heldSuffixLength(text, secrets) {
   const candidates = redactionCandidates(secrets);
+  const haystack = haystackOf(text);
   let heldLength = 0;
   for (const secret of candidates) {
-    for (let length = Math.min(secret.length - 1, text.length); length > heldLength; length -= 1) {
-      if (text.endsWith(secret.slice(0, length))) heldLength = length;
+    const hay = haystack(secret);
+    for (let length = Math.min(secret.needle.length - 1, text.length); length > heldLength; length -= 1) {
+      if (hay.endsWith(secret.needle.slice(0, length))) heldLength = length;
     }
   }
   if (heldLength === 0) return 0;
   const cut = text.length - heldLength;
   const cutSecretStarts = candidates
-    .map((secret) => text.indexOf(secret, cut - secret.length + 1))
+    .map((secret) => haystack(secret).indexOf(secret.needle, cut - secret.needle.length + 1))
     .filter((start) => start !== -1);
   return text.length - Math.min(cut, ...cutSecretStarts);
 }
