@@ -755,6 +755,98 @@
     margin: 0;
   }
 
+  .event-action {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-primary);
+  }
+
+  .event-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .event-badge {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+  }
+
+  .event-badge.is-success {
+    color: var(--diff-add-fg);
+    border-color: rgba(34, 197, 94, 0.35);
+    background: var(--diff-add-bg);
+  }
+
+  .event-badge.is-error {
+    color: var(--state-error);
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+
+  .event-badge.is-running {
+    color: var(--state-starting);
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .event-badge.is-muted {
+    color: var(--text-tertiary);
+  }
+
+  .event-toggle {
+    appearance: none;
+    flex-shrink: 0;
+    border: 1px solid var(--border-secondary);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  .event-toggle:hover {
+    border-color: var(--ignis-ember-border);
+    color: var(--text-primary);
+  }
+
+  .event-toggle:focus-visible {
+    outline: 2px solid var(--ring-primary);
+    outline-offset: 1px;
+  }
+
+  .event-details {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+
+  .event-details[hidden] {
+    display: none;
+  }
+
   .diff-files {
     display: flex;
     flex-direction: column;
@@ -1973,6 +2065,312 @@
     return isText && typeof data[keys[0]] === "string" ? data[keys[0]] : null;
   }
 
+  const expandedDetails = new Set();
+  const REVIEW_EVENTS = new Set(["step_start", "step_failed", "handoff", "finish", "cancel"]);
+  const BADGE_TEXT = new Map([
+    ["completed", "ok"],
+    ["ok", "ok"],
+    ["succeeded", "ok"],
+    ["success", "ok"],
+    ["failed", "failed"],
+    ["error", "failed"],
+    ["denied", "failed"],
+    ["rejected", "failed"],
+    ["cancelled", "cancelled"],
+    ["canceled", "cancelled"],
+    ["in_progress", "running"],
+    ["running", "running"],
+    ["pending", "pending"],
+  ]);
+  const BADGE_KIND = new Map([
+    ["ok", "success"],
+    ["failed", "error"],
+    ["running", "running"],
+    ["pending", "muted"],
+    ["cancelled", "muted"],
+  ]);
+
+  function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function nonEmptyText(value) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  function shortText(value, max) {
+    const flat = String(value).replace(/\s+/g, " ").trim();
+    return flat.length > max ? flat.slice(0, max - 3) + "..." : flat;
+  }
+
+  function capitalize(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function eventPayload(evt) {
+    return evt.data !== undefined && evt.data !== null ? evt.data : evt.text;
+  }
+
+  function statusBadge(status) {
+    const raw = nonEmptyText(status).toLowerCase();
+    if (!raw) return null;
+    const text = BADGE_TEXT.get(raw) || shortText(raw, 24);
+    return { text, kind: BADGE_KIND.get(text) || "muted" };
+  }
+
+  function permissionDecision(data) {
+    const raw = nonEmptyText(data.decision ?? data.outcome ?? data.status).toLowerCase();
+    if (["allow", "allowed", "approve", "approved", "accept", "accepted"].includes(raw)) return "allowed";
+    if (["deny", "denied", "reject", "rejected"].includes(raw)) return "denied";
+    if (data.allowed === true) return "allowed";
+    if (data.allowed === false) return "denied";
+    return "";
+  }
+
+  function mergeToolPayloads(payloads) {
+    const merged = { title: "", kind: "", tool: "", path: "", status: "", locations: null, rawInput: null };
+    for (const payload of payloads) {
+      if (!isRecord(payload)) continue;
+      const status = nonEmptyText(payload.status);
+      if (status) merged.status = status;
+      for (const field of ["title", "kind", "tool", "path"]) {
+        if (!merged[field]) merged[field] = nonEmptyText(payload[field]);
+      }
+      if (!merged.locations && Array.isArray(payload.locations) && payload.locations.length > 0) {
+        merged.locations = payload.locations;
+      }
+      if (!merged.rawInput && isRecord(payload.rawInput)) merged.rawInput = payload.rawInput;
+    }
+    return merged;
+  }
+
+  function toolTarget(merged) {
+    const first = Array.isArray(merged.locations) && isRecord(merged.locations[0]) ? merged.locations[0] : {};
+    const raw = merged.rawInput || {};
+    const candidates = [first.path, merged.path, raw.file_path, raw.path, raw.pattern, raw.command, raw.query];
+    for (const candidate of candidates) {
+      const target = nonEmptyText(candidate);
+      if (target) return shortText(target, 72);
+    }
+    return "";
+  }
+
+  function describeTool(payload, updates) {
+    const updatePayloads = updates.map(eventPayload);
+    const merged = mergeToolPayloads([payload, ...updatePayloads]);
+    const name = merged.title || merged.tool || merged.kind || "Tool";
+    const target = toolTarget(merged);
+    return {
+      summary: target ? name + " " + target : name,
+      badge: statusBadge(merged.status),
+      details: updates.length > 0 ? { call: payload, updates: updatePayloads } : payload,
+    };
+  }
+
+  function planQuotaParts(data) {
+    const quota = isRecord(data.planQuota) ? data.planQuota : data;
+    const windows = Array.isArray(quota.windows)
+      ? quota.windows.filter((w) => isRecord(w) && Number.isFinite(Number(w.used)))
+      : [];
+    const parts = windows.map(
+      (w) =>
+        (LIMIT_NAMES.get(w.name) ?? String(w.name ?? "").replace(/[\W_]+/g, " ").trim()) +
+        " " +
+        String(Math.max(0, Math.round(Number(w.used) * 100))) +
+        "%"
+    );
+    if (quota.extraUsage) parts.push("extra usage");
+    return parts;
+  }
+
+  function describeInfo(data) {
+    if (data.event === "permission") {
+      const decision = permissionDecision(data);
+      const kind = nonEmptyText(data.kind);
+      const reason = decision === "denied" ? nonEmptyText(data.reason) : "";
+      return {
+        summary: "Permission" + (kind ? ": " + kind : "") + (reason ? " · " + shortText(reason, 60) : ""),
+        badge: decision ? { text: decision, kind: decision === "allowed" ? "success" : "error" } : null,
+      };
+    }
+    if (data.event === "plan_quota") {
+      return { summary: ["Plan quota", ...planQuotaParts(data)].join(" · "), badge: null };
+    }
+    if (data.event === "cancel_requested") return { summary: "Cancel requested", badge: null };
+    const label = capitalize(String(data.event).replace(/_/g, " "));
+    const error = nonEmptyText(data.error);
+    if (error) return { summary: label + " · " + shortText(error, 60), badge: { text: "failed", kind: "error" } };
+    if (typeof data.code === "number") {
+      return {
+        summary: label,
+        badge: data.code === 0 ? { text: "ok", kind: "success" } : { text: "failed", kind: "error" },
+      };
+    }
+    return { summary: label, badge: statusBadge(data.status) };
+  }
+
+  function describeUsage(data) {
+    const total = data.totalTokens ?? (isRecord(data.usage) ? data.usage.totalTokens : undefined);
+    const hasTotal = total !== undefined && total !== null && Number.isFinite(Number(total));
+    return { summary: hasTotal ? "Usage: " + formatNumber(total) + " tokens" : "Usage", badge: null };
+  }
+
+  function describeTurn(data) {
+    const turn = data.turn;
+    const hasTurn = (typeof turn === "number" || typeof turn === "string") && String(turn).trim() !== "";
+    return { summary: hasTurn ? "Turn " + String(turn) + " started" : "Turn started", badge: null };
+  }
+
+  function stepName(data) {
+    return Number.isInteger(data.stepIndex) ? "Step " + String(data.stepIndex + 1) : "Step";
+  }
+
+  function reviewStepLabel(data) {
+    return [nonEmptyText(data.provider), nonEmptyText(data.model)].filter(Boolean).join("/");
+  }
+
+  function withLabel(label) {
+    return label ? " · " + label : "";
+  }
+
+  function describeReview(type, data) {
+    const label = reviewStepLabel(data);
+    if (type === "step_start") {
+      return { summary: stepName(data) + " started" + withLabel(label), badge: statusBadge("running") };
+    }
+    if (type === "step_failed") {
+      const reason = nonEmptyText(data.reason);
+      return {
+        summary: stepName(data) + " failed" + withLabel(label) + (reason ? " · " + shortText(reason, 60) : ""),
+        badge: statusBadge("failed"),
+      };
+    }
+    if (type === "handoff") {
+      const to = nonEmptyText(data.to) || label;
+      return { summary: "Handoff" + (to ? " to " + to : ""), badge: null };
+    }
+    if (type === "finish") {
+      const verdict = nonEmptyText(data.verdict);
+      return { summary: "Review finished" + (verdict ? " · " + verdict : ""), badge: statusBadge(data.status) };
+    }
+    return { summary: "Review cancelled", badge: statusBadge("cancelled") };
+  }
+
+  function describeEvent(evt, payload, updates) {
+    const type = String(evt.type || "");
+    if ((type === "tool_call" || type === "tool_update") && isRecord(payload)) return describeTool(payload, updates);
+    if (type === "info" && isRecord(payload) && typeof payload.event === "string") return describeInfo(payload);
+    if (type === "usage" && isRecord(payload)) return describeUsage(payload);
+    if (type === "turn_started" && isRecord(payload)) return describeTurn(payload);
+    if (REVIEW_EVENTS.has(type) && isRecord(payload)) return describeReview(type, payload);
+    return {
+      summary: capitalize(String(type || evt.agent || "event").replace(/_/g, " ")),
+      badge: isRecord(payload) ? statusBadge(payload.status) : null,
+    };
+  }
+
+  function describeStructured(evt, payload, updates) {
+    const described = describeEvent(evt, payload, updates);
+    return { ...described, details: described.details ?? payload };
+  }
+
+  function buildFeedItems(events) {
+    const items = [];
+    const callsById = new Map();
+    for (let index = 0; index < events.length; index += 1) {
+      const evt = events[index];
+      if (!evt || typeof evt !== "object") continue;
+      const payload = eventPayload(evt);
+      const callId = nonEmptyText(isRecord(payload) ? payload.toolCallId : "") || nonEmptyText(evt.toolCallId);
+      if (evt.type === "tool_call" && isRecord(payload) && callId) {
+        const item = { evt, index, key: "tool:" + callId, updates: [] };
+        callsById.set(callId, item);
+        items.push(item);
+      } else if (evt.type === "tool_update" && callId && callsById.has(callId)) {
+        callsById.get(callId).updates.push(evt);
+      } else {
+        items.push({ evt, index, key: null, updates: [] });
+      }
+    }
+    return items;
+  }
+
+  function renderStructuredBody(row, described, key) {
+    const action = document.createElement("div");
+    action.className = "event-action";
+
+    const summary = document.createElement("span");
+    summary.className = "event-summary";
+    summary.textContent = shortText(described.summary, 120);
+    action.appendChild(summary);
+
+    if (described.badge) {
+      const badge = document.createElement("span");
+      badge.className = "event-badge is-" + described.badge.kind;
+      badge.textContent = described.badge.text;
+      action.appendChild(badge);
+    }
+
+    const details = document.createElement("pre");
+    details.className = "event-details";
+    details.textContent = JSON.stringify(described.details, null, 2);
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "event-toggle";
+    const setOpen = (open) => {
+      details.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.textContent = open ? "Hide" : "Details";
+      if (open) expandedDetails.add(key);
+      else expandedDetails.delete(key);
+    };
+    setOpen(expandedDetails.has(key));
+    toggle.addEventListener("click", () => setOpen(details.hidden));
+    action.appendChild(toggle);
+
+    row.appendChild(action);
+    row.appendChild(details);
+  }
+
+  function renderFeedRow(item, workerKey) {
+    const evt = item.evt;
+    const row = document.createElement("div");
+    row.className = "event-row";
+
+    const head = document.createElement("div");
+    head.className = "event-head";
+
+    const typeEl = document.createElement("span");
+    typeEl.className = "event-type";
+    const evtLabel = evt.type ? String(evt.type) : evt.agent ? String(evt.agent) : "event";
+    typeEl.textContent = "#" + String(evt.id ?? evt.seq ?? "") + " " + evtLabel;
+    head.appendChild(typeEl);
+
+    const tsEl = document.createElement("span");
+    tsEl.className = "event-ts";
+    tsEl.textContent = shortTime(evt.ts || evt.time);
+    head.appendChild(tsEl);
+
+    row.appendChild(head);
+
+    const bodyValue = eventPayload(evt);
+    if (bodyValue === undefined || bodyValue === null || bodyValue === "") return row;
+
+    const text = eventText(bodyValue);
+    if (text !== null) {
+      const body = document.createElement("pre");
+      body.className = "event-body";
+      setAnswerText(body, text);
+      row.appendChild(body);
+      return row;
+    }
+
+    const itemKey = item.key || "evt:" + String(evt.id ?? evt.seq ?? item.index);
+    renderStructuredBody(row, describeStructured(evt, bodyValue, item.updates), workerKey + "\n" + itemKey);
+    return row;
+  }
+
   function renderFeed(worker, selected) {
     clearNode(elPaneFeed);
     const source = worker ? getWorkerSource(worker) : null;
@@ -2003,38 +2401,9 @@
     const list = document.createElement("div");
     list.className = "event-list";
 
-    for (const evt of events) {
-      if (!evt || typeof evt !== "object") continue;
-      const row = document.createElement("div");
-      row.className = "event-row";
-
-      const head = document.createElement("div");
-      head.className = "event-head";
-
-      const typeEl = document.createElement("span");
-      typeEl.className = "event-type";
-      const evtLabel = evt.type ? String(evt.type) : evt.agent ? String(evt.agent) : "event";
-      typeEl.textContent = "#" + String(evt.id ?? evt.seq ?? "") + " " + evtLabel;
-      head.appendChild(typeEl);
-
-      const tsEl = document.createElement("span");
-      tsEl.className = "event-ts";
-      tsEl.textContent = shortTime(evt.ts || evt.time);
-      head.appendChild(tsEl);
-
-      row.appendChild(head);
-
-      const bodyValue = evt.data !== undefined && evt.data !== null ? evt.data : evt.text;
-      if (bodyValue !== undefined && bodyValue !== null && bodyValue !== "") {
-        const body = document.createElement("pre");
-        body.className = "event-body";
-        const text = eventText(bodyValue);
-        if (text !== null) setAnswerText(body, text);
-        else body.textContent = JSON.stringify(bodyValue);
-        row.appendChild(body);
-      }
-
-      list.appendChild(row);
+    const workerKey = worker ? String(worker.id || "") : "";
+    for (const item of buildFeedItems(events)) {
+      list.appendChild(renderFeedRow(item, workerKey));
     }
 
     elPaneFeed.appendChild(list);

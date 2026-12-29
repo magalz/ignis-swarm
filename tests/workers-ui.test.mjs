@@ -1803,9 +1803,10 @@ test("shows the text of an event as text, and other data with all its fields", a
   panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
   assert.deepEqual(panel.document.querySelectorAll(".event-body").map((node) => node.textContent), [
     "I read\nthe <b>file</b>",
-    '{"title":"read","status":"pending"}',
     "it broke",
   ]);
+  assert.deepEqual(panel.document.querySelectorAll(".event-summary").map((node) => node.textContent), ["read"]);
+  assert.deepEqual(panel.document.querySelectorAll(".event-badge").map((node) => node.textContent), ["pending"]);
   assert.deepEqual(panel.document.querySelectorAll(".event-type").map((node) => node.textContent), ["#1 thought", "#41 tool_call", "#42 error"]);
 });
 
@@ -2066,4 +2067,228 @@ test("the filter of the plugin workers says why it is empty while other workers 
   assert.equal(board.document.querySelectorAll(".worker-card").length, 4);
   board.document.getElementById("filter-deepseek").click();
   assert.equal(board.text("roster-list"), OFF_TEXT);
+});
+
+const FEED_TS = "2026-12-09T21:34:00.000Z";
+
+async function showFeed(events) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  snapshot.selected.events = events;
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  const rows = () => panel.document.getElementById("pane-feed").querySelectorAll(".event-row");
+  return { ...panel, rows };
+}
+
+const lineOf = (row) => ({
+  summary: row.querySelector(".event-summary")?.textContent ?? null,
+  badge: row.querySelector(".event-badge")?.textContent ?? null,
+  toggle: row.querySelector(".event-toggle")?.textContent ?? null,
+});
+
+function toolPair(callStatus, updateStatus) {
+  const call = {
+    id: 10,
+    seq: 10,
+    ts: FEED_TS,
+    type: "tool_call",
+    data: {
+      toolCallId: "t-1",
+      title: "Edit file",
+      kind: "edit",
+      status: callStatus,
+      locations: [{ path: "src/parser.js" }],
+      rawInput: { file_path: "src/parser.js" },
+    },
+  };
+  const update = { id: 11, seq: 11, ts: FEED_TS, type: "tool_update", data: { toolCallId: "t-1", status: updateStatus } };
+  return { call, update, events: [call, update] };
+}
+
+test("merges a tool_call and its completed tool_update into one line with the tool, the target and ok", async () => {
+  const { events } = toolPair("pending", "completed");
+  const { rows } = await showFeed(events);
+  assert.equal(rows().length, 1);
+  const [row] = rows();
+  assert.deepEqual(lineOf(row), { summary: "Edit file src/parser.js", badge: "ok", toggle: "Details" });
+  assert.equal(row.querySelector(".event-badge").className, "event-badge is-success");
+  assert.equal(row.querySelector(".event-body"), null);
+  assert.equal(row.querySelector(".event-details").hidden, true);
+  assert.equal(row.querySelector(".event-summary").textContent.includes("{"), false);
+});
+
+test("merges a tool_call and its failed tool_update into one line that shows failed", async () => {
+  const call = {
+    id: 20,
+    seq: 20,
+    ts: FEED_TS,
+    type: "tool_call",
+    data: { toolCallId: "t-2", title: "Run command", status: "in_progress", rawInput: { command: "npm test" } },
+  };
+  const update = { id: 21, seq: 21, ts: FEED_TS, type: "tool_update", data: { toolCallId: "t-2", status: "failed" } };
+  const { rows } = await showFeed([call, update]);
+  assert.equal(rows().length, 1);
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Run command npm test", badge: "failed", toggle: "Details" });
+  assert.equal(rows()[0].querySelector(".event-badge").className, "event-badge is-error");
+});
+
+test("the details of an action open and close with the toggle and show the pretty JSON of call and updates", async () => {
+  const { call, update, events } = toolPair("pending", "completed");
+  const { rows } = await showFeed(events);
+  const row = rows()[0];
+  const toggle = row.querySelector(".event-toggle");
+  const details = row.querySelector(".event-details");
+  assert.equal(toggle.type, "button");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(details.hidden, true);
+
+  toggle.click();
+  assert.equal(details.hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.textContent, "Hide");
+  assert.equal(details.textContent, JSON.stringify({ call: call.data, updates: [update.data] }, null, 2));
+
+  toggle.click();
+  assert.equal(details.hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.textContent, "Details");
+});
+
+test("keeps an open details block open when an auto-poll snapshot re-renders the feed", async () => {
+  const { events } = toolPair("pending", "completed");
+  const panel = await showFeed(events);
+  panel.rows()[0].querySelector(".event-toggle").click();
+
+  panel.tickIntervals();
+  const snapshot = makeSampleSnapshot();
+  snapshot.selected.events = [...events, { id: 12, seq: 12, ts: FEED_TS, type: "message", data: { text: "still running" } }];
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: snapshot });
+
+  assert.equal(panel.rows().length, 2);
+  const toggle = panel.rows()[0].querySelector(".event-toggle");
+  assert.equal(panel.rows()[0].querySelector(".event-details").hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.textContent, "Hide");
+});
+
+test("tool calls without a toolCallId keep one line each and fall back to the tool name", async () => {
+  const { rows } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { tool: "grep", status: "completed", rawInput: { pattern: "TODO" } } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "tool_call", data: { status: "pending" } },
+  ]);
+  assert.deepEqual(rows().map((row) => lineOf(row).summary), ["grep TODO", "Tool"]);
+  assert.deepEqual(rows().map((row) => lineOf(row).badge), ["ok", "pending"]);
+});
+
+test("an orphan tool_update is a line of its own, with its target, its status and details", async () => {
+  const orphan = {
+    id: 5,
+    seq: 5,
+    ts: FEED_TS,
+    type: "tool_update",
+    data: { toolCallId: "t-404", title: "Bash", status: "failed", rawInput: { command: "npm test" } },
+  };
+  const { rows } = await showFeed([orphan]);
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Bash npm test", badge: "failed", toggle: "Details" });
+  rows()[0].querySelector(".event-toggle").click();
+  assert.equal(JSON.parse(rows()[0].querySelector(".event-details").textContent).status, "failed");
+});
+
+test("permission events say what was allowed or denied, and why when denied", async () => {
+  const allow = { id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "permission", kind: "write", decision: "allowed" } };
+  const deny = {
+    id: 2,
+    seq: 2,
+    ts: FEED_TS,
+    type: "info",
+    data: { event: "permission", kind: "shell", decision: "denied", reason: "outside the workspace" },
+  };
+  const { rows } = await showFeed([allow, deny]);
+  assert.deepEqual(rows().map((row) => lineOf(row).summary), ["Permission: write", "Permission: shell · outside the workspace"]);
+  assert.deepEqual(rows().map((row) => lineOf(row).badge), ["allowed", "denied"]);
+  assert.equal(rows()[0].querySelector(".event-badge").className, "event-badge is-success");
+  assert.equal(rows()[1].querySelector(".event-badge").className, "event-badge is-error");
+
+  rows()[1].querySelector(".event-toggle").click();
+  assert.deepEqual(JSON.parse(rows()[1].querySelector(".event-details").textContent), deny.data);
+});
+
+test("plan quota, cancel, usage, turn and an exit read as one line each", async () => {
+  const { rows } = await showFeed([
+    {
+      id: 1,
+      seq: 1,
+      ts: FEED_TS,
+      type: "info",
+      data: {
+        event: "plan_quota",
+        windows: [
+          { name: "five_hour", used: 0.42 },
+          { name: "seven_day", used: 0.1 },
+        ],
+        extraUsage: true,
+      },
+    },
+    { id: 2, seq: 2, ts: FEED_TS, type: "info", data: { event: "cancel_requested" } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "usage", data: { totalTokens: 12200 } },
+    { id: 4, seq: 4, ts: FEED_TS, type: "turn_started", data: { turn: 2 } },
+    { id: 5, seq: 5, ts: FEED_TS, type: "turn_started", data: {} },
+    { id: 6, seq: 6, ts: FEED_TS, type: "info", data: { event: "worker_exit", code: 0 } },
+  ]);
+  assert.deepEqual(rows().map((row) => lineOf(row).summary), [
+    "Plan quota · 5-hour limit 42% · weekly limit 10% · extra usage",
+    "Cancel requested",
+    "Usage: 12.2k tokens",
+    "Turn 2 started",
+    "Turn started",
+    "Worker exit",
+  ]);
+  assert.deepEqual(rows().map((row) => lineOf(row).badge), [null, null, null, null, null, "ok"]);
+  for (const row of rows()) {
+    assert.equal(row.querySelector(".event-body"), null);
+    assert.equal(row.querySelector(".event-details").hidden, true);
+  }
+});
+
+test("review steps read as one line each with their status", async () => {
+  const { rows } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "step_start", data: { stepIndex: 0, provider: "codex", model: "o3" } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "step_failed", data: { stepIndex: 0, provider: "codex", model: "o3", reason: "rate limit" } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "finish", data: { verdict: "PASS", status: "completed" } },
+  ]);
+  assert.deepEqual(rows().map((row) => lineOf(row)), [
+    { summary: "Step 1 started · codex/o3", badge: "running", toggle: "Details" },
+    { summary: "Step 1 failed · codex/o3 · rate limit", badge: "failed", toggle: "Details" },
+    { summary: "Review finished · PASS", badge: "ok", toggle: "Details" },
+  ]);
+});
+
+test("a structured title with markup shows as literal text in the line and the details", async () => {
+  const title = "<img src=x onerror=alert(1)><b>Edit</b>";
+  const { rows, document } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { title, status: "completed" } },
+  ]);
+  assert.equal(lineOf(rows()[0]).summary, title);
+  rows()[0].querySelector(".event-toggle").click();
+  assert.equal(JSON.parse(rows()[0].querySelector(".event-details").textContent).title, title);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.equal(document.querySelectorAll("b").length, 0);
+});
+
+test("plain text events keep the text body with Markdown link labels and get no action line", async () => {
+  const xss = "<img src=x onerror=alert(1)><b>x</b>";
+  const { rows, document } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "message", data: { message: "Wrote [count.mjs](file:///C:/Repos/demo/count.mjs)." } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "thought", data: { text: xss } },
+    { id: 3, seq: 3, agent: "worker-w2", text: "Completed [UI](file:///C:/ui.html) edit" },
+    { id: 4, seq: 4, ts: FEED_TS, type: "error", data: { message: "it broke" } },
+  ]);
+  const bodies = rows().map((row) => row.querySelector(".event-body"));
+  assert.deepEqual(bodies.map((body) => body.textContent), ["Wrote count.mjs.", xss, "Completed UI edit", "it broke"]);
+  assert.deepEqual(bodies[0].querySelectorAll("[title]").map((node) => [node.textContent, node.getAttribute("title")]), [
+    ["count.mjs", "file:///C:/Repos/demo/count.mjs"],
+  ]);
+  assert.deepEqual(rows().map((row) => row.querySelector(".event-toggle")), [null, null, null, null]);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.equal(document.querySelectorAll("b").length, 0);
 });
