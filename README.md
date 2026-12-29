@@ -37,7 +37,7 @@ Open a new conversation in a repository with uncommitted changes and run:
 /ignis-review Review my uncommitted changes.
 ```
 
-The review runs in a clean context, apart from the agent that wrote the code. With no setup, it uses Gemini 4 Neon (High) on your Antigravity sign-in.
+The review runs in a clean context, separate from the agent that wrote the code. With no setup, it uses Gemini 4 Neon (High) on your Antigravity sign-in.
 
 To see a swarm, use the Antigravity app or the web interface of the CLI (`agy --hub`): run a `/swarm` and ask the agent to open the Ignis Workers panel.
 

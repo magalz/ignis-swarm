@@ -39,7 +39,7 @@ Parse the JSON output before asking any questions. Do **not** print raw secrets 
 
 ### Damaged `onboarding.json`
 
-When `--probe`, `--get` or a save fails because `onboarding.json` cannot be loaded (invalid JSON or an invalid value), show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. For an access or file-type error `--reset` fails too: the user fixes the path first. Never reset without the user's answer. After either choice, run `--probe` again and continue.
+When `--probe`, `--get` or a save fails because `onboarding.json` cannot be loaded (invalid JSON or an invalid value), show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. If the path is not a file, `--reset` fails too: the user fixes the path first. Never reset without the user's answer. After either choice, run `--probe` again and continue.
 
 ### Trust step (only when `localBrokerConfig` is not null and `trusted` is false)
 
