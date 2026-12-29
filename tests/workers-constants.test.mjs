@@ -54,6 +54,10 @@ import {
   resolveDeepSeekApiKey,
   resolveProviderKey,
   buildWorkerChildEnv,
+  cutsSecret,
+  endHeldText,
+  heldSuffixLength,
+  markSecrets,
   redactSecretValues,
   splitRedactedText,
 } from "../scripts/workers/constants.mjs";
@@ -586,6 +590,57 @@ describe("splitRedactedText", () => {
       assert.deepEqual(splitRedactedText(text, secrets), { shown, held });
     });
   }
+});
+
+describe("case-insensitive secrets", () => {
+  const email = { value: "tester@example.invalid", ignoreCase: true };
+  const mixedEmail = { value: "Tester@Example.Invalid", ignoreCase: true };
+
+  it("masks every capitalization of a secret, whether the secret is lower or mixed case", () => {
+    const text = "a tester@example.invalid b TESTER@EXAMPLE.INVALID c Tester@Example.Invalid";
+    for (const secret of [email, mixedEmail]) {
+      assert.equal(redactSecretValues(text, [secret]), "a *** b *** c ***");
+    }
+  });
+
+  it("keeps a plain string secret case-sensitive", () => {
+    assert.equal(redactSecretValues("TESTER@EXAMPLE.INVALID tester@example.invalid", ["tester@example.invalid"]), "TESTER@EXAMPLE.INVALID ***");
+    assert.equal(redactSecretValues("abcd ABCD", [{ value: "abcd", ignoreCase: false }]), "*** ABCD");
+    assert.deepEqual(splitRedactedText("Mail TESTER@EX", ["tester@example.invalid"]), { shown: "Mail TESTER@EX", held: "" });
+    assert.equal(cutsSecret("ab TESTER@example.invalid cd", 5, ["tester@example.invalid"]), false);
+    assert.equal(heldSuffixLength("Mail TESTER@EX", ["tester@example.invalid"]), 0);
+  });
+
+  it("holds a start in any capitalization, also when a chunk ends inside it", () => {
+    assert.deepEqual(splitRedactedText("Mail TESTER@EX", [email]), { shown: "Mail ", held: "TESTER@EX" });
+    assert.deepEqual(splitRedactedText("a Tester@Exam", [mixedEmail]), { shown: "a ", held: "Tester@Exam" });
+    assert.equal(heldSuffixLength("Mail TESTER@EX", [mixedEmail]), 9);
+    const first = splitRedactedText("see TESTER", [email]);
+    assert.deepEqual(first, { shown: "see ", held: "TESTER" });
+    assert.deepEqual(splitRedactedText(`${first.held}@example.invalid done`, [email]), { shown: "*** done", held: "" });
+    assert.deepEqual(splitRedactedText("TESTER@example.INVALID more", [mixedEmail]), { shown: "*** more", held: "" });
+  });
+
+  it("tells when a position cuts a secret in any capitalization", () => {
+    const text = "ab TESTER@example.invalid cd";
+    assert.equal(cutsSecret(text, 5, [email]), true);
+    assert.equal(cutsSecret(text, 0, [email]), false);
+    assert.equal(cutsSecret(text, 5, [mixedEmail]), true);
+  });
+
+  it("masks a held end of 8 characters or more, and redacts a shorter one in any capitalization", () => {
+    assert.equal(endHeldText("TESTER@E", [email]), "***");
+    assert.equal(endHeldText("xAbCd", [{ value: "abcd", ignoreCase: true }]), "x***");
+    assert.equal(endHeldText("ABCD", ["abcd"]), "ABCD");
+  });
+
+  it("keeps the indices of the text when a character changes length in lower case", () => {
+    const text = "\u0130 TESTER@EXAMPLE.INVALID";
+    assert.equal(redactSecretValues(text, [email]), "\u0130 ***");
+    assert.deepEqual(Array.from(markSecrets(text, [email])), [0, 0, ...Array(22).fill(1)]);
+    assert.deepEqual(splitRedactedText(text, [email]), { shown: "\u0130 ***", held: "" });
+    assert.equal(cutsSecret(text, 4, [email]), true);
+  });
 });
 
 describe("parseBoardItemId and validateBoardItemId", () => {

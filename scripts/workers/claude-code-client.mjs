@@ -1,7 +1,7 @@
 import path from "node:path";
 import { extractText } from "./acp-client.mjs";
 import { checkInit, ClaudeCodeError, CLOSED_MESSAGE, openClaudeCode } from "./claude-code-cli.mjs";
-import { endHeldText, WorkerError } from "./constants.mjs";
+import { WorkerError } from "./constants.mjs";
 
 const UNREPORTED_LIMITS =
   "Claude Code did not report its limits for this turn. Start a new worker. If it happens again, check the Claude Code setup.";
@@ -167,7 +167,7 @@ export class ClaudeCodeWorkerClient {
   _releaseText() {
     const { type, text } = this._held;
     this._held = { type: null, text: "" };
-    if (text) this._emit(type, { text: endHeldText(text) });
+    if (text) this._emit(type, { text: this._client.endHeld(text) });
   }
 
   _handleStream(event) {
