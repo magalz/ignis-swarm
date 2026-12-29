@@ -1447,6 +1447,7 @@
 
   function showView(view) {
     activeView = VIEWS.includes(view) ? view : "workers";
+    if (area && activeView !== "workers") area.leave();
     for (const part of document.querySelectorAll("[data-view]")) part.hidden = !part.dataset.view.split(" ").includes(activeView);
     for (const name of VIEWS) {
       const tab = document.getElementById("nav-" + name);
@@ -2426,7 +2427,7 @@
   }
 
   function withoutPath(title, path) {
-    const plain = title.replace(/[`'"]$/, "");
+    const plain = title.replace(/[\\/]*[`'"]?$/, "");
     const folded = normalizeSeparators(plain).toLowerCase();
     const parts = normalizeSeparators(path).toLowerCase().replace(/\/+$/, "").split("/");
     for (let index = 0; index < parts.length; index += 1) {
@@ -2881,6 +2882,8 @@
     const keepDiff = keptParts();
     let activeTab = "feed";
     let shown = null;
+    let diffTop = 0;
+    let isDiffAway = true;
 
     const tab = (name, text) =>
       el("button", {
@@ -2896,6 +2899,17 @@
     const node = el("div", { className: "worker-area-body" }, [el("div", { className: "tab-bar" }, [tabList]), ...Object.values(panes)]);
     const feed = feedView(panes.feed, worker, () => activeTab === "feed" && activeView === "workers");
     const scrollers = [feed.scroller, panes.diff];
+    const isDiffShown = () => activeTab === "diff" && activeView === "workers";
+
+    function settleDiff() {
+      if (isDiffShown() && isDiffAway) panes.diff.scrollTop = diffTop;
+      isDiffAway = !isDiffShown();
+    }
+
+    function leave() {
+      feed.settle(false);
+      settleDiff();
+    }
 
     function selectTab(name) {
       activeTab = name;
@@ -2907,6 +2921,7 @@
         panes[other].hidden = !isActive;
       }
       feed.settle(false);
+      settleDiff();
     }
 
     function moveTab(event) {
@@ -2933,6 +2948,7 @@
       put(tabs.diff, count > 0 ? "Diff (" + String(count) + ")" : "Diff");
       feed.update(next, shown);
       arrange(panes.diff, diffParts(keepDiff, next, shown));
+      settleDiff();
     }
 
     function setHeight(height) {
@@ -2942,8 +2958,11 @@
     }
 
     panes.diff.setAttribute("tabindex", "0");
+    panes.diff.addEventListener("scroll", () => {
+      if (isDiffShown() && !isDiffAway) diffTop = panes.diff.scrollTop;
+    });
     selectTab("feed");
-    return { id, node, update, keepScroll, setHeight };
+    return { id, node, update, keepScroll, setHeight, leave };
   }
 
   function renderDetails() {
