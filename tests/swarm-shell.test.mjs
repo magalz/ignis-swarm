@@ -26,10 +26,6 @@ async function openPanel({ snapshot = makeSwarmSnapshot(), capabilities } = {}) 
   return { ...panel, calls, answer, openSwarm };
 }
 
-function nameWorker(panel, id) {
-  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { id } } });
-}
-
 const openCards = (panel) =>
   panel.byId
     .get("roster-list")
@@ -64,11 +60,10 @@ test("a snapshot with posts keeps the open worker of the Workers tab", async () 
   const panel = await openPanel();
   const selected = { id: "helper", events: [{ seq: 1, ts: "2026-01-05T12:00:00.000Z", type: "message", data: { text: "kept answer" } }], diff: null };
   for (const call of panel.calls("worker_ui_snapshot")) await panel.answer(call, makeSwarmSnapshot({ feed: undefined, selectedId: "helper", selected }));
-  nameWorker(panel, "helper");
   panel.deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeSwarmSnapshot({ feed: undefined, selectedId: "helper", selected }) },
+    params: { structuredContent: makeSwarmSnapshot({ asked: { id: "helper" }, feed: undefined, selectedId: "helper", selected }) },
   });
   panel.byId.get("nav-swarm").click();
   await flush();
@@ -83,8 +78,7 @@ test("a snapshot with posts keeps the open worker of the Workers tab", async () 
 test("the open native worker of one swarm is not shown as the worker of another swarm", async () => {
   const panel = await openPanel();
   const selected = { id: "native:builder", events: [{ seq: 1, ts: "2026-01-05T12:00:00.000Z", type: "message", data: { text: "kept answer" } }], diff: null };
-  const first = makeSwarmSnapshot({ feed: undefined, selectedId: "native:builder", selected });
-  nameWorker(panel, "native:builder");
+  const first = makeSwarmSnapshot({ asked: { id: "native:builder" }, feed: undefined, selectedId: "native:builder", selected });
   panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: first } });
   assert.match(openCards(panel)[0]?.textContent ?? "", /kept answer/);
   panel.byId.get("nav-swarm").click();

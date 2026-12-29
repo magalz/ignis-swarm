@@ -97,12 +97,9 @@ function makeSampleSnapshot(overrides = {}) {
   };
 }
 
-function nameWorker(panel, selectedId) {
-  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { selectedId } } });
-}
-
-function showSnapshot(panel, structuredContent) {
-  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent } });
+function showSnapshot(panel, structuredContent, asked) {
+  const content = asked ? { ...structuredContent, asked: { id: null, sourceFilter: null, swarmId: null, ...asked } } : structuredContent;
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: content } });
 }
 
 const cardsOf = (panel) => panel.document.getElementById("roster-list").querySelectorAll(".worker-card");
@@ -233,10 +230,9 @@ test("renders snapshot telemetry, roster, feed, and diff safely without innerHTM
   const { document, deliverFromHost, completeHandshake } = panel;
   completeHandshake();
   await Promise.resolve();
-  nameWorker(panel, "w-alpha");
 
   const xssPayload = "<script>alert(1)</script><img src=x onerror=alert(2)>";
-  const snapshot = makeSampleSnapshot();
+  const snapshot = makeSampleSnapshot({ asked: { id: "w-alpha" } });
   snapshot.workers[0].lastResponsePreview = xssPayload;
   snapshot.workers[0].lastError = `Err: ${xssPayload}`;
   snapshot.selected.events.push({
@@ -316,18 +312,13 @@ test("enforces single in-flight guard on worker_ui_snapshot during auto-poll and
   assert.equal(snapshotCalls().length, countAfterDisable, "Disabling auto-poll must stop polling");
 });
 
-test("handles tool-input selection and Windows file URI conversion on diff click", async () => {
+test("handles the worker that a call asked for and Windows file URI conversion on diff click", async () => {
   const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
   completeHandshake();
   await Promise.resolve();
 
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-input",
-    params: { arguments: { selectedId: "w-beta" } },
-  });
-
   const snapshot = makeSampleSnapshot({
+    asked: { id: "w-beta" },
     selectedId: "w-beta",
     selected: {
       id: "w-beta",
@@ -364,8 +355,7 @@ test("dispatches cancel, stop, and send via worker_ui_action and opens diff file
   const { document, postedMessages, completeHandshake } = panel;
   completeHandshake();
   await Promise.resolve();
-  nameWorker(panel, "w-alpha");
-  showSnapshot(panel, makeSampleSnapshot());
+  showSnapshot(panel, makeSampleSnapshot(), { id: "w-alpha" });
 
   document.getElementById("btn-cancel").click();
   document.getElementById("btn-stop").click();
@@ -843,7 +833,6 @@ test("renders the reviewer fallback chain in the feed, and opens native diff fil
   await Promise.resolve();
 
   const xss = "<script>alert('xss')</script><img src=x onerror=alert(1)>";
-  nameWorker(panel, "reviewer:blind-1");
   showSnapshot(
     panel,
     makeUnifiedSnapshot({
@@ -874,6 +863,7 @@ test("renders the reviewer fallback chain in the feed, and opens native diff fil
         },
       },
     }),
+    { id: "reviewer:blind-1" },
   );
 
   const feedText = document.getElementById("pane-feed").textContent;
@@ -881,7 +871,6 @@ test("renders the reviewer fallback chain in the feed, and opens native diff fil
   assert.ok(feedText.includes(xss), "XSS payload in reviewer preview must stay literal textContent");
   assert.ok(feedText.indexOf("Review Run") < feedText.indexOf("Reviewing edge cases"), "the review stands above the events");
 
-  nameWorker(panel, "native:worker-w2");
   showSnapshot(
     panel,
     makeUnifiedSnapshot({
@@ -898,6 +887,7 @@ test("renders the reviewer fallback chain in the feed, and opens native diff fil
         },
       },
     }),
+    { id: "native:worker-w2" },
   );
   assert.deepEqual(openCards(panel), ["native:worker-w2"], "a later call of the agent opens its worker");
   assert.match(document.getElementById("pane-feed").textContent, /Completed UI edit/);
@@ -997,25 +987,14 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   assert.equal(btnStop.disabled, true, "Finished Reviewer must disable Stop");
 });
 
-test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator metadata-only for Reviewer and Native", async () => {
+test("applies the sourceFilter and swarmId that a call asked for and keeps Notify Coordinator metadata-only for Reviewer and Native", async () => {
   const { document, postedMessages, deliverFromHost, tickIntervals, completeHandshake } = bootPanelSandbox();
   completeHandshake({ capabilities: { message: true, serverTools: true } });
   await Promise.resolve();
 
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-input",
-    params: {
-      arguments: {
-        selectedId: "reviewer:blind-1",
-        sourceFilter: "reviewer",
-        swarmId: "swarm-beta",
-      },
-    },
-  });
-
   const secret = "PROMPT_INJECTION_SECRET_TOKEN_999";
   const snap = makeUnifiedSnapshot({
+    asked: { id: "reviewer:blind-1", sourceFilter: "reviewer", swarmId: "swarm-beta" },
     selectedId: "reviewer:blind-1",
     selected: {
       worker: { id: "reviewer:blind-1", source: "reviewer", role: "blind", state: "running" },
@@ -1043,7 +1022,7 @@ test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator meta
   });
 
   const cards = document.getElementById("roster-list").querySelectorAll(".worker-card");
-  assert.equal(cards.length, 2, "tool-input sourceFilter=reviewer must filter roster to reviewers");
+  assert.equal(cards.length, 2, "the filter that the call asked for must filter roster to reviewers");
 
   postedMessages.length = 0;
   tickIntervals();
@@ -1070,19 +1049,8 @@ test("runWorkerAction includes active swarmId and sourceFilter in worker_ui_acti
 
   deliverFromHost({
     jsonrpc: "2.0",
-    method: "ui/notifications/tool-input",
-    params: {
-      arguments: {
-        selectedId: "reviewer:blind-1",
-        sourceFilter: "reviewer",
-        swarmId: "swarm-beta",
-      },
-    },
-  });
-  deliverFromHost({
-    jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:blind-1" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "reviewer:blind-1", sourceFilter: "reviewer", swarmId: "swarm-beta" }, selectedId: "reviewer:blind-1" }) },
   });
 
   postedMessages.length = 0;
@@ -1168,8 +1136,7 @@ async function bootReadyPanel() {
   const panel = bootPanelSandbox();
   panel.completeHandshake();
   await flushPromises();
-  nameWorker(panel, "w-alpha");
-  showSnapshot(panel, makeSampleSnapshot());
+  showSnapshot(panel, makeSampleSnapshot(), { id: "w-alpha" });
   const calls = (name) =>
     panel.postedMessages.map((m) => m.msg).filter((m) => m.method === "tools/call" && m.params?.name === name);
   return {
@@ -1512,7 +1479,10 @@ test("ignores every message that does not come from the parent window", async ()
       { id: 902, method: "unknown" },
       { id: callId, result: { structuredContent: empty } },
       { method: "ui/notifications/tool-result", params: { structuredContent: empty } },
-      { method: "ui/notifications/tool-input", params: { arguments: { selectedId: "w-beta", sourceFilter: "native" } } },
+      {
+        method: "ui/notifications/tool-result",
+        params: { structuredContent: makeSampleSnapshot({ asked: { id: "w-beta", sourceFilter: "native", swarmId: null } }) },
+      },
       { method: "ui/notifications/host-context-changed", params: { theme: "light" } },
     ]) {
       panel.deliverFrom(source, { jsonrpc: "2.0", ...message });
@@ -1782,8 +1752,7 @@ async function showBoard(mutate) {
   const panel = await bootReadyPanel();
   const snapshot = makeUnifiedSnapshot();
   mutate(snapshot);
-  nameWorker(panel, snapshot.selectedId);
-  showSnapshot(panel, snapshot);
+  showSnapshot(panel, snapshot, { id: snapshot.selectedId });
   const card = (id) =>
     panel.document.querySelectorAll(".worker-card").find((node) => node.getAttribute("data-worker-id") === id);
   return {
@@ -2417,23 +2386,19 @@ test("no card is open at the start, also when the tool call named no worker", as
   const panel = await bootClosedPanel();
   assert.deepEqual(openCards(panel), []);
   assert.equal(cardOf(panel, "w-ds-1").classList.contains("selected"), true, "the first worker is selected for the bottom bar");
-  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: {} } });
-  showSnapshot(panel, makeUnifiedSnapshot());
+  showSnapshot(panel, makeUnifiedSnapshot(), {});
   assert.deepEqual(openCards(panel), []);
   assert.equal(panel.$("roster-list").querySelector(".tab-pane"), null);
 });
 
-for (const argument of ["id", "selectedId"]) {
-  test(`a tool call that names a worker with ${argument} opens its card, also on a later call`, async () => {
-    const panel = await bootClosedPanel();
-    for (const id of ["native:worker-w2", "w-ds-1"]) {
-      panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { [argument]: id } } });
-      showSnapshot(panel, detailOf(id, [messageEvent(1, "words of " + id)]));
-      assert.deepEqual(openCards(panel), [id]);
-      assert.match(cardOf(panel, id).textContent, new RegExp("words of " + id));
-    }
-  });
-}
+test("a tool call that asked for a worker opens its card, also on a later call", async () => {
+  const panel = await bootClosedPanel();
+  for (const id of ["native:worker-w2", "w-ds-1"]) {
+    showSnapshot(panel, detailOf(id, [messageEvent(1, "words of " + id)]), { id });
+    assert.deepEqual(openCards(panel), [id]);
+    assert.match(cardOf(panel, id).textContent, new RegExp("words of " + id));
+  }
+});
 
 test("a click on a header opens the card in place, a click on another closes the first, and a second click closes it", async () => {
   const panel = await bootClosedPanel();
@@ -2504,8 +2469,7 @@ for (const [label, geometry, expected] of [
 
 test("a card that a tool call opens comes into view once, and a poll does not scroll the page", async () => {
   const panel = await bootMeasuredPanel({ top: 600 });
-  nameWorker(panel, "native:worker-w2");
-  showSnapshot(panel, detailOf("native:worker-w2"));
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
   assert.deepEqual(panel.scrolled, [[0, 380]]);
   await panel.poll(detailOf("native:worker-w2", [messageEvent(1, "more")]));
   assert.equal(panel.scrolled.length, 1);
@@ -2592,20 +2556,19 @@ const callAgent = (panel, args) =>
 test("the bar and the target of its buttons are the same worker between tool-input and tool-result", async () => {
   const known = withNewWorker(makeUnifiedSnapshot());
   const panel = await bootClosedPanel(known);
-  nameWorker(panel, UNKNOWN);
+  callAgent(panel, { id: UNKNOWN });
   assert.equal(barOf(panel), "To: " + stopTarget(panel));
-  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)));
+  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)), { id: UNKNOWN });
   assert.deepEqual([barOf(panel), stopTarget(panel)], ["To: " + UNKNOWN, UNKNOWN]);
 });
 
 test("a poll that comes before the named worker exists does not lose its opening", async () => {
   const panel = await bootClosedPanel();
-  nameWorker(panel, "w-ds-1");
-  showSnapshot(panel, detailOf("w-ds-1"));
-  nameWorker(panel, UNKNOWN);
+  showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
+  callAgent(panel, { id: UNKNOWN });
   await panel.poll(makeUnifiedSnapshot({ selectedId: "native:coordinator" }));
   assert.deepEqual([openCards(panel), barOf(panel), stopTarget(panel)], [["w-ds-1"], "To: w-ds-1", "w-ds-1"]);
-  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)));
+  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)), { id: UNKNOWN });
   assert.deepEqual([openCards(panel), barOf(panel)], [[UNKNOWN], "To: " + UNKNOWN]);
 });
 
@@ -2615,8 +2578,7 @@ test("a wait for an unknown worker keeps the target when no card is open, and en
   await panel.answer(detailOf("w-ds-1"));
   headOf(panel, "w-ds-1").click();
   await panel.answer(detailOf("w-ds-1"));
-  nameWorker(panel, UNKNOWN);
-  showSnapshot(panel, makeUnifiedSnapshot({ selectedId: "native:worker-w2" }));
+  showSnapshot(panel, makeUnifiedSnapshot({ selectedId: "native:worker-w2" }), { id: UNKNOWN });
   assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: w-ds-1"]);
   await panel.poll(withNewWorker(detailOf("w-ds-1")));
   assert.deepEqual(openCards(panel), [], "the call is over");
@@ -2626,14 +2588,12 @@ test("the filter goes back to All when it hides the worker that the agent named"
   const panel = await bootClosedPanel();
   panel.$("filter-native").click();
   await panel.answer(makeUnifiedSnapshot());
-  nameWorker(panel, "w-ds-1");
-  showSnapshot(panel, detailOf("w-ds-1"));
+  showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
   assert.deepEqual(openCards(panel), ["w-ds-1"]);
   assert.equal(panel.$("filter-all").getAttribute("aria-pressed"), "true");
-  nameWorker(panel, "native:worker-w2");
   panel.$("filter-native").click();
   await panel.answer(makeUnifiedSnapshot());
-  showSnapshot(panel, detailOf("native:worker-w2"));
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
   assert.equal(panel.$("filter-native").getAttribute("aria-pressed"), "true", "a filter that shows the worker stays");
 });
 
@@ -2643,8 +2603,7 @@ for (const [label, hold] of [
     await panel.answer(detailOf("w-ds-1"));
   }],
   ["a text in the note box", async (panel) => {
-    nameWorker(panel, "w-ds-1");
-    showSnapshot(panel, detailOf("w-ds-1"));
+    showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
     panel.$("steering-input").value = "wait for me";
   }],
 ]) {
@@ -2655,7 +2614,7 @@ for (const [label, hold] of [
     const before = state();
     assert.deepEqual(before, [["w-ds-1"], "To: w-ds-1", "w-ds-1", "true"]);
     callAgent(panel, { id: UNKNOWN, sourceFilter: "native", swarmId: "swarm-beta" });
-    showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)));
+    showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)), { id: UNKNOWN, sourceFilter: "native", swarmId: "swarm-beta" });
     assert.deepEqual(state(), before);
     assert.ok(cardOf(panel, UNKNOWN), "the new worker is in the list");
     await panel.poll(withNewWorker(detailOf("w-ds-1")));
@@ -2683,8 +2642,7 @@ test("the agent opens the named worker again when the user closed the card and t
   headOf(panel, "w-ds-1").click();
   await panel.answer(detailOf("w-ds-1"));
   panel.$("steering-input").value = "  ";
-  nameWorker(panel, "native:worker-w2");
-  showSnapshot(panel, detailOf("native:worker-w2"));
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
   assert.deepEqual(openCards(panel), ["native:worker-w2"]);
 });
 
@@ -3211,8 +3169,7 @@ test("no worker at all reads as before", async () => {
 
 test("a worker that the agent named is shown and stays shown", async () => {
   const panel = await bootClosedPanel(conversationSnapshot());
-  nameWorker(panel, FOREIGN);
-  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
   assert.deepEqual([openCards(panel), switchOf(panel)[1]], [[FOREIGN], "true"]);
   await panel.poll(conversationSnapshot());
   assert.ok(listedOf(panel).includes(FOREIGN));
@@ -3223,8 +3180,7 @@ test("a worker that the agent named is shown also while the user holds the panel
   const panel = await bootClosedPanel(conversationSnapshot());
   headOf(panel, MINE).click();
   await panel.answer(conversationSnapshot());
-  nameWorker(panel, FOREIGN);
-  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
   assert.ok(listedOf(panel).includes(FOREIGN));
   assert.deepEqual([openCards(panel), barOf(panel)], [[MINE], "To: " + MINE]);
 });
@@ -3285,18 +3241,9 @@ test("393: a refused call changes neither the filter nor the swarm", async () =>
   assert.deepEqual(panel.calls().at(-1).params.arguments, { sourceFilter: "all", selectedId: MINE });
 });
 
-test("393: the result of one call does not name the worker of another call", async () => {
-  const panel = await bootClosedPanel(conversationSnapshot());
-  callAgent(panel, { id: FOREIGN, task: "Work" });
-  showSnapshot(panel, conversationSnapshot({ selectedId: MINE }));
-  await panel.poll(conversationSnapshot());
-  isMineOnly(panel);
-});
-
 test("393: a name of an earlier successful call stays after a refused one, which does not open its card", async () => {
   const panel = await bootClosedPanel(conversationSnapshot());
-  nameWorker(panel, FOREIGN);
-  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
   assert.deepEqual(openCards(panel), [FOREIGN]);
   headOf(panel, FOREIGN).click();
   await panel.answer(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
@@ -3309,8 +3256,7 @@ test("393: a name of an earlier successful call stays after a refused one, which
 
 test("393: a named worker that left the snapshot is not listed when its id comes back", async () => {
   const panel = await bootClosedPanel(conversationSnapshot());
-  nameWorker(panel, FOREIGN);
-  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
   assert.equal(listedOf(panel).includes(FOREIGN), true);
   await panel.poll(conversationSnapshot({ ids: [MINE] }));
   await panel.poll(conversationSnapshot());
@@ -3325,8 +3271,7 @@ const onSwarm = (id, snapshot = conversationSnapshot()) => {
 
 test("393: a named native worker is forgotten when another swarm is shown", async () => {
   const panel = await bootClosedPanel(onSwarm("swarm-alpha"));
-  nameWorker(panel, "native:worker-w2");
-  showSnapshot(panel, onSwarm("swarm-alpha", conversationSnapshot({ selectedId: "native:worker-w2", selected: null })));
+  showSnapshot(panel, onSwarm("swarm-alpha", conversationSnapshot({ selectedId: "native:worker-w2", selected: null })), { id: "native:worker-w2" });
   assert.equal(listedOf(panel).includes("native:worker-w2"), true);
   await panel.poll(onSwarm("swarm-beta"));
   assert.equal(listedOf(panel).includes("native:worker-w2"), false);
@@ -3339,8 +3284,7 @@ const chooseByHand = async (panel, id, next) => {
   await panel.answer(next);
 };
 const chooseByAgent = async (panel, swarmId, next) => {
-  callAgent(panel, { swarmId });
-  showSnapshot(panel, next);
+  showSnapshot(panel, next, { swarmId });
 };
 
 for (const [label, choose] of [["the user", chooseByHand], ["a successful call of the agent", chooseByAgent]]) {
@@ -3397,7 +3341,7 @@ for (const [label, args] of [["no arguments", {}], ["only a filter", { sourceFil
     await closedOn(panel, "reviewer:blind-1", () => detailOf("reviewer:blind-1"));
     const before = barOf(panel);
     callAgent(panel, args);
-    showSnapshot(panel, detailOf("w-ds-1"));
+    showSnapshot(panel, detailOf("w-ds-1"), args);
     assert.equal(barOf(panel), before);
     await panel.poll(detailOf("reviewer:blind-1"));
     assert.equal(barOf(panel), before);
@@ -3418,7 +3362,7 @@ test("396: a native target is not kept when another swarm is shown", async () =>
   const panel = await bootClosedPanel(onSwarm("swarm-alpha", makeUnifiedSnapshot()));
   await closedOn(panel, "native:worker-w2", () => onSwarm("swarm-alpha", detailOf("native:worker-w2")));
   callAgent(panel, { swarmId: "swarm-beta" });
-  showSnapshot(panel, onSwarm("swarm-beta", detailOf("native:worker-w2")));
+  showSnapshot(panel, onSwarm("swarm-beta", detailOf("native:worker-w2")), { swarmId: "swarm-beta" });
   assert.equal(barOf(panel), "To: w-ds-1");
 });
 
@@ -3428,19 +3372,20 @@ test("396: a held panel does not show the swarm of a call, and asks for its own 
   await panel.answer(onSwarm("swarm-alpha", detailOf("w-ds-1")));
   const asked = panel.calls().length;
   callAgent(panel, { swarmId: "swarm-beta" });
-  showSnapshot(panel, onSwarm("swarm-beta", detailOf("w-ds-1")));
+  showSnapshot(panel, onSwarm("swarm-beta", detailOf("w-ds-1")), { swarmId: "swarm-beta" });
   assert.equal(panel.window.IgnisPanel.snapshot().swarm.id, "swarm-alpha");
   assert.equal(panel.calls().length, asked + 1);
   assert.equal(panel.calls().at(-1).params.arguments.swarmId, undefined);
 });
 
-test("396: a card that a poll opened before the result of its call comes into view once", async () => {
+test("396: a poll before the result only lists the worker, and the result brings its card into view once", async () => {
   const panel = await bootMeasuredPanel({ top: 600 });
-  nameWorker(panel, "native:worker-w2");
+  callAgent(panel, { id: "native:worker-w2", task: "Work" });
   await panel.poll(detailOf("native:worker-w2"));
-  assert.deepEqual(panel.scrolled, [[0, 380]]);
-  showSnapshot(panel, detailOf("native:worker-w2"));
-  assert.deepEqual([openCards(panel), panel.scrolled.length], [["native:worker-w2"], 1]);
+  assert.deepEqual([openCards(panel), panel.scrolled], [[], []]);
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
+  await panel.poll(detailOf("native:worker-w2"));
+  assert.deepEqual([openCards(panel), panel.scrolled], [["native:worker-w2"], [[0, 380]]]);
 });
 
 const withPair = (ids, selectedId) => {
@@ -3448,42 +3393,99 @@ const withPair = (ids, selectedId) => {
   for (const id of ids) snapshot.workers.push({ ...snapshot.workers[0], id, displayName: id });
   return snapshot;
 };
-const startPair = async () => {
-  const panel = await bootClosedPanel();
-  for (const id of ["w-a", "w-b"]) callAgent(panel, { id, task: "Work" });
+const callsOf = async (snapshot, ...calls) => {
+  const panel = await bootClosedPanel(snapshot);
+  for (const args of calls) callAgent(panel, args);
   return panel;
 };
 
-test("396: of two spawns at once the card of the last one is open at the end, with the results in order", async () => {
-  const panel = await startPair();
-  showSnapshot(panel, withPair(["w-a"], "w-a"));
-  assert.deepEqual(openCards(panel), ["w-a"]);
-  showSnapshot(panel, withPair(["w-a", "w-b"], "w-b"));
-  assert.deepEqual([openCards(panel), barOf(panel)], [["w-b"], "To: w-b"]);
-});
+for (const order of [["w-a", "w-b"], ["w-b", "w-a"]]) {
+  test("396: of two spawns at once the card of the last result is open, " + order.join(" then "), async () => {
+    const panel = await callsOf(undefined, { id: "w-a", task: "Work" }, { id: "w-b", task: "Work" });
+    for (const id of order) showSnapshot(panel, withPair(["w-a", "w-b"], id), { id });
+    await panel.poll(withPair(["w-a", "w-b"], order[1]));
+    assert.deepEqual([openCards(panel), barOf(panel)], [[order[1]], "To: " + order[1]]);
+  });
+}
 
-test("396: of two spawns at once the card of the last one stays open when its result comes first", async () => {
-  const panel = await startPair();
-  showSnapshot(panel, withPair(["w-b"], "w-b"));
-  assert.deepEqual(openCards(panel), ["w-b"]);
-  showSnapshot(panel, withPair(["w-a", "w-b"], "w-a"));
-  await panel.poll(withPair(["w-a", "w-b"], "w-b"));
-  assert.deepEqual([openCards(panel), barOf(panel)], [["w-b"], "To: w-b"]);
-});
+const REFUSED = { id: FOREIGN, task: "Work" };
+const boardAnswer = (panel) => showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), {});
+for (const [callOrder, calls] of [["spawn, board", [REFUSED, {}]], ["board, spawn", [{}, REFUSED]]]) {
+  for (const [resultOrder, results] of [["refusal, board", [refuseCall, boardAnswer]], ["board, refusal", [boardAnswer, refuseCall]]]) {
+    test("396: a refused spawn beside a board call names nobody, calls: " + callOrder + ", results: " + resultOrder, async () => {
+      const panel = await callsOf(conversationSnapshot(), ...calls);
+      for (const show of results) show(panel);
+      isMineOnly(panel);
+      await panel.poll(conversationSnapshot({ selectedId: MINE }));
+      isMineOnly(panel);
+    });
+  }
+}
 
-test("396: a refused spawn does not take away the opening of another one", async () => {
-  const panel = await startPair();
+test("396: a refused spawn of a worker that exists does not take the opening from the new one", async () => {
+  const known = () => withPair(["w-old"], "w-ds-1");
+  const panel = await callsOf(known(), { id: "w-a", task: "Work" }, { id: "w-old", task: "Work" });
   refuseCall(panel);
-  showSnapshot(panel, withPair(["w-b"], "w-b"));
-  assert.deepEqual(openCards(panel), ["w-b"]);
-});
-
-test("396: two refused spawns leave nothing to open", async () => {
-  const panel = await startPair();
-  refuseCall(panel);
-  refuseCall(panel);
-  await panel.poll(withPair(["w-a", "w-b"], "w-ds-1"));
+  await panel.poll(known());
   assert.deepEqual(openCards(panel), []);
+  showSnapshot(panel, withPair(["w-old", "w-a"], "w-a"), { id: "w-a" });
+  assert.deepEqual([openCards(panel), barOf(panel)], [["w-a"], "To: w-a"]);
+});
+
+test("396: a call whose result is lost opens nothing later", async () => {
+  const panel = await callsOf(undefined, { id: "w-lost", task: "Work" }, { id: "w-a", task: "Work" });
+  refuseCall(panel);
+  await panel.poll(withPair(["w-lost", "w-a"], "w-ds-1"));
+  showSnapshot(panel, withPair(["w-lost", "w-a"], "w-lost"), {});
+  assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: w-ds-1"]);
+});
+
+test("396: two calls for the same worker, and two calls of the board, each have their own result", async () => {
+  const same = { id: "w-a", task: "Work" };
+  const panel = await callsOf(undefined, same, same, { sourceFilter: "native" }, {});
+  refuseCall(panel);
+  showSnapshot(panel, withPair(["w-a"], "w-ds-1"), {});
+  assert.deepEqual([openCards(panel), panel.$("filter-all").getAttribute("aria-pressed")], [[], "true"]);
+  showSnapshot(panel, withPair(["w-a"], "w-a"), { id: "w-a" });
+  assert.deepEqual(openCards(panel), ["w-a"]);
+  showSnapshot(panel, withPair(["w-a"], "w-ds-1"), { sourceFilter: "native" });
+  assert.equal(panel.$("filter-native").getAttribute("aria-pressed"), "true");
+});
+
+const barAfter = async (asked) => {
+  const panel = await bootClosedPanel();
+  callAgent(panel, { id: "native:worker-w2", sourceFilter: "native", swarmId: "swarm-beta" });
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: { ...detailOf("native:worker-w2"), ...asked } },
+  });
+  panel.tickIntervals();
+  return [openCards(panel), barOf(panel), panel.calls().at(-1).params.arguments];
+};
+for (const [label, asked] of [
+  ["no asked", {}],
+  ["asked null", { asked: null }],
+  ["a text as asked", { asked: "native:worker-w2" }],
+  ["a list as asked", { asked: ["native:worker-w2"] }],
+  ["fields of a wrong type", { asked: { id: ["native:worker-w2"], sourceFilter: ["native"], swarmId: { id: "swarm-beta" } } }],
+  ["a filter that does not exist", { asked: { id: 7, sourceFilter: "constructor", swarmId: "" } }],
+  ["a worker that is not in the answer", { asked: { id: "w-nobody", sourceFilter: null, swarmId: null } }],
+]) {
+  test("396: an answer with " + label + " opens nothing and keeps the target, the filter and the swarm", async () => {
+    assert.deepEqual(await barAfter(asked), [[], "To: w-ds-1", { sourceFilter: "all", selectedId: "w-ds-1" }]);
+  });
+}
+
+test("396: a poll that was asked before the result does not take the new worker out again", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+  panel.tickIntervals();
+  const asked = panel.calls().length;
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
+  await panel.answer(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[FOREIGN], "To: " + FOREIGN]);
+  assert.equal(panel.calls().length, asked + 1, "the panel asks again");
+  assert.equal(panel.calls().at(-1).params.arguments.selectedId, FOREIGN);
 });
 
 const loseTarget = async () => {
@@ -3504,8 +3506,7 @@ test("396: a note whose worker is gone keeps its text and has no target, also af
   hasNoTarget(panel);
   await panel.poll(withNewWorker(makeUnifiedSnapshot()));
   hasNoTarget(panel);
-  nameWorker(panel, "w-ds-1");
-  showSnapshot(panel, detailOf("w-ds-1"));
+  showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
   hasNoTarget(panel);
   panel.$("conversation-this").click();
   await panel.answer(makeUnifiedSnapshot());
@@ -3592,7 +3593,7 @@ for (const [label, isHeld] of [["", false], [" while the user holds the panel", 
     callAgent(panel, { id: UNKNOWN, task: "Work" });
     const result = mine({ selectedId: UNKNOWN });
     if (isHeld) result.workers = result.workers.filter((worker) => worker.id !== "reviewer:blind-1");
-    showSnapshot(panel, result);
+    showSnapshot(panel, result, { id: UNKNOWN });
     if (isHeld) await panel.answer(mine());
     assert.equal(listedOf(panel).includes(UNKNOWN), true);
     own[UNKNOWN] = false;
