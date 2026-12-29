@@ -311,6 +311,7 @@ node "<plugin-root>/scripts/ignis-workers.mjs" spawn --id <id> --task "<text>" -
 - **Turning it off** also reaches workers that are already open: the next message is refused when the model needs usage credits or extra usage was already in use, and a running turn is stopped at the next report of its use, so part of that turn can be paid. A worker refused that way ends; start a new one.
 - **Limits:** only `permissionMode: "accept-edits"`, in a worktree of its own. It has no terminal, so it cannot run tests or git: you or the review run the checks. The sandbox setting is not for it. Claude Code does not load your settings, hooks, MCP servers, skills, `CLAUDE.md` or `AGENTS.md`; the first message tells the worker to read the project's files. The name of your organisation, when it has four or more characters, is masked with `***` in all its texts, also where a project or a folder has the same name.
 - A step of a review chain cannot use it. The `claude` step of a chain is a separate thing and does not change.
+- **Which program:** set the `IGNIS_CLAUDE_CMD` environment variable to the `claude` executable that the plugin runs. When it is unset or blank, the plugin runs `claude`. The same variable also applies to `claude` steps in review chains.
 
 **What each provider needs, and what was tested** (24 and 25 December 2026, on Windows):
 
