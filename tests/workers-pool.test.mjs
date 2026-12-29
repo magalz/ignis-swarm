@@ -2891,6 +2891,34 @@ describe("the conversation that started a worker", () => {
     await pool.shutdown();
   }));
 
+  it("is not in what the answers of worker_board and worker_spawn say that their call asked for", withDir(makeEnabledDir, async (tmp) => {
+    const { pool, call, spawn, answers } = makeCaller(tmp);
+    const swarmId = "22222222-2222-4222-8222-222222222222";
+    const nothing = { id: null, sourceFilter: null, swarmId: null };
+    const meta = { [ID]: FIRST };
+    assert.deepEqual((await spawn("w1", meta)).asked, { ...nothing, id: "w1" });
+    for (const [args, asked] of [
+      [{}, nothing],
+      [{ selectedId: null, sourceFilter: null, swarmId: null, cwd: tmp }, nothing],
+      [{ selectedId: "w1" }, { ...nothing, id: "w1" }],
+      [{ selectedId: "w-nobody" }, { ...nothing, id: "w-nobody" }],
+      [{ sourceFilter: "deepseek" }, { ...nothing, sourceFilter: "deepseek" }],
+      [{ selectedId: "w1", sourceFilter: "all", swarmId }, { id: "w1", sourceFilter: "all", swarmId }],
+    ]) {
+      const board = await call("worker_board", args, meta);
+      assert.deepEqual(board.asked, asked);
+      assert.equal(board.selectedId, args.selectedId === "w-nobody" ? board.selectedId : "w1");
+    }
+    for (const answer of answers) assert.equal("asked" in JSON.parse(JSON.parse(answer).content[0].text), false);
+    for (const [name, args] of [["worker_ui_snapshot", { selectedId: "w1" }], ["worker_ui_action", { action: "stop", id: "w1" }]]) {
+      assert.equal("asked" in (await call(name, args, meta)), false);
+    }
+    const shared = Object.freeze({ workers: [] });
+    const res = await handleWorkerToolCall(null, "worker_board", {}, { boardAggregator: { snapshot: async () => shared } });
+    assert.deepEqual(res.structuredContent, { workers: [], asked: nothing });
+    await pool.shutdown();
+  }));
+
   it("is the main conversation when a subagent starts the worker", withDir(makeEnabledDir, async (tmp) => {
     const { pool, spawn, seen } = makeCaller(tmp);
     await spawn("w1", { [ID]: SUB, [ROOT_ID]: FIRST });

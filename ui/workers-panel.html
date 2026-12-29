@@ -1332,8 +1332,6 @@
   let snapshot = null;
   let selectedId = null;
   let openId = null;
-  let requests = [];
-  let unmatchedResults = 0;
   let isOpenedByUser = false;
   let area = null;
   let isCardWhole = false;
@@ -1950,7 +1948,7 @@
       elSelectedWorkerLabel.title = hasWorker ? String(worker.id) : "";
     }
     if (elSteeringInput) {
-      elSteeringInput.disabled = hasWorker ? !caps.send : !hasNote();
+      elSteeringInput.disabled = !caps.send && !hasNote();
       if (!hasWorker) {
         elSteeringInput.placeholder = "Select a worker to send it a note";
       } else if (caps.send) {
@@ -2181,7 +2179,6 @@
     const before = node.offsetTop;
     openId = openId === id ? null : id;
     isOpenedByUser = openId !== null;
-    for (const request of requests) request.canOpen = false;
     selectedId = id;
     viewGeneration += 1;
     renderAll();
@@ -3049,58 +3046,22 @@
     renderAll();
   }
 
-  function applyToolInput(args) {
-    const request = {
-      id: nonEmptyText(args.selectedId) || nonEmptyText(args.id),
-      sourceFilter: VALID_FILTERS.has(args.sourceFilter) ? args.sourceFilter : "",
-      swarmId: nonEmptyText(args.swarmId),
-      canOpen: !isHeldByUser(),
-      isConfirmed: false,
-      isOpened: false,
+  function askedOf(next) {
+    const asked = isRecord(next.asked) ? next.asked : {};
+    const id = nonEmptyText(asked.id);
+    return {
+      id: id && hasWorkerIn(next, id) ? id : null,
+      sourceFilter: VALID_FILTERS.has(asked.sourceFilter) ? asked.sourceFilter : null,
+      swarmId: nonEmptyText(asked.swarmId) || null,
     };
-    requests = [...requests.filter((other) => other.id !== request.id), request];
-    if (request.canOpen && (request.id || request.sourceFilter || request.swarmId)) viewGeneration += 1;
-  }
-
-  function requestOf(next) {
-    if (requests.length === 1) return requests[0];
-    return requests.find((request) => request.id && request.id === next.selectedId) || requests.find((request) => !request.id) || null;
-  }
-
-  function endRequest(ended) {
-    if (ended) requests = requests.filter((request) => request !== ended);
-    else unmatchedResults += 1;
-    if (unmatchedResults < requests.length) return;
-    requests = [];
-    unmatchedResults = 0;
-  }
-
-  function confirmRequest(request, next) {
-    request.isConfirmed = Boolean(request.id) && next.selectedId === request.id && hasWorkerIn(next, request.id);
-    if (!request.canOpen || isHeldByUser()) return;
-    if (request.sourceFilter) activeSourceFilter = request.sourceFilter;
-    if (request.swarmId) activeSwarmId = chosenSwarmId = request.swarmId;
-  }
-
-  function takeOpening() {
-    if (isHeldByUser()) return null;
-    const isShowable = (request) => {
-      const worker = getAllWorkers().find((w) => w.id === request.id);
-      return Boolean(worker) && (request.isConfirmed || worker.inConversation !== false);
-    };
-    const at = requests.findLastIndex(
-      (request) => request.id && request.canOpen && (request.isConfirmed || !request.isOpened) && isShowable(request),
-    );
-    for (const earlier of requests.slice(0, Math.max(at, 0))) earlier.canOpen = false;
-    return at < 0 ? null : requests[at];
   }
 
   function isNativeId(id) {
     return String(id).startsWith("native:");
   }
 
-  function addName({ id, isConfirmed }, { workers }) {
-    if (isConfirmed && workers.some((w) => w && w.id === id && w.inConversation === false)) namedIds.add(id);
+  function addName(id, { workers }) {
+    if (id && workers.some((w) => w && w.id === id && w.inConversation === false)) namedIds.add(id);
   }
 
   function pruneNames(isOtherSwarm) {
@@ -3110,21 +3071,22 @@
   }
 
   function applyToolResult(next) {
-    const request = requestOf(next);
-    if (request) confirmRequest(request, next);
+    const asked = askedOf(next);
+    const isHeld = isHeldByUser();
     const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== next.swarm?.id;
     const isTargetGone = selectedId !== null && !hasWorkerIn(next, selectedId);
-    if (isHeldByUser() && (isTargetGone || isOtherSwarm)) {
-      if (request && !(isOtherSwarm && isNativeId(request.id))) addName(request, next);
-      viewGeneration += 1;
-      requestSnapshot({ userInitiated: true });
-    } else {
-      applySnapshot(next);
+    const isShown = !isHeld || (!isTargetGone && !isOtherSwarm);
+    if (!isHeld) {
+      activeSourceFilter = asked.sourceFilter || activeSourceFilter;
+      if (asked.swarmId) activeSwarmId = chosenSwarmId = asked.swarmId;
     }
-    endRequest(request);
+    viewGeneration += 1;
+    if (isShown) applySnapshot(next, viewGeneration, asked.id);
+    else if (!isOtherSwarm || !isNativeId(asked.id)) addName(asked.id, next);
+    if (!isShown || snapshotInFlight) requestSnapshot({ userInitiated: true });
   }
 
-  function applySnapshot(nextSnapshot, expectedGeneration) {
+  function applySnapshot(nextSnapshot, expectedGeneration, askedId = null) {
     if (!nextSnapshot || typeof nextSnapshot !== "object") return;
     if (expectedGeneration !== undefined && expectedGeneration !== viewGeneration) return;
     const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== nextSnapshot.swarm?.id;
@@ -3142,14 +3104,11 @@
       chosenSwarmId = null;
       if (getAllWorkers().some((w) => getWorkerSource(w) === "native" && w.inConversation === false)) isConversationOnly = false;
     }
-    for (const request of requests) addName(request, snapshot);
-    const opening = takeOpening();
-    const isFirstOpening = opening !== null && !opening.isOpened;
-    if (opening) {
-      openId = opening.id;
+    addName(askedId, snapshot);
+    const isOpening = askedId !== null && !isHeldByUser();
+    if (isOpening) {
+      openId = askedId;
       isOpenedByUser = false;
-      opening.isOpened = true;
-      viewGeneration += 1;
       if (!getFilteredWorkers().some((w) => w.id === openId)) activeSourceFilter = "all";
     }
     const workers = getListedWorkers();
@@ -3158,7 +3117,7 @@
     selectedId = workers.some((w) => w.id === targetId) ? targetId : firstTarget(workers);
     if (activeView === "swarm") renderTelemetry();
     else renderAll();
-    if (isFirstOpening && activeView === "workers") revealCard(openId, 0);
+    if (isOpening && activeView === "workers") revealCard(openId, 0);
     for (const listen of snapshotListeners) listen(snapshot);
   }
 
@@ -3370,16 +3329,9 @@
       return;
     }
 
-    if (msg.method === "ui/notifications/tool-input") {
-      const args = msg.params && msg.params.arguments;
-      if (args && typeof args === "object") applyToolInput(args);
-      return;
-    }
-
     if (msg.method === "ui/notifications/tool-result") {
       const params = msg.params;
       if (params && params.structuredContent && params.isError !== true) applyToolResult(params.structuredContent);
-      else endRequest(requests.length === 1 ? requests[0] : null);
     }
   }
 
@@ -3397,7 +3349,12 @@
   if (elBtnCancel) elBtnCancel.addEventListener("click", () => runWorkerAction("cancel"));
   if (elBtnStop) elBtnStop.addEventListener("click", () => runWorkerAction("stop"));
   if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
-  if (elSteeringInput) elSteeringInput.addEventListener("input", targetAfterNote);
+  if (elSteeringInput) {
+    elSteeringInput.addEventListener("input", () => {
+      targetAfterNote();
+      updateActionButtons();
+    });
+  }
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
   for (const name of VIEWS) {

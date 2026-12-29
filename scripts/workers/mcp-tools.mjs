@@ -610,6 +610,11 @@ export function workerToolsCatalog() {
 
 export const WORKER_TOOL_NAMES = new Set(workerToolsCatalog().map((tool) => tool.name));
 
+function askedBoard({ selectedId, sourceFilter, swarmId }, args) {
+  const isFilterSent = args?.sourceFilter !== undefined && args?.sourceFilter !== null;
+  return { id: selectedId, sourceFilter: isFilterSent ? sourceFilter : null, swarmId };
+}
+
 export async function handleWorkerToolCall(workerPool, toolName, args, context = {}) {
   const snapshotProvider = context?.boardAggregator ?? workerPool;
   const cancelReview = typeof context?.cancelReview === "function" ? context.cancelReview : cancelReviewRun;
@@ -621,7 +626,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
     const snap = await snapshotProvider.snapshot({ ...validated, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
-      structuredContent: snap,
+      structuredContent: { ...snap, asked: askedBoard(validated, args) },
       isError: false,
     };
   }
@@ -632,7 +637,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
     const snap = await snapshotProvider.snapshot({ selectedId: validated.id, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
-      structuredContent: snap,
+      structuredContent: { ...snap, asked: { id: validated.id, sourceFilter: null, swarmId: null } },
       isError: false,
     };
   }
