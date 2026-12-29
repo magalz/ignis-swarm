@@ -918,7 +918,7 @@ export class WorkerPool {
     for (const worker of this.#workers.values()) {
       const summary = this.#workerSummary(worker);
       if (includeDiff) {
-        summary.diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
+        summary.diff = worker.worktreeRemoved ? null : this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
       }
       workers.push(summary);
     }
