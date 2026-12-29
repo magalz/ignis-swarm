@@ -72,6 +72,12 @@ const EXPECTED_ANNOTATIONS = {
     idempotentHint: true,
     openWorldHint: false,
   },
+  worker_wait: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
   worker_apply_diff: {
     readOnlyHint: false,
     destructiveHint: true,

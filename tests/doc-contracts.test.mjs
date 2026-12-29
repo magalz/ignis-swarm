@@ -694,6 +694,7 @@ test("DeepSeek ACP workers, MCP App panel, ToS compliance, and Est. USD are docu
       "worker_send",
       "worker_cancel",
       "worker_status",
+      "worker_wait",
       "worker_apply_diff",
       "worker_stop",
       "scripts/ignis-workers.mjs",
