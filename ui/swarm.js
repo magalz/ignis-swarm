@@ -538,20 +538,17 @@
 
   function plainMarkdown(text) {
     return text
-      .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "")
-      .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
-      .replace(/^[ \t]*>[ \t]?/gm, "")
-      .replace(/^[ \t]*[-*+][ \t]+/gm, "")
-      .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+      .replace(/^[ \t]*`{3,}.*$/gm, "")
+      .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+)/gm, "")
       .replace(/`([^`\n]+)`/g, "$1")
-      .replace(/(^|[\s([{"'])\*\*(?![\s/])(.+?)(?<=\S)\*\*(?=$|[\s).,;:!?"'\]}])/gm, "$1$2")
-      .replace(/(^|[\s([{"'])\*(?![\s/.*])(.+?)(?<=\S)\*(?=$|[\s).,;:!?"'\]}])/gm, "$1$2");
+      .replace(/(^|[\s([{"'])\*\*(?![\s/])(.+?)(?<=\S)\*\*(?=$|[\s).,;:!?"'\]}])/gm, "$1$2");
   }
 
   function workOf(member) {
+    const summary = member.worker?.taskSummary || member.worker?.threadTitle;
     const task = view.posts.find((post) => (post.kind === "task" || post.kind === "review") && post.to.includes(member.id));
-    const text = member.worker?.taskSummary || member.worker?.threadTitle || (task ? task.text : "");
-    return plainMarkdown(String(text)).slice(0, WORK_CHARS).replace(/\s+/g, " ").trim();
+    const text = summary ? String(summary) : plainMarkdown((task ? task.text : "").slice(0, 4 * WORK_CHARS));
+    return text.slice(0, WORK_CHARS).replace(/\s+/g, " ").trim();
   }
 
   function providerOf(worker) {
