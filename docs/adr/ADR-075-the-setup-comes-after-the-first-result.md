@@ -20,7 +20,7 @@ The seven questions are not needed for that. Without an `onboarding.json` the st
 The notice about the project setup had the same order: "Before the user's request, offer it".
 
 ## Decision
-- **The request first.** Both notices tell the agent to do the user's request with the current settings and to ask no setup question before its result.
+- **The request first.** Both notices tell the agent to do the user's request first. The first-run notice adds: with the current settings, and with no setup question before the result.
 - **One offer, after the result, in one sentence.** The setup skills load only when the user accepts the offer or asks for the setup; the project setup also loads for "never", which it records. For the first-run setup, a refusal runs `onboarding --skip`, so the offer does not come back. When a stored setting is damaged, that command refuses to save: the agent shows the error and never resets by itself.
 - **The reviewer is named.** The notice asks the agent to say which reviewer did a review.
 - **The tag of the notice** is now `[First-Run Setup Pending]`; "Required" said the opposite of this decision.

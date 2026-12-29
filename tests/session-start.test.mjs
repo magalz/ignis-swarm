@@ -1479,6 +1479,16 @@ function projectMessage(iso, dir, payload = {}) {
   return nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hi", ...payload }));
 }
 
+test("session-start offers project setup, after the request, once the first-run setup was skipped", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { name: "skipped-setup", projectState: false });
+    writeOnboardingState(iso.dirs.brokerData, { completed: false, skipped: true });
+    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" }));
+    assert.ok(msg.includes(setupNotice(dir)), msg);
+    assert.doesNotMatch(msg, FIRST_RUN);
+  });
+});
+
 test("session-start offers project setup once onboarding is done and project.json is absent", () => {
   withIso((iso) => {
     writeOnboardingState(iso.dirs.brokerData);
