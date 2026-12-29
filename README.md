@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v2.2.2"><img src="https://img.shields.io/badge/release-v2.2.2-orange" alt="Release v2.2.2" width="94" height="20" /></a>
+  <a href="https://github.com/magalz/ignis-swarm/releases/tag/v2.3.0"><img src="https://img.shields.io/badge/release-v2.3.0-orange" alt="Release v2.3.0" width="94" height="20" /></a>
   <a href="https://codecov.io/gh/magalz/ignis-swarm"><img src="https://codecov.io/gh/magalz/ignis-swarm/graph/badge.svg" alt="Codecov Coverage" width="112" height="20" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" width="78" height="20" />
   <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" width="118" height="20" />
@@ -61,7 +61,7 @@ agy plugin install ./ignis-swarm
 agy plugin list
 ```
 
-You should see `ignis-swarm (enabled, 2.2.2)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
+You should see `ignis-swarm (enabled, 2.3.0)` with **11 skills, 4 agents, 1 rule, 5 hooks, and 1 MCP server**. The four agents are `verifier`, `acceptance-auditor`, `doc-auditor` and `blind-edge-hunter`.
 
 ### Updating & Opt-In Update Alerts
 
@@ -73,7 +73,7 @@ node <plugin-root>/scripts/ignis-update.mjs check
 node <plugin-root>/scripts/ignis-update.mjs install
 ```
 
-When enabled, `SessionStart` checks for newer stable releases at most once every 24 hours via a bounded, rate-limit-free `HEAD` redirect check. When an update is available, the agent presents 4 choices at the end of its turn (**Install now**, **Remind me tomorrow**, **Skip this version**, or **Disable update alerts**). `install` stops the local broker daemon first, detects Antigravity Marketplace installs (`ignis-swarm@<source>`) or falls back to GitHub, refuses to overwrite symlinks and git checkouts with local work (a clean clone of this repository, which is what `agy plugin install` leaves, is fine), and requires explicit confirmation via `PreToolUse`. From v2.2.2 on, the update also works on Windows while Antigravity is open. To go from an older version to v2.2.2, close Antigravity and run `agy plugin install https://github.com/magalz/ignis-swarm` once, from a terminal outside the plugin folder. Do the same if the folder is still locked. Set `IGNIS_DISABLE_UPDATE_CHECK=1` to suppress all checks regardless of config.
+When enabled, `SessionStart` checks for newer stable releases at most once every 24 hours via a bounded, rate-limit-free `HEAD` redirect check. When an update is available, the agent presents 4 choices at the end of its turn (**Install now**, **Remind me tomorrow**, **Skip this version**, or **Disable update alerts**). `install` stops the local broker daemon first, detects Antigravity Marketplace installs (`ignis-swarm@<source>`) or falls back to GitHub, refuses to overwrite symlinks and git checkouts with local work (a clean clone of this repository, which is what `agy plugin install` leaves, is fine), and requires explicit confirmation via `PreToolUse`. From v2.2.2 on, the update also works on Windows while Antigravity is open. To update from a version before v2.2.2, close Antigravity and run `agy plugin install https://github.com/magalz/ignis-swarm` once, from a terminal outside the plugin folder. Do the same if the folder is still locked. Set `IGNIS_DISABLE_UPDATE_CHECK=1` to suppress all checks regardless of config.
 
 ---
 
@@ -372,8 +372,8 @@ Detailed guides, schemas, CLI flags, environment variables, and troubleshooting 
 # Antigravity plugin validation (its one warning, the ignored root plugin.json, is expected: ADR-068)
 agy plugin validate .
 
-# Full automated test suite (hooks, broker, onboarding, workspace state, plan/blind review runners, doc contracts)
-node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs
+# The test files of your change. The full suite runs in the CI of a pull request, also a draft one (ADR-074)
+node --test --test-timeout=180000 tests/doc-contracts.test.mjs
 ```
 
 - Architecture Decision Records: [docs/adr/INDEX.md](docs/adr/INDEX.md)
