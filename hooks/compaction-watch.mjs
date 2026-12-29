@@ -94,7 +94,7 @@ function writeState(statePath, activeBytes, lastMarkerEnd) {
   } catch {}
 }
 
-function pruneOldStateFiles(dataDir, currentStatePath, now = Date.now()) {
+function pruneOldStateFiles(dataDir, currentStatePath) {
   try {
     const currentName = path.basename(currentStatePath);
     for (const name of fs.readdirSync(dataDir)) {
@@ -102,7 +102,7 @@ function pruneOldStateFiles(dataDir, currentStatePath, now = Date.now()) {
       const filePath = path.join(dataDir, name);
       try {
         const stat = fs.statSync(filePath);
-        if (stat.isFile() && now - stat.mtimeMs > MAX_STATE_AGE_MS) {
+        if (stat.isFile() && Date.now() - stat.mtimeMs > MAX_STATE_AGE_MS) {
           fs.unlinkSync(filePath);
         }
       } catch {}
