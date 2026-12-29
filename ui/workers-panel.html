@@ -2433,7 +2433,7 @@
     return ".../" + tail;
   }
 
-  function toolTarget(merged, worker) {
+  function toolTarget(merged) {
     const first = Array.isArray(merged.locations) && isRecord(merged.locations[0]) ? merged.locations[0] : {};
     const raw = merged.rawInput || {};
     for (const candidate of [first.path, raw.file_path, raw.path]) {
@@ -2465,7 +2465,7 @@
     const updatePayloads = updates.map(eventPayload);
     const merged = mergeToolPayloads([payload, ...updatePayloads]);
     const name = shortText(merged.title || merged.kind || "Tool", 60);
-    const target = toolTarget(merged, worker);
+    const target = toolTarget(merged);
     const described = {
       summary: name,
       badge: statusBadge(merged.status),
