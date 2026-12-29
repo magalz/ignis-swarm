@@ -634,6 +634,26 @@ describe("case-insensitive secrets", () => {
     assert.equal(endHeldText("ABCD", ["abcd"]), "ABCD");
   });
 
+  it("compares a sigma in the same way in every place, whole and in pieces", () => {
+    const lower = "\u03bd\u03c3\u03bf\u03c2@example.invalid";
+    for (const value of [lower, lower.toUpperCase()]) {
+      const secret = { value, ignoreCase: true };
+      for (const text of [lower, lower.toUpperCase()]) {
+        for (const start of ["", "\u0130 "]) {
+          assert.equal(redactSecretValues(`${start}${text} ok`, [secret]), `${start}*** ok`);
+          let shown = "";
+          let held = "";
+          for (const ch of `${start}${text} ok`) {
+            const piece = splitRedactedText(held + ch, [secret]);
+            shown += piece.shown;
+            held = piece.held;
+          }
+          assert.equal(shown + endHeldText(held, [secret]), `${start}*** ok`);
+        }
+      }
+    }
+  });
+
   it("keeps the indices of the text when a character changes length in lower case", () => {
     const text = "\u0130 TESTER@EXAMPLE.INVALID";
     assert.equal(redactSecretValues(text, [email]), "\u0130 ***");
