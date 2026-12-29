@@ -404,6 +404,7 @@ test("the work of a member without a summary and a title is the text of its task
   assert.equal(await workOfTask("Fix `parser.mjs` and **test it**"), "Fix parser.mjs and test it");
   const text = "## Fix **the** `parser`\n> as said\n```js\nconst a = 1;\n```\n- item *one* and _two_ snake_case_name";
   assert.equal(await workOfTask(text), "Fix the parser as said const a = 1; item *one* and _two_ snake_case_name");
+  assert.equal(await workOfTask("> - quoted item\n> ## quoted title"), "quoted item quoted title");
   assert.equal(await workOfTask("`x` ".repeat(200)), "x ".repeat(80).trim(), "the cut counts the visible text");
 });
 
