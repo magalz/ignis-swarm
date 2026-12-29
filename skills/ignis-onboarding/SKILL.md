@@ -5,13 +5,13 @@ description: Interactive first-run setup and reconfiguration wizard for ignis-sw
 
 # Ignis Onboarding — First-Run Setup & Reconfiguration
 
-Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, code intelligence, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill. The Ignis Workers panel has the same setup under Settings; the user may choose it.
+Run this wizard when the user accepts the setup offered after a result (`SessionStart` reports that it is pending), or whenever the user asks to configure/reconfigure `ignis-broker`, code intelligence, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill. The Ignis Workers panel has the same setup under Settings; the user may choose it.
 
 ## Step 0 — Find the broker CLI
 
 Every command below is `node "<broker-cli>" <command>`, where `<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`. `run-blind-review.mjs`, `run-acceptance-review.mjs`, and `run-plan-review.mjs` sit in the same folder; `<broker-cli-dir>` below means that folder.
 
-- Normal source: the `[ignis-swarm][First-Run Onboarding Required]` notice that `SessionStart` injected. It names the exact path (`node "<path>" onboarding --probe`); use that path. When it shows `<plugin-root>` instead, use the fallback below.
+- Normal source: the `[ignis-swarm][First-Run Setup Pending]` or `[ignis-swarm][Setup File Unreadable]` notice that `SessionStart` injected. It names the exact path (`node "<path>" onboarding --probe`); use that path. When it shows `<plugin-root>` instead, use the fallback below.
 - Fallback (reconfiguration, or no notice in context): this skill's folder is `<plugin-root>/skills/ignis-onboarding/`, so the CLI is `<this SKILL.md's folder>/../../scripts/ignis-broker.mjs`. Resolve it to an absolute path.
 
 Quote the path (it may contain spaces). Run the commands from the user's repository, or pass `--cwd <repo-dir>` where shown, because the probe looks for a repository-local config from the working directory.
@@ -39,7 +39,7 @@ Parse the JSON output before asking any questions. Do **not** print raw secrets 
 
 ### Damaged `onboarding.json`
 
-When `--probe`, `--get` or a save fails because `onboarding.json` cannot be loaded (invalid JSON, not an object, or an invalid value such as `tracker.kind`), show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. Never reset without the user's answer. After either choice, run `--probe` again and continue.
+When `--probe`, `--get` or a save fails because `onboarding.json` cannot be loaded (invalid JSON or an invalid value), show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. If the path is not a file, `--reset` fails too: the user fixes the path first. Never reset without the user's answer. After either choice, run `--probe` again and continue.
 
 ### Trust step (only when `localBrokerConfig` is not null and `trusted` is false)
 
@@ -91,7 +91,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    - Options:
      - `"Yes — my plan includes /boost and /teamwork"` → `executionModes.paidPlan: true`: `/plan` includes `/boost` and `/teamwork` whenever they fit the task
      - `"No — my plan does not include /boost and /teamwork"` → `executionModes.paidPlan: false`: `/plan` lists them as not available on your plan and never recommends them
-     - `"Not sure / skip"` → `executionModes.paidPlan: null`: `/plan` includes them tagged `(Paid plan)`, says the plan tier is not recorded, and offers to record it
+     - `"Not sure / skip"` → `executionModes.paidPlan: null`: `/plan` includes them tagged `(Paid plan)` and points to `/ignis-onboarding`
 
 5. **Q5 — Phase 0 Plan Review (`is_multi_select: false`)**
    - Question: *"Enable opt-in Phase 0 pre-proposal plan review before presenting a `/plan` for approval?"* (neutrally explain that Phase 0 plan review uses `planReview.effort: "medium"` for balanced pre-proposal checks, accepts `low`, `medium`, `high`, `xhigh`, or `max`, and accepts only Neon and Carbon among Gemini models; when a Carbon model was probed, offer it through Q8 and show the Carbon cost notice from Q3)
@@ -225,4 +225,4 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
 4. **Resume.**
    - Confirm what was configured in 2–3 lines.
    - When the current folder is a project and `node "<broker-cli-dir>/ignis-project.mjs" status --json --cwd "<repo-dir>"` shows `setup: "pending"`, load skill `ignis-project-setup`; its step 2 offers now, later or never.
-   - Then resume the user's original request.
+   - Then resume the user's request, unless it is already done.

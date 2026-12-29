@@ -13,6 +13,7 @@ import {
 import { capNestedRepos, diffWorktree } from "./worktree.mjs";
 import { gitEnv, gitToplevel } from "../lib/git-changes.mjs";
 
+const HOST_DATA_DIRS = ["antigravity", "antigravity-cli"];
 const CWD_PREFERENCE_WINDOW_MS = 60_000;
 export const DIFF_CACHE_TTL_MS = 10_000;
 const MAX_TRANSCRIPT_CACHE_ENTRIES = 64;
@@ -130,14 +131,23 @@ function isExistingDirectory(dirPath) {
   }
 }
 
-function resolveBrainDir(options = {}) {
+function resolveBrainDirs(options = {}) {
   const explicit = nonEmptyString(options.brainDir);
-  if (explicit) return explicit;
+  if (explicit) return [explicit];
   const env = options.env && typeof options.env === "object" ? options.env : process.env;
   const fromEnv = nonEmptyString(env?.IGNIS_SWARM_BRAIN_DIR);
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return [fromEnv];
   const home = nonEmptyString(env?.HOME) || nonEmptyString(env?.USERPROFILE) || os.homedir();
-  return home ? path.join(home, ".gemini", "antigravity", "brain") : "";
+  return home ? HOST_DATA_DIRS.map((name) => path.join(home, ".gemini", name, "brain")) : [];
+}
+
+function canonicalDirectory(dir) {
+  try {
+    const canonical = fs.realpathSync(dir);
+    return fs.statSync(canonical).isDirectory() ? canonical : null;
+  } catch {
+    return null;
+  }
 }
 
 function resolveGitEnv(env) {
@@ -770,6 +780,7 @@ function discoverSwarmCandidates(canonicalBrainDir, brainDir, secrets) {
       entry.name;
 
     candidates.push({
+      canonicalBrainDir,
       id: entry.name,
       title: redactSecretValues(rawTitle, secrets),
       updatedAtMs,
@@ -783,13 +794,27 @@ function discoverSwarmCandidates(canonicalBrainDir, brainDir, secrets) {
     });
   }
 
+  return candidates;
+}
+
+function discoverAllCandidates(brainDirs, secrets) {
+  const candidates = [];
+  const seen = new Set();
+  for (const brainDir of brainDirs) {
+    const canonicalBrainDir = canonicalDirectory(brainDir);
+    if (!canonicalBrainDir || seen.has(canonicalBrainDir)) continue;
+    seen.add(canonicalBrainDir);
+    candidates.push(...discoverSwarmCandidates(canonicalBrainDir, brainDir, secrets));
+  }
+
   candidates.sort((a, b) => {
     if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
     if (b.workingCount !== a.workingCount) return b.workingCount - a.workingCount;
     return a.id.localeCompare(b.id);
   });
 
-  return candidates;
+  const listed = new Set();
+  return candidates.filter(({ id }) => !listed.has(id) && listed.add(id));
 }
 
 function selectActiveCandidate(candidates, { swarmId, cwd, platform }) {
@@ -827,20 +852,10 @@ export function readNativeSwarmSnapshot({
   posts = false,
 } = {}) {
   const emptyResult = { swarm: null, workers: [], selected: null, ...(posts ? { posts: [] } : {}) };
-  const resolvedDir = resolveBrainDir({ brainDir, env });
-  if (!resolvedDir) return emptyResult;
-
-  let canonicalBrainDir;
-  try {
-    canonicalBrainDir = fs.realpathSync(resolvedDir);
-    if (!fs.statSync(canonicalBrainDir).isDirectory()) return emptyResult;
-  } catch {
-    return emptyResult;
-  }
-
-  const candidates = discoverSwarmCandidates(canonicalBrainDir, resolvedDir, secrets);
+  const candidates = discoverAllCandidates(resolveBrainDirs({ brainDir, env }), secrets);
   const active = selectActiveCandidate(candidates, { swarmId, cwd, platform });
   if (!active) return emptyResult;
+  const { canonicalBrainDir } = active;
 
   const plan = normalizePlan(active.planJson, secrets);
   const board = readBoardFile(canonicalBrainDir, active.id, secrets);

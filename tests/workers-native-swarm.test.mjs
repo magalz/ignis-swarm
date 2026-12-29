@@ -1027,3 +1027,131 @@ describe("readNativeSwarmSnapshot title from the annotations of the host", () =>
     });
   });
 });
+
+describe("readNativeSwarmSnapshot in the folders of the desktop app and of the agy CLI", () => {
+  const APP_SWARM = "11111111-1111-4111-8111-111111111111";
+  const CLI_SWARM = "22222222-2222-4222-8222-222222222222";
+  const CLI_WORKER = "33333333-3333-4333-8333-333333333333";
+  const NOW = Date.UTC(2026, 11, 29, 12, 0, 0);
+
+  function withHome(fn) {
+    const home = makeTempDir();
+    const app = path.join(home, ".gemini", "antigravity", "brain");
+    const cli = path.join(home, ".gemini", "antigravity-cli", "brain");
+    const read = (options = {}) => readNativeSwarmSnapshot({ env: { HOME: home }, now: () => NOW, posts: true, ...options });
+    try {
+      fn({ home, app, cli, read });
+    } finally {
+      removeDirQuiet(home);
+    }
+  }
+
+  function addSwarm(brainDir, id, { member, cwd, conversationId, mtimeMs = NOW }) {
+    createSwarmFixture(brainDir, id, {
+      swarmJson: { version: 1 },
+      membersJson: { members: { [member]: { role: "worker", workspace: cwd, conversation_id: conversationId } } },
+      boardLines: [{ seq: 1, agent: member, text: `post of ${member}` }],
+      mtimeMs,
+    });
+  }
+
+  it("shows the members, posts, tokens and title of a CLI swarm", () => {
+    withHome(({ home, cli, read }) => {
+      addSwarm(cli, CLI_SWARM, { member: "cli-worker", conversationId: CLI_WORKER });
+      writeTranscript(cli, CLI_WORKER, [{ type: "PLANNER_RESPONSE", input_tokens: 40, output_tokens: 2 }]);
+      const annotations = path.join(home, ".gemini", "antigravity-cli", "annotations");
+      fs.mkdirSync(annotations, { recursive: true });
+      fs.writeFileSync(path.join(annotations, `${CLI_SWARM}.pbtxt`), 'title:"From the CLI"\n');
+
+      const snap = read();
+      assert.equal(snap.swarm?.id, CLI_SWARM);
+      assert.equal(snap.swarm.title, "From the CLI");
+      assert.deepEqual(snap.workers.map((w) => w.displayName), ["cli-worker"]);
+      assert.equal(snap.workers[0].usage.inputTokens, 40);
+      assert.equal(snap.posts.length, 1);
+    });
+  });
+
+  it("takes the newest of both folders, the project's own first, and finds a named one in either", () => {
+    withHome(({ home, app, cli, read }) => {
+      const project = path.join(home, "project");
+      fs.mkdirSync(project);
+      addSwarm(app, APP_SWARM, { member: "app-worker", cwd: project, mtimeMs: NOW - 5_000 });
+      addSwarm(cli, CLI_SWARM, { member: "cli-worker", mtimeMs: NOW });
+
+      const names = (options) => read(options).workers.map((w) => w.displayName);
+      assert.deepEqual(names(), ["cli-worker"]);
+      assert.deepEqual(names({ cwd: project }), ["app-worker"]);
+      assert.deepEqual(names({ swarmId: APP_SWARM }), ["app-worker"]);
+      assert.deepEqual(names({ swarmId: CLI_SWARM, cwd: project }), ["cli-worker"]);
+      assert.deepEqual(read().swarm.availableSwarms.map((x) => x.id), [CLI_SWARM, APP_SWARM]);
+    });
+  });
+
+  it("reads the posts and the tokens of the folder where the shown swarm is", () => {
+    withHome(({ app, cli, read }) => {
+      addSwarm(app, APP_SWARM, { member: "app-worker", conversationId: CLI_WORKER, mtimeMs: NOW - 5_000 });
+      addSwarm(cli, CLI_SWARM, { member: "cli-worker", conversationId: CLI_WORKER, mtimeMs: NOW });
+      writeTranscript(app, CLI_WORKER, [{ type: "PLANNER_RESPONSE", input_tokens: 70, output_tokens: 1 }]);
+      writeTranscript(cli, CLI_WORKER, [{ type: "PLANNER_RESPONSE", input_tokens: 40, output_tokens: 1 }]);
+
+      const shown = (swarmId) => {
+        const snap = read({ swarmId });
+        return [snap.workers[0].usage.inputTokens, snap.posts.map((p) => p.text)];
+      };
+      assert.deepEqual(shown(APP_SWARM), [70, ["post of app-worker"]]);
+      assert.deepEqual(shown(CLI_SWARM), [40, ["post of cli-worker"]]);
+    });
+  });
+
+  it("lists a swarm that is in both folders once, the newest copy", () => {
+    withHome(({ app, cli, read }) => {
+      addSwarm(app, APP_SWARM, { member: "old-copy", mtimeMs: NOW - 5_000 });
+      addSwarm(cli, APP_SWARM, { member: "new-copy", mtimeMs: NOW });
+      const snap = read({ swarmId: APP_SWARM });
+      assert.deepEqual(snap.swarm.availableSwarms.map((x) => x.id), [APP_SWARM]);
+      assert.deepEqual(snap.workers.map((w) => w.displayName), ["new-copy"]);
+    });
+  });
+
+  it("does not follow a link from one folder into the other", () => {
+    withHome(({ app, cli, read }) => {
+      const link = process.platform === "win32" ? "junction" : "dir";
+      const LINKED_SWARM = "44444444-4444-4444-8444-444444444444";
+      addSwarm(app, APP_SWARM, { member: "app-worker", conversationId: CLI_WORKER, mtimeMs: NOW - 5_000 });
+      writeTranscript(app, CLI_WORKER, [{ type: "PLANNER_RESPONSE", input_tokens: 70, output_tokens: 1 }]);
+      addSwarm(cli, CLI_SWARM, { member: "cli-worker", conversationId: CLI_WORKER, mtimeMs: NOW });
+      fs.symlinkSync(path.join(app, CLI_WORKER), path.join(cli, CLI_WORKER), link);
+      fs.symlinkSync(path.join(app, APP_SWARM), path.join(cli, LINKED_SWARM), link);
+
+      const snap = read({ swarmId: CLI_SWARM });
+      assert.deepEqual(snap.swarm.availableSwarms.map((x) => x.id), [CLI_SWARM, APP_SWARM]);
+      assert.equal(snap.workers[0].usage?.inputTokens ?? 0, 0);
+      assert.equal(read({ swarmId: APP_SWARM }).workers[0].usage.inputTokens, 70);
+    });
+  });
+
+  it("still reads one folder when the other is not a folder", () => {
+    withHome(({ home, app, cli, read }) => {
+      addSwarm(app, APP_SWARM, { member: "app-worker" });
+      fs.mkdirSync(path.dirname(cli), { recursive: true });
+      fs.writeFileSync(cli, "not a folder");
+      assert.equal(read().swarm?.id, APP_SWARM);
+
+      fs.rmSync(path.join(home, ".gemini", "antigravity"), { recursive: true });
+      fs.rmSync(cli);
+      addSwarm(cli, CLI_SWARM, { member: "cli-worker" });
+      assert.equal(read().swarm?.id, CLI_SWARM);
+    });
+  });
+
+  it("reads only the folder of IGNIS_SWARM_BRAIN_DIR when it is set", () => {
+    withHome(({ home, app, cli, read }) => {
+      addSwarm(app, APP_SWARM, { member: "app-worker" });
+      addSwarm(cli, CLI_SWARM, { member: "cli-worker" });
+      const own = path.join(home, "own");
+      fs.mkdirSync(own);
+      assert.equal(read({ env: { HOME: home, IGNIS_SWARM_BRAIN_DIR: own } }).swarm, null);
+    });
+  });
+});

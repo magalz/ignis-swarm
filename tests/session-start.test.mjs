@@ -55,7 +55,7 @@ const ADR_HINT =
   "[ignis-swarm] Decision indexes detected (docs/adr/INDEX.md). Check relevant ADRs/BDRs before planning or modifying architecture.";
 const REVIEWER_POLICY =
   'Gemini reviewers are Neon, or Carbon at a much higher cost for about the same quality; Helium, Hydrogen, "pro" and "flash" are refused.';
-const FIRST_RUN = /\[ignis-swarm\]\[First-Run Onboarding Required\]/;
+const FIRST_RUN = /\[ignis-swarm\]\[First-Run Setup Pending\]/;
 
 function withIso(fn) {
   const iso = isolatedEnv();
@@ -322,12 +322,14 @@ function firstRunProject(iso) {
   return { dir, env: { IGNIS_MCP_CONFIG_PATH: mcpConfigPath } };
 }
 
-test("session-start asks for first-run onboarding and lists the discovered MCP names", () => {
+test("session-start puts the user's request before the first-run setup and lists the discovered MCP names", () => {
   withIso((iso) => {
     const { dir, env } = firstRunProject(iso);
     const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "start work" }, env));
     assert.match(msg, FIRST_RUN);
-    assert.match(msg, /Load skill `ignis-onboarding`/);
+    assert.match(msg, /Do the user's request first/);
+    assert.match(msg, /After the result, offer the setup once/);
+    assert.doesNotMatch(msg, /before starting the user's request/);
     assert.match(msg, /Discovered MCPs \(redacted\): linear \(http\), serena \(stdio\)\./);
   });
 });
@@ -449,7 +451,9 @@ test("session-start first-run notice lists the MCPs and CLIs without running `ag
     const out = runHook(iso, { cwd: dir, lastUserInput: "start" }, { ...env, PATH: emptyBin, IGNIS_AGY_CMD: agyShim });
     assert.equal(
       nonRoutingText(out),
-      `[ignis-swarm][First-Run Onboarding Required] Load skill \`ignis-onboarding\` before starting the user's request (or let the user skip). ` +
+      "[ignis-swarm][First-Run Setup Pending] Do the user's request first, with the current settings: no setup question before its result. " +
+        `After the result, offer the setup once, in one sentence: \`/ignis-onboarding\`. If the user declines, run \`node "${BROKER_CLI}" onboarding --skip\`; if that fails, show its error, and never run \`onboarding --reset\` without the user's answer. ` +
+        "Load skill `ignis-onboarding` only when the user asks for the setup or accepts it. When a review runs, say which reviewer did it. " +
         `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this path: \`${BROKER_CLI}\`. ` +
         `Example: \`node "${BROKER_CLI}" onboarding --probe\`. ` +
         "Discovered MCPs (redacted): linear (http), serena (stdio). Local CLIs: claude=no, codex=no, memtrace=no, agy=no. " +
@@ -470,11 +474,34 @@ test("session-start reads onboarding.json once while onboarding is pending", () 
   });
 });
 
-test("session-start asks for onboarding when onboarding.json is damaged", () => {
+test("session-start says that a damaged onboarding.json blocks the reviews, after the request, without a skip", () => {
   withIso((iso) => {
     const dir = projectDir(iso);
     fs.writeFileSync(path.join(iso.dirs.brokerData, "onboarding.json"), "{ damaged");
-    assert.match(sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" })), FIRST_RUN);
+    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" }));
+    assert.equal(
+      msg.split("\n")[0],
+      "[ignis-swarm][Setup File Unreadable] onboarding.json cannot be read, so code reviews are blocked. Do the user's request first; after its result, tell the user and offer to repair it with `/ignis-onboarding`. " +
+        `Never run \`onboarding --reset\` without the user's answer. Broker CLI: \`node "${BROKER_CLI}" <command>\`. ` +
+        "(Main interactive session only — subagents and /swarm workers must ignore this.)"
+    );
+    assert.doesNotMatch(msg, FIRST_RUN);
+    assert.doesNotMatch(msg, /onboarding --skip/);
+    assert.ok(msg.includes(unconfiguredRoutingNotice()), msg);
+  });
+});
+
+test("session-start on a clean install uses the default reviewer and turns nothing else on", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso);
+    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "review my changes" }));
+    assert.match(msg, FIRST_RUN);
+    assert.ok(msg.includes("[ignis-swarm][Phase 4 Review Routing] chain=[agy/gemini-4-neon-high]."), msg);
+    for (const text of ["[ignis-swarm][Workers]", "[ignis-swarm][Project Setup]", "[ignis-swarm][Phase 0 Plan Review]", "Memtrace"]) {
+      assert.equal(msg.includes(text), false, text);
+    }
+    assert.equal(fs.existsSync(updateStatePath(iso.dirs.brokerData)), false);
+    assert.equal(fs.existsSync(path.join(iso.dirs.brokerData, "onboarding.json")), false);
   });
 });
 
@@ -815,7 +842,7 @@ function assertNoChecksFor(sc, payload) {
 }
 
 for (const [label, completed, notice] of [
-  ["without onboarding", false, "[ignis-swarm][First-Run Onboarding Required]"],
+  ["without onboarding", false, "[ignis-swarm][First-Run Setup Pending]"],
   ["with onboarding done", true, "[ignis-swarm][Project Setup]"],
 ]) {
   test(`session-start gives a worker only the decision index hint in a project without setup, ${label}`, () => {
@@ -1433,7 +1460,7 @@ function cwdSuffix(root) {
 }
 
 function setupNotice(root) {
-  return `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json${cwdSuffix(root)}`;
+  return `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Do the user's request first; after its result, offer the setup once, in one sentence (now, later, or never for this project). Load skill ignis-project-setup only when the user answers now or never, or asks for the setup. Status: node "${PROJECT_CLI}" status --json${cwdSuffix(root)}`;
 }
 
 function staleBriefNotice(count, root) {
@@ -1451,6 +1478,16 @@ function invalidProjectNotice(root) {
 function projectMessage(iso, dir, payload = {}) {
   return nonRoutingText(runHook(iso, { cwd: dir, lastUserInput: "hi", ...payload }));
 }
+
+test("session-start offers project setup, after the request, once the first-run setup was skipped", () => {
+  withIso((iso) => {
+    const dir = projectDir(iso, { name: "skipped-setup", projectState: false });
+    writeOnboardingState(iso.dirs.brokerData, { completed: false, skipped: true });
+    const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" }));
+    assert.ok(msg.includes(setupNotice(dir)), msg);
+    assert.doesNotMatch(msg, FIRST_RUN);
+  });
+});
 
 test("session-start offers project setup once onboarding is done and project.json is absent", () => {
   withIso((iso) => {

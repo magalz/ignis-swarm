@@ -5,8 +5,8 @@
 <h1 align="center">Ignis Swarm (<code>ignis-swarm</code>)</h1>
 
 <p align="center">
-  <strong>Adaptive, contract-driven engineering workflow for Google Antigravity (<code>/plan</code>, <code>/swarm</code>, <code>/boost</code>, <code>/teamwork</code>, Solo).</strong><br/>
-  Zero external dependencies · Tested in CI on Linux, Windows and macOS · Node.js &ge; 22
+  <strong>See what your Google Antigravity <code>/swarm</code> is doing, and have the result reviewed before you trust it.</strong><br/>
+  A free plugin. No setup needed to start.
 </p>
 
 <p align="center">
@@ -15,27 +15,42 @@
   <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" width="78" height="20" />
   <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" width="118" height="20" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" width="78" height="20" /></a>
-  <a href="https://github.com/magalz/ignis-swarm/wiki"><img src="https://img.shields.io/badge/docs-GitHub%20Wiki-informational" alt="GitHub Wiki" width="110" height="20" /></a>
-  <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" width="134" height="20" /></a>
-  <a href="https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme"><img src="https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db" alt="M8ven Score" width="245" height="20" /></a>
-  <a href="https://github.com/hashgraph-online/hol-guard"><img src="https://img.shields.io/badge/HOL%20Guard-passing-00a67e" alt="HOL Guard Scanner" width="122" height="20" /></a>
-  <a href="https://hol.org/registry/plugins/magalz%2Fignis-swarm"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dmagalz%252Fignis-swarm%26metric%3Dverified" alt="HOL verified" width="97" height="20" /></a>
 </p>
 
----
+<p align="center">
+  <img src="assets/swarm-graph.gif" alt="Replay of a real swarm: a coordinator, three workers and a reviewer, with arrows for who writes to whom" width="960" height="382" />
+</p>
 
-## Why Ignis Swarm?
+<p align="center"><em>The Graph tab, replaying a real run: Gemini coordinates, three DeepSeek workers build, and Claude reviews.</em></p>
 
-Most multi-agent setups rely on verbose personas and hope the model remembers every rule across long sessions. **`ignis-swarm`** enforces engineering rigor through **structural mechanisms** instead:
+## Try It
 
-- **Adaptive `/plan` with silent triage & early mode selection** — `/plan` classifies work into three archetypes (`Bootstrap`, `Build / Change`, `Investigate`) plus the `Split Gate`, picks `Solo`, `/swarm`, `/boost`, or `/teamwork` early, and offers an opt-in 1-pass plan review.
-- **Ephemeral `.ignis-swarm/` workspace state (`scripts/ignis-workspace.mjs`)** — Post-approval Phase 0.5 creates self-ignored `.ignis-swarm/active/` artifacts (`manifest.json`, `plan.md`, and for `/swarm` only, pre-baked `briefs/<task-id>.md`) in one atomic `prepare` step, enabling slim pointer-based `/compact` handoffs, automatic `SessionStart` resume detection, and clean archival on completion. The same machine-local, git-ignored folder holds `project.json` (project setup, fingerprint, trackers and backlog destination), `backlog.json` (local backlog) and, for a local brief, `project-brief.md`; the default brief is the committed `.agents/rules/ignis-project.md`.
-- **Outer-loop BDD + inner-loop TDD & cache-preserving escalation** — Every task starts with observable `Given / When / Then` criteria and a failing test first, while `/swarm` keeps the Coordinator at `medium` effort and escalates repeated gate failures to a fresh-context specialist.
-- **Auditable decision trails** — Technical choices (`docs/adr/ADR-NNN-*.md`) and business rules (`docs/bdr/BDR-NNN-*.md`) live in 1 file per decision with a lean `INDEX.md`, enforced by a deterministic `Stop` hook.
-- **Unbiased 3-lens final audit** — Configurable multi-step fallback chains (`claude`, `codex`, `agy`, and [worker provider](#worker-providers) steps; among Gemini models only Neon and Carbon) drive both the diff-only blind reviewer (`scripts/run-blind-review.mjs` / `@blind-edge-hunter`) and the independent acceptance auditor (`scripts/run-acceptance-review.mjs` / `@acceptance-auditor`), using hybrid `/swarm` handoffs (`--execution-context swarm`) in swarm sessions and headless `agy` CLI execution in standalone runs.
-- **Resilient local MCP broker (`ignis-swarm_broker`)** — Supervises `stdio` and Streamable HTTP MCP servers behind 4 compact meta-tools with auto-reconnect, per-workspace pooling, local-first/global-fallback config, and spill-to-file output truncation.
-- **Code intelligence, if you want it:** Agents can ask the language servers of your computer for definitions, uses and errors, through [mcpls or a server you already have](#code-intelligence). Each project names the servers it lacks; the plugin installs nothing by itself.
-- **One panel for the whole team:** The Ignis Workers panel shows native `/swarm` workers, optional plugin workers on [your own provider key or your Claude plan](#worker-providers) and external reviewers side by side. Its **Swarm** tab has a board, the members and a graph with a replay; its **Settings** tab holds the setup, one question per screen.
+You need Google Antigravity (the app or the `agy` CLI) and Node.js 22 or newer.
+
+```bash
+agy plugin install https://github.com/magalz/ignis-swarm
+```
+
+Open a new conversation in a repository with uncommitted changes and run:
+
+```text
+/ignis-review Review my uncommitted changes.
+```
+
+The review runs in a clean context, separate from the agent that wrote the code. With no setup, it uses Gemini 4 Neon (High) on your Antigravity sign-in.
+
+To see a swarm, use the Antigravity app or the web interface of the CLI (`agy --hub`): run a `/swarm` and ask the agent to open the Ignis Workers panel.
+
+## What You Get
+
+- **A view of your swarm.** The board shows the posts in order, the members list shows each worker and its model, and the graph replays who wrote to whom.
+- **Independent reviews.** One reviewer is given only the diff; another checks the result against what you asked for. You can give the reviews to another model, such as Claude or GPT.
+- **A plan before the code.** `/plan` sets the acceptance criteria and splits large work into tasks that do not touch the same files.
+- **Workers outside Antigravity, if you want them.** Use your own Claude plan, through the official `claude` CLI, or your own provider key. They are off by default. See [Worker providers](#worker-providers).
+
+<p align="center">
+  <img src="assets/swarm-members.png" alt="Members tab: a Gemini coordinator, three DeepSeek workers and a Claude Code reviewer, each with its model" width="960" height="384" />
+</p>
 
 ---
 
@@ -77,9 +92,24 @@ When enabled, `SessionStart` checks for newer stable releases at most once every
 
 ---
 
+## How It Works
+
+Most multi-agent setups rely on verbose personas and hope the model remembers every rule across long sessions. **`ignis-swarm`** enforces engineering rigor through **structural mechanisms** instead:
+
+- **Adaptive `/plan` with silent triage & early mode selection** — `/plan` classifies work into three archetypes (`Bootstrap`, `Build / Change`, `Investigate`) plus the `Split Gate`, picks `Solo`, `/swarm`, `/boost`, or `/teamwork` early, and offers an opt-in 1-pass plan review.
+- **Ephemeral `.ignis-swarm/` workspace state (`scripts/ignis-workspace.mjs`)** — Post-approval Phase 0.5 creates self-ignored `.ignis-swarm/active/` artifacts (`manifest.json`, `plan.md`, and for `/swarm` only, pre-baked `briefs/<task-id>.md`) in one atomic `prepare` step, enabling slim pointer-based `/compact` handoffs, automatic `SessionStart` resume detection, and clean archival on completion. The same machine-local, git-ignored folder holds `project.json` (project setup, fingerprint, trackers and backlog destination), `backlog.json` (local backlog) and, for a local brief, `project-brief.md`; the default brief is the committed `.agents/rules/ignis-project.md`.
+- **Outer-loop BDD + inner-loop TDD & cache-preserving escalation** — Every task starts with observable `Given / When / Then` criteria and a failing test first, while `/swarm` keeps the Coordinator at `medium` effort and escalates repeated gate failures to a fresh-context specialist.
+- **Auditable decision trails** — Technical choices (`docs/adr/ADR-NNN-*.md`) and business rules (`docs/bdr/BDR-NNN-*.md`) live in 1 file per decision with a lean `INDEX.md`, enforced by a deterministic `Stop` hook.
+- **Unbiased 3-lens final audit** — Configurable multi-step fallback chains (`claude`, `codex`, `agy`, and [worker provider](#worker-providers) steps; among Gemini models only Neon and Carbon) drive both the diff-only blind reviewer (`scripts/run-blind-review.mjs` / `@blind-edge-hunter`) and the independent acceptance auditor (`scripts/run-acceptance-review.mjs` / `@acceptance-auditor`), using hybrid `/swarm` handoffs (`--execution-context swarm`) in swarm sessions and headless `agy` CLI execution in standalone runs.
+- **Resilient local MCP broker (`ignis-swarm_broker`)** — Supervises `stdio` and Streamable HTTP MCP servers behind 4 compact meta-tools with auto-reconnect, per-workspace pooling, local-first/global-fallback config, and spill-to-file output truncation.
+- **Code intelligence, if you want it:** Agents can ask the language servers of your computer for definitions, uses and errors, through [mcpls or a server you already have](#code-intelligence). Each project names the servers it lacks; the plugin installs nothing by itself.
+- **One panel for the whole team:** The Ignis Workers panel shows native `/swarm` workers, optional plugin workers on [your own provider key or your Claude plan](#worker-providers) and external reviewers side by side. Its **Swarm** tab has a board, the members and a graph with a replay; its **Settings** tab holds the setup, one question per screen.
+
+---
+
 ## First-Run Setup (`/ignis-onboarding`)
 
-On your first interactive session in a project workspace, `ignis-swarm` prompts you to run **`/ignis-onboarding`** (you can also run it any time to reconfigure). Subagents and `/swarm` workers never receive onboarding prompts.
+The setup is optional. Ask for your task first: it runs with the default settings, and the agent offers **`/ignis-onboarding`** once, after the result. You can run it at any time, also to reconfigure. Subagents and `/swarm` workers never receive the offer.
 
 A new user can start in either place: open the Ignis Workers panel and press **Start setup**, or run `/ignis-onboarding` in the chat.
 
@@ -115,7 +145,7 @@ Issue trackers and the backlog are no longer global: the wizard ends by checking
 
 ## Project Setup (`ignis-project-setup`)
 
-After onboarding is done or skipped, the first interactive session in a project offers **`ignis-project-setup`**; run it any time to reconfigure. It detects the stack from `git ls-files`, lockfiles, key files, CI files, `package.json` scripts and the git remote, reads a bounded set of those files, and drafts a short brief. It asks at most four open questions (purpose; conventions no tool enforces; fragile or do-not-touch areas; delivery) plus two choices: where the brief lives and where deferred work goes. A question the investigation already answered is skipped.
+After onboarding is done or skipped, the first interactive session in a project offers **`ignis-project-setup`** after the result of your request; run it any time to reconfigure. It detects the stack from `git ls-files`, lockfiles, key files, CI files, `package.json` scripts and the git remote, reads a bounded set of those files, and drafts a short brief. It asks at most four open questions (purpose; conventions no tool enforces; fragile or do-not-touch areas; delivery) plus two choices: where the brief lives and where deferred work goes. A question the investigation already answered is skipped.
 
 The brief holds only facts an agent cannot cheaply discover: purpose, commands, non-obvious layout, conventions, constraints and delivery. It is never a generated codebase summary and never a secret value. The default is the committed `.agents/rules/ignis-project.md` with `trigger: always_on`, which Antigravity loads in the App, CLI and IDE and `/swarm` workers see once it is committed. The alternative is machine-local `.ignis-swarm/project-brief.md`, for a repository you do not want to commit to; `SessionStart` then points the agent at it, and only when git confirms nothing under `.ignis-swarm/` is tracked.
 
@@ -340,7 +370,7 @@ node "<plugin-root>/scripts/ignis-workers.mjs" spawn --id <id> --task "<text>" -
 ### Automatic Lifecycle Hooks (`hooks.json`)
 | Hook | What it does automatically |
 | :--- | :--- |
-| **`SessionStart`** | Prompts first-run onboarding; offers project setup when the project has none; injects `[ignis-swarm][Phase 4 Review Routing]` notices (including a one-line legacy `reviewRouting.strategy` migration notice while a legacy strategy is still stored) and, for `strategy: "chain"` or `headless_always` (plus a one-line notice while a strategy removed in v1.3.0 is still stored), `[ignis-swarm][Phase 0 Plan Review]` (main session only); reports how many key files changed since the project brief was last checked; points at `.ignis-swarm/project-brief.md` for a local brief, only when git tracks nothing under `.ignis-swarm/`; reports the number of open local backlog items; surfaces active `.ignis-swarm/active/manifest.json` state with the plan's age and an ask-before-resuming hint (including greenfield dirs containing only `.ignis-swarm/`), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, checks opt-in Memtrace health, names once a language of the project without a language server (only when mcpls was set up by the plugin), and surfaces opt-in update alerts when enabled. |
+| **`SessionStart`** | Asks the agent to offer the first-run setup, or the project setup when the project has none, after the result of the user's request; injects `[ignis-swarm][Phase 4 Review Routing]` notices (including a one-line legacy `reviewRouting.strategy` migration notice while a legacy strategy is still stored) and, for `strategy: "chain"` or `headless_always` (plus a one-line notice while a strategy removed in v1.3.0 is still stored), `[ignis-swarm][Phase 0 Plan Review]` (main session only); reports how many key files changed since the project brief was last checked; points at `.ignis-swarm/project-brief.md` for a local brief, only when git tracks nothing under `.ignis-swarm/`; reports the number of open local backlog items; surfaces active `.ignis-swarm/active/manifest.json` state with the plan's age and an ask-before-resuming hint (including greenfield dirs containing only `.ignis-swarm/`), detects `docs/{adr,bdr}/INDEX.md`, warns on local broker config errors/fallbacks, checks opt-in Memtrace health, names once a language of the project without a language server (only when mcpls was set up by the plugin), and surfaces opt-in update alerts when enabled. |
 | **`PreToolUse`** (`run_command\|invoke_subagent\|swarm`) | Enforces Phase 4 fallback-chain routing (blocks un-routed `invoke_subagent` Phase 4 reviewer calls, blocks unauthorized `swarm` `add`/`model` reviewer spawns until `swarm_handoff` is recorded for the current `HEAD`, and rejects refused reviewer models: every Gemini model except Neon and Carbon). Refuses a `swarm` `add` without `model` or with `inherit` (except for a worker named `monitor`), and a refused reviewer model on a worker whose name marks it as a verifier or reviewer. Also blocks `--no-verify`, plain force-push to `main`/`master`, `git reset --hard`, and destructive root deletions; asks confirmation before other force pushes, `git clean -f`, or `ignis-update.mjs install`. |
 | **`PostToolUse`** | Logs lightweight per-conversation JSONL audit entries (`~/.ignis-broker/audit/<id>.jsonl`) and tags test executions. |
 | **`PostInvocation`** | Deterministic `compaction-watch.mjs` monitors active transcript size (default `550 KB`) and prompts a pre-filled `/compact` checkpoint. |
@@ -379,6 +409,16 @@ node --test --test-timeout=180000 tests/doc-contracts.test.mjs
 - Architecture Decision Records: [docs/adr/INDEX.md](docs/adr/INDEX.md)
 - Support & Issue Reporting: [agyswarm.magalz.space](https://agyswarm.magalz.space)
 - Security Policy: [SECURITY.md](SECURITY.md) · Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
+
+## Support & External Listings
+
+<p>
+  <a href="https://github.com/magalz/ignis-swarm/wiki"><img src="https://img.shields.io/badge/docs-GitHub%20Wiki-informational" alt="GitHub Wiki" width="110" height="20" /></a>
+  <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" width="134" height="20" /></a>
+  <a href="https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme"><img src="https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db" alt="M8ven Score" width="245" height="20" /></a>
+  <a href="https://github.com/hashgraph-online/hol-guard"><img src="https://img.shields.io/badge/HOL%20Guard-passing-00a67e" alt="HOL Guard Scanner" width="122" height="20" /></a>
+  <a href="https://hol.org/registry/plugins/magalz%2Fignis-swarm"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dmagalz%252Fignis-swarm%26metric%3Dverified" alt="HOL verified" width="97" height="20" /></a>
+</p>
 
 ## License
 

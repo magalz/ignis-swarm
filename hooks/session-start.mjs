@@ -151,7 +151,7 @@ function buildProjectNotices(cwd, onboardingDone) {
   } else {
     if (onboardingDone && !hasProjectState) {
       notices.push(
-        `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json${cwdSuffix}`
+        `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Do the user's request first; after its result, offer the setup once, in one sentence (now, later, or never for this project). Load skill ignis-project-setup only when the user answers now or never, or asks for the setup. Status: node "${PROJECT_CLI}" status --json${cwdSuffix}`
       );
     }
     if (fingerprintDiff) {
@@ -332,6 +332,14 @@ async function checkBrokerWarning(cwd, home, dataDir) {
   return null;
 }
 
+function buildUnreadableSetupNotice() {
+  return (
+    "[ignis-swarm][Setup File Unreadable] onboarding.json cannot be read, so code reviews are blocked. Do the user's request first; after its result, tell the user and offer to repair it with `/ignis-onboarding`. " +
+    `Never run \`onboarding --reset\` without the user's answer. Broker CLI: \`node "${pluginScript("ignis-broker.mjs")}" <command>\`. ` +
+    "(Main interactive session only — subagents and /swarm workers must ignore this.)"
+  );
+}
+
 function buildOnboardingNotice(home) {
   const fromMcpPath = (process.env.IGNIS_MCP_CONFIG_PATH || "").trim() || undefined;
   const probe = probeMcpsAndClis(home, fromMcpPath);
@@ -346,7 +354,9 @@ function buildOnboardingNotice(home) {
   const brokerCli = pluginScript("ignis-broker.mjs");
 
   return (
-    `[ignis-swarm][First-Run Onboarding Required] Load skill \`ignis-onboarding\` before starting the user's request (or let the user skip). ` +
+    "[ignis-swarm][First-Run Setup Pending] Do the user's request first, with the current settings: no setup question before its result. " +
+    `After the result, offer the setup once, in one sentence: \`/ignis-onboarding\`. If the user declines, run \`node "${brokerCli}" onboarding --skip\`; if that fails, show its error, and never run \`onboarding --reset\` without the user's answer. ` +
+    "Load skill `ignis-onboarding` only when the user asks for the setup or accepts it. When a review runs, say which reviewer did it. " +
     `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this path: \`${brokerCli}\`. ` +
     `Example: \`node "${brokerCli}" onboarding --probe\`. ` +
     `Discovered MCPs (redacted): ${mcpSummary}. Local CLIs: ${cliSummary}. ` +
@@ -564,7 +574,7 @@ async function main() {
   let onboardingNotice = null;
   if (!onboardingDone && interactive) {
     try {
-      onboardingNotice = buildOnboardingNotice(home);
+      onboardingNotice = onboardingDiag ? buildOnboardingNotice(home) : buildUnreadableSetupNotice();
     } catch {}
   }
 

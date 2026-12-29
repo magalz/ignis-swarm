@@ -18,7 +18,7 @@ When work needs one mode and then another (for example `/boost` to settle one ha
 `executionModes.paidPlan` in `onboarding.json` tells whether the paid modes (`/boost`, `/teamwork`) are available to the user:
 - `true`: the paid modes are available; include them whenever they fit.
 - `false`: the paid modes are not available on the user's plan; keep them in the tradeoff table marked "not available on your plan" and never recommend them.
-- `null`: the plan tier is not recorded; include the paid modes with the tag, say once that the tier is not recorded, and offer to record it by running `/ignis-onboarding`.
+- `null`: the plan tier is not recorded; include the paid modes with the tag, and say once that the tier is not recorded and that `/ignis-onboarding` records it. Ask no setup question here: the plan goes on.
 
 Always tag `/boost` and `/teamwork` with `(Paid plan)`.
 
