@@ -2696,3 +2696,42 @@ test("the plan of a worker stands above the feed, out of its scroll", async () =
   assert.equal(pane.querySelector(".feed-scroll")?.querySelector(".plan-use"), null);
   assert.equal(pane.children[0], pane.querySelector(".plan-use"));
 });
+
+const keptDiff = (count, changes = {}) => ({
+  files: Array.from({ length: count }, (_, i) => ({ path: `src/file-${i}.mjs`, status: "M" })),
+  stat: " src/file-0.mjs | 2 +-",
+  patch: "@@ -1 +1 @@\n-old\n+new",
+  truncated: false,
+  nestedRepos: [],
+  worktreeRemoved: true,
+  ...changes,
+});
+
+for (const [count, words] of [[1, "1 file"], [2, "2 files"]]) {
+  test(`the kept diff of a removed folder with ${words} says so, and its files are text`, async () => {
+    const panel = await showWorktreeError(null, keptDiff(count));
+    const pane = panel.document.getElementById("pane-diff");
+    assert.equal(pane.children[0].textContent, `Working folder removed. The worker had changed ${words}. This is the last diff.`);
+    assert.equal(panel.document.getElementById("tab-diff").textContent, `Diff (${count})`);
+    assert.equal(pane.querySelectorAll("button").length, 0, "the folder is gone, so no file can be opened");
+    assert.deepEqual(pane.querySelectorAll(".diff-path").map((node) => node.textContent), keptDiff(count).files.map((file) => file.path));
+    assert.match(pane.textContent, /\+new/);
+  });
+}
+
+test("the files of an open diff become text when the folder is removed", async () => {
+  const panel = await bootReadyPanel();
+  assert.ok(panel.document.querySelector("[data-diff-file='src/parser.js']"));
+  const next = makeSampleSnapshot();
+  next.selected.diff.worktreeRemoved = true;
+  showSnapshot(panel, next);
+  assert.equal(panel.document.getElementById("pane-diff").querySelectorAll("button").length, 0);
+});
+
+test("a removed folder without changes says that there are no changes, and a failed removal stays as it was", async () => {
+  assert.equal((await showWorktreeError(null, keptDiff(0, { stat: "", patch: "" }))).diffText, "No file changes yet.");
+  const failed = await showWorktreeError(REMOVAL_ERROR);
+  assert.ok(failed.diffText.startsWith(REMOVAL_ERROR));
+  assert.doesNotMatch(failed.diffText, /Working folder removed/);
+  assert.equal(failed.document.querySelector("[data-diff-file='src/parser.js']").tagName, "BUTTON");
+});
