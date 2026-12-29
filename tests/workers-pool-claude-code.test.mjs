@@ -311,7 +311,7 @@ describe("a Claude Code worker in the pool", () => {
     const cases = [
       [{}, { account: { tokenSource: "none", apiProvider: "firstParty" } }, "config", /^Claude Code is not signed in\. Run `claude`/],
       [{}, { version: "2.0.0" }, "config", /^Claude Code is too old/],
-      [{ model: "model-other" }, {}, "validation", /has no model "model-other".*model-fast, model-plain, model-paid/],
+      [{ model: "model-other" }, {}, "validation", /has no model "model-other" for workers; choose one of: model-fast, model-plain$/],
       [{ effort: "max" }, {}, "validation", /"model-fast" has no effort "max" \(accepted levels: low, high\)/],
       [{ model: "model-plain", effort: "low" }, {}, "validation", /"model-plain" has no known effort levels/],
       [{ model: "model-paid" }, {}, "config", /^This model needs usage credits/],
@@ -622,6 +622,20 @@ describe("the model of a plan worker", () => {
       assert.throws(() => findPlanModel(paid, STATUS, { allowExtraUsage }), /usage credits/);
       assert.deepEqual(findPlanModel({ ...paid, model: "model-fast" }, STATUS, { allowExtraUsage }), { model: "model-fast", effort: null });
     }
+  });
+
+  it("suggests only the models usable with the saved extra usage option", () => {
+    const missing = { provider: "claude-code", model: "model-other", effort: undefined };
+    assert.throws(() => findPlanModel(missing, STATUS, { allowExtraUsage: false }), /choose one of: model-fast, model-plain$/);
+    assert.throws(() => findPlanModel(missing, STATUS, {}), /choose one of: model-fast, model-plain$/);
+    assert.throws(() => findPlanModel(missing, STATUS, { allowExtraUsage: true }), /choose one of: model-fast, model-plain, model-paid$/);
+  });
+
+  it("says that none is usable when every model needs extra usage that is off", () => {
+    const paidOnly = { ...STATUS, models: [STATUS.models[2]] };
+    const missing = { provider: "claude-code", model: "model-other", effort: undefined };
+    assert.throws(() => findPlanModel(missing, paidOnly, { allowExtraUsage: false }), /for workers; none is usable without extra usage$/);
+    assert.throws(() => findPlanModel(missing, paidOnly, { allowExtraUsage: true }), /choose one of: model-paid$/);
   });
 
   it("uses the saved model and effort of Claude Code", () => {
