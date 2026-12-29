@@ -29,8 +29,8 @@ Thank you for your interest in contributing to **`ignis-swarm`**! This project i
 Before opening a pull request, run these checks locally; each must pass:
 
 ```bash
-# 1. Run the full automated test suite
-node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs
+# 1. Run the test files of what you changed, for example
+node --test --test-timeout=180000 tests/doc-contracts.test.mjs
 
 # 2. Run Antigravity plugin validation (0 errors; the only warning allowed is the ignored root plugin.json)
 agy plugin validate .
@@ -39,7 +39,7 @@ agy plugin validate .
 node .github/scripts/check-comments.mjs hooks scripts
 ```
 
-Run one full test suite at a time on a machine, and do not split it into full runs in parallel: the suite starts many processes. `--test-concurrency=8` keeps the computer usable: Node's default is one test file less than the number of processors, and a Windows computer with 32 threads lagged with 31 files at a time but not with 8. On a computer with fewer than 10 processors leave the option out, as CI does: there the default is not higher than 8. Make test repositories with `initGitRepo` from `tests/helpers.mjs`: it copies one that it has already built when the files are the same (ADR-046).
+The full suite runs on GitHub, not on your computer: open a pull request, a draft one if the work is not ready, and the CI runs it on Linux, Windows and macOS (ADR-074). The suite starts thousands of short programs and makes a computer slow. If you still need it locally, run one at a time with `node --test --test-concurrency=8 --test-timeout=180000 tests/*.test.mjs`; with fewer than 10 processors leave `--test-concurrency` out (ADR-056). Make test repositories with `initGitRepo` from `tests/helpers.mjs`: it copies one that it has already built when the files are the same (ADR-046).
 
 The plugin has two manifests (ADR-068). Antigravity reads `.antigravity-plugin/plugin.json`; the root `plugin.json` is the same plus `icon` and `documentationUrl`, for the HOL listing. Change both together, the version included: a test compares them. A new skill folder needs the `LICENSE` and `SECURITY.md` of the other ones.
 
