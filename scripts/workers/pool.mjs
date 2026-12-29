@@ -657,6 +657,7 @@ export class WorkerPool {
     permissionMode = "accept-edits",
     sandbox: requestedSandbox,
     wait = false,
+    conversation = null,
   } = {}) {
     validateWorkerId(id);
     if (requestedProvider !== undefined) validateWorkerProvider(requestedProvider);
@@ -769,6 +770,7 @@ export class WorkerPool {
         eventSeq: 0,
         events: [],
         runId: crypto.randomUUID(),
+        conversation,
         postSeq: 0,
         posts: [],
         askedBy: COORDINATOR_ID,
@@ -1039,7 +1041,7 @@ export class WorkerPool {
     };
   }
 
-  async snapshot({ selectedId = null } = {}) {
+  async snapshot({ selectedId = null, conversation = null } = {}) {
     const workerList = [...this.#workers.values()];
     let resolvedSelectedId = null;
     if (selectedId !== null && selectedId !== undefined) {
@@ -1062,13 +1064,17 @@ export class WorkerPool {
       };
     }
 
-    const workers = workerList.map((worker) => this.#workerSummary(worker));
+    const workers = workerList.map((worker) => ({
+      ...this.#workerSummary(worker),
+      inConversation: conversation && worker.conversation ? worker.conversation === conversation : null,
+    }));
 
     const payload = {
       version: 1,
       generatedAt: new Date().toISOString(),
       gateway: this.#gatewayStats(),
       totals: this.#computeTotals(),
+      conversation: conversation !== null,
       selectedId: resolvedSelectedId,
       workers,
       selected,

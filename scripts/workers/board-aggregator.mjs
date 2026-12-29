@@ -96,12 +96,13 @@ function normalizeDeepSeekWorker(worker) {
     providerLabel: WORKER_PROVIDERS.get(provider)?.label ?? provider,
     threadTitle: worker?.threadTitle ?? null,
     taskSummary: worker?.taskSummary ?? null,
+    inConversation: worker?.inConversation ?? null,
     usage,
     capabilities,
   };
 }
 
-function normalizeNonDeepSeekWorker(worker, source) {
+function normalizeNonDeepSeekWorker(worker, source, inConversation) {
   const rawUsage = worker?.usage && typeof worker.usage === "object" ? worker.usage : {};
   const usage = {
     inputTokens: nonNegativeInt(rawUsage.inputTokens),
@@ -132,6 +133,7 @@ function normalizeNonDeepSeekWorker(worker, source) {
   return {
     ...worker,
     source,
+    inConversation,
     usage,
     capabilities,
   };
@@ -265,12 +267,12 @@ export class BoardAggregator {
     return { workersSetup: "missing_key", workersProvider, workersKeyCommand: workersCommand(`key set ${workersProvider ?? "<provider>"}`) };
   }
 
-  async #readDeepSeekSlice(selectedId) {
+  async #readDeepSeekSlice(selectedId, conversation) {
     if (!this.#workerPool || typeof this.#workerPool.snapshot !== "function") {
       return { gateway: idleGateway(), workers: [], selected: null };
     }
     try {
-      const snap = await this.#workerPool.snapshot({ selectedId });
+      const snap = await this.#workerPool.snapshot({ selectedId, conversation });
       return snap && typeof snap === "object"
         ? snap
         : { gateway: idleGateway(), workers: [], selected: null };
@@ -282,7 +284,7 @@ export class BoardAggregator {
     }
   }
 
-  async snapshot({ selectedId = null, swarmId = null, sourceFilter = "all", cwd = null, posts = false } = {}) {
+  async snapshot({ selectedId = null, swarmId = null, sourceFilter = "all", cwd = null, posts = false, conversation = null } = {}) {
     const validatedFilter = validateSourceFilter(sourceFilter);
     const validatedSwarmId =
       swarmId !== undefined && swarmId !== null && String(swarmId).trim() !== ""
@@ -308,7 +310,7 @@ export class BoardAggregator {
           ? null
           : "";
 
-    const dsSnap = await this.#readDeepSeekSlice(dsPass1Id);
+    const dsSnap = await this.#readDeepSeekSlice(dsPass1Id, conversation);
     const nativeSnap = this.#readNativeSwarm({
       brainDir: this.#brainDir,
       env,
@@ -333,11 +335,13 @@ export class BoardAggregator {
     const deepseekWorkers = (Array.isArray(dsSnap?.workers) ? dsSnap.workers : []).map(
       normalizeDeepSeekWorker,
     );
+    const swarm = nativeSnap?.swarm ?? null;
+    const isSwarmOfCall = conversation && swarm?.id ? swarm.id === conversation : null;
     const nativeWorkers = (Array.isArray(nativeSnap?.workers) ? nativeSnap.workers : []).map((w) =>
-      normalizeNonDeepSeekWorker(w, "native"),
+      normalizeNonDeepSeekWorker(w, "native", isSwarmOfCall),
     );
     const reviewerWorkers = (Array.isArray(reviewSnap?.workers) ? reviewSnap.workers : []).map((w) =>
-      normalizeNonDeepSeekWorker(w, "reviewer"),
+      normalizeNonDeepSeekWorker(w, "reviewer", null),
     );
 
     const workers = [...deepseekWorkers, ...nativeWorkers, ...reviewerWorkers];
@@ -350,7 +354,7 @@ export class BoardAggregator {
         if (selectedWorker.source === "deepseek") {
           let rawSel = dsSnap?.selected?.id === resolvedSelectedId ? dsSnap.selected : null;
           if (!rawSel) {
-            const pass2 = await this.#readDeepSeekSlice(resolvedSelectedId);
+            const pass2 = await this.#readDeepSeekSlice(resolvedSelectedId, conversation);
             rawSel = pass2?.selected?.id === resolvedSelectedId ? pass2.selected : null;
           }
           selected = {
@@ -402,7 +406,6 @@ export class BoardAggregator {
       }
     }
 
-    const swarm = nativeSnap?.swarm ?? null;
     const payload = {
       version: 1,
       generatedAt: new Date(nowMs).toISOString(),
@@ -410,6 +413,7 @@ export class BoardAggregator {
       ...this.#readWorkersSetup(env),
       totals: computeTotals(deepseekWorkers, nativeWorkers, reviewerWorkers),
       swarm: posts && swarm ? { ...swarm, boardMessages: [] } : swarm,
+      conversation: conversation !== null,
       selectedId: resolvedSelectedId,
       sourceFilter: validatedFilter,
       workers,
