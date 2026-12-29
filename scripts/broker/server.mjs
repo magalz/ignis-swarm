@@ -324,10 +324,13 @@ async function handleMcpRpc(supervisor, workerPool, boardAggregator, settingsSer
 
   try {
     if (WORKER_TOOL_NAMES.has(toolName)) {
+      const gone = new AbortController();
+      res.once("close", () => gone.abort());
       const out = await handleWorkerToolCall(workerPool, toolName, args, {
         boardAggregator,
         settingsService,
         dataDir,
+        signal: gone.signal,
       });
       rpcOk(out);
       return;
@@ -402,12 +405,13 @@ async function handleMcpRpc(supervisor, workerPool, boardAggregator, settingsSer
   }
 }
 
-export async function runDaemon(home, dataDir, port = 0) {
+export async function runDaemon(home, dataDir, port = 0, { waitSliceMs } = {}) {
   const token = generateToken();
   const supervisor = new Supervisor(home, dataDir, port);
   const workerPool = new WorkerPool({
     home,
     dataDir,
+    waitSliceMs,
     gatewayFactory: (opts) =>
       new DeepSeekGateway({
         ...opts,
