@@ -179,10 +179,10 @@ export function findPlanModel({ model, effort = null }, { available, message, mo
   const allowExtraUsage = settings.allowExtraUsage === true;
   const offered = models.find(({ id }) => id === model);
   if (!offered) {
-    const usable = models
-      .filter((spec) => MODEL_ID_RE.test(spec.id) && (allowExtraUsage || !spec.needsCredits))
-      .map(({ id }) => id);
-    const choices = usable.length > 0 ? `choose one of: ${usable.join(", ")}` : "none is usable without extra usage";
+    const valid = models.filter(({ id }) => MODEL_ID_RE.test(id));
+    const usable = valid.filter(({ needsCredits }) => allowExtraUsage || !needsCredits).map(({ id }) => id);
+    const none = valid.length > 0 ? "none is usable without extra usage" : "Claude Code offers no model that workers can use";
+    const choices = usable.length > 0 ? `choose one of: ${usable.join(", ")}` : none;
     throw new WorkerError("validation", `${CLAUDE_CODE.label} has no model "${model}" for workers; ${choices}`);
   }
   if (effort !== null) requireOfferedEffort(model, offered.efforts, effort);

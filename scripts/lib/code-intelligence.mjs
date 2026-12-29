@@ -250,7 +250,7 @@ function healthOf({ id, program }, { servers, problem }) {
   if (problem) return { status: "unknown", path: null, reason: problem };
   const server = servers.find((entry) => entry.id === id);
   const outcome = server?.initialize?.outcome;
-  if (outcome === "succeeded") return { status: "ready", path: executablePath(server.executable), reason: null };
+  if (outcome === "succeeded") return { status: "ready", path: null, reason: null };
   if (outcome !== "failed") return { status: "unknown", path: null, reason: "mcpls said nothing about this language." };
   if (server.executable === null) return { status: "missing", path: null, reason: `${program} is not on PATH.` };
   return {

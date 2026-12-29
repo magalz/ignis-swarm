@@ -4,7 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import { listServer, mk } from "./helpers.mjs";
 import { withIsolatedEnv } from "./helpers/claude-setup.mjs";
-import { checkProviderSteps, findWorkerModel, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
+import { validateModelId } from "../scripts/workers/constants.mjs";
+import { checkProviderSteps, findPlanModel, findWorkerModel, listProviderModels, modelLines, readProviderModels } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
 
 const KEY = "sk-list-key-0123456789";
@@ -17,6 +18,31 @@ const SPEC = {
   defaultEffort: "high",
   prices: { inputUsdPer1M: 1, cachedReadUsdPer1M: 0.1, outputUsdPer1M: 2 },
 };
+
+const PAID = { id: "model-paid", efforts: [], needsCredits: true };
+const REFUSED_IDS = ["sonnet[1m]", "-flag"].map((id) => ({ id, efforts: [], needsCredits: false }));
+const NEEDS_EXTRA_USAGE = /for workers; none is usable without extra usage$/;
+const OFFERS_NONE = /for workers; Claude Code offers no model that workers can use$/;
+
+for (const [name, models, allowExtraUsage, pattern] of [
+  ["only a model that needs credits", [PAID], false, NEEDS_EXTRA_USAGE],
+  ["a model that needs credits and ids of another shape", [PAID, ...REFUSED_IDS], false, NEEDS_EXTRA_USAGE],
+  ["no model", [], false, OFFERS_NONE],
+  ["no model, with extra usage", [], true, OFFERS_NONE],
+  ["only ids of another shape", REFUSED_IDS, false, OFFERS_NONE],
+  ["only ids of another shape, with extra usage", REFUSED_IDS, true, OFFERS_NONE],
+]) {
+  test(`a missing plan model is refused with the reason when Claude Code offers ${name}`, () => {
+    const status = { available: true, message: null, models };
+    assert.throws(() => findPlanModel({ model: "model-other" }, status, { allowExtraUsage }), { kind: "validation", message: pattern });
+  });
+}
+
+test("a model id of another shape is refused before a worker starts, also when Claude Code offers it", () => {
+  for (const { id } of REFUSED_IDS) {
+    assert.throws(() => validateModelId(id), { kind: "validation", message: `Invalid worker model: ${id}` });
+  }
+});
 
 const noClaude = async () => ({ available: false, reason: "missing", message: "Claude Code was not found.", models: [] });
 

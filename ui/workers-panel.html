@@ -121,6 +121,11 @@
       grid-column: 2;
     }
 
+    #header-controls[hidden] {
+      display: flex;
+      visibility: hidden;
+    }
+
     .header-top > .tabs {
       grid-column: 1 / -1;
       grid-row: 2;
@@ -1458,7 +1463,7 @@
       const reset = withResets && resetsAt ? new Date(resetsAt) : null;
       return (
         (LIMIT_NAMES.get(name) ?? String(name).replace(/[\W_]+/g, " ").trim()) +
-        " " + Math.max(0, Math.round(used * 100)) + "%" +
+        (Number.isFinite(used) ? " " + Math.max(0, Math.round(used * 100)) + "%" : "") +
         (reset && !Number.isNaN(reset.getTime()) ? ", resets " + reset.toLocaleString() : "")
       );
     });
