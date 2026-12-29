@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ignis-swarm",
   "displayName": "Ignis Swarm",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Plan a change, build it in parallel /swarm waves, and review every diff blind: BDD+TDD checks, ADR/BDR decision records, and a resilient MCP broker.",
   "logo": "assets/logo.svg",
   "icon": "./assets/icon.png",

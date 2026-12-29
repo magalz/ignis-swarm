@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import "./lib/program-lookup.mjs";
 import { assertAllowedFlags, output, parseFlags } from "./lib/cli-args.mjs";
-import { isMainModule, lstatOrNull } from "./lib/common.mjs";
+import { isMainModule, leaveCurrentFolder, lstatOrNull } from "./lib/common.mjs";
 import {
   CLI_CHECK_TIMEOUT_MS,
   PLUGIN_REPO_URL,
@@ -66,7 +66,7 @@ const USAGE = [
 ].join("\n");
 
 function resolvePluginRoot() {
-  return (process.env.IGNIS_PLUGIN_ROOT || "").trim() || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  return path.resolve((process.env.IGNIS_PLUGIN_ROOT || "").trim() || path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
 }
 
 function resolveDataDir() {
@@ -194,8 +194,10 @@ function officialCloneProblem(pluginRoot) {
   }
   const changes = probeGit(pluginRoot, ["status", "--porcelain", "--untracked-files=normal"]);
   if (changes === null) return unverified;
-  if (changes !== "") return "plugin root is a git checkout with local changes";
-  const ahead = probeGit(pluginRoot, ["rev-list", "--count", "HEAD", "--branches", "--tags", "--glob=refs/stash*", "--not", "--remotes=origin"]);
+  const tracked = probeGit(pluginRoot, ["ls-files", "-v"]);
+  if (tracked === null) return unverified;
+  if (changes !== "" || /^[a-zS] /m.test(tracked)) return "plugin root is a git checkout with local changes";
+  const ahead = probeGit(pluginRoot, ["rev-list", "--count", "HEAD", "--all", "--reflog", "--not", "--remotes=origin"]);
   if (ahead === null) return unverified;
   if (ahead !== "0") return "plugin root is a git checkout with local commits";
   return null;
@@ -545,12 +547,7 @@ async function cmdInstall(flags) {
     return 1;
   }
 
-  for (const getDir of [os.homedir, os.tmpdir]) {
-    try {
-      process.chdir(getDir());
-      break;
-    } catch {}
-  }
+  leaveCurrentFolder();
 
   const installRes = await runCommandBounded(agyCmd, ["plugin", "install", installTarget], {
     timeoutMs: INSTALL_TIMEOUT_MS,

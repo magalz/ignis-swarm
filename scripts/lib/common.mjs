@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,6 +63,15 @@ export function isMainModule(importMetaUrl) {
     return canonicalPath(process.argv[1]) === canonicalPath(fileURLToPath(importMetaUrl));
   } catch {
     return false;
+  }
+}
+
+export function leaveCurrentFolder() {
+  for (const getDir of [os.homedir, os.tmpdir]) {
+    try {
+      process.chdir(getDir());
+      break;
+    } catch {}
   }
 }
 

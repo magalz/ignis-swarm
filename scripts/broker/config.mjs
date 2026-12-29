@@ -4,7 +4,7 @@ import path from "node:path";
 import { isPlainObject, isQuotablePath, lstatOrNull, writePrivateFileAtomic } from "../lib/common.mjs";
 import { parseJsonSafely, readTrustedLocalConfig } from "./trust.mjs";
 
-export const BROKER_VERSION = "2.2.1";
+export const BROKER_VERSION = "2.2.2";
 
 export const DEFAULT_CONFIG = Object.freeze({
   requestTimeoutMs: 120_000,
@@ -19,13 +19,13 @@ export const DEFAULT_CONFIG = Object.freeze({
 
 export function brokerHome() {
   const custom = (process.env.IGNIS_BROKER_HOME || "").trim();
-  if (custom) return custom;
+  if (custom) return path.resolve(custom);
   return path.join(os.homedir(), ".ignis-broker");
 }
 
 export function brokerDataDir(home = brokerHome()) {
   const custom = (process.env.IGNIS_BROKER_DATA || "").trim();
-  if (custom) return custom;
+  if (custom) return path.resolve(custom);
   return home;
 }
 

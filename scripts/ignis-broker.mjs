@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { leaveCurrentFolder } from "./lib/common.mjs";
 import { postToDaemon, runMcpBridge } from "./broker/bridge.mjs";
 import { codeIntelligenceStatus, setUpMcpls, useServer } from "./broker/code-intelligence-setup.mjs";
 import {
@@ -156,12 +156,7 @@ async function cmdDaemon({ home, dataDir, flags }) {
 }
 
 async function cmdMcpBridge({ home, dataDir, cwd }) {
-  for (const getDir of [os.homedir, os.tmpdir]) {
-    try {
-      process.chdir(getDir());
-      break;
-    } catch {}
-  }
+  leaveCurrentFolder();
   await runMcpBridge(home, dataDir, ENTRY_SCRIPT, cwd);
 }
 
