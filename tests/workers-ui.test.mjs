@@ -135,6 +135,12 @@ test("the view tabs stay in the middle of the header grid, also when Settings hi
 
   const narrow = css.slice(css.indexOf("@media (max-width: 760px)"));
   assert.match(narrow, /\.header-top > \.tabs \{[^}]*grid-column:\s*1 \/ -1;[^}]*grid-row:\s*2;/);
+  assert.match(
+    narrow,
+    /\n    #header-controls\[hidden\] \{\s*display:\s*flex;\s*visibility:\s*hidden;\s*\}/,
+    "a narrow header keeps the room of the hidden controls, so the tabs do not move",
+  );
+  assert.equal(css.split("#header-controls[hidden]").length, 2, "a wide header keeps no room for them");
 
   const panel = bootPanelSandbox();
   panel.completeHandshake();
