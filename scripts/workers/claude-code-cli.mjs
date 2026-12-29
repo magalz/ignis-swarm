@@ -335,7 +335,7 @@ class ClaudeCodeSession {
     if (!isPlainObject(account) || Object.keys(account).length === 0 || account.tokenSource === "none") {
       throw new ClaudeCodeError("signed_out");
     }
-    this._secrets.push(account.email, account.organization);
+    this._secrets.push({ value: account.email, ignoreCase: true }, account.organization);
     if (
       account.apiProvider !== "firstParty" ||
       typeof account.subscriptionType !== "string" ||
