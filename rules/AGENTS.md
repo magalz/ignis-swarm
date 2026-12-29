@@ -33,7 +33,7 @@
 
 ## 5. Triggers → On-Demand Skills
 - The user accepts or asks for the first-run setup, or for reconfiguring the MCP broker, update alerts, or opt-in integrations → read `ignis-onboarding`. A pending setup never comes before the user's request: offer it after the result.
-- The user accepts the offered project setup, or asks to set up or reconfigure the project brief, tracker or backlog → read `ignis-project-setup`
+- The user answers now or never to the offered project setup, or asks to set up or reconfigure the project brief, tracker or backlog → read `ignis-project-setup`
 - Planning an epic/slice or `/plan` → read `ignis-plan`
 - Large direct request (no `/plan`, no approved plan) that touches several areas or has parts that can run in parallel → before you change a file, say in one sentence why it is large and suggest that the user type `/plan`, then wait for the answer. If they decline, do the work and do not suggest it again for that request. A small or cohesive request goes straight to the work, with no question about modes.
 - Running a `/swarm` slice in waves → read `ignis-swarm`

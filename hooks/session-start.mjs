@@ -332,6 +332,14 @@ async function checkBrokerWarning(cwd, home, dataDir) {
   return null;
 }
 
+function buildUnreadableSetupNotice() {
+  return (
+    "[ignis-swarm][Setup File Unreadable] onboarding.json cannot be read, so code reviews are blocked. Do the user's request first; after its result, tell the user and offer to repair it with `/ignis-onboarding`. " +
+    `Never run \`onboarding --reset\` without the user's answer. Broker CLI: \`node "${pluginScript("ignis-broker.mjs")}" <command>\`. ` +
+    "(Main interactive session only — subagents and /swarm workers must ignore this.)"
+  );
+}
+
 function buildOnboardingNotice(home) {
   const fromMcpPath = (process.env.IGNIS_MCP_CONFIG_PATH || "").trim() || undefined;
   const probe = probeMcpsAndClis(home, fromMcpPath);
@@ -347,7 +355,7 @@ function buildOnboardingNotice(home) {
 
   return (
     "[ignis-swarm][First-Run Setup Pending] Do the user's request first, with the current settings: no setup question before its result. " +
-    `After the result, offer the setup once, in one sentence: \`/ignis-onboarding\`. If the user declines, run \`node "${brokerCli}" onboarding --skip\`. ` +
+    `After the result, offer the setup once, in one sentence: \`/ignis-onboarding\`. If the user declines, run \`node "${brokerCli}" onboarding --skip\`; if that fails, show its error, and never run \`onboarding --reset\` without the user's answer. ` +
     "Load skill `ignis-onboarding` only when the user asks for the setup or accepts it. When a review runs, say which reviewer did it. " +
     `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this path: \`${brokerCli}\`. ` +
     `Example: \`node "${brokerCli}" onboarding --probe\`. ` +
@@ -566,7 +574,7 @@ async function main() {
   let onboardingNotice = null;
   if (!onboardingDone && interactive) {
     try {
-      onboardingNotice = buildOnboardingNotice(home);
+      onboardingNotice = onboardingDiag ? buildOnboardingNotice(home) : buildUnreadableSetupNotice();
     } catch {}
   }
 
