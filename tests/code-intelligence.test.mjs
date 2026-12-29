@@ -241,13 +241,44 @@ test("the check tells ready, missing and broken languages apart, with a reason a
     stdout: report(ready("python"), failed("typescript", OLD_TSC_ERROR), failed("go", MISSING_ERROR, null), failed("cpp", HANG_ERROR)),
   });
   assert.deepEqual(await evaluate(pc, 'ci.checkLanguages(["python", "typescript", "go", "c", "cpp"])'), [
-    { id: "python", label: "Python", status: "ready", reason: null, install: null },
-    { id: "typescript", label: "TypeScript", status: "broken", reason: "Unknown compiler option --lsp", install: installOf("typescript") },
-    { id: "go", label: "Go", status: "missing", reason: "gopls is not on PATH.", install: installOf("go") },
-    { id: "c", label: "C", status: "unknown", reason: "mcpls said nothing about this language.", install: installOf("c") },
-    { id: "cpp", label: "C++", status: "broken", reason: HANG_ERROR, install: installOf("cpp") },
+    { id: "python", label: "Python", status: "ready", path: "/tools/python", reason: null, install: null },
+    { id: "typescript", label: "TypeScript", status: "broken", path: "/tools/typescript", reason: "Unknown compiler option --lsp", install: installOf("typescript") },
+    { id: "go", label: "Go", status: "missing", path: null, reason: "gopls is not on PATH.", install: installOf("go") },
+    { id: "c", label: "C", status: "unknown", path: null, reason: "mcpls said nothing about this language.", install: installOf("c") },
+    { id: "cpp", label: "C++", status: "broken", path: "/tools/cpp", reason: HANG_ERROR, install: installOf("cpp") },
   ]);
 });
+
+test("a broken language keeps the full path of its program, also under the home folder, while the reason hides the home folder", async (t) => {
+  const pc = computer(t);
+  const gopls = path.join(pc.home, "tools", "gopls");
+  plantMcpls(pc, { stdout: report(failed("go", `the program cannot run from ${pc.home}${path.sep}tools`, gopls)) });
+  const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
+  assert.equal(row.path, gopls);
+  assert.equal(row.reason, `the program cannot run from ~${path.sep}tools`);
+});
+
+test("the path of a broken language hides secrets and turns line breaks and control characters into spaces", async (t) => {
+  const pc = computer(t);
+  const key = "stand-in-value-9012";
+  pc.env.DEEPSEEK_API_KEY = key;
+  plantMcpls(pc, { stdout: report(failed("go", HANG_ERROR, `/opt/${key}/gopls\r\n\u001b[31mred\u001b[0m`)) });
+  const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
+  assert.equal(row.path, "/opt/***/gopls red");
+});
+
+for (const [name, server] of [
+  ["an empty string", failed("go", HANG_ERROR, "")],
+  ["no value", { id: "go", language: "go", initialize: { outcome: "failed", error: HANG_ERROR } }],
+]) {
+  test(`a broken language has no path when its executable is ${name}`, async (t) => {
+    const pc = computer(t);
+    plantMcpls(pc, { stdout: report(server) });
+    const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
+    assert.equal(row.status, "broken");
+    assert.equal(row.path, null);
+  });
+}
 
 test("the check runs the doctor in an empty folder outside the project, with only the asked languages, and removes the folder", async (t) => {
   const pc = computer(t);
@@ -346,7 +377,7 @@ for (const [name, mcpls, reason] of UNUSABLE) {
     const rows = await evaluate(pc, "ci.checkLanguages()");
     assert.deepEqual(
       rows,
-      ALL_IDS.map((id, index) => ({ id, label: LANGUAGES[index]?.label, status: "unknown", reason, install: installOf(id) }))
+      ALL_IDS.map((id, index) => ({ id, label: LANGUAGES[index]?.label, status: "unknown", path: null, reason, install: installOf(id) }))
     );
   });
 }

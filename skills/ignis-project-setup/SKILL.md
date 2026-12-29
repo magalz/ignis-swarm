@@ -55,7 +55,7 @@ node "<cli>" languages --json --cwd "<root>"
 A language server is installed once per computer; the project only decides which ones matter. Never install a language server yourself, and never let this stop the setup.
 
 - `enabled` is false, `never` is true, or every `status` is `"ready"`: say nothing and go on.
-- `"missing"` or `"broken"`: show the language, its `reason`, and `install.command` with `install.note`. Ask with `ask_question`: "I ran the command", "Later", "Never for this project". After "I ran the command", run the check once more, tell the result in one line and go on, whatever it is.
+- `"missing"` or `"broken"`: show the language, its `reason`, its `path` when `"broken"` (if present), and `install.command` with `install.note`. Ask with `ask_question`: "I ran the command", "Later", "Never for this project". After "I ran the command", run the check once more, tell the result in one line and go on, whatever it is.
 - `"unknown"`: tell the `reason` in one line and go on. Record nothing for that language.
 
 Keep the answer for step 8, because it can only be saved after the project setup: `shown` when the user ran the command, `later`, or `never`.

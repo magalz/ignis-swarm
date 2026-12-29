@@ -120,14 +120,16 @@ test("languages gives the status, the reason and the install command, and writes
     enabled: true,
     never: false,
     languages: [
-      { id: "python", label: "Python", status: "ready", reason: null, install: null },
-      { id: "go", label: "Go", status: "missing", reason: "gopls is not on PATH.", install: go },
-      { id: "rust", label: "Rust", status: "broken", reason: "no component", install: rust },
+      { id: "python", label: "Python", status: "ready", path: "/tools/python", reason: null, install: null },
+      { id: "go", label: "Go", status: "missing", path: null, reason: "gopls is not on PATH.", install: go },
+      { id: "rust", label: "Rust", status: "broken", path: "/tools/rust", reason: "no component", install: rust },
     ],
   });
   const text = pc.text();
   assert.match(text, /^Python: ready$/m);
   assert.match(text, /^Go: missing\. gopls is not on PATH\.$/m);
+  assert.match(text, /^  path: \/tools\/rust$/m);
+  assert.equal(text.match(/^  path: /gm)?.length, 1, text);
   for (const part of [go.command, go.note, rust.command]) assert.ok(text.includes(part), text);
   assert.equal(fs.existsSync(path.join(pc.project, ".ignis-swarm")), false);
 });

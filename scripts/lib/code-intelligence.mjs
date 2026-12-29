@@ -157,10 +157,19 @@ export function hideHome(text, home) {
   return text.replace(new RegExp(start + folders + PATH_END, WINDOWS ? "giu" : "gu"), "~");
 }
 
-export function cleanText(text, brokerFolder) {
+function stripSecrets(text, brokerFolder) {
   const secrets = [...collectBrokerSecrets(brokerFolder), ...secretVariableValues()];
-  const withoutSecrets = redactSecrets(redactSecretValues(stripVTControlCharacters(text), secrets));
-  return hideHome(withoutSecrets, path.resolve(os.homedir())).replace(/\s+/g, " ").trim();
+  return redactSecrets(redactSecretValues(stripVTControlCharacters(text), secrets));
+}
+
+export function cleanText(text, brokerFolder) {
+  return hideHome(stripSecrets(text, brokerFolder), path.resolve(os.homedir())).replace(/\s+/g, " ").trim();
+}
+
+function executablePath(value) {
+  if (typeof value !== "string") return null;
+  const text = stripSecrets(value).replace(/[\r\n]+/g, " ").trim();
+  return text || null;
 }
 
 function reasonLine(text) {
@@ -238,13 +247,17 @@ async function runDoctor(ids, timeoutMs) {
 }
 
 function healthOf({ id, program }, { servers, problem }) {
-  if (problem) return { status: "unknown", reason: problem };
+  if (problem) return { status: "unknown", path: null, reason: problem };
   const server = servers.find((entry) => entry.id === id);
   const outcome = server?.initialize?.outcome;
-  if (outcome === "succeeded") return { status: "ready", reason: null };
-  if (outcome !== "failed") return { status: "unknown", reason: "mcpls said nothing about this language." };
-  if (server.executable === null) return { status: "missing", reason: `${program} is not on PATH.` };
-  return { status: "broken", reason: reasonLine(String(server.initialize.error ?? "")) || `${program} did not start.` };
+  if (outcome === "succeeded") return { status: "ready", path: executablePath(server.executable), reason: null };
+  if (outcome !== "failed") return { status: "unknown", path: null, reason: "mcpls said nothing about this language." };
+  if (server.executable === null) return { status: "missing", path: null, reason: `${program} is not on PATH.` };
+  return {
+    status: "broken",
+    path: executablePath(server.executable),
+    reason: reasonLine(String(server.initialize.error ?? "")) || `${program} did not start.`,
+  };
 }
 
 export async function checkLanguages(ids = ALL_IDS, { timeoutMs = DEFAULT_CHECK_TIMEOUT_MS } = {}) {

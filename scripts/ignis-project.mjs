@@ -270,9 +270,15 @@ function languageServerChoice() {
   return { enabled: true, reason: null };
 }
 
-function languageLines({ status, label, reason, install }) {
+function languageLines({ status, label, path: programPath, reason, install }) {
   if (status === "ready") return [`${label}: ready`];
-  return [`${label}: ${status}. ${reason}`, `  install: ${install.command}`, ...(install.note ? [`  note: ${install.note}`] : [])];
+  const pathLines = status === "broken" && programPath ? [`  path: ${programPath}`] : [];
+  return [
+    `${label}: ${status}. ${reason}`,
+    ...pathLines,
+    `  install: ${install.command}`,
+    ...(install.note ? [`  note: ${install.note}`] : []),
+  ];
 }
 
 async function cmdLanguages(flags, positional) {
