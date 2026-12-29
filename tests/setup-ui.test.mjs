@@ -402,7 +402,7 @@ test("a second run knows a plan review with the steps of the code review, and th
   const chain = [{ provider: "claude", model: null, effort: "medium" }];
   const settings = {
     ...DONE,
-    reviewRouting: { ...DONE.reviewRouting, fallbackChain: [{ provider: "claude", model: null, effort: "high" }] },
+    reviewRouting: { ...DONE.reviewRouting, fallbackChain: chain },
     planReview: { ...DONE.planReview, fallbackChain: chain },
   };
   const panel = await startFound({ settings });
@@ -415,9 +415,9 @@ test("a second run knows a plan review with the steps of the code review, and th
   assert.deepEqual(lastPatch(panel).planReview.fallbackChain, FRESH.reviewRouting.fallbackChain);
 });
 
-test("a plan review with the exact steps of the code review is the same, and other steps are its own", async () => {
+test("a plan review is the same only with the exact steps of the code review, and a saved effort never changes in silence", async () => {
   const claude = (effort) => [{ provider: "claude", model: null, effort }];
-  for (const [effort, expected] of [["high", /The same steps as the code review/], ["low", /Claude Code low/]]) {
+  for (const [effort, expected] of [["high", /The same steps as the code review/], ["medium", /Claude Code medium/], ["low", /Claude Code low/]]) {
     const settings = {
       ...DONE,
       reviewRouting: { ...DONE.reviewRouting, fallbackChain: claude("high") },
