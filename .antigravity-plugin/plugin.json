@@ -3,7 +3,7 @@
   "name": "ignis-swarm",
   "displayName": "Ignis Swarm",
   "version": "2.3.1",
-  "description": "See and control what your /swarm is doing: live graph, board and replay, workers on your own Claude plan or API key, and an independent review of every diff.",
+  "description": "See what your /swarm is doing: live graph, board and replay, workers you can steer on your own Claude plan or API key, and independent reviews of your diffs.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/plan Plan the next feature slice using ignis-plan (YAGNI gate, frozen contracts, atomic waves, BDD criteria, and ADR/BDR flags)",
