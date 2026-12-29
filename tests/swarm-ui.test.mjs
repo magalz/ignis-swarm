@@ -400,7 +400,7 @@ test("the work of a member shows its Markdown as plain text, and the cut counts 
     workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: summary }) : w)),
   };
   const panel = await openSwarm({ snapshot });
-  assert.equal(textOf(memberRow(panel.members, "builder"), ".swarm-work"), "Fix the parser — see docs const a = 1; item one and two snake_case_name");
+  assert.equal(textOf(memberRow(panel.members, "builder"), ".swarm-work"), "Fix the parser — see docs const a = 1; item one and _two_ snake_case_name");
   const long = "`x` ".repeat(200);
   const longPanel = await openSwarm({
     snapshot: { ...base, workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: long }) : w)) },
@@ -411,6 +411,23 @@ test("the work of a member shows its Markdown as plain text, and the cut counts 
   });
   assert.equal(textOf(memberRow(pathsPanel.members, "builder"), ".swarm-work"), "src/*.js and tests/*.js, my__file__name");
 });
+
+for (const [label, taskSummary, shown] of [
+  ["names with underscores", "Fix `__init__.py`, **now**, in __main__.py and my_file_name", "Fix __init__.py, now, in __main__.py and my_file_name"],
+  ["a glob in code", "Fix `src/**/*.js`, then `lib/**`", "Fix src/**/*.js, then lib/**"],
+  ["two globs in one line", "Fix src/**/*.js and lib/**/*.js", "Fix src/**/*.js and lib/**/*.js"],
+  ["globs of file types", "Fix *.ts and *.js", "Fix *.ts and *.js"],
+  ["a glob before the glob of a folder", "Fix *.ts and src/*", "Fix *.ts and src/*"],
+  ["a deep glob before the glob of a folder", "Fix **/*.js, lib/** and docs/*", "Fix **/*.js, lib/** and docs/*"],
+  ["bold names of a file and of a folder", "Fix **.env** in **src/**", "Fix .env in src/"],
+]) {
+  test("the work of a member keeps its names whole: " + label, async () => {
+    const base = makeSwarmSnapshot();
+    const workers = base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary }) : w));
+    const panel = await openSwarm({ snapshot: { ...base, workers } });
+    assert.equal(textOf(memberRow(panel.members, "builder"), ".swarm-work"), shown);
+  });
+}
 
 test("every state has its group and its bee", async () => {
   const panel = await openSwarm();
