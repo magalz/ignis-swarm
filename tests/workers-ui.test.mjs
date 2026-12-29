@@ -74,8 +74,13 @@ function makeSampleSnapshot(overrides = {}) {
     selected: {
       id: "w-alpha",
       events: [
-        { seq: 1, ts: "2026-12-09T21:30:05.000Z", type: "turn_started", data: { turn: 1 } },
-        { seq: 2, ts: "2026-12-09T21:32:10.000Z", type: "tool_call", data: { tool: "edit_file", path: "src/parser.js" } },
+        { seq: 1, ts: "2026-12-09T21:30:05.000Z", type: "message", data: { text: "I start with the parser." } },
+        {
+          seq: 2,
+          ts: "2026-12-09T21:32:10.000Z",
+          type: "tool_call",
+          data: { toolCallId: "c-1", title: "Edit file", kind: "edit", status: "pending", locations: [{ path: "src/parser.js" }], rawInput: null },
+        },
       ],
       diff: {
         files: [
@@ -678,7 +683,7 @@ function makeUnifiedSnapshot(overrides = {}) {
         repoRoot: "/repo",
       },
       events: [
-        { seq: 1, ts: "2026-12-10T18:49:10Z", type: "turn_started", data: { turn: 1 } },
+        { seq: 1, ts: "2026-12-10T18:49:10Z", type: "message", data: { text: "words of w-ds-1" } },
       ],
       diff: {
         files: [{ path: "src/parser.mjs", status: "M" }],
@@ -2137,9 +2142,9 @@ test("keeps an open details block open when an auto-poll snapshot re-renders the
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
 });
 
-test("tool calls without a toolCallId keep one line each and fall back to the tool name", async () => {
+test("tool calls without a toolCallId keep one line each and a call without a title is called Tool", async () => {
   const { rows } = await showFeed([
-    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { tool: "grep", status: "completed", rawInput: { pattern: "TODO" } } },
+    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { title: "grep", status: "completed", rawInput: { pattern: "TODO" } } },
     { id: 2, seq: 2, ts: FEED_TS, type: "tool_call", data: { status: "pending" } },
   ]);
   assert.deepEqual(rows().map((row) => lineOf(row).summary), ["grep TODO", "Tool"]);
@@ -2161,13 +2166,13 @@ test("an orphan tool_update is a line of its own, with its target, its status an
 });
 
 test("permission events say what was allowed or denied, and why when denied", async () => {
-  const allow = { id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "permission", kind: "write", decision: "allowed" } };
+  const allow = { id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "permission", kind: "write", decision: "allow", reason: "a file of the worktree" } };
   const deny = {
     id: 2,
     seq: 2,
     ts: FEED_TS,
     type: "info",
-    data: { event: "permission", kind: "shell", decision: "denied", reason: "outside the workspace" },
+    data: { event: "permission", kind: "shell", decision: "deny", reason: "outside the workspace" },
   };
   const { rows } = await showFeed([allow, deny]);
   assert.deepEqual(rows().map((row) => lineOf(row).summary), ["Permission: write", "Permission: shell · outside the workspace"]);
@@ -2179,54 +2184,78 @@ test("permission events say what was allowed or denied, and why when denied", as
   assert.deepEqual(JSON.parse(rows()[1].querySelector(".event-details").textContent), deny.data);
 });
 
-test("plan quota, cancel, usage, turn and an exit read as one line each", async () => {
+test("plan quota, cancel, usage, the end of a worker and a refused mode read as one line each", async () => {
+  const windows = [
+    { name: "five_hour", used: 0.42, resetsAt: null },
+    { name: "seven_day", used: 0.1, resetsAt: null },
+  ];
   const { rows } = await showFeed([
-    {
-      id: 1,
-      seq: 1,
-      ts: FEED_TS,
-      type: "info",
-      data: {
-        event: "plan_quota",
-        windows: [
-          { name: "five_hour", used: 0.42 },
-          { name: "seven_day", used: 0.1 },
-        ],
-        extraUsage: true,
-      },
-    },
+    { id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "plan_quota", windows, extraUsage: true } },
     { id: 2, seq: 2, ts: FEED_TS, type: "info", data: { event: "cancel_requested" } },
-    { id: 3, seq: 3, ts: FEED_TS, type: "usage", data: { totalTokens: 12200 } },
-    { id: 4, seq: 4, ts: FEED_TS, type: "turn_started", data: { turn: 2 } },
-    { id: 5, seq: 5, ts: FEED_TS, type: "turn_started", data: {} },
-    { id: 6, seq: 6, ts: FEED_TS, type: "info", data: { event: "worker_exit", code: 0 } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "usage", data: { inputTokens: 12000, outputTokens: 200, cachedReadTokens: 0, totalTokens: 12200 } },
+    { id: 4, seq: 4, ts: FEED_TS, type: "usage", data: { totalTokens: 900 } },
+    { id: 5, seq: 5, ts: FEED_TS, type: "info", data: { event: "set_mode_rejected", modeId: "accept-edits", message: "no such mode" } },
+    { id: 6, seq: 6, ts: FEED_TS, type: "info", data: { event: "stopped", removeWorktree: true } },
   ]);
-  assert.deepEqual(rows().map((row) => lineOf(row).summary), [
-    "Plan quota · 5-hour limit 42% · weekly limit 10% · extra usage",
-    "Cancel requested",
-    "Usage: 12.2k tokens",
-    "Turn 2 started",
-    "Turn started",
-    "Worker exit",
+  assert.deepEqual(rows().map((row) => lineOf(row)), [
+    { summary: "Plan quota · 5-hour limit 42% · weekly limit 10% · extra usage", badge: null },
+    { summary: "Cancel requested", badge: null },
+    { summary: "Usage: 12.2k tokens (12.0k in, 200 out)", badge: null },
+    { summary: "Usage: 900 tokens", badge: null },
+    { summary: "Set mode rejected · no such mode", badge: "failed" },
+    { summary: "Stopped", badge: null },
   ]);
-  assert.deepEqual(rows().map((row) => lineOf(row).badge), [null, null, null, null, null, "ok"]);
   for (const row of rows()) {
     assert.equal(row.querySelector(".event-body"), null);
     assert.equal(row.querySelector(".event-details").hidden, true);
   }
 });
 
-test("review steps read as one line each with their status", async () => {
-  const { rows } = await showFeed([
-    { id: 1, seq: 1, ts: FEED_TS, type: "step_start", data: { stepIndex: 0, provider: "codex", model: "o3" } },
-    { id: 2, seq: 2, ts: FEED_TS, type: "step_failed", data: { stepIndex: 0, provider: "codex", model: "o3", reason: "rate limit" } },
-    { id: 3, seq: 3, ts: FEED_TS, type: "finish", data: { verdict: "PASS", status: "completed" } },
-  ]);
+test("the line of a plan quota and the card read a bad number in the same way", async () => {
+  const windows = [{ name: "five_hour", used: null, resetsAt: null }, { name: "seven_day", used: -0.2, resetsAt: null }];
+  const { rows } = await showFeed([{ id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "plan_quota", windows, extraUsage: false } }]);
+  assert.equal(lineOf(rows()[0]).summary, "Plan quota · 5-hour limit · weekly limit 0%");
+  const board = await showBoard((snapshot) => makePlanWorker(snapshot, { windows, extraUsage: false }));
+  assert.match(board.card("w-ds-1").querySelector(".worker-meta").textContent, /included in your plan · 5-hour limit · weekly limit 0%$/);
+});
+
+test("review steps read as one line each with their status and their reason", async () => {
+  const step = { stepIndex: 0, provider: "codex", model: "o3" };
+  const events = [
+    ["step_start", { ...step, effort: "high" }],
+    ["step_failed", { ...step, reason: "rate limit", durationMs: 10 }],
+    ["handoff", { ...step, reason: "no CLI is left" }],
+    ["finish", { state: "passed", verdict: "PASS", reason: null, durationMs: 10 }],
+    ["finish", { state: "issues", verdict: "ISSUES", reason: "two findings", durationMs: 10 }],
+    ["finish", { state: "blocked", verdict: null, reason: "no CLI found", durationMs: 10 }],
+    ["cancel", { reason: "stopped by the user" }],
+  ];
+  const { rows } = await showFeed(events.map(([type, data], i) => ({ seq: i + 1, ts: FEED_TS, type, data })));
   assert.deepEqual(rows().map((row) => lineOf(row)), [
     { summary: "Step 1 started · codex/o3", badge: "running" },
     { summary: "Step 1 failed · codex/o3 · rate limit", badge: "failed" },
-    { summary: "Review finished · PASS", badge: "ok" },
+    { summary: "Step 1 handed over · codex/o3 · no CLI is left", badge: null },
+    { summary: "Review finished · PASS", badge: "passed" },
+    { summary: "Review finished · ISSUES · two findings", badge: "issues" },
+    { summary: "Review finished · no CLI found", badge: "blocked" },
+    { summary: "Review cancelled · stopped by the user", badge: "cancelled" },
   ]);
+  assert.deepEqual(rows().map((row) => row.classList.contains("is-error")), [false, true, false, false, false, true, false]);
+});
+
+test("an event that the panel does not know shows its data in the line, cut, and all of it in the details", async () => {
+  const plan = { sessionUpdate: "plan", entries: [{ content: "<b>Read</b> " + "x".repeat(200), status: "pending" }] };
+  const { rows, document } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "info", data: plan },
+    { id: 2, seq: 2, ts: FEED_TS, type: "info", data: { event: "new_thing", size: 3 } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "later_type", data: [1, 2] },
+  ]);
+  const [first, ...others] = rows().map((row) => lineOf(row).summary);
+  assert.ok(first.startsWith('Info · {"sessionUpdate":"plan","entries":[{"content":"<b>Read</b> xxx'), first);
+  assert.ok(first.length <= 120 && first.endsWith("..."), first);
+  assert.deepEqual(others, ['New thing · {"event":"new_thing","size":3}', "Later type · [1,2]"]);
+  assert.deepEqual(JSON.parse(rows()[0].querySelector(".event-details").textContent), plan);
+  assert.equal(document.querySelectorAll("b").length, 0);
 });
 
 test("a structured title with markup shows as literal text in the line and the details", async () => {
@@ -2427,7 +2456,7 @@ test("a click on a header opens the card in place, a click on another closes the
   assert.deepEqual([openCards(panel), region.hidden, region.children.length], [["native:worker-w2"], true, 0]);
   assert.equal(cardOf(panel, "native:worker-w2").classList.contains("selected"), true);
   assert.match(cardOf(panel, "native:worker-w2").textContent, /on its way/, "not the feed of the other worker");
-  assert.doesNotMatch(cardOf(panel, "native:worker-w2").textContent, /Turn 1/);
+  assert.doesNotMatch(cardOf(panel, "native:worker-w2").textContent, /words of w-ds-1/);
   await panel.answer(detailOf("native:worker-w2", [messageEvent(1, "hello from w2")]));
   assert.match(cardOf(panel, "native:worker-w2").textContent, /hello from w2/);
 
@@ -2580,7 +2609,7 @@ test("a failure and a refused permission stand out with a mark and with words", 
   const { rows } = await showFeed([
     { id: 1, seq: 1, ts: FEED_TS, type: "error", data: { message: "it broke" } },
     { id: 2, seq: 2, ts: FEED_TS, type: "tool_call", data: { toolCallId: "t", title: "Bash", status: "failed" } },
-    { id: 3, seq: 3, ts: FEED_TS, type: "info", data: { event: "permission", kind: "shell", decision: "denied" } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "info", data: { event: "permission", kind: "shell", decision: "deny" } },
     { id: 4, seq: 4, ts: FEED_TS, type: "tool_call", data: { toolCallId: "u", title: "Read", status: "completed" } },
     messageEvent(5, "all good"),
   ]);
@@ -2734,4 +2763,27 @@ test("a removed folder without changes says that there are no changes, and a fai
   assert.ok(failed.diffText.startsWith(REMOVAL_ERROR));
   assert.doesNotMatch(failed.diffText, /Working folder removed/);
   assert.equal(failed.document.querySelector("[data-diff-file='src/parser.js']").tagName, "BUTTON");
+});
+
+test("a long title of a tool is cut before its path, so the name of the file stays", async () => {
+  const { summary } = await showToolLine({ title: "Edit " + "the parser ".repeat(20), rawInput: { file_path: "/repo/src/parser.js" } });
+  const [prefix, , file] = summary.querySelectorAll("span").map((node) => node.textContent);
+  assert.ok(prefix.length <= 62 && prefix.endsWith("... "), prefix);
+  assert.equal(file, "parser.js");
+  const rule = fs.readFileSync(PANEL_PATH, "utf8").match(/\.event-path-prefix \{([^}]*)\}/)[1];
+  assert.doesNotMatch(rule, /flex-shrink: 0/);
+  assert.match(rule, /text-overflow: ellipsis/);
+});
+
+test("the folder of a path is cut at its start: its text is isolated from the direction that puts the cut there", async () => {
+  const { summary } = await showToolLine({ rawInput: { file_path: "/repo/src/deep/parser.js" } });
+  assert.equal(summary.querySelector("bdi")?.textContent, "src/deep/");
+  assert.doesNotMatch(fs.readFileSync(PANEL_PATH, "utf8"), /unicode-bidi: plaintext/);
+});
+
+test("the working folder itself is a dot, also with a slash at its end", async () => {
+  for (const file_path of ["/repo", "/repo/"]) {
+    const { summary } = await showToolLine({ rawInput: { file_path }, cwd: "/repo" });
+    assert.equal(summary.textContent, "Read .", file_path);
+  }
 });
