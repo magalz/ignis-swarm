@@ -3042,8 +3042,9 @@
   }
 
   function targetAfterNote() {
-    if (selectedId !== null || hasNote()) return;
-    selectedId = firstTarget(getListedWorkers());
+    const listed = getListedWorkers();
+    if (hasNote() || listed.some((w) => w.id === selectedId)) return;
+    selectedId = firstTarget(listed);
     viewGeneration += 1;
     renderAll();
   }
@@ -3098,6 +3099,10 @@
     return String(id).startsWith("native:");
   }
 
+  function addName({ id, isConfirmed }, { workers }) {
+    if (isConfirmed && workers.some((w) => w && w.id === id && w.inConversation === false)) namedIds.add(id);
+  }
+
   function pruneNames(isOtherSwarm) {
     for (const id of [...namedIds]) {
       if (!hasWorkerIn(snapshot, id) || (isOtherSwarm && isNativeId(id))) namedIds.delete(id);
@@ -3110,7 +3115,7 @@
     const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== next.swarm?.id;
     const isTargetGone = selectedId !== null && !hasWorkerIn(next, selectedId);
     if (isHeldByUser() && (isTargetGone || isOtherSwarm)) {
-      if (request?.isConfirmed && !(isOtherSwarm && isNativeId(request.id))) namedIds.add(request.id);
+      if (request && !(isOtherSwarm && isNativeId(request.id))) addName(request, next);
       viewGeneration += 1;
       requestSnapshot({ userInitiated: true });
     } else {
@@ -3137,9 +3142,7 @@
       chosenSwarmId = null;
       if (getAllWorkers().some((w) => getWorkerSource(w) === "native" && w.inConversation === false)) isConversationOnly = false;
     }
-    for (const request of requests) {
-      if (request.isConfirmed) namedIds.add(request.id);
-    }
+    for (const request of requests) addName(request, snapshot);
     const opening = takeOpening();
     const isFirstOpening = opening !== null && !opening.isOpened;
     if (opening) {
