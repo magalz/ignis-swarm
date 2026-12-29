@@ -66,7 +66,7 @@ In local brief mode, `/swarm` workers do not see the brief, because worktrees ha
 ### 7. `SessionStart` notices
 The new notices keep ADR-010 §4: interactive main sessions only, fixed text, counts and the absolute CLI path, never project-file text. In a subfolder session their `.ignis-swarm/` paths start at that folder (ADR-010 §4).
 
-- **Project setup:** offered only when global onboarding is completed or skipped and `.ignis-swarm/project.json` is missing. While onboarding is pending, only the onboarding notice appears.
+- **Project setup:** *(ADR-075: offered after the user's request.)* offered only when global onboarding is completed or skipped and `.ignis-swarm/project.json` is missing. While onboarding is pending, only the onboarding notice appears.
 - **Stale brief:** `<n> key files changed since the brief was last checked`, with the count and the `status --json` command. File names are not printed.
 - **Local brief pointer:** `Read .ignis-swarm/project-brief.md before planning or editing.` shown only after the workspace has a `.git` entry and git confirms that nothing under `.ignis-swarm/` is tracked.
 - **Tracked state:** if git tracks any file under `.ignis-swarm/`, a static alert says the project state is ignored. If git fails inside a git repository, the tracked state is unknown: there is no brief pointer, and trackers are refused.

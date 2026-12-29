@@ -5,13 +5,13 @@ description: Interactive first-run setup and reconfiguration wizard for ignis-sw
 
 # Ignis Onboarding — First-Run Setup & Reconfiguration
 
-Run this wizard on first use (when `SessionStart` reports onboarding is pending) or whenever the user asks to configure/reconfigure `ignis-broker`, code intelligence, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill. The Ignis Workers panel has the same setup under Settings; the user may choose it.
+Run this wizard when the user accepts the setup offered after a result (`SessionStart` reports that it is pending), or whenever the user asks to configure/reconfigure `ignis-broker`, code intelligence, execution mode preferences, Phase 0 plan review, Phase 4 reviewer routing, update alerts, or opt-in workers on a model provider. Issue trackers and the backlog are set per project by the `ignis-project-setup` skill. The Ignis Workers panel has the same setup under Settings; the user may choose it.
 
 ## Step 0 — Find the broker CLI
 
 Every command below is `node "<broker-cli>" <command>`, where `<broker-cli>` is the absolute path to `scripts/ignis-broker.mjs`. `run-blind-review.mjs`, `run-acceptance-review.mjs`, and `run-plan-review.mjs` sit in the same folder; `<broker-cli-dir>` below means that folder.
 
-- Normal source: the `[ignis-swarm][First-Run Onboarding Required]` notice that `SessionStart` injected. It names the exact path (`node "<path>" onboarding --probe`); use that path. When it shows `<plugin-root>` instead, use the fallback below.
+- Normal source: the `[ignis-swarm][First-Run Setup Pending]` notice that `SessionStart` injected. It names the exact path (`node "<path>" onboarding --probe`); use that path. When it shows `<plugin-root>` instead, use the fallback below.
 - Fallback (reconfiguration, or no notice in context): this skill's folder is `<plugin-root>/skills/ignis-onboarding/`, so the CLI is `<this SKILL.md's folder>/../../scripts/ignis-broker.mjs`. Resolve it to an absolute path.
 
 Quote the path (it may contain spaces). Run the commands from the user's repository, or pass `--cwd <repo-dir>` where shown, because the probe looks for a repository-local config from the working directory.

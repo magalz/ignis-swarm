@@ -151,7 +151,7 @@ function buildProjectNotices(cwd, onboardingDone) {
   } else {
     if (onboardingDone && !hasProjectState) {
       notices.push(
-        `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Before the user's request, offer it: load skill ignis-project-setup (the user can choose now, later, or never for this project). Status: node "${PROJECT_CLI}" status --json${cwdSuffix}`
+        `[ignis-swarm][Project Setup] This project has no ignis-swarm setup. Do the user's request first; after its result, offer the setup once, in one sentence (now, later, or never for this project). Load skill ignis-project-setup only when the user answers now or never, or asks for the setup. Status: node "${PROJECT_CLI}" status --json${cwdSuffix}`
       );
     }
     if (fingerprintDiff) {
@@ -346,7 +346,9 @@ function buildOnboardingNotice(home) {
   const brokerCli = pluginScript("ignis-broker.mjs");
 
   return (
-    `[ignis-swarm][First-Run Onboarding Required] Load skill \`ignis-onboarding\` before starting the user's request (or let the user skip). ` +
+    "[ignis-swarm][First-Run Setup Pending] Do the user's request first, with the current settings: no setup question before its result. " +
+    `After the result, offer the setup once, in one sentence: \`/ignis-onboarding\`. If the user declines, run \`node "${brokerCli}" onboarding --skip\`. ` +
+    "Load skill `ignis-onboarding` only when the user asks for the setup or accepts it. When a review runs, say which reviewer did it. " +
     `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this path: \`${brokerCli}\`. ` +
     `Example: \`node "${brokerCli}" onboarding --probe\`. ` +
     `Discovered MCPs (redacted): ${mcpSummary}. Local CLIs: ${cliSummary}. ` +

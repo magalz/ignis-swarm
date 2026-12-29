@@ -1,11 +1,11 @@
 ---
 name: ignis-project-setup
-description: Use when SessionStart shows [ignis-swarm][Project Setup], or when the user asks to set up or reconfigure the project brief, the project's tracker or its backlog.
+description: Use when the user answers the setup offer of the [ignis-swarm][Project Setup] notice, or when the user asks to set up or reconfigure the project brief, the project's tracker or its backlog.
 ---
 
 # Ignis Project Setup — Brief, Tracker & Backlog
 
-Run this skill when `SessionStart` shows `[ignis-swarm][Project Setup]`, or when the user asks to set up or reconfigure the project brief, the project's tracker or its backlog. It drives `scripts/ignis-project.mjs`.
+Run this skill when the user answers the offer that the `[ignis-swarm][Project Setup]` notice of `SessionStart` asks for, or when the user asks to set up or reconfigure the project brief, the project's tracker or its backlog. The offer comes after the result of the user's request, never before it. It drives `scripts/ignis-project.mjs`.
 
 ## Step 0 — Find the CLI
 
@@ -32,7 +32,7 @@ Parse the JSON before doing or writing anything.
 
 ## Step 2 — Offer
 
-Ask now, later or never with `ask_question`.
+When the user already answered the offer, use that answer. Otherwise ask now, later or never with `ask_question`.
 
 - Now: continue with step 3.
 - Later: change nothing and resume the user's request. The offer comes back next session.
