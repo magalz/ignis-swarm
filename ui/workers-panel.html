@@ -1332,7 +1332,7 @@
   let snapshot = null;
   let selectedId = null;
   let openId = null;
-  let askedId = null;
+  let asked = null;
   let isOpenedByUser = false;
   let area = null;
   let cardCount = 0;
@@ -1341,6 +1341,7 @@
   let isConversationOnly = true;
   const namedIds = new Set();
   let activeSwarmId = null;
+  let chosenSwarmId = null;
   let snapshotInFlight = false;
   let viewGeneration = 0;
   let queuedSnapshotOpts = null;
@@ -1870,7 +1871,8 @@
   function getListedWorkers() {
     const all = getAllWorkers();
     if (!isConversationOnly || !snapshot || snapshot.conversation !== true) return all;
-    return all.filter((w) => w.inConversation !== false || namedIds.has(w.id));
+    const writtenToId = hasNote() ? selectedId : null;
+    return all.filter((w) => w.inConversation !== false || namedIds.has(w.id) || w.id === writtenToId);
   }
 
   function getFilteredWorkers() {
@@ -2177,7 +2179,7 @@
     const before = node.offsetTop;
     openId = openId === id ? null : id;
     isOpenedByUser = openId !== null;
-    askedId = null;
+    if (asked) asked.canOpen = false;
     selectedId = id;
     viewGeneration += 1;
     renderAll();
@@ -2979,7 +2981,7 @@
     if (!VALID_FILTERS.has(nextFilter)) return;
     activeSourceFilter = nextFilter;
     const filtered = getFilteredWorkers();
-    if (filtered.length > 0 && !filtered.some((w) => w.id === selectedId)) {
+    if (!hasNote() && filtered.length > 0 && !filtered.some((w) => w.id === selectedId)) {
       selectedId = filtered[0].id;
     }
     viewGeneration += 1;
@@ -2989,6 +2991,7 @@
 
   function setConversationOnly(isOnly) {
     isConversationOnly = isOnly;
+    chosenSwarmId = null;
     const listed = getListedWorkers();
     if (!listed.some((w) => w.id === selectedId)) selectedId = firstTarget(listed);
     viewGeneration += 1;
@@ -3014,29 +3017,51 @@
     return Array.isArray(next.workers) && next.workers.some((worker) => worker && worker.id === id);
   }
 
+  function hasNote() {
+    return elSteeringInput.value.trim() !== "";
+  }
+
   function isHeldByUser() {
     if (!getSelectedWorker()) return false;
-    return (openId !== null && isOpenedByUser) || elSteeringInput.value.trim() !== "";
+    return (openId !== null && isOpenedByUser) || hasNote();
   }
 
   function applyToolInput(args) {
-    const id = nonEmptyText(args.selectedId) || nonEmptyText(args.id);
-    if (id) namedIds.add(id);
-    if (isHeldByUser()) return;
-    const hasFilter = VALID_FILTERS.has(args.sourceFilter);
-    const swarmId = nonEmptyText(args.swarmId);
-    if (id) askedId = id;
-    if (hasFilter) activeSourceFilter = args.sourceFilter;
-    if (swarmId) activeSwarmId = swarmId;
-    if (id || hasFilter || swarmId) viewGeneration += 1;
+    asked = {
+      id: nonEmptyText(args.selectedId) || nonEmptyText(args.id),
+      sourceFilter: VALID_FILTERS.has(args.sourceFilter) ? args.sourceFilter : "",
+      swarmId: nonEmptyText(args.swarmId),
+      canOpen: !isHeldByUser(),
+      isConfirmed: false,
+      isOpened: false,
+    };
+    if (asked.canOpen && (asked.id || asked.sourceFilter || asked.swarmId)) viewGeneration += 1;
+  }
+
+  function confirmAsked(next) {
+    asked.isConfirmed = Boolean(asked.id) && next.selectedId === asked.id && hasWorkerIn(next, asked.id);
+    if (!asked.canOpen || isHeldByUser()) return;
+    if (asked.sourceFilter) activeSourceFilter = asked.sourceFilter;
+    if (asked.swarmId) activeSwarmId = chosenSwarmId = asked.swarmId;
+  }
+
+  function pruneNames(isOtherSwarm) {
+    for (const id of [...namedIds]) {
+      if (!hasWorkerIn(snapshot, id) || (isOtherSwarm && id.startsWith("native:"))) namedIds.delete(id);
+    }
   }
 
   function applyToolResult(next) {
+    if (asked) confirmAsked(next);
     const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== next.swarm?.id;
     const isTargetGone = !hasWorkerIn(next, selectedId) || (isOtherSwarm && String(selectedId).startsWith("native:"));
-    if (isTargetGone && isHeldByUser()) requestSnapshot({ userInitiated: true });
-    else applySnapshot(next);
-    askedId = null;
+    if (isTargetGone && isHeldByUser()) {
+      if (asked?.isConfirmed && !(isOtherSwarm && asked.id.startsWith("native:"))) namedIds.add(asked.id);
+      requestSnapshot({ userInitiated: true });
+    } else {
+      applySnapshot(next);
+    }
+    asked = null;
   }
 
   function applySnapshot(nextSnapshot, expectedGeneration) {
@@ -3045,22 +3070,31 @@
     const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== nextSnapshot.swarm?.id;
     if (isOtherSwarm && String(openId).startsWith("native:")) openId = null;
     snapshot = nextSnapshot.feed ? withWorkersView(nextSnapshot) : nextSnapshot;
-    const workers = getListedWorkers();
+    pruneNames(isOtherSwarm);
     if (snapshot.swarm && Array.isArray(snapshot.swarm.availableSwarms)) {
       if (activeSwarmId && !snapshot.swarm.availableSwarms.some((s) => s && s.id === activeSwarmId)) {
         activeSwarmId = snapshot.swarm.id || null;
       }
     }
-    const isWaiting = askedId !== null && !hasWorkerIn(snapshot, askedId);
+    if (chosenSwarmId !== null && snapshot.swarm?.id === chosenSwarmId) {
+      chosenSwarmId = null;
+      if (getAllWorkers().some((w) => getWorkerSource(w) === "native" && w.inConversation === false)) isConversationOnly = false;
+    }
+    if (asked?.isConfirmed) namedIds.add(asked.id);
+    const isAsking = Boolean(asked && asked.id && asked.canOpen);
+    const askedWorker = isAsking ? getAllWorkers().find((w) => w.id === asked.id) : null;
+    const isShowable = Boolean(askedWorker) && (asked.isConfirmed || askedWorker.inConversation !== false);
+    const isWaiting = isAsking && !isShowable;
     const isHeld = isHeldByUser();
-    const isOpening = askedId !== null && !isWaiting && !isHeld;
+    const isOpening = isShowable && !isHeld && (asked.isConfirmed || !asked.isOpened);
     if (isOpening) {
-      openId = askedId;
+      openId = asked.id;
       isOpenedByUser = false;
-      askedId = null;
+      asked.isOpened = true;
       viewGeneration += 1;
       if (!getFilteredWorkers().some((w) => w.id === openId)) activeSourceFilter = "all";
     }
+    const workers = getListedWorkers();
     if (!workers.some((w) => w.id === openId)) openId = null;
     const keptId = isWaiting || isHeld ? selectedId : null;
     const incomingSelectedId = openId || keptId || snapshot.selectedId || getSelectedIdFromDetail(snapshot.selected);
@@ -3083,6 +3117,7 @@
 
   function setSwarm(id) {
     activeSwarmId = id || null;
+    chosenSwarmId = activeSwarmId;
     viewGeneration += 1;
     requestSnapshot({ userInitiated: true });
   }
@@ -3289,7 +3324,8 @@
 
     if (msg.method === "ui/notifications/tool-result") {
       const params = msg.params;
-      if (params && params.structuredContent) applyToolResult(params.structuredContent);
+      if (params && params.structuredContent && params.isError !== true) applyToolResult(params.structuredContent);
+      else asked = null;
     }
   }
 
