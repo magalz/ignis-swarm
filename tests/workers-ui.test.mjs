@@ -2292,3 +2292,104 @@ test("plain text events keep the text body with Markdown link labels and get no 
   assert.equal(document.querySelectorAll("img").length, 0);
   assert.equal(document.querySelectorAll("b").length, 0);
 });
+
+async function showToolLine({ rawInput, title = "Read", cwd = "/repo/.worktrees/w-alpha", repoRoot = "/repo" }) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  Object.assign(snapshot.workers[0], { cwd, repoRoot });
+  snapshot.selected.events = [
+    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { toolCallId: "t-path", title, status: "completed", rawInput } },
+  ];
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  const row = panel.document.getElementById("pane-feed").querySelectorAll(".event-row")[0];
+  return { ...panel, row, summary: row.querySelector(".event-summary") };
+}
+
+test("shows a Windows worktree path relative to the worktree, with the filename intact", async () => {
+  const worktree = "C:\\Users\\magal\\.ignis-broker\\worktrees\\31438ab3a5301bce\\w1";
+  const { summary } = await showToolLine({
+    rawInput: { file_path: worktree + "\\ui\\workers-panel.html" },
+    cwd: worktree,
+    repoRoot: "C:\\Users\\magal\\repo",
+  });
+  assert.equal(summary.textContent, "Read ui/workers-panel.html");
+  assert.equal(summary.title, worktree + "\\ui\\workers-panel.html");
+});
+
+test("strips the longest matching base: a nested worktree inside repoRoot, and a POSIX repoRoot", async () => {
+  const nested = await showToolLine({
+    rawInput: { file_path: "/repo/.worktrees/w-alpha/src/x.js" },
+    cwd: "/repo/.worktrees/w-alpha",
+    repoRoot: "/repo",
+  });
+  assert.equal(nested.summary.textContent, "Read src/x.js");
+
+  const repoOnly = await showToolLine({ rawInput: { file_path: "/repo/src/parser.js" }, cwd: null });
+  assert.equal(repoOnly.summary.textContent, "Read src/parser.js");
+});
+
+test("does not strip a sibling folder that only shares the base name as a prefix", async () => {
+  const { summary } = await showToolLine({ rawInput: { file_path: "/repo-other/file.js" } });
+  assert.equal(summary.textContent, "Read /repo-other/file.js");
+});
+
+test("matches a Windows drive letter case-insensitively and keeps the sibling folder boundary", async () => {
+  const inside = await showToolLine({
+    rawInput: { file_path: "c:\\Repos\\app\\src\\a.mjs" },
+    cwd: "C:\\Repos\\app",
+    repoRoot: "C:\\Repos\\app",
+  });
+  assert.equal(inside.summary.textContent, "Read src/a.mjs");
+
+  const sibling = await showToolLine({
+    rawInput: { file_path: "c:\\Repos\\app-old\\a.mjs" },
+    cwd: "C:\\Repos\\app",
+    repoRoot: "C:\\Repos\\app",
+  });
+  assert.equal(sibling.summary.textContent, "Read c:/Repos/app-old/a.mjs");
+});
+
+test("shortens a long path from the beginning and keeps the filename, with the full path as tooltip", async () => {
+  const longDir = "d".repeat(70);
+  const full = "/repo/" + longDir + "/target-file.mjs";
+  const { summary } = await showToolLine({ rawInput: { file_path: full } });
+  assert.equal(summary.textContent, "Read .../target-file.mjs");
+  assert.equal(summary.title, full);
+
+  const withParent = await showToolLine({
+    rawInput: { file_path: "/repo/a-very-long-directory-name-number-one/another-quite-long-directory-name-two/target-file.mjs" },
+  });
+  assert.equal(withParent.summary.textContent, "Read .../another-quite-long-directory-name-two/target-file.mjs");
+  assert.ok(withParent.summary.textContent.endsWith("/target-file.mjs"));
+});
+
+test("puts the parts of a path in spans so the filename stays visible when the panel is narrow", async () => {
+  const { summary, row } = await showToolLine({ rawInput: { file_path: "/repo/src/parser.js" } });
+  assert.equal(summary.classList.contains("is-path"), true);
+  const parts = summary.querySelectorAll("span").map((node) => [node.className, node.textContent]);
+  assert.deepEqual(parts, [
+    ["event-path-prefix", "Read "],
+    ["event-path-dir", "src/"],
+    ["event-path-file", "parser.js"],
+  ]);
+  assert.equal(row.querySelector(".event-badge").textContent, "ok");
+});
+
+test("keeps the end of a long command or query, as before", async () => {
+  const command = "x".repeat(100);
+  const { summary } = await showToolLine({ title: "Run command", rawInput: { command } });
+  assert.equal(summary.textContent, "Run command " + "x".repeat(69) + "...");
+  assert.equal(summary.classList.contains("is-path"), false);
+
+  const query = await showToolLine({ title: "Search", rawInput: { query: "q".repeat(100) } });
+  assert.equal(query.summary.textContent, "Search " + "q".repeat(69) + "...");
+});
+
+test("shows markup in a file path as literal text", async () => {
+  const path = "/repo/<img src=x onerror=alert(1)><b>w</b>.mjs";
+  const { summary, document } = await showToolLine({ rawInput: { file_path: path } });
+  assert.equal(summary.textContent, "Read <img src=x onerror=alert(1)><b>w</b>.mjs");
+  assert.equal(summary.title, path);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.equal(document.querySelectorAll("b").length, 0);
+});

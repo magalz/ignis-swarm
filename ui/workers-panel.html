@@ -773,6 +773,32 @@
     text-overflow: ellipsis;
   }
 
+  .event-summary.is-path {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+  }
+
+  .event-summary .event-path-prefix {
+    flex-shrink: 0;
+  }
+
+  .event-summary .event-path-dir {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    direction: rtl;
+    text-align: left;
+    unicode-bidi: plaintext;
+  }
+
+  .event-summary .event-path-file {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
   .event-badge {
     flex-shrink: 0;
     font-size: 10px;
@@ -2144,27 +2170,83 @@
     return merged;
   }
 
-  function toolTarget(merged) {
-    const first = Array.isArray(merged.locations) && isRecord(merged.locations[0]) ? merged.locations[0] : {};
-    const raw = merged.rawInput || {};
-    const candidates = [first.path, merged.path, raw.file_path, raw.path, raw.pattern, raw.command, raw.query];
-    for (const candidate of candidates) {
-      const target = nonEmptyText(candidate);
-      if (target) return shortText(target, 72);
-    }
-    return "";
+  function normalizeSeparators(value) {
+    return String(value).replace(/\\/g, "/");
   }
 
-  function describeTool(payload, updates) {
+  function baseDirs(worker) {
+    if (!isRecord(worker)) return [];
+    return [worker.cwd, worker.repoRoot]
+      .map((base) => (typeof base === "string" ? normalizeSeparators(base.trim()).replace(/\/+$/, "") : ""))
+      .filter((base) => base !== "");
+  }
+
+  function relativeToolPath(rawPath, worker) {
+    const path = normalizeSeparators(rawPath);
+    const fold = /^[a-zA-Z]:\//.test(path) ? (value) => value.toLowerCase() : (value) => value;
+    const folded = fold(path);
+    let best = "";
+    for (const base of baseDirs(worker)) {
+      const foldedBase = fold(base);
+      const inside = folded === foldedBase || folded.startsWith(foldedBase + "/");
+      if (inside && base.length > best.length) best = base;
+    }
+    if (best === "") return path;
+    return path.length === best.length ? "." : path.slice(best.length + 1);
+  }
+
+  function shortPath(relPath, max = 64) {
+    if (relPath.length <= max) return relPath;
+    const parts = relPath.split("/");
+    const file = parts[parts.length - 1];
+    if (parts.length === 1) return "..." + file.slice(-(max - 3));
+    if ((".../" + file).length > max) {
+      return file.length <= max ? ".../" + file : "..." + file.slice(-(max - 3));
+    }
+    let tail = file;
+    for (let index = parts.length - 2; index >= 0; index -= 1) {
+      const candidate = parts[index] + "/" + tail;
+      if ((".../" + candidate).length > max) break;
+      tail = candidate;
+    }
+    return ".../" + tail;
+  }
+
+  function toolTarget(merged, worker) {
+    const first = Array.isArray(merged.locations) && isRecord(merged.locations[0]) ? merged.locations[0] : {};
+    const raw = merged.rawInput || {};
+    for (const candidate of [first.path, merged.path, raw.file_path, raw.path]) {
+      const target = nonEmptyText(candidate);
+      if (target) return { path: target };
+    }
+    for (const candidate of [raw.pattern, raw.command, raw.query]) {
+      const target = nonEmptyText(candidate);
+      if (target) return { text: shortText(target, 72) };
+    }
+    return null;
+  }
+
+  function describeTool(payload, updates, worker) {
     const updatePayloads = updates.map(eventPayload);
     const merged = mergeToolPayloads([payload, ...updatePayloads]);
     const name = merged.title || merged.tool || merged.kind || "Tool";
-    const target = toolTarget(merged);
-    return {
-      summary: target ? name + " " + target : name,
+    const target = toolTarget(merged, worker);
+    const described = {
+      summary: name,
       badge: statusBadge(merged.status),
       details: updates.length > 0 ? { call: payload, updates: updatePayloads } : payload,
     };
+    if (target && target.path !== undefined) {
+      const shown = shortPath(relativeToolPath(target.path, worker), 64);
+      const dirEnd = shown.lastIndexOf("/") + 1;
+      const prefix = name + " ";
+      described.summary = prefix + shown;
+      described.summaryParts = { prefix, dir: shown.slice(0, dirEnd), file: shown.slice(dirEnd) };
+      described.tooltip = target.path;
+    } else if (target) {
+      described.summary = name + " " + target.text;
+    }
+    return described;
   }
 
   function planQuotaParts(data) {
@@ -2256,9 +2338,9 @@
     return { summary: "Review cancelled", badge: statusBadge("cancelled") };
   }
 
-  function describeEvent(evt, payload, updates) {
+  function describeEvent(evt, payload, updates, worker) {
     const type = String(evt.type || "");
-    if ((type === "tool_call" || type === "tool_update") && isRecord(payload)) return describeTool(payload, updates);
+    if ((type === "tool_call" || type === "tool_update") && isRecord(payload)) return describeTool(payload, updates, worker);
     if (type === "info" && isRecord(payload) && typeof payload.event === "string") return describeInfo(payload);
     if (type === "usage" && isRecord(payload)) return describeUsage(payload);
     if (type === "turn_started" && isRecord(payload)) return describeTurn(payload);
@@ -2269,8 +2351,8 @@
     };
   }
 
-  function describeStructured(evt, payload, updates) {
-    const described = describeEvent(evt, payload, updates);
+  function describeStructured(evt, payload, updates, worker) {
+    const described = describeEvent(evt, payload, updates, worker);
     return { ...described, details: described.details ?? payload };
   }
 
@@ -2301,7 +2383,23 @@
 
     const summary = document.createElement("span");
     summary.className = "event-summary";
-    summary.textContent = shortText(described.summary, 120);
+    if (described.summaryParts) {
+      const parts = described.summaryParts;
+      summary.classList.add("is-path");
+      summary.title = described.tooltip;
+      for (const [className, text] of [
+        ["event-path-prefix", parts.prefix],
+        ["event-path-dir", parts.dir],
+        ["event-path-file", parts.file],
+      ]) {
+        const piece = document.createElement("span");
+        piece.className = className;
+        piece.textContent = text;
+        summary.appendChild(piece);
+      }
+    } else {
+      summary.textContent = shortText(described.summary, 120);
+    }
     action.appendChild(summary);
 
     if (described.badge) {
@@ -2333,7 +2431,7 @@
     row.appendChild(details);
   }
 
-  function renderFeedRow(item, workerKey) {
+  function renderFeedRow(item, workerKey, worker) {
     const evt = item.evt;
     const row = document.createElement("div");
     row.className = "event-row";
@@ -2367,7 +2465,7 @@
     }
 
     const itemKey = item.key || "evt:" + String(evt.id ?? evt.seq ?? item.index);
-    renderStructuredBody(row, describeStructured(evt, bodyValue, item.updates), workerKey + "\n" + itemKey);
+    renderStructuredBody(row, describeStructured(evt, bodyValue, item.updates, worker), workerKey + "\n" + itemKey);
     return row;
   }
 
@@ -2403,7 +2501,7 @@
 
     const workerKey = worker ? String(worker.id || "") : "";
     for (const item of buildFeedItems(events)) {
-      list.appendChild(renderFeedRow(item, workerKey));
+      list.appendChild(renderFeedRow(item, workerKey, worker));
     }
 
     elPaneFeed.appendChild(list);
