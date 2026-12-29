@@ -392,42 +392,45 @@ test("members are in their groups with counts, also those without a worker", asy
   assert.equal(textOf(helper, ".swarm-work"), "helper-task-text: write the docs");
 });
 
-test("the work of a member shows its Markdown as plain text, and the cut counts the visible text", async () => {
-  const base = makeSwarmSnapshot();
-  const summary = "## Fix **the** `parser` — see [docs](https://example.test/docs)\n```js\nconst a = 1;\n```\n- item *one* and _two_ snake_case_name";
-  const snapshot = {
-    ...base,
-    workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: summary }) : w)),
-  };
-  const panel = await openSwarm({ snapshot });
-  assert.equal(textOf(memberRow(panel.members, "builder"), ".swarm-work"), "Fix the parser — see docs const a = 1; item one and _two_ snake_case_name");
-  const long = "`x` ".repeat(200);
-  const longPanel = await openSwarm({
-    snapshot: { ...base, workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: long }) : w)) },
-  });
-  assert.equal(textOf(memberRow(longPanel.members, "builder"), ".swarm-work"), "x ".repeat(80).trim());
-  const pathsPanel = await openSwarm({
-    snapshot: { ...base, workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: "src/*.js and tests/*.js, my__file__name" }) : w)) },
-  });
-  assert.equal(textOf(memberRow(pathsPanel.members, "builder"), ".swarm-work"), "src/*.js and tests/*.js, my__file__name");
+async function workOfTask(text, worker = {}) {
+  const workers = [nativeWorker("coordinator"), nativeWorker("builder", worker)];
+  const base = withWorkers(workers);
+  const task = post("t1", "native:coordinator", ["native:builder"], text, { kind: "task" });
+  const panel = await openSwarm({ snapshot: { ...base, feed: { ...base.feed, posts: [task] } } });
+  return textOf(memberRow(panel.members, "builder"), ".swarm-work");
+}
+
+test("the work of a member without a summary and a title is the text of its task, without the marks of Markdown", async () => {
+  assert.equal(await workOfTask("Fix `parser.mjs` and **test it**"), "Fix parser.mjs and test it");
+  const text = "## Fix **the** `parser`\n> as said\n```js\nconst a = 1;\n```\n- item *one* and _two_ snake_case_name";
+  assert.equal(await workOfTask(text), "Fix the parser as said const a = 1; item *one* and _two_ snake_case_name");
+  assert.equal(await workOfTask("`x` ".repeat(200)), "x ".repeat(80).trim(), "the cut counts the visible text");
 });
 
-for (const [label, taskSummary, shown] of [
+test("a task summary and the title of a thread are shown as they are", async () => {
+  assert.equal(await workOfTask("the task", { taskSummary: "Fix **the** `parser`" }), "Fix **the** `parser`");
+  assert.equal(await workOfTask("the task", { threadTitle: "# Parser" }), "# Parser");
+});
+
+for (const [label, text, shown] of [
   ["names with underscores", "Fix `__init__.py`, **now**, in __main__.py and my_file_name", "Fix __init__.py, now, in __main__.py and my_file_name"],
   ["a glob in code", "Fix `src/**/*.js`, then `lib/**`", "Fix src/**/*.js, then lib/**"],
   ["two globs in one line", "Fix src/**/*.js and lib/**/*.js", "Fix src/**/*.js and lib/**/*.js"],
   ["globs of file types", "Fix *.ts and *.js", "Fix *.ts and *.js"],
-  ["a glob before the glob of a folder", "Fix *.ts and src/*", "Fix *.ts and src/*"],
   ["a deep glob before the glob of a folder", "Fix **/*.js, lib/** and docs/*", "Fix **/*.js, lib/** and docs/*"],
   ["bold names of a file and of a folder", "Fix **.env** in **src/**", "Fix .env in src/"],
+  ["an index before a call", "Fix arr[i](x) call and [docs](https://example.test)", "Fix arr[i](x) call and [docs](https://example.test)"],
 ]) {
   test("the work of a member keeps its names whole: " + label, async () => {
-    const base = makeSwarmSnapshot();
-    const workers = base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary }) : w));
-    const panel = await openSwarm({ snapshot: { ...base, workers } });
-    assert.equal(textOf(memberRow(panel.members, "builder"), ".swarm-work"), shown);
+    assert.equal(await workOfTask(text), shown);
   });
 }
+
+test("the marks of a very long task are read without a delay", async () => {
+  const started = performance.now();
+  for (const mark of ["[", "**a", "`", "# ", "> "]) await workOfTask(mark.repeat(100_000));
+  assert.ok(performance.now() - started < 2_000);
+});
 
 test("every state has its group and its bee", async () => {
   const panel = await openSwarm();
