@@ -18,10 +18,10 @@
 </p>
 
 <p align="center">
-  <img src="assets/swarm-graph.gif" alt="Replay of a real swarm: four workers and a coordinator, with arrows for who writes to whom" width="960" height="382" />
+  <img src="assets/swarm-graph.gif" alt="Replay of a real swarm: a coordinator, three workers and a reviewer, with arrows for who writes to whom" width="960" height="382" />
 </p>
 
-<p align="center"><em>The Graph tab, replaying a real run: three Gemini workers agree on their interfaces, then a Claude Code worker writes the docs.</em></p>
+<p align="center"><em>The Graph tab, replaying a real run: Gemini coordinates, three DeepSeek workers build, and Claude reviews.</em></p>
 
 ## Try It
 
@@ -49,7 +49,7 @@ To see a swarm, use the Antigravity app or the web interface of the CLI (`agy --
 - **Workers outside Antigravity, if you want them.** Use your own Claude plan, through the official `claude` CLI, or your own provider key. They are off by default. See [Worker providers](#worker-providers).
 
 <p align="center">
-  <img src="assets/swarm-members.png" alt="Members tab: a coordinator, three Gemini workers and one Claude Code worker, each with its model" width="960" height="384" />
+  <img src="assets/swarm-members.png" alt="Members tab: a Gemini coordinator, three DeepSeek workers and a Claude Code reviewer, each with its model" width="960" height="384" />
 </p>
 
 ---
