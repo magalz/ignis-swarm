@@ -1310,8 +1310,8 @@
     const limits = (quota.windows || []).map(({ name, used, resetsAt }) => {
       const reset = withResets && resetsAt ? new Date(resetsAt) : null;
       return (
-        (LIMIT_NAMES.get(name) || String(name).replaceAll("_", " ")) +
-        " " + Math.round(used * 100) + "%" +
+        (LIMIT_NAMES.get(name) ?? String(name).replace(/[\W_]+/g, " ").trim()) +
+        " " + Math.max(0, Math.round(used * 100)) + "%" +
         (reset && !Number.isNaN(reset.getTime()) ? ", resets " + reset.toLocaleString() : "")
       );
     });

@@ -1878,7 +1878,7 @@ function makePlanWorker(snapshot, planQuota) {
 for (const [label, planQuota, shown] of [
   ["no quota yet", null, ""],
   ["the use of each limit", planQuotaOf(), " · 5-hour limit 42% · weekly limit 10%"],
-  ["a limit of another name", planQuotaOf({ windows: [{ name: "seven_day_<b>big</b>", used: 1, resetsAt: null }] }), " · seven day <b>big</b> 100%"],
+  ["a limit of another name", planQuotaOf({ windows: [{ name: "seven_day_<b>big</b>", used: 1, resetsAt: null }] }), " · seven day b big b 100%"],
   ["extra usage", planQuotaOf({ extraUsage: true }), " · 5-hour limit 42% · weekly limit 10% · " + EXTRA_USAGE],
   ["extra usage without limits", planQuotaOf({ windows: [], extraUsage: true }), " · " + EXTRA_USAGE],
 ]) {
