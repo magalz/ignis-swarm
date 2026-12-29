@@ -391,7 +391,9 @@
   }
 
   .worker-card-head:focus-visible,
-  .worker-area .tab-btn:focus-visible {
+  .worker-area .tab-btn:focus-visible,
+  .feed-scroll:focus-visible,
+  .event-action:focus-visible {
     outline: 2px solid var(--ring-primary);
     outline-offset: -2px;
   }
@@ -403,8 +405,9 @@
   }
 
   .worker-card-top .worker-badges {
+    flex: 1 1 0;
     justify-content: flex-end;
-    margin-left: auto;
+    min-width: 0;
   }
 
   .worker-arrow {
@@ -423,12 +426,18 @@
   }
 
   .worker-id {
-    min-width: 0;
+    flex: 0 0 auto;
+    max-width: 45%;
     overflow-wrap: anywhere;
     font-family: var(--font-mono);
     font-weight: 700;
     font-size: 12px;
     color: var(--text-primary);
+  }
+
+  .worker-area {
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+    background: var(--bg-secondary);
   }
 
   .worker-area[hidden] {
@@ -569,9 +578,11 @@
   }
 
   .plan-use {
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-primary);
     font-size: 11px;
     color: var(--text-secondary);
-    margin-bottom: 8px;
   }
 
   .review-summary {
@@ -738,57 +749,136 @@
     text-align: center;
   }
 
-  .event-list {
-    display: flex;
+  #pane-feed {
+    position: relative;
     flex-direction: column;
-    gap: 6px;
+    padding: 0;
+    overflow: hidden;
   }
 
-  .event-row {
-    background: var(--bg-primary);
-    border: 1px solid var(--border-primary);
-    border-radius: var(--radius-sm);
-    padding: 6px 8px;
+  #pane-feed:not([hidden]) {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
   }
 
-  .event-head {
+  .feed-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .feed-jump {
+    position: absolute;
+    right: 18px;
+    bottom: 10px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    font-family: var(--font-mono);
-    font-size: 11px;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   }
 
-  .event-type {
-    color: var(--ignis-ember-start);
-    font-weight: 600;
+  .feed-jump::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    margin-top: -4px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+
+  .feed-new {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--ignis-ember-end);
+    color: #FFFFFF;
+    font-size: 10px;
+    line-height: 16px;
+  }
+
+  .feed-jump[hidden],
+  .feed-new[hidden],
+  .event-label[hidden],
+  .event-badge[hidden] {
+    display: none;
+  }
+
+  .event-row + .event-row {
+    margin-top: 8px;
+  }
+
+  .event-row.is-action + .event-row.is-action {
+    margin-top: 0;
+  }
+
+  .event-label {
+    display: block;
+    font-size: 11px;
+    color: var(--text-secondary);
   }
 
   .event-ts {
-    color: var(--text-tertiary);
+    flex-shrink: 0;
     font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-tertiary);
+  }
+
+  .event-row.is-text .event-ts {
+    float: right;
+    margin: 2px 0 0 8px;
   }
 
   .event-body {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--text-secondary);
-    white-space: pre-wrap;
-    word-break: break-word;
     margin: 0;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .event-row.is-quiet .event-body {
+    color: var(--text-secondary);
+  }
+
+  .event-row.is-error .event-label,
+  .event-row.is-error .event-body,
+  .event-row.is-error .event-action {
+    color: var(--state-error);
   }
 
   .event-action {
+    appearance: none;
     display: flex;
     align-items: center;
     gap: 6px;
+    width: 100%;
     min-width: 0;
+    padding: 2px 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-secondary);
     font-family: var(--font-mono);
     font-size: 11px;
+    line-height: 1.45;
+    text-align: left;
+  }
+
+  button.event-action {
+    cursor: pointer;
+  }
+
+  button.event-action:hover {
+    background: var(--bg-tertiary);
     color: var(--text-primary);
   }
 
@@ -808,6 +898,7 @@
 
   .event-summary .event-path-prefix {
     flex-shrink: 0;
+    white-space: pre;
   }
 
   .event-summary .event-path-dir {
@@ -857,36 +948,12 @@
     color: var(--text-tertiary);
   }
 
-  .event-toggle {
-    appearance: none;
-    flex-shrink: 0;
-    border: 1px solid var(--border-secondary);
-    background: var(--bg-secondary);
-    color: var(--text-secondary);
-    font-family: var(--font-ui);
-    font-size: 10px;
-    font-weight: 600;
-    padding: 1px 7px;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-  }
-
-  .event-toggle:hover {
-    border-color: var(--ignis-ember-border);
-    color: var(--text-primary);
-  }
-
-  .event-toggle:focus-visible {
-    outline: 2px solid var(--ring-primary);
-    outline-offset: 1px;
-  }
-
   .event-details {
     background: var(--bg-secondary);
     border: 1px solid var(--border-primary);
     border-radius: var(--radius-sm);
     padding: 6px 8px;
-    margin: 0;
+    margin: 2px 0 6px;
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-secondary);
@@ -1049,6 +1116,12 @@
     gap: 6px;
   }
 
+  @media (max-width: 760px) {
+    .worker-area-body {
+      max-height: max(240px, min(60vh, 520px, 100vh - 460px));
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .worker-card,
     .worker-card-head,
@@ -1205,6 +1278,8 @@
 
   const VIEWS = ["workers", "swarm", "settings"];
   const AREA_TABS = ["feed", "diff"];
+  const FEED_END_PX = 8;
+  const UNNAMED_EVENTS = ["", "message", "thought", "stdout"];
   const LIMIT_NAMES = new Map([
     ["five_hour", "5-hour limit"],
     ["seven_day", "weekly limit"],
@@ -1516,7 +1591,7 @@
         .map((part) => String(part).padStart(2, "0"))
         .join(":");
     }
-    return iso.slice(0, 19);
+    return iso.slice(iso.indexOf(" ") + 1).slice(0, 19);
   }
 
   function matchCodeSpans(text) {
@@ -2039,7 +2114,7 @@
       if (hadFocus) (card ? card.head : document.getElementById("workers-title")).focus({ preventScroll: true });
     }
     if (openId !== null && !area) {
-      area = workerArea(openId);
+      area = workerArea(getAllWorkers().find((worker) => worker.id === openId));
       cards.get(openId).holder.appendChild(area.node);
     }
   }
@@ -2056,7 +2131,8 @@
     }
     syncArea();
     const nodes = [...shown.keys()].map((id) => cards.get(id).node);
-    keepFocus(() => arrange(elRosterList, nodes.length > 0 ? nodes : [emptyState(emptyRosterText(getAllWorkers().length > 0))]));
+    const place = () => arrange(elRosterList, nodes.length > 0 ? nodes : [emptyState(emptyRosterText(getAllWorkers().length > 0))]);
+    keepFocus(() => (area ? area.keepScroll(place) : place()));
   }
 
   function reviewHead(worker, review) {
@@ -2417,121 +2493,209 @@
     return items;
   }
 
-  function renderStructuredBody(row, described, key) {
-    const action = document.createElement("div");
-    action.className = "event-action";
-
-    const summary = document.createElement("span");
-    summary.className = "event-summary";
-    if (described.summaryParts) {
-      const parts = described.summaryParts;
-      summary.classList.add("is-path");
-      summary.title = described.tooltip;
-      for (const [className, text] of [
-        ["event-path-prefix", parts.prefix],
-        ["event-path-dir", parts.dir],
-        ["event-path-file", parts.file],
-      ]) {
-        const piece = document.createElement("span");
-        piece.className = className;
-        piece.textContent = text;
-        summary.appendChild(piece);
-      }
-    } else {
-      summary.textContent = shortText(described.summary, 120);
-    }
-    action.appendChild(summary);
-
-    if (described.badge) {
-      const badge = document.createElement("span");
-      badge.className = "event-badge is-" + described.badge.kind;
-      badge.textContent = described.badge.text;
-      action.appendChild(badge);
-    }
-
-    const details = document.createElement("pre");
-    details.className = "event-details";
-    details.textContent = JSON.stringify(described.details, null, 2);
-
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "event-toggle";
-    const setOpen = (open) => {
-      details.hidden = !open;
-      toggle.setAttribute("aria-expanded", String(open));
-      toggle.textContent = open ? "Hide" : "Details";
-      if (open) expandedDetails.add(key);
-      else expandedDetails.delete(key);
-    };
-    setOpen(expandedDetails.has(key));
-    toggle.addEventListener("click", () => setOpen(details.hidden));
-    action.appendChild(toggle);
-
-    row.appendChild(action);
-    row.appendChild(details);
-  }
-
-  function renderFeedRow(item, worker, detailsKey) {
-    const evt = item.evt;
-    const row = document.createElement("div");
-    row.className = "event-row";
-
-    const head = document.createElement("div");
-    head.className = "event-head";
-
-    const typeEl = document.createElement("span");
-    typeEl.className = "event-type";
-    const evtLabel = evt.type ? String(evt.type) : evt.agent ? String(evt.agent) : "event";
-    typeEl.textContent = "#" + String(evt.id ?? evt.seq ?? "") + " " + evtLabel;
-    head.appendChild(typeEl);
-
-    const tsEl = document.createElement("span");
-    tsEl.className = "event-ts";
-    tsEl.textContent = shortTime(evt.ts || evt.time);
-    head.appendChild(tsEl);
-
-    row.appendChild(head);
-
-    const bodyValue = eventPayload(evt);
-    if (bodyValue === undefined || bodyValue === null || bodyValue === "") return row;
-
-    const text = eventText(bodyValue);
-    if (text !== null) {
-      const body = document.createElement("pre");
-      body.className = "event-body";
-      setAnswerText(body, text);
-      row.appendChild(body);
-      return row;
-    }
-
-    renderStructuredBody(row, describeStructured(evt, bodyValue, item.updates, worker), detailsKey);
-    return row;
-  }
-
-  function feedParts(keep, worker, selected) {
-    if (!selected) return [keep("no-feed", null, () => emptyState("The feed of this worker is on its way."))];
-    const review = getWorkerSource(worker) === "reviewer" && isRecord(selected.review) ? selected.review : null;
-    const events = Array.isArray(selected.events) ? selected.events : [];
-    const planText = planParts(worker, true).join(" · ");
-    const nodes = [
-      review && renderReviewerSection(keep, worker, review),
-      planText && keep("plan-use", planText, () => el("div", { className: "plan-use", text: planText })),
+  function summaryParts({ summary, summaryParts: parts }) {
+    if (!parts) return [document.createTextNode(shortText(summary, 120))];
+    return [
+      el("span", { className: "event-path-prefix", text: parts.prefix }),
+      el("span", { className: "event-path-dir", text: parts.dir }),
+      el("span", { className: "event-path-file", text: parts.file }),
     ];
-    if (events.length > 0) {
-      const list = keep("events", null, () => el("div", { className: "event-list" }));
+  }
+
+  function actionRow(canOpen, detailsKey) {
+    const summary = el("span", { className: "event-summary" });
+    const badge = el("span", { className: "event-badge" });
+    const time = el("time", { className: "event-ts" });
+    const line = canOpen
+      ? el("button", { className: "event-action", attrs: { type: "button" }, on: { click: () => setOpen(details.hidden) } }, [summary, badge, time])
+      : el("div", { className: "event-action" }, [summary, badge, time]);
+    const details = canOpen && el("pre", { className: "event-details" });
+    const node = el("div", { className: "event-row is-action" }, [line, details]);
+
+    function setOpen(isOpen) {
+      details.hidden = !isOpen;
+      line.setAttribute("aria-expanded", String(isOpen));
+      if (isOpen) expandedDetails.add(detailsKey);
+      else expandedDetails.delete(detailsKey);
+    }
+
+    function update({ evt, updates }, worker) {
+      const described = describeStructured(evt, eventPayload(evt), updates, worker);
+      node.classList.toggle("is-error", described.badge?.kind === "error");
+      summary.classList.toggle("is-path", Boolean(described.summaryParts));
+      summary.title = described.tooltip || "";
+      summary.replaceChildren(...summaryParts(described));
+      badge.hidden = !described.badge;
+      badge.className = "event-badge" + (described.badge ? " is-" + described.badge.kind : "");
+      put(badge, described.badge ? described.badge.text : "");
+      put(time, shortTime(evt.ts || evt.time));
+      if (details) put(details, JSON.stringify(described.details, null, 2));
+    }
+
+    if (canOpen) setOpen(expandedDetails.has(detailsKey));
+    return { node, update };
+  }
+
+  function speakerOf(evt, worker) {
+    const agent = nonEmptyText(evt.agent);
+    if (agent && "native:" + agent !== worker.id) return agent;
+    const type = String(evt.type || "");
+    return UNNAMED_EVENTS.includes(type) ? "" : capitalize(type.replace(/_/g, " "));
+  }
+
+  function textRow() {
+    const time = el("time", { className: "event-ts" });
+    const label = el("strong", { className: "event-label" });
+    const body = el("p", { className: "event-body" });
+    const node = el("div", { className: "event-row is-text" }, [time, label, body]);
+    let shownText = null;
+
+    function update({ evt }, worker) {
+      const text = eventText(eventPayload(evt));
+      const speaker = speakerOf(evt, worker);
+      node.classList.toggle("is-error", evt.type === "error");
+      node.classList.toggle("is-quiet", evt.type === "thought");
+      put(time, shortTime(evt.ts || evt.time));
+      time.title = String(evt.ts || evt.time || "");
+      label.hidden = !speaker;
+      put(label, speaker);
+      if (shownText === text) return;
+      shownText = text;
+      body.replaceChildren();
+      setAnswerText(body, text);
+    }
+
+    return { node, update };
+  }
+
+  function rowKind({ evt }) {
+    const payload = eventPayload(evt);
+    if (payload === undefined || payload === null || payload === "") return "line";
+    return eventText(payload) === null ? "action" : "text";
+  }
+
+  function feedList(worker) {
+    const node = el("div", { className: "event-list" });
+    const rows = new Map();
+
+    function makeRow(key, kind) {
+      return { kind, look: null, ...(kind === "text" ? textRow() : actionRow(kind === "action", worker.id + "\n" + key)) };
+    }
+
+    function update(events, { cwd, repoRoot }) {
+      const nodes = [];
       const keys = new Set();
-      const rows = buildFeedItems(events).map((item) => {
+      const changed = new Set();
+      let hasChange = false;
+      for (const item of buildFeedItems(events)) {
         let key = item.key || "evt:" + String(item.evt.id ?? item.evt.seq ?? item.index);
         while (keys.has(key)) key += "+";
         keys.add(key);
-        return keep(key, [item.evt, item.updates, worker.cwd, worker.repoRoot], () => renderFeedRow(item, worker, worker.id + "\n" + key));
-      });
-      arrange(list, rows);
-      nodes.push(list);
-    } else if (!review) {
-      nodes.push(keep("no-events", null, () => emptyState("No events recorded yet.")));
+        const kind = rowKind(item);
+        const isNew = rows.get(key)?.kind !== kind;
+        if (isNew) rows.set(key, makeRow(key, kind));
+        const row = rows.get(key);
+        const look = JSON.stringify([item.evt, item.updates, cwd, repoRoot]);
+        if (row.look !== look) {
+          row.look = look;
+          row.update(item, { id: worker.id, cwd, repoRoot });
+          hasChange = true;
+          if (isNew || kind === "text") changed.add(key);
+        }
+        nodes.push(row.node);
+      }
+      for (const key of [...rows.keys()]) {
+        if (!keys.has(key)) rows.delete(key);
+      }
+      arrange(node, nodes);
+      return { keys, changed, hasChange };
     }
-    return nodes.filter(Boolean);
+
+    return { node, update };
+  }
+
+  function feedView(pane, worker, isShown) {
+    const keep = keptParts();
+    const list = feedList(worker);
+    const plan = el("div", { className: "plan-use" });
+    const scroller = el("div", {
+      className: "feed-scroll",
+      attrs: { tabindex: "0", role: "group", "aria-label": "Live feed" },
+      on: { scroll: handleScroll },
+    });
+    const count = el("span", { className: "feed-new" });
+    const jump = el("button", { className: "btn feed-jump", attrs: { type: "button" }, on: { click: jumpToNewest } }, [count]);
+    let isFollowing = true;
+    let isAway = true;
+    let lastTop = 0;
+    let unseen = new Set();
+
+    function paintJump() {
+      const label = "Go to the newest" + (unseen.size > 0 ? ", " + String(unseen.size) + " new" : "");
+      jump.hidden = isFollowing;
+      jump.title = label;
+      jump.setAttribute("aria-label", label);
+      count.hidden = unseen.size === 0;
+      put(count, String(unseen.size));
+    }
+
+    function scrollToEnd() {
+      scroller.scrollTop = scroller.scrollHeight;
+      lastTop = scroller.scrollTop;
+    }
+
+    function goToNewest() {
+      isFollowing = true;
+      unseen.clear();
+      paintJump();
+      scrollToEnd();
+    }
+
+    function jumpToNewest() {
+      goToNewest();
+      scroller.focus({ preventScroll: true });
+    }
+
+    function handleScroll() {
+      if (!isShown() || isAway) return;
+      const { scrollTop, scrollHeight, clientHeight } = scroller;
+      const isAtEnd = scrollHeight - scrollTop - clientHeight <= FEED_END_PX;
+      if (scrollTop < lastTop && !isAtEnd) isFollowing = false;
+      else if (scrollTop > lastTop && isAtEnd && !isFollowing) goToNewest();
+      lastTop = scrollTop;
+      paintJump();
+    }
+
+    function settle(hasChange) {
+      if (!isShown()) {
+        isAway = true;
+        return;
+      }
+      if (isFollowing && (hasChange || isAway)) scrollToEnd();
+      else if (isAway) scroller.scrollTop = lastTop;
+      isAway = false;
+    }
+
+    function parts(next, selected, events) {
+      const review = getWorkerSource(next) === "reviewer" && isRecord(selected?.review) ? selected.review : null;
+      const emptyText = selected ? "No events recorded yet." : "The feed of this worker is on its way.";
+      if (events.length > 0) return [review && renderReviewerSection(keep, next, review), list.node];
+      return [review ? renderReviewerSection(keep, next, review) : keep("empty", emptyText, () => emptyState(emptyText))];
+    }
+
+    function update(next, selected) {
+      const events = Array.isArray(selected?.events) ? selected.events : [];
+      const planText = planParts(next, true).join(" · ");
+      const { keys, changed, hasChange } = list.update(events, next);
+      if (!isFollowing) unseen = new Set([...unseen, ...changed].filter((key) => keys.has(key)));
+      put(plan, planText);
+      arrange(pane, [planText && plan, scroller, jump].filter(Boolean));
+      arrange(scroller, parts(next, selected, events).filter(Boolean));
+      paintJump();
+      settle(hasChange);
+    }
+
+    return { scroller, update, settle };
   }
 
   function openDiffFile(worker, filePath) {
@@ -2632,8 +2796,8 @@
     ].filter(Boolean);
   }
 
-  function workerArea(id) {
-    const keepFeed = keptParts();
+  function workerArea(worker) {
+    const { id } = worker;
     const keepDiff = keptParts();
     let activeTab = "feed";
     let shown = null;
@@ -2645,12 +2809,13 @@
         attrs: { type: "button", id: "tab-" + name, role: "tab", "aria-controls": "pane-" + name },
         on: { click: () => selectTab(name), keydown: moveTab },
       });
-    const pane = (name) =>
-      el("div", { className: "tab-pane", attrs: { id: "pane-" + name, role: "tabpanel", "aria-labelledby": "tab-" + name, tabindex: "0" } });
+    const pane = (name) => el("div", { className: "tab-pane", attrs: { id: "pane-" + name, role: "tabpanel", "aria-labelledby": "tab-" + name } });
     const tabs = { feed: tab("feed", "Live Feed"), diff: tab("diff", "Diff") };
     const panes = { feed: pane("feed"), diff: pane("diff") };
     const tabList = el("div", { className: "tabs", attrs: { role: "tablist", "aria-label": "Worker details" } }, Object.values(tabs));
     const node = el("div", { className: "worker-area-body" }, [el("div", { className: "tab-bar" }, [tabList]), ...Object.values(panes)]);
+    const feed = feedView(panes.feed, worker, () => activeTab === "feed" && activeView === "workers");
+    const scrollers = [feed.scroller, panes.diff];
 
     function selectTab(name) {
       activeTab = name;
@@ -2661,6 +2826,7 @@
         tabs[other].setAttribute("tabindex", isActive ? "0" : "-1");
         panes[other].hidden = !isActive;
       }
+      feed.settle(false);
     }
 
     function moveTab(event) {
@@ -2673,16 +2839,25 @@
       tabs[activeTab].focus();
     }
 
-    function update(worker, selected) {
+    function keepScroll(change) {
+      const tops = scrollers.map((scroller) => scroller.scrollTop);
+      change();
+      scrollers.forEach((scroller, i) => {
+        if (scroller.scrollTop !== tops[i]) scroller.scrollTop = tops[i];
+      });
+    }
+
+    function update(next, selected) {
       shown = selected || shown;
       const count = shown && shown.diff && Array.isArray(shown.diff.files) ? shown.diff.files.length : 0;
       put(tabs.diff, count > 0 ? "Diff (" + String(count) + ")" : "Diff");
-      arrange(panes.feed, feedParts(keepFeed, worker, shown));
-      arrange(panes.diff, diffParts(keepDiff, worker, shown));
+      feed.update(next, shown);
+      arrange(panes.diff, diffParts(keepDiff, next, shown));
     }
 
+    panes.diff.setAttribute("tabindex", "0");
     selectTab("feed");
-    return { id, node, update };
+    return { id, node, update, keepScroll };
   }
 
   function renderDetails() {
