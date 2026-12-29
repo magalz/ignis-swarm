@@ -88,7 +88,7 @@ node <plugin-root>/scripts/ignis-update.mjs check
 node <plugin-root>/scripts/ignis-update.mjs install
 ```
 
-When a new version is out, the agent offers four choices at the end of its turn: **Install now**, **Remind me tomorrow**, **Skip this version** or **Disable update alerts**. When the agent runs the install, you are asked to confirm. In your own terminal, it starts at once. To update from a version before v2.2.2, or when the plugin folder is locked, close Antigravity and run the install command above from a terminal outside the plugin folder. Details: [Updating](docs/REFERENCE.md#updating).
+When a new version is out, the agent offers four choices at the end of its turn: **Install now**, **Remind me tomorrow**, **Skip this version** or **Disable update alerts**. When the agent runs the install, you are asked to confirm. In your own terminal, it starts at once. To update from a version before v2.2.2, or when the plugin folder is locked, close Antigravity and run `agy plugin install https://github.com/magalz/ignis-swarm` from a terminal outside the plugin folder. Details: [Updating](docs/REFERENCE.md#updating).
 
 ---
 
@@ -124,7 +124,7 @@ More: [first-run setup](docs/REFERENCE.md#first-run-setup-ignis-onboarding) and 
 
 | Step | Command you type | What happens |
 | :--- | :--- | :--- |
-| **1. Plan** | `/plan <feature or slice goal>` | Sizes the request, chooses how to run it (`Solo`, `/swarm`, `/boost`, `/teamwork`) and writes the plan for your approval, with an optional review by another model. After you approve, it saves the plan and the briefs in `.ignis-swarm/active/`. For a large request written without `/plan`, the agent suggests it in one sentence and waits; a small one goes straight to the work. |
+| **1. Plan** | `/plan <feature or slice goal>` | Sizes the request, chooses how to run it (`Solo`, `/swarm`, `/boost`, `/teamwork`) and writes the plan for your approval, with an optional review by another model. After you approve, it saves the plan in `.ignis-swarm/active/`, with a brief for each `/swarm` task. A small `Solo` task saves nothing. For a large request written without `/plan`, the agent suggests it in one sentence and waits; a small one goes straight to the work. |
 | **2. Compact** | Run `/compact` via the slash menu with the slim `Preserve: ...` pointer payload *(from Phase 0)* | Compacts the conversation cleanly while pointing to `.ignis-swarm/active/manifest.json`, real branch, `baseSha`, and tracker IDs. |
 | **3. Execute** | Run `/swarm` *(or `/boost`, `/teamwork`, or continue in `Solo`)* via the slash menu with the payload-only launch block | Executes the approved plan natively in the chosen mode. For `/swarm`, loads `ignis-swarm` to read pre-baked briefs from `.ignis-swarm/active/`, dispatch waves, verify each task, write ADRs/BDRs, refresh the project brief, run the 3-lens final audit, and archive `.ignis-swarm/active/`. |
 
