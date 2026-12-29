@@ -88,18 +88,18 @@ node <plugin-root>/scripts/ignis-update.mjs check
 node <plugin-root>/scripts/ignis-update.mjs install
 ```
 
-When a new version is out, the agent offers four choices at the end of its turn: **Install now**, **Remind me tomorrow**, **Skip this version** or **Disable update alerts**. An install always asks you to confirm. To update from a version before v2.2.2, or when the plugin folder is locked, close Antigravity and run the install command above from a terminal outside the plugin folder. Details: [Updating](docs/REFERENCE.md#updating).
+When a new version is out, the agent offers four choices at the end of its turn: **Install now**, **Remind me tomorrow**, **Skip this version** or **Disable update alerts**. When the agent runs the install, you are asked to confirm. In your own terminal, it starts at once. To update from a version before v2.2.2, or when the plugin folder is locked, close Antigravity and run the install command above from a terminal outside the plugin folder. Details: [Updating](docs/REFERENCE.md#updating).
 
 ---
 
 ## How It Works
 
-The plugin does not rely on a model that remembers every rule. It uses mechanisms that run each time:
+Skills tell the agent how to do each step. Hooks run each time and check some of the rules:
 
 - **Plan.** `/plan` classifies the request, chooses how to run it (`Solo`, `/swarm`, `/boost` or `/teamwork`) and writes the acceptance criteria. For a `/swarm`, it freezes the shared contracts and gives each task its own files.
 - **Build.** Each worker gets a brief and starts with a failing test. A verifier checks each task.
 - **Record.** Each technical decision or business rule gets one file in `docs/adr/` or `docs/bdr/`. A hook stops the turn when one is missing from the index.
-- **Review.** One reviewer sees only the diff. Another compares the result with the plan, the tests and the decisions. You choose the models and what runs when one fails.
+- **Review.** One reviewer is given only the diff. Another compares the result with the plan, the tests and the decisions. You choose the models and what runs when one fails.
 - **Close.** The plan is archived, and the agent offers a summary to continue from.
 
 More: [How it works](docs/REFERENCE.md#how-it-works) and [the 5-phase workflow](docs/REFERENCE.md#the-5-phase-workflow).
@@ -124,7 +124,7 @@ More: [first-run setup](docs/REFERENCE.md#first-run-setup-ignis-onboarding) and 
 
 | Step | Command you type | What happens |
 | :--- | :--- | :--- |
-| **1. Plan** | `/plan <feature or slice goal>` | Loads `ignis-plan` (Phase 0): silent three-archetype triage plus the `Split Gate`, early mode selection (`Solo`, `/swarm`, `/boost`, `/teamwork`), YAGNI gate, frozen contracts, optional 1-pass `run-plan-review.mjs`, and post-approval Phase 0.5 `.ignis-swarm/active/` creation via `ignis-workspace.mjs prepare`. For a large request written without `/plan`, the agent suggests it in one sentence and waits; a small one goes straight to the work. |
+| **1. Plan** | `/plan <feature or slice goal>` | Sizes the request, chooses how to run it (`Solo`, `/swarm`, `/boost`, `/teamwork`) and writes the plan for your approval, with an optional review by another model. After you approve, it saves the plan and the briefs in `.ignis-swarm/active/`. For a large request written without `/plan`, the agent suggests it in one sentence and waits; a small one goes straight to the work. |
 | **2. Compact** | Run `/compact` via the slash menu with the slim `Preserve: ...` pointer payload *(from Phase 0)* | Compacts the conversation cleanly while pointing to `.ignis-swarm/active/manifest.json`, real branch, `baseSha`, and tracker IDs. |
 | **3. Execute** | Run `/swarm` *(or `/boost`, `/teamwork`, or continue in `Solo`)* via the slash menu with the payload-only launch block | Executes the approved plan natively in the chosen mode. For `/swarm`, loads `ignis-swarm` to read pre-baked briefs from `.ignis-swarm/active/`, dispatch waves, verify each task, write ADRs/BDRs, refresh the project brief, run the 3-lens final audit, and archive `.ignis-swarm/active/`. |
 
@@ -164,18 +164,18 @@ These skills trigger automatically during `/plan` and `/swarm`, and also work st
 
 ## Worker Providers
 
-Plugin workers run beside the native `/swarm` workers, on a model that you pay for yourself. They are off by default. Turn them on in the Settings tab of the panel or in `/ignis-onboarding`.
+Plugin workers run beside the native `/swarm` workers, on a model that you pay for yourself. They are off by default. Turn them on in the Settings tab of the panel or in `/ignis-onboarding`. All the tests in this table were on Windows.
 
 | Provider | What you need | What was tested |
 | :--- | :--- | :--- |
-| Claude Code (`claude-code`) | A Claude plan and your own `claude` program, 2.1.358 or newer. No key. | Real workers, on Windows |
+| Claude Code (`claude-code`) | A Claude plan and your own `claude` program, 2.1.358 or newer. No key. | Real workers |
 | DeepSeek (`deepseek`) | A key and balance | Real workers |
 | Command Code (`commandcode`) | A key and a plan with API access | Real workers and reviews |
 | OpenRouter (`openrouter`) | A key and credit | The model list and the refusal of a wrong key only |
 | OpenCode (`opencode`) | A key and balance | The address, the model list and the key check only |
 | Anthropic (`anthropic`) | A key and credit | Not tested with a real account |
 
-Type a key in the panel or in a terminal of your own, never in a chat. Then ask the agent for a worker, for example: "Start a plugin worker on DeepSeek for this task". A provider with a key can also do the plan, blind and acceptance reviews. Paid use beyond the limits of a Claude plan (`workers.allowExtraUsage`) is off by default.
+Type a key in the panel or in a terminal of your own, never in a chat. Then ask the agent for a worker, for example: "Start a plugin worker on DeepSeek for this task". A provider with a key can also review the plan, the diff and the result. For Claude Code workers, paid use beyond the limits of your plan (`workers.allowExtraUsage`) is off by default.
 
 More: [commands, models and limits](docs/REFERENCE.md#worker-providers) and [the panel](docs/REFERENCE.md#unified-ignis-workers-mission-control--opt-in-plugin-workers).
 
@@ -184,16 +184,16 @@ More: [commands, models and limits](docs/REFERENCE.md#worker-providers) and [the
 The plugin is free (MIT). What you pay depends on where the work runs:
 
 - **Antigravity.** Native `/swarm` workers and `agy` reviews use the quota of your Antigravity sign-in.
-- **Claude Code workers.** They use your Claude plan and stop at its limits, unless you turn on **Allow extra usage** in the panel.
-- **Workers and reviews on a key.** The provider bills you. The panel shows `Est. USD`, an estimate and not an invoice, or `no estimate` when the price is not known.
+- **Claude Code workers.** They use your Claude plan. With **Allow extra usage** off (the default), a worker stops when Claude Code reports extra usage, so the first request over the limit can still be billed. This switch does not cover `claude` reviews.
+- **Workers and reviews on a key.** The provider bills you. The panel shows `Est. USD`, an estimate and not an invoice, or `no estimate` when the price is not known. DeepSeek costs double at peak hours. The check of an OpenCode or Command Code key sends one small request, which may be billed.
 - **`claude` and `codex` reviews.** They run your own CLI on your plan, but a key in your environment is used first, and you pay for that. The panel names the variable. **Use my plan only**, in Settings, prevents it.
 
 ## Security
 
-- The plugin runs on your computer: hooks, a local MCP broker on `127.0.0.1` and the programs that you choose. It has no telemetry and no npm dependencies.
-- Hooks block `--no-verify`, a plain force-push to `main` or `master`, `git reset --hard` and the deletion of root folders. They ask before other force-pushes and `git clean -f`. This is a guard, not a sandbox.
+- The plugin runs on your computer: hooks, a local MCP broker on `127.0.0.1` and the programs that you choose. It has no telemetry and no npm dependencies. Workers and reviewers send code to the model provider that you choose.
+- Hooks block `--no-verify`, a plain force-push that names `main` or `master`, `git reset --hard` and the deletion of the root or home folder. They ask before other force-pushes and `git clean -f`. This is a guard, not a sandbox.
 - A broker config that comes with a repository is ignored until you review and trust it.
-- Keys are saved in `~/.ignis-broker/.env` and each one goes only to its own provider.
+- Provider keys are saved as plain text in `~/.ignis-broker/.env`, and each one goes only to its own provider.
 
 [SECURITY.md](SECURITY.md) has the limits of each protection and explains [what code scanners report](SECURITY.md#what-code-scanners-report).
 
@@ -201,7 +201,7 @@ The plugin is free (MIT). What you pay depends on where the work runs:
 
 - **[MCP broker](docs/REFERENCE.md#resilient-mcp-broker-ignis-swarm_broker).** Your MCP servers behind four small tools, with automatic reconnection. It keeps long outputs out of the conversation.
 - **[Code intelligence](docs/REFERENCE.md#code-intelligence).** Agents can ask a language server where a function is defined and used. Off by default; the plugin installs nothing.
-- **[Five lifecycle hooks](docs/REFERENCE.md#automatic-lifecycle-hooks-hooksjson).** They keep the reviews on the chain you chose, log the tool calls, suggest `/compact` in time, and stop a turn that leaves skipped tests or unindexed decisions.
+- **[Five lifecycle hooks](docs/REFERENCE.md#automatic-lifecycle-hooks-hooksjson).** They keep the reviews on the chain you chose, log file edits and commands, suggest `/compact` in time, and stop a turn that leaves skipped tests or unindexed decisions.
 
 ---
 

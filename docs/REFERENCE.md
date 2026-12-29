@@ -15,6 +15,8 @@ The details behind the [README](../README.md): each part of the plugin, its sett
 
 ## Updating
 
+Update checks are off by default. The [README](../README.md#updating--opt-in-update-alerts) shows how to turn them on.
+
 When enabled, `SessionStart` checks for newer stable releases at most once every 24 hours via a bounded, rate-limit-free `HEAD` redirect check. When an update is available, the agent presents 4 choices at the end of its turn (**Install now**, **Remind me tomorrow**, **Skip this version**, or **Disable update alerts**). `install` stops the local broker daemon first, detects Antigravity Marketplace installs (`ignis-swarm@<source>`) or falls back to GitHub, refuses to overwrite symlinks and git checkouts with local work (a clean clone of this repository, which is what `agy plugin install` leaves, is fine), and requires explicit confirmation via `PreToolUse`. From v2.2.2 on, the update also works on Windows while Antigravity is open. To update from a version before v2.2.2, close Antigravity and run `agy plugin install https://github.com/magalz/ignis-swarm` once, from a terminal outside the plugin folder. Do the same if the folder is still locked. Set `IGNIS_DISABLE_UPDATE_CHECK=1` to suppress all checks regardless of config.
 
 ## How It Works

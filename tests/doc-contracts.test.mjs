@@ -629,7 +629,7 @@ test("launch payloads are defined in one file only", () => {
     }
   };
   for (const dir of ["skills", "rules", "agents"]) collectMarkdown(dir);
-  markdownFiles.push("README.md");
+  markdownFiles.push("README.md", path.join("docs", "REFERENCE.md"));
 
   const modeAdaptationPath = path.join("skills", "ignis-plan", "references", "mode-adaptation.md");
   const filesWithPayloads = [];
