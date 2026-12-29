@@ -91,21 +91,13 @@
     return steps.length > 0 && steps.every(({ provider, model }) => model || (REVIEW_CLIS.includes(provider) && model !== undefined));
   }
 
-  function olderPlanStepsOf(reviewSteps) {
-    return reviewSteps.map((step) => (step.provider === "claude" ? { ...step, effort: DEFAULT_CLAUDE_EFFORT } : step));
-  }
-
-  function isSamePlan(planSteps, reviewSteps) {
-    const saved = JSON.stringify(planSteps);
-    return planSteps.length > 0 && [reviewSteps, olderPlanStepsOf(reviewSteps)].some((steps) => JSON.stringify(steps) === saved);
-  }
-
   function savedAnswers({ completed, workers, reviewRouting, planReview, executionModes, updateAlerts }) {
     if (!completed) return { review: { own: [], picks: {} }, plan: { own: [] } };
     const reviewSteps = reviewRouting.fallbackChain ?? [];
     const planSteps = planReview.fallbackChain ?? [];
+    const isSame = planSteps.length > 0 && JSON.stringify(planSteps) === JSON.stringify(reviewSteps);
     const provider = providerOf(workers.provider)?.id;
-    const planKinds = { disabled: "disabled", native_subagent: "native_subagent", chain: isSamePlan(planSteps, reviewSteps) ? "same" : "own" };
+    const planKinds = { disabled: "disabled", native_subagent: "native_subagent", chain: isSame ? "same" : "own" };
     return {
       workers: workers.enabled,
       provider,
