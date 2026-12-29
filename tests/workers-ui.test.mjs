@@ -2510,10 +2510,197 @@ test("a card that a tool call opens comes into view once, and a poll does not sc
   assert.equal(panel.scrolled.length, 1);
 });
 
-test("an open card has its full height from the start, so its feed does not grow behind the bottom bar", () => {
-  const rules = [...fs.readFileSync(PANEL_PATH, "utf8").matchAll(/\.worker-area-body \{([^}]*)\}/g)].map((match) => match[1]);
-  assert.equal(rules.length, 2);
-  for (const rule of rules) assert.match(rule, /^\s*height: |;\s*height: /);
+async function bootSizedPanel(sizes) {
+  const observed = new Set();
+  let resized = null;
+  class ResizeObserver {
+    constructor(fn) {
+      resized = fn;
+    }
+    observe(node) {
+      observed.add(node);
+    }
+    unobserve(node) {
+      observed.delete(node);
+    }
+  }
+  const panel = await bootClosedPanel(makeUnifiedSnapshot(), { ResizeObserver, scrollBy() {} });
+  Object.defineProperty(panel.window, "innerHeight", { get: () => sizes.window });
+  const bodyHeight = (node) => Number.parseInt(node.style.getPropertyValue("--area-height") || "240", 10);
+  const heightOf = (node) => {
+    if (node.id === "top-bars") return sizes.top;
+    if (node.id === "action-bar") return sizes.bottom;
+    if (node.classList.contains("worker-area-body")) return bodyHeight(node);
+    if (!node.classList.contains("worker-card")) return 0;
+    return sizes.head + node.querySelectorAll(".worker-area-body").reduce((sum, body) => sum + bodyHeight(body), 0);
+  };
+  Object.defineProperty(Object.getPrototypeOf(panel.$("top-bars")), "offsetHeight", { get() { return heightOf(this); } });
+  const areaHeight = () => panel.document.querySelector(".worker-area-body").style.getPropertyValue("--area-height");
+  return { ...panel, observed, areaHeight, resize: () => resized?.(), resizeWindow: () => panel.window.onresize() };
+}
+
+for (const [label, sizes, expected] of [
+  ["fills the room between the bars", { window: 900, top: 193, bottom: 111, head: 100 }, "496px"],
+  ["gives room to bars that wrap", { window: 900, top: 300, bottom: 150, head: 130 }, "320px"],
+  ["is never below 240 px", { window: 700, top: 232, bottom: 161, head: 100 }, "240px"],
+  ["is never above 520 px", { window: 1600, top: 200, bottom: 100, head: 80 }, "520px"],
+  ["is never above 60% of the window", { window: 800, top: 100, bottom: 60, head: 60 }, "480px"],
+]) {
+  test("the height of an open area " + label, async () => {
+    const panel = await bootSizedPanel(sizes);
+    headOf(panel, "w-ds-1").click();
+    assert.equal(panel.areaHeight(), expected);
+    const rule = fs.readFileSync(PANEL_PATH, "utf8").match(/\.worker-area-body \{([^}]*)\}/)[1];
+    assert.match(rule, /[^-]height: var\(--area-height, 240px\)/);
+  });
+}
+
+test("the open area takes a new height when a bar, its header or the window changes, and the feed stays at its end", async () => {
+  const sizes = { window: 900, top: 193, bottom: 111, head: 100 };
+  const panel = await bootSizedPanel(sizes);
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1", [messageEvent(1, "words")]));
+  for (const node of [panel.$("top-bars"), panel.$("action-bar"), headOf(panel, "w-ds-1")]) assert.ok(panel.observed.has(node));
+  const scroller = panel.document.querySelector(".feed-scroll");
+  scroller.scrollHeight = 777;
+  sizes.bottom = 151;
+  panel.resize();
+  assert.deepEqual([panel.areaHeight(), scroller.scrollTop], ["456px", 777]);
+  sizes.window = 800;
+  panel.resizeWindow();
+  assert.equal(panel.areaHeight(), "356px");
+  const old = headOf(panel, "w-ds-1");
+  headOf(panel, "native:worker-w2").click();
+  assert.deepEqual([panel.observed.has(old), panel.observed.has(headOf(panel, "native:worker-w2"))], [false, true]);
+});
+
+const UNKNOWN = "w-new";
+const withNewWorker = (snapshot) => {
+  snapshot.workers.push({ ...snapshot.workers[0], id: UNKNOWN, displayName: UNKNOWN });
+  return snapshot;
+};
+const barOf = (panel) => panel.$("selected-worker-label").textContent;
+const stopTarget = (panel) => {
+  panel.$("btn-stop").click();
+  const calls = panel.postedMessages.map((m) => m.msg.params).filter((params) => params?.name === "worker_ui_action");
+  return calls.at(-1)?.arguments.id;
+};
+const callAgent = (panel, args) =>
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: args } });
+
+test("the bar and the target of its buttons are the same worker between tool-input and tool-result", async () => {
+  const known = withNewWorker(makeUnifiedSnapshot());
+  const panel = await bootClosedPanel(known);
+  nameWorker(panel, UNKNOWN);
+  assert.equal(barOf(panel), "To: " + stopTarget(panel));
+  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)));
+  assert.deepEqual([barOf(panel), stopTarget(panel)], ["To: " + UNKNOWN, UNKNOWN]);
+});
+
+test("a poll that comes before the named worker exists does not lose its opening", async () => {
+  const panel = await bootClosedPanel();
+  nameWorker(panel, "w-ds-1");
+  showSnapshot(panel, detailOf("w-ds-1"));
+  nameWorker(panel, UNKNOWN);
+  await panel.poll(makeUnifiedSnapshot({ selectedId: "native:coordinator" }));
+  assert.deepEqual([openCards(panel), barOf(panel), stopTarget(panel)], [["w-ds-1"], "To: w-ds-1", "w-ds-1"]);
+  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[UNKNOWN], "To: " + UNKNOWN]);
+});
+
+test("a wait for an unknown worker keeps the target when no card is open, and ends with the tool result", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  nameWorker(panel, UNKNOWN);
+  showSnapshot(panel, makeUnifiedSnapshot({ selectedId: "native:worker-w2" }));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: w-ds-1"]);
+  await panel.poll(withNewWorker(detailOf("w-ds-1")));
+  assert.deepEqual(openCards(panel), [], "the call is over");
+});
+
+test("the filter goes back to All when it hides the worker that the agent named", async () => {
+  const panel = await bootClosedPanel();
+  panel.$("filter-native").click();
+  await panel.answer(makeUnifiedSnapshot());
+  nameWorker(panel, "w-ds-1");
+  showSnapshot(panel, detailOf("w-ds-1"));
+  assert.deepEqual(openCards(panel), ["w-ds-1"]);
+  assert.equal(panel.$("filter-all").getAttribute("aria-pressed"), "true");
+  nameWorker(panel, "native:worker-w2");
+  panel.$("filter-native").click();
+  await panel.answer(makeUnifiedSnapshot());
+  showSnapshot(panel, detailOf("native:worker-w2"));
+  assert.equal(panel.$("filter-native").getAttribute("aria-pressed"), "true", "a filter that shows the worker stays");
+});
+
+for (const [label, hold] of [
+  ["a card that the user opened", async (panel) => {
+    headOf(panel, "w-ds-1").click();
+    await panel.answer(detailOf("w-ds-1"));
+  }],
+  ["a text in the note box", async (panel) => {
+    nameWorker(panel, "w-ds-1");
+    showSnapshot(panel, detailOf("w-ds-1"));
+    panel.$("steering-input").value = "wait for me";
+  }],
+]) {
+  test("a call of the agent does not take the panel away from " + label, async () => {
+    const panel = await bootClosedPanel();
+    await hold(panel);
+    const state = () => [openCards(panel), barOf(panel), stopTarget(panel), panel.$("filter-all").getAttribute("aria-pressed")];
+    const before = state();
+    assert.deepEqual(before, [["w-ds-1"], "To: w-ds-1", "w-ds-1", "true"]);
+    callAgent(panel, { id: UNKNOWN, sourceFilter: "native", swarmId: "swarm-beta" });
+    showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)));
+    assert.deepEqual(state(), before);
+    assert.ok(cardOf(panel, UNKNOWN), "the new worker is in the list");
+    await panel.poll(withNewWorker(detailOf("w-ds-1")));
+    assert.deepEqual(state(), before, "also after the next poll");
+    assert.equal(panel.calls().at(-1).params.arguments.swarmId, undefined);
+  });
+}
+
+test("a tool result of another swarm does not close the native card that the user opened", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "native:worker-w2").click();
+  await panel.answer(detailOf("native:worker-w2"));
+  const asked = panel.calls().length;
+  const other = makeUnifiedSnapshot();
+  other.swarm.id = "swarm-beta";
+  showSnapshot(panel, other);
+  assert.deepEqual([openCards(panel), barOf(panel)], [["native:worker-w2"], "To: worker-w2"]);
+  assert.equal(panel.calls().length, asked + 1, "the panel asks for its own view");
+});
+
+test("the agent opens the named worker again when the user closed the card and the note box is empty", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  panel.$("steering-input").value = "  ";
+  nameWorker(panel, "native:worker-w2");
+  showSnapshot(panel, detailOf("native:worker-w2"));
+  assert.deepEqual(openCards(panel), ["native:worker-w2"]);
+});
+
+test("the bar tells two entries of the same name apart, and its tooltip has the id", async () => {
+  const snapshot = makeUnifiedSnapshot();
+  const [first] = snapshot.workers;
+  snapshot.workers.push(
+    { ...first, id: "reviewer:blind-7", source: "reviewer", displayName: "Blind Reviewer" },
+    { ...first, id: "reviewer:blind-8", source: "reviewer", displayName: "Blind Reviewer" },
+  );
+  const panel = await bootClosedPanel(snapshot);
+  const shown = (id) => {
+    headOf(panel, id).click();
+    return [barOf(panel), panel.$("selected-worker-label").title];
+  };
+  assert.deepEqual(shown("reviewer:blind-8"), ["To: Blind Reviewer (reviewer:blind-8)", "reviewer:blind-8"]);
+  assert.deepEqual(shown("native:worker-w2"), ["To: worker-w2", "native:worker-w2"]);
 });
 
 test("a poll keeps the cards, the open tab, the scroll position, the focus and the rows that did not change", async () => {
@@ -2654,8 +2841,26 @@ test("the thoughts are muted, and the first of each run says Thinking", async ()
   ]);
   assert.deepEqual(labelsOf(rows()), ["Thinking", "", "", "Thinking"]);
   assert.deepEqual(rows().map((row) => row.classList.contains("is-quiet")), [true, true, false, true]);
-  const rule = fs.readFileSync(PANEL_PATH, "utf8").match(/\.event-row\.is-quiet \.event-body \{([^}]*)\}/)[1];
-  assert.match(rule, /color: var\(--text-tertiary\)/);
+});
+
+test("the muted text has a contrast of 4.5:1 or more on each background, in both themes", () => {
+  const html = fs.readFileSync(PANEL_PATH, "utf8");
+  const rule = html.match(/\.event-row\.is-quiet \.event-body \{([^}]*)\}/)[1];
+  const name = rule.match(/color: var\((--[a-z-]+)\)/)[1];
+  const light = (hex) => {
+    const parts = [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
+    const [r, g, b] = parts.map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const [theme, start] of [["dark", ":root {"], ["light", ':root[data-theme="light"] {']]) {
+    const block = html.slice(html.indexOf(start), html.indexOf("}", html.indexOf(start)));
+    const hexOf = (key) => block.match(new RegExp(key + ":[^;]*(#[0-9A-F]{6})"))[1];
+    for (const background of ["--bg-primary", "--bg-secondary", "--bg-tertiary"]) {
+      const [low, high] = [light(hexOf(name)), light(hexOf(background))].sort((a, b) => a - b);
+      const contrast = (high + 0.05) / (low + 0.05);
+      assert.ok(contrast >= 4.5, theme + " " + background + " " + contrast.toFixed(2));
+    }
+  }
 });
 
 test("the label moves to the next thought when the first of a run leaves the feed", async () => {
