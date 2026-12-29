@@ -403,7 +403,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_wait",
       description:
-        "Wait until at least one of the given workers is no longer at work, and return how each finished one ended (answered, cancelled, failed or stopped) with its last answer. Use it after worker_spawn or worker_send, then go on with other work or end your turn: it runs in the background and the result arrives by itself. Do not poll worker_status and set no timers. To go on waiting, call it again with the ids in working.",
+        "Wait until at least one of the given workers is no longer at work, and return how each finished one ended (answered, cancelled, failed or stopped) with its last answer; stopReason max_tokens means that the answer was cut. Use it after worker_spawn or worker_send, then go on with other work or end your turn: it runs in the background and the result arrives by itself. Do not poll worker_status and set no timers. To go on waiting, call it again with the ids in working.",
       inputSchema: {
         type: "object",
         properties: {

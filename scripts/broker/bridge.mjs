@@ -1,8 +1,8 @@
 import { jsonLine, readLines } from "../lib/json-lines.mjs";
 import { ensureDaemon } from "./lifecycle.mjs";
 
-const WAIT_LIMIT_MS = 55 * 60_000;
-const WAIT_REQUEST_TIMEOUT_MS = 60_000;
+export const WAIT_LIMIT_MS = 55 * 60_000;
+export const WAIT_REQUEST_TIMEOUT_MS = 60_000;
 const WAIT_LIMIT_NOTE = "These workers are still at work. Call worker_wait again with the ids in working.";
 const NO_ANSWER_TEXT = "The broker gave no answer in time. Look at worker_status, then call worker_wait again.";
 
@@ -74,7 +74,7 @@ function stillAtWork(out) {
   return answer.finished.length === 0 ? answer : null;
 }
 
-async function forwardWait({ home, dataDir, entryScript, msg, signal, limitMs }) {
+async function forwardWait({ home, dataDir, entryScript, msg, signal, limitMs, requestTimeoutMs }) {
   const deadline = Date.now() + limitMs;
   let info = null;
   let sawAtWork = false;
@@ -84,7 +84,7 @@ async function forwardWait({ home, dataDir, entryScript, msg, signal, limitMs })
   };
   try {
     for (;;) {
-      const resp = await postToDaemon({ ensure, path: "/mcp", body: msg, timeoutMs: WAIT_REQUEST_TIMEOUT_MS, signal });
+      const resp = await postToDaemon({ ensure, path: "/mcp", body: msg, timeoutMs: requestTimeoutMs, signal });
       const out = await resp.json();
       const answer = stillAtWork(out);
       if (!answer) return out;
@@ -120,17 +120,31 @@ async function handle(msg, isNotification, ask) {
   }
 }
 
-export async function runMcpBridge(home, dataDir, entryScript, defaultCwd, { waitLimitMs = WAIT_LIMIT_MS } = {}) {
+export async function runMcpBridge(
+  home,
+  dataDir,
+  entryScript,
+  defaultCwd,
+  { waitLimitMs = WAIT_LIMIT_MS, waitRequestTimeoutMs = WAIT_REQUEST_TIMEOUT_MS } = {}
+) {
   const inFlight = new Set();
-  const waits = new Map();
+  const waits = new Set();
 
   const askWait = async (msg) => {
-    const wait = new AbortController();
-    waits.set(msg.id, wait);
+    const wait = { id: msg.id, control: new AbortController() };
+    waits.add(wait);
     try {
-      return await forwardWait({ home, dataDir, entryScript, msg, signal: wait.signal, limitMs: waitLimitMs });
+      return await forwardWait({
+        home,
+        dataDir,
+        entryScript,
+        msg,
+        signal: wait.control.signal,
+        limitMs: waitLimitMs,
+        requestTimeoutMs: waitRequestTimeoutMs,
+      });
     } finally {
-      waits.delete(msg.id);
+      waits.delete(wait);
     }
   };
 
@@ -154,10 +168,10 @@ export async function runMcpBridge(home, dataDir, entryScript, defaultCwd, { wai
       msg.id === null ||
       (typeof msg.method === "string" && msg.method.startsWith("notifications/"));
 
-    const cancelled = msg.method === "notifications/cancelled" ? waits.get(msg.params?.requestId) : undefined;
-    if (cancelled) {
-      cancelled.abort();
-      return;
+    if (msg.method === "notifications/cancelled") {
+      const cancelled = [...waits].filter(({ id }) => id === msg.params?.requestId);
+      for (const { control } of cancelled) control.abort();
+      if (cancelled.length > 0) return;
     }
 
     injectDefaultCwd(msg, defaultCwd);
@@ -174,6 +188,6 @@ export async function runMcpBridge(home, dataDir, entryScript, defaultCwd, { wai
     process.stdin.on("error", reject);
     readLines(process.stdin, receive, resolve);
   });
-  for (const wait of waits.values()) wait.abort();
+  for (const { control } of waits) control.abort();
   await Promise.allSettled([...inFlight]);
 }

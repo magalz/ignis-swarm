@@ -43,7 +43,7 @@ import {
 } from "./worktree.mjs";
 
 const ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
-const WAIT_SLICE_MS = 25_000;
+export const WAIT_SLICE_MS = 25_000;
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
@@ -583,6 +583,7 @@ export class WorkerPool {
 
   #runTurn(worker, text) {
     worker.state = "working";
+    worker.lastStopReason = null;
     worker.refusedPermission = null;
     worker.turns += 1;
     worker.currentTurnUsage = null;
@@ -799,16 +800,16 @@ export class WorkerPool {
           this.#closeRoute(worker.routeToken);
           worker.shownDiff = null;
           this.#releaseHeldText(worker);
-          if (worker.state === "stopped" || worker.state === "error") return;
+          if (worker.state !== "working" && worker.state !== "waiting") return;
           const err = info?.error;
           if (err || (info?.code !== 0 && info?.code !== null && info?.code !== undefined)) {
             const msg = this.#redact(
               err?.message || `ACP worker exited (code=${info?.code}, signal=${info?.signal})`,
             );
-            if (worker.state === "working" || worker.state === "waiting") this.#pushPost(worker, "error", msg);
+            this.#pushPost(worker, "error", msg);
             this.#failWorker(worker, msg);
           } else {
-            if (worker.state !== "starting") this.#pushPost(worker, "stopped", "The worker ended.");
+            this.#pushPost(worker, "stopped", "The worker ended.");
             this.#endWork(worker, "stopped");
             worker.updatedAt = new Date().toISOString();
           }
@@ -931,6 +932,7 @@ export class WorkerPool {
         .map((worker) => ({
           ...this.#workerSummary(worker),
           outcome: outcomeOf(worker),
+          stopReason: sanitizeValue(worker.lastStopReason, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
           refusedPermission: sanitizeValue(worker.refusedPermission, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
         })),
       working: workers.filter(isAtWork).map(({ id }) => id),
