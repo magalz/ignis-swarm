@@ -18,12 +18,12 @@
 </p>
 
 <p align="center">
-  <img src="assets/swarm-graph.gif" alt="Replay of a real swarm: four workers and a coordinator, with an arrow for each message they send" width="960" height="382" />
+  <img src="assets/swarm-graph.gif" alt="Replay of a real swarm: four workers and a coordinator, with arrows for who writes to whom" width="960" height="382" />
 </p>
 
 <p align="center"><em>The Graph tab, replaying a real run: three Gemini workers agree on their interfaces, then a Claude Code worker writes the docs.</em></p>
 
-## Try It in Two Minutes
+## Try It
 
 You need Google Antigravity (the app or the `agy` CLI) and Node.js 22 or newer.
 
@@ -37,12 +37,14 @@ Open a new conversation in a repository with uncommitted changes and run:
 /ignis-review Review my uncommitted changes.
 ```
 
-A separate reviewer, which starts with a clean context, reads your diff and reports what it finds. With no setup, it runs Gemini 4 Neon (High) on your Antigravity sign-in. Then run a `/swarm` and ask the agent to open the Ignis Workers panel.
+The review runs in a clean context, apart from the agent that wrote the code. With no setup, it uses Gemini 4 Neon (High) on your Antigravity sign-in.
+
+To see a swarm, use the Antigravity app or the web interface of the CLI (`agy --hub`): run a `/swarm` and ask the agent to open the Ignis Workers panel.
 
 ## What You Get
 
-- **A view of your swarm.** The board shows every post, the members list shows each worker and its model, and the graph replays who wrote to whom.
-- **Independent reviews.** One reviewer sees only the diff; another checks the result against what you asked for. You can give the reviews to another model, such as Claude or GPT.
+- **A view of your swarm.** The board shows the posts in order, the members list shows each worker and its model, and the graph replays who wrote to whom.
+- **Independent reviews.** One reviewer is given only the diff; another checks the result against what you asked for. You can give the reviews to another model, such as Claude or GPT.
 - **A plan before the code.** `/plan` sets the acceptance criteria and splits large work into tasks that do not touch the same files.
 - **Workers outside Antigravity, if you want them.** Use your own Claude plan, through the official `claude` CLI, or your own provider key. They are off by default. See [Worker providers](#worker-providers).
 
