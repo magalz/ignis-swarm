@@ -3575,3 +3575,47 @@ test("396: a card that the user scrolled partly away stays there when its header
   await panel.poll(detailOf("native:worker-w2"));
   assert.equal(panel.window.scrollY, 280);
 });
+
+for (const [label, isHeld] of [["", false], [" while the user holds the panel", true]]) {
+  test("393: a worker of this conversation that the agent named" + label + " is not listed when another conversation reuses its id", async () => {
+    const own = { [UNKNOWN]: true };
+    const mine = (changes) => {
+      const snapshot = withNewWorker(conversationSnapshot({ selected: null, ...changes }));
+      snapshot.workers.at(-1).inConversation = own[UNKNOWN];
+      return snapshot;
+    };
+    const panel = await bootClosedPanel(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+    if (isHeld) {
+      headOf(panel, "reviewer:blind-1").click();
+      await panel.answer(conversationSnapshot());
+    }
+    callAgent(panel, { id: UNKNOWN, task: "Work" });
+    const result = mine({ selectedId: UNKNOWN });
+    if (isHeld) result.workers = result.workers.filter((worker) => worker.id !== "reviewer:blind-1");
+    showSnapshot(panel, result);
+    if (isHeld) await panel.answer(mine());
+    assert.equal(listedOf(panel).includes(UNKNOWN), true);
+    own[UNKNOWN] = false;
+    await panel.poll(mine());
+    assert.equal(listedOf(panel).includes(UNKNOWN), false);
+  });
+}
+
+test("393: a worker of another conversation leaves the list, its card and the bar as soon as the note to it is sent", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  const next = () => conversationSnapshot({ selectedId: FOREIGN, selected: null });
+  panel.$("conversation-all").click();
+  await panel.answer(conversationSnapshot());
+  headOf(panel, FOREIGN).click();
+  await panel.answer(next());
+  panel.$("steering-input").value = "for the far worker";
+  panel.$("conversation-this").click();
+  await panel.answer(next());
+  assert.deepEqual([openCards(panel), barOf(panel)], [[FOREIGN], "To: " + FOREIGN]);
+  panel.$("btn-send").click();
+  const { id } = panel.postedMessages.map((m) => m.msg).filter((m) => m.params?.name === "worker_ui_action").at(-1);
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent: next() } });
+  await flushPromises();
+  assert.equal(panel.$("steering-input").value, "");
+  assert.deepEqual([listedOf(panel).includes(FOREIGN), openCards(panel), barOf(panel), stopTarget(panel)], [false, [], "To: " + MINE, MINE]);
+});
