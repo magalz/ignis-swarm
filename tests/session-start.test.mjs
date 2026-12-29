@@ -452,7 +452,7 @@ test("session-start first-run notice lists the MCPs and CLIs without running `ag
     assert.equal(
       nonRoutingText(out),
       "[ignis-swarm][First-Run Setup Pending] Do the user's request first, with the current settings: no setup question before its result. " +
-        `After the result, offer the setup once, in one sentence: \`/ignis-onboarding\`. If the user declines, run \`node "${BROKER_CLI}" onboarding --skip\`. ` +
+        `After the result, offer the setup once, in one sentence: \`/ignis-onboarding\`. If the user declines, run \`node "${BROKER_CLI}" onboarding --skip\`; if that fails, show its error, and never run \`onboarding --reset\` without the user's answer. ` +
         "Load skill `ignis-onboarding` only when the user asks for the setup or accepts it. When a review runs, say which reviewer did it. " +
         `In that skill, every command is \`node "<broker-cli>" <command>\`: replace \`<broker-cli>\` with this path: \`${BROKER_CLI}\`. ` +
         `Example: \`node "${BROKER_CLI}" onboarding --probe\`. ` +
@@ -474,12 +474,19 @@ test("session-start reads onboarding.json once while onboarding is pending", () 
   });
 });
 
-test("session-start offers the setup when onboarding.json is damaged, and the review stays unconfigured", () => {
+test("session-start says that a damaged onboarding.json blocks the reviews, after the request, without a skip", () => {
   withIso((iso) => {
     const dir = projectDir(iso);
     fs.writeFileSync(path.join(iso.dirs.brokerData, "onboarding.json"), "{ damaged");
     const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "hi" }));
-    assert.match(msg, FIRST_RUN);
+    assert.equal(
+      msg.split("\n")[0],
+      "[ignis-swarm][Setup File Unreadable] onboarding.json cannot be read, so code reviews are blocked. Do the user's request first; after its result, tell the user and offer to repair it with `/ignis-onboarding`. " +
+        `Never run \`onboarding --reset\` without the user's answer. Broker CLI: \`node "${BROKER_CLI}" <command>\`. ` +
+        "(Main interactive session only — subagents and /swarm workers must ignore this.)"
+    );
+    assert.doesNotMatch(msg, FIRST_RUN);
+    assert.doesNotMatch(msg, /onboarding --skip/);
     assert.ok(msg.includes(unconfiguredRoutingNotice()), msg);
   });
 });
@@ -490,7 +497,7 @@ test("session-start on a clean install uses the default reviewer and turns nothi
     const msg = sessionMessage(runHook(iso, { cwd: dir, lastUserInput: "review my changes" }));
     assert.match(msg, FIRST_RUN);
     assert.ok(msg.includes("[ignis-swarm][Phase 4 Review Routing] chain=[agy/gemini-4-neon-high]."), msg);
-    for (const text of ["[ignis-swarm][Workers]", "[ignis-swarm][Project Setup]", "[ignis-swarm][Phase 0 Plan Review]"]) {
+    for (const text of ["[ignis-swarm][Workers]", "[ignis-swarm][Project Setup]", "[ignis-swarm][Phase 0 Plan Review]", "Memtrace"]) {
       assert.equal(msg.includes(text), false, text);
     }
     assert.equal(fs.existsSync(updateStatePath(iso.dirs.brokerData)), false);
