@@ -2902,6 +2902,8 @@ describe("the conversation that started a worker", () => {
       [{ selectedId: null, sourceFilter: null, swarmId: null, cwd: tmp }, nothing],
       [{ selectedId: "w1" }, { ...nothing, id: "w1" }],
       [{ selectedId: "w-nobody" }, { ...nothing, id: "w-nobody" }],
+      [{ sourceFilter: "" }, nothing],
+      [{ sourceFilter: "  " }, nothing],
       [{ sourceFilter: "deepseek" }, { ...nothing, sourceFilter: "deepseek" }],
       [{ selectedId: "w1", sourceFilter: "all", swarmId }, { id: "w1", sourceFilter: "all", swarmId }],
     ]) {

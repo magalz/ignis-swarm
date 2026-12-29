@@ -1014,6 +1014,7 @@ test("applies the sourceFilter and swarmId that a call asked for and keeps Notif
     },
   });
   snap.swarm.boardMessages.push({ seq: 24, agent: "worker-w2", text: secret, time: "2026-12-10T18:50:01Z" });
+  snap.swarm.id = "swarm-beta";
 
   deliverFromHost({
     jsonrpc: "2.0",
@@ -1043,6 +1044,11 @@ test("applies the sourceFilter and swarmId that a call asked for and keeps Notif
 });
 
 test("runWorkerAction includes active swarmId and sourceFilter in worker_ui_action calls", async () => {
+  const snapshot = makeUnifiedSnapshot({
+    asked: { id: "reviewer:blind-1", sourceFilter: "reviewer", swarmId: "swarm-beta" },
+    selectedId: "reviewer:blind-1",
+  });
+  snapshot.swarm.id = "swarm-beta";
   const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
   completeHandshake();
   await Promise.resolve();
@@ -1050,7 +1056,7 @@ test("runWorkerAction includes active swarmId and sourceFilter in worker_ui_acti
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "reviewer:blind-1", sourceFilter: "reviewer", swarmId: "swarm-beta" }, selectedId: "reviewer:blind-1" }) },
+    params: { structuredContent: snapshot },
   });
 
   postedMessages.length = 0;
@@ -3649,3 +3655,72 @@ test("393: a worker of another conversation leaves the list, its card and the ba
   assert.equal(panel.$("steering-input").value, "");
   assert.deepEqual([listedOf(panel).includes(FOREIGN), openCards(panel), barOf(panel), stopTarget(panel)], [false, [], "To: " + MINE, MINE]);
 });
+
+for (const chosen of [undefined, "swarm-beta"]) {
+  test("396: a call that names a swarm that does not exist leaves the switch and the swarm choice, which is " + (chosen ?? "none"), async () => {
+    const own = { "native:coordinator": true, "native:worker-w2": true };
+    const shown = () => onSwarm(chosen ?? "swarm-alpha", conversationSnapshot({ own }));
+    const panel = await bootClosedPanel(onSwarm("swarm-alpha", conversationSnapshot({ own })));
+    if (chosen) await chooseByHand(panel, chosen, shown());
+    showSnapshot(panel, onSwarm("swarm-alpha", conversationSnapshot({ own })), { swarmId: "swarm-gone" });
+    assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+    for (let i = 0; i < 2; i += 1) {
+      await panel.poll(shown());
+      assert.equal(panel.calls().at(-1).params.arguments.swarmId, chosen);
+      assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+    }
+  });
+}
+
+const at = (second, snapshot) => ({ ...snapshot, generatedAt: "2026-12-10T19:00:0" + second + ".000Z" });
+const viewOf = (panel) => [listedOf(panel), openCards(panel), barOf(panel)];
+
+test("396: an older result that comes late does not take the list, the card and the bar back", async () => {
+  const panel = await bootClosedPanel();
+  showSnapshot(panel, at(5, withPair(["w-a", "w-b"], "w-b")), { id: "w-b" });
+  const before = viewOf(panel);
+  assert.deepEqual(before.slice(1), [["w-b"], "To: w-b"]);
+  const asked = panel.calls().length;
+  showSnapshot(panel, at(2, detailOf("w-ds-1")), {});
+  assert.deepEqual(viewOf(panel), before);
+  assert.equal(panel.calls().length, asked + 1, "the panel asks for a fresh view");
+  assert.equal(panel.calls().at(-1).params.arguments.selectedId, "w-b");
+  await panel.answer(at(6, withPair(["w-a", "w-b"], "w-b")));
+  assert.deepEqual(viewOf(panel), before);
+});
+
+test("396: an older result still opens the worker that its call asked for, when that worker is still there", async () => {
+  const panel = await bootClosedPanel();
+  showSnapshot(panel, at(5, withPair(["w-a", "w-b"], "w-b")), { id: "w-b" });
+  showSnapshot(panel, at(2, withPair(["w-gone"], "w-gone")), { id: "w-gone" });
+  assert.deepEqual(viewOf(panel).slice(1), [["w-b"], "To: w-b"], "a worker that is gone opens nothing");
+  await panel.answer(at(6, withPair(["w-a", "w-b"], "w-b")));
+  showSnapshot(panel, at(3, withPair(["w-a"], "w-a")), { id: "w-a", sourceFilter: "deepseek" });
+  assert.deepEqual(viewOf(panel).slice(1), [["w-a"], "To: w-a"]);
+  assert.ok(listedOf(panel).includes("w-b"));
+  assert.equal(panel.$("filter-deepseek").getAttribute("aria-pressed"), "true");
+});
+
+test("396: an older result does not take the name from a worker of another conversation", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  showSnapshot(panel, at(5, conversationSnapshot({ selectedId: FOREIGN, selected: null })), { id: FOREIGN });
+  showSnapshot(panel, at(2, conversationSnapshot({ ids: [MINE] })), {});
+  await panel.poll(at(6, conversationSnapshot({ selectedId: FOREIGN, selected: null })));
+  assert.deepEqual([listedOf(panel).includes(FOREIGN), openCards(panel), barOf(panel)], [true, [FOREIGN], "To: " + FOREIGN]);
+});
+
+test("396: an older result of another swarm does not open the native worker with the same id", async () => {
+  const panel = await bootClosedPanel();
+  showSnapshot(panel, at(5, onSwarm("swarm-alpha", detailOf("w-ds-1"))), { id: "w-ds-1" });
+  showSnapshot(panel, at(2, onSwarm("swarm-beta", detailOf("native:worker-w2"))), { id: "native:worker-w2" });
+  assert.deepEqual([openCards(panel), barOf(panel)], [["w-ds-1"], "To: w-ds-1"]);
+});
+
+for (const generatedAt of [undefined, null, "", "yesterday", { at: 1 }]) {
+  test("396: a result with the time " + JSON.stringify(generatedAt) + " is shown as it is", async () => {
+    const panel = await bootClosedPanel();
+    showSnapshot(panel, { ...withPair(["w-a"], "w-a"), generatedAt }, { id: "w-a" });
+    assert.deepEqual(openCards(panel), ["w-a"]);
+    assert.equal(panel.calls().length, 0);
+  });
+}
