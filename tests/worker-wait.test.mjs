@@ -33,6 +33,7 @@ function startPool(t, options = {}) {
   const clients = new Map();
   const counts = { diffs: 0 };
   let startGate = null;
+  let removal = () => true;
   const pool = new WorkerPool({
     home: dir,
     dataDir: dir,
@@ -52,7 +53,7 @@ function startPool(t, options = {}) {
         counts.diffs += 1;
         return { files: [], patch: "" };
       },
-      removeWorktree: () => true,
+      removeWorktree: () => removal(),
     },
     acpFactory: ({ workerId, onEvent, onExit }) => {
       const turn = {};
@@ -88,7 +89,8 @@ function startPool(t, options = {}) {
   };
   const start = (id) => pool.spawn({ id, task: "Do it", cwd: dir });
   const hold = (gate) => (startGate = gate);
-  return { dir, hold, pool, clients, counts, call, wait, start };
+  const onRemoval = (fn) => (removal = fn);
+  return { dir, hold, pool, clients, counts, call, wait, start, onRemoval };
 }
 
 const outcomes = ({ finished, working }) => [finished.map(({ id, outcome }) => [id, outcome]), working];
@@ -103,8 +105,8 @@ test("a wait for a worker at work ends with its answer, and gives the summary of
   assert.deepEqual(outcomes(out), [[["w1", "answered"]], []]);
   assert.equal(out.finished[0].lastResponsePreview, "All done with ***");
   const status = JSON.parse((await h.call("worker_status", { id: "w1", includeEvents: false })).text);
-  const { outcome, stopReason, refusedPermission, ...summary } = out.finished[0];
-  assert.deepEqual([stopReason, refusedPermission], ["end_turn", null]);
+  const { outcome, stopReason, refusedPermission, worktreeRemoved, ...summary } = out.finished[0];
+  assert.deepEqual([stopReason, refusedPermission, worktreeRemoved], ["end_turn", null, false]);
   assert.deepEqual(summary, status);
 });
 
@@ -182,6 +184,98 @@ test("a wait ends with stopped when the worker is stopped or its program ends by
   const ended = h.wait(["w2"]);
   h.clients.get("w2").exit({ code: 0, signal: null });
   assert.deepEqual(outcomes(await ended), [[["w2", "stopped"]], []]);
+});
+
+async function startSlowStop(t, options) {
+  let release;
+  const closed = new Promise((resolve) => (release = resolve));
+  t.after(() => release());
+  const h = startPool(t, options);
+  await h.pool.spawn({ id: "w1", task: "Do it", cwd: h.dir, isolation: "worktree" });
+  h.clients.get("w1").close = () => closed;
+  return { ...h, release, stop: () => h.pool.stop({ id: "w1", removeWorktree: true }) };
+}
+
+for (const isRemoved of [true, false]) {
+  for (const order of ["before", "after"]) {
+    test("stop: a wait asked " + order + " the stop answers when the stop is finished, with a removal that " + (isRemoved ? "worked" : "failed"), async (t) => {
+      const h = await startSlowStop(t);
+      h.onRemoval(() => isRemoved);
+      const early = order === "before" ? h.wait(["w1"]) : null;
+      const stopped = h.stop();
+      const waiting = early ?? h.wait(["w1"]);
+      assert.equal(await within(waiting, 50), LATE, "the wait ended before the stop");
+      h.release();
+      const [entry] = (await waiting).finished;
+      const done = await stopped;
+      assert.deepEqual(
+        [entry.outcome, entry.worktreeRemoved, entry.worktreeError],
+        ["stopped", isRemoved, done.worktreeError],
+      );
+      assert.equal(entry.worktreeError === null, isRemoved);
+    });
+  }
+}
+
+test("stop: a stop that throws still ends the wait", async (t) => {
+  const h = await startSlowStop(t);
+  h.onRemoval(() => {
+    throw new Error("the removal broke");
+  });
+  const waiting = h.wait(["w1"]);
+  const refused = assert.rejects(h.stop(), /the removal broke/);
+  assert.equal(await within(waiting, 50), LATE, "the wait ended before the stop");
+  h.release();
+  await refused;
+  assert.deepEqual(outcomes(await waiting), [[["w1", "stopped"]], []]);
+});
+
+test("stop: the time limit ends a wait during a stop, and the worker is not finished yet", async (t) => {
+  const h = await startSlowStop(t, { waitSliceMs: 60 });
+  const waiting = h.wait(["w1"]);
+  void h.stop();
+  assert.deepEqual(outcomes(await waiting), [[], ["w1"]]);
+});
+
+test("stop: the end of its request ends a wait during a stop at once", async (t) => {
+  const h = await startSlowStop(t);
+  const request = new AbortController();
+  void h.stop();
+  const waiting = h.wait(["w1"], { signal: request.signal });
+  assert.equal(await within(waiting, 30), LATE);
+  request.abort();
+  assert.notEqual(await within(waiting, 50), LATE);
+});
+
+test("stop: another worker that is finished ends the wait during a stop", async (t) => {
+  const h = await startSlowStop(t);
+  await h.start("w2");
+  void h.stop();
+  const waiting = h.wait(["w1", "w2"]);
+  h.clients.get("w2").answer("Done");
+  assert.deepEqual(outcomes(await waiting), [[["w2", "answered"]], ["w1"]]);
+});
+
+test("stop: a second stop of the same worker does not end the wait before the first is finished", async (t) => {
+  const h = await startSlowStop(t);
+  const first = h.stop();
+  const waiting = h.wait(["w1"]);
+  await h.pool.stop({ id: "w1" });
+  assert.equal(await within(waiting, 50), LATE);
+  h.release();
+  await first;
+  assert.deepEqual(outcomes(await waiting), [[["w1", "stopped"]], []]);
+});
+
+test("stop: the shutdown of the broker ends a wait during a stop at once", async (t) => {
+  const h = await startSlowStop(t);
+  void h.stop();
+  const waiting = h.call("worker_wait", { ids: ["w1"] });
+  const down = h.pool.shutdown();
+  const late = h.call("worker_wait", { ids: ["w1"] });
+  for (const out of [await within(waiting, 50), await within(late, 50)]) assert.match(String(out.text), RESTARTED);
+  h.release();
+  await down;
 });
 
 test("an answered turn with a refused permission says so, and the next turn does not", async (t) => {

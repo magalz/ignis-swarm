@@ -168,7 +168,7 @@ export function cleanText(text, brokerFolder) {
 
 function executablePath(value) {
   if (typeof value !== "string") return null;
-  const text = stripSecrets(value).replace(/[\r\n]+/g, " ").trim();
+  const text = stripSecrets(value).replace(/[\x00-\x1f\x7f]+/g, " ").trim();
   return text || null;
 }
 

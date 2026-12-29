@@ -3382,3 +3382,240 @@ for (const [label, hide] of [["switch", "conversation-this"], ["source filter", 
     assert.deepEqual([listedOf(panel).includes(FOREIGN), barOf(panel)], [false, "To: " + MINE]);
   });
 }
+
+const closedOn = async (panel, id, next) => {
+  headOf(panel, id).click();
+  await panel.answer(next());
+  headOf(panel, id).click();
+  await panel.answer(next());
+};
+const barState = (panel) => [barOf(panel), stopTarget(panel)];
+
+for (const [label, args] of [["no arguments", {}], ["only a filter", { sourceFilter: "deepseek" }]]) {
+  test("396: a call of the board with " + label + " does not move the bar from the worker the user chose", async () => {
+    const panel = await bootClosedPanel();
+    await closedOn(panel, "reviewer:blind-1", () => detailOf("reviewer:blind-1"));
+    const before = barOf(panel);
+    callAgent(panel, args);
+    showSnapshot(panel, detailOf("w-ds-1"));
+    assert.equal(barOf(panel), before);
+    await panel.poll(detailOf("reviewer:blind-1"));
+    assert.equal(barOf(panel), before);
+  });
+}
+
+test("396: the default worker of the broker never replaces a listed target, and a target that is gone falls to the first one", async () => {
+  const panel = await bootClosedPanel(withNewWorker(makeUnifiedSnapshot()));
+  await closedOn(panel, UNKNOWN, () => withNewWorker(detailOf(UNKNOWN)));
+  await panel.poll(withNewWorker(detailOf("native:coordinator")));
+  assert.deepEqual(barState(panel), ["To: " + UNKNOWN, UNKNOWN]);
+  await panel.answer(withNewWorker(detailOf(UNKNOWN)));
+  await panel.poll(detailOf("native:coordinator"));
+  assert.deepEqual(barState(panel), ["To: w-ds-1", "w-ds-1"]);
+});
+
+test("396: a native target is not kept when another swarm is shown", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha", makeUnifiedSnapshot()));
+  await closedOn(panel, "native:worker-w2", () => onSwarm("swarm-alpha", detailOf("native:worker-w2")));
+  callAgent(panel, { swarmId: "swarm-beta" });
+  showSnapshot(panel, onSwarm("swarm-beta", detailOf("native:worker-w2")));
+  assert.equal(barOf(panel), "To: w-ds-1");
+});
+
+test("396: a held panel does not show the swarm of a call, and asks for its own view", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha", makeUnifiedSnapshot()));
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(onSwarm("swarm-alpha", detailOf("w-ds-1")));
+  const asked = panel.calls().length;
+  callAgent(panel, { swarmId: "swarm-beta" });
+  showSnapshot(panel, onSwarm("swarm-beta", detailOf("w-ds-1")));
+  assert.equal(panel.window.IgnisPanel.snapshot().swarm.id, "swarm-alpha");
+  assert.equal(panel.calls().length, asked + 1);
+  assert.equal(panel.calls().at(-1).params.arguments.swarmId, undefined);
+});
+
+test("396: a card that a poll opened before the result of its call comes into view once", async () => {
+  const panel = await bootMeasuredPanel({ top: 600 });
+  nameWorker(panel, "native:worker-w2");
+  await panel.poll(detailOf("native:worker-w2"));
+  assert.deepEqual(panel.scrolled, [[0, 380]]);
+  showSnapshot(panel, detailOf("native:worker-w2"));
+  assert.deepEqual([openCards(panel), panel.scrolled.length], [["native:worker-w2"], 1]);
+});
+
+const withPair = (ids, selectedId) => {
+  const snapshot = detailOf(selectedId);
+  for (const id of ids) snapshot.workers.push({ ...snapshot.workers[0], id, displayName: id });
+  return snapshot;
+};
+const startPair = async () => {
+  const panel = await bootClosedPanel();
+  for (const id of ["w-a", "w-b"]) callAgent(panel, { id, task: "Work" });
+  return panel;
+};
+
+test("396: of two spawns at once the card of the last one is open at the end, with the results in order", async () => {
+  const panel = await startPair();
+  showSnapshot(panel, withPair(["w-a"], "w-a"));
+  assert.deepEqual(openCards(panel), ["w-a"]);
+  showSnapshot(panel, withPair(["w-a", "w-b"], "w-b"));
+  assert.deepEqual([openCards(panel), barOf(panel)], [["w-b"], "To: w-b"]);
+});
+
+test("396: of two spawns at once the card of the last one stays open when its result comes first", async () => {
+  const panel = await startPair();
+  showSnapshot(panel, withPair(["w-b"], "w-b"));
+  assert.deepEqual(openCards(panel), ["w-b"]);
+  showSnapshot(panel, withPair(["w-a", "w-b"], "w-a"));
+  await panel.poll(withPair(["w-a", "w-b"], "w-b"));
+  assert.deepEqual([openCards(panel), barOf(panel)], [["w-b"], "To: w-b"]);
+});
+
+test("396: a refused spawn does not take away the opening of another one", async () => {
+  const panel = await startPair();
+  refuseCall(panel);
+  showSnapshot(panel, withPair(["w-b"], "w-b"));
+  assert.deepEqual(openCards(panel), ["w-b"]);
+});
+
+test("396: two refused spawns leave nothing to open", async () => {
+  const panel = await startPair();
+  refuseCall(panel);
+  refuseCall(panel);
+  await panel.poll(withPair(["w-a", "w-b"], "w-ds-1"));
+  assert.deepEqual(openCards(panel), []);
+});
+
+const loseTarget = async () => {
+  const panel = await bootClosedPanel(withNewWorker(makeUnifiedSnapshot()));
+  await closedOn(panel, UNKNOWN, () => withNewWorker(detailOf(UNKNOWN)));
+  panel.$("steering-input").value = "only for this worker";
+  await panel.poll(makeUnifiedSnapshot());
+  return panel;
+};
+const hasNoTarget = (panel) => {
+  assert.equal(barOf(panel), "No worker selected");
+  assert.deepEqual(["btn-send", "btn-cancel", "btn-stop"].map((id) => panel.$(id).disabled), [true, true, true]);
+  assert.deepEqual([panel.$("steering-input").value, panel.$("steering-input").disabled], ["only for this worker", false]);
+};
+
+test("396: a note whose worker is gone keeps its text and has no target, also after polls, a call and the switch", async () => {
+  const panel = await loseTarget();
+  hasNoTarget(panel);
+  await panel.poll(withNewWorker(makeUnifiedSnapshot()));
+  hasNoTarget(panel);
+  nameWorker(panel, "w-ds-1");
+  showSnapshot(panel, detailOf("w-ds-1"));
+  hasNoTarget(panel);
+  panel.$("conversation-this").click();
+  await panel.answer(makeUnifiedSnapshot());
+  hasNoTarget(panel);
+  assert.deepEqual(openCards(panel), []);
+});
+
+test("396: a note without a target gets the worker that the user picks", async () => {
+  const panel = await loseTarget();
+  headOf(panel, "w-ds-1").click();
+  assert.deepEqual([barOf(panel), panel.$("btn-send").disabled], ["To: w-ds-1", false]);
+  assert.equal(panel.$("steering-input").value, "only for this worker");
+});
+
+test("396: the bar has a target again when the user empties the note box", async () => {
+  const panel = await loseTarget();
+  panel.$("steering-input").value = "";
+  panel.$("steering-input").dispatchEvent({ type: "input" });
+  assert.deepEqual(barState(panel), ["To: w-ds-1", "w-ds-1"]);
+});
+
+test("396: a note to a native worker has no target when another swarm is shown", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha", makeUnifiedSnapshot()));
+  await closedOn(panel, "native:worker-w2", () => onSwarm("swarm-alpha", detailOf("native:worker-w2")));
+  panel.$("steering-input").value = "words";
+  await chooseByHand(panel, "swarm-beta", onSwarm("swarm-beta", detailOf("native:worker-w2")));
+  assert.equal(barOf(panel), "No worker selected");
+});
+
+async function openWholeCard() {
+  const size = { head: 100, bottom: 100 };
+  const scrollBy = (x, y) => {
+    panel.window.scrollY += y;
+    panel.window.onscroll?.();
+  };
+  const panel = await bootClosedPanel(makeUnifiedSnapshot(), { innerHeight: 700, scrollY: 0, scrollBy });
+  Object.defineProperty(panel.$("top-bars"), "offsetHeight", { value: 200 });
+  Object.defineProperty(panel.$("action-bar"), "offsetHeight", { get: () => size.bottom });
+  const card = cardOf(panel, "native:worker-w2");
+  Object.defineProperty(card, "offsetTop", { value: 600 });
+  Object.defineProperty(card, "offsetHeight", { get: () => size.head + (openCards(panel).includes("native:worker-w2") ? 240 : 0) });
+  headOf(panel, "native:worker-w2").click();
+  await panel.answer(detailOf("native:worker-w2"));
+  assert.equal(panel.window.scrollY, 340);
+  return { ...panel, size, scrollBy };
+}
+
+for (const [label, part, grown, expected] of [
+  ["its header grows", "head", 128, 368],
+  ["the bottom bar grows", "bottom", 128, 368],
+  ["its header shrinks, without a scroll", "head", 80, 340],
+  ["its header grows too much, but never puts it under the top bars", "head", 200, 400],
+]) {
+  test("396: an open card that was whole stays whole when " + label, async () => {
+    const panel = await openWholeCard();
+    panel.size[part] = grown;
+    if (part === "head") await panel.poll(detailOf("native:worker-w2"));
+    else panel.window.onresize();
+    assert.equal(panel.window.scrollY, expected);
+  });
+}
+
+test("396: a card that the user scrolled partly away stays there when its header grows", async () => {
+  const panel = await openWholeCard();
+  panel.scrollBy(0, -60);
+  panel.size.head = 128;
+  await panel.poll(detailOf("native:worker-w2"));
+  assert.equal(panel.window.scrollY, 280);
+});
+
+for (const [label, isHeld] of [["", false], [" while the user holds the panel", true]]) {
+  test("393: a worker of this conversation that the agent named" + label + " is not listed when another conversation reuses its id", async () => {
+    const own = { [UNKNOWN]: true };
+    const mine = (changes) => {
+      const snapshot = withNewWorker(conversationSnapshot({ selected: null, ...changes }));
+      snapshot.workers.at(-1).inConversation = own[UNKNOWN];
+      return snapshot;
+    };
+    const panel = await bootClosedPanel(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+    if (isHeld) {
+      headOf(panel, "reviewer:blind-1").click();
+      await panel.answer(conversationSnapshot());
+    }
+    callAgent(panel, { id: UNKNOWN, task: "Work" });
+    const result = mine({ selectedId: UNKNOWN });
+    if (isHeld) result.workers = result.workers.filter((worker) => worker.id !== "reviewer:blind-1");
+    showSnapshot(panel, result);
+    if (isHeld) await panel.answer(mine());
+    assert.equal(listedOf(panel).includes(UNKNOWN), true);
+    own[UNKNOWN] = false;
+    await panel.poll(mine());
+    assert.equal(listedOf(panel).includes(UNKNOWN), false);
+  });
+}
+
+test("393: a worker of another conversation leaves the list, its card and the bar as soon as the note to it is sent", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  const next = () => conversationSnapshot({ selectedId: FOREIGN, selected: null });
+  panel.$("conversation-all").click();
+  await panel.answer(conversationSnapshot());
+  headOf(panel, FOREIGN).click();
+  await panel.answer(next());
+  panel.$("steering-input").value = "for the far worker";
+  panel.$("conversation-this").click();
+  await panel.answer(next());
+  assert.deepEqual([openCards(panel), barOf(panel)], [[FOREIGN], "To: " + FOREIGN]);
+  panel.$("btn-send").click();
+  const { id } = panel.postedMessages.map((m) => m.msg).filter((m) => m.params?.name === "worker_ui_action").at(-1);
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent: next() } });
+  await flushPromises();
+  assert.equal(panel.$("steering-input").value, "");
+  assert.deepEqual([listedOf(panel).includes(FOREIGN), openCards(panel), barOf(panel), stopTarget(panel)], [false, [], "To: " + MINE, MINE]);
+});

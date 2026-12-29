@@ -262,9 +262,9 @@ test("the path of a broken language hides secrets and turns line breaks and cont
   const pc = computer(t);
   const key = "stand-in-value-9012";
   pc.env.DEEPSEEK_API_KEY = key;
-  plantMcpls(pc, { stdout: report(failed("go", HANG_ERROR, `/opt/${key}/gopls\r\n\u001b[31mred\u001b[0m`)) });
+  plantMcpls(pc, { stdout: report(failed("go", HANG_ERROR, `/opt/${key}/gopls\r\n\u001b[31mred\u001b[0m\u0000\t\u007fend`)) });
   const [row] = await evaluate(pc, 'ci.checkLanguages(["go"])');
-  assert.equal(row.path, "/opt/***/gopls red");
+  assert.equal(row.path, "/opt/***/gopls red end");
 });
 
 for (const [name, server] of [

@@ -58,6 +58,8 @@ function isAtWork({ state }) {
   return state === "starting" || state === "working";
 }
 
+const isUnfinished = (worker) => isAtWork(worker) || worker.stopsInProgress > 0;
+
 function outcomeOf({ state, lastStopReason }) {
   if (state === "error") return "failed";
   if (state === "stopped") return "stopped";
@@ -444,6 +446,11 @@ export class WorkerPool {
 
   #endWork(worker, state) {
     worker.state = state;
+    this.#wakeWaiters(worker);
+  }
+
+  #wakeWaiters(worker) {
+    if (isUnfinished(worker)) return;
     for (const { workers, wake } of this.#waiters) {
       if (workers.includes(worker)) wake();
     }
@@ -754,6 +761,7 @@ export class WorkerPool {
         baseSha,
         worktreeRemoved: false,
         worktreeError: null,
+        stopsInProgress: 0,
         startedAt: now,
         updatedAt: now,
         turns: 0,
@@ -934,18 +942,19 @@ export class WorkerPool {
 
   async wait({ ids, signal } = {}) {
     const workers = ids.map((id) => this.#requireWorker(id));
-    if (workers.every(isAtWork)) await this.#untilOneEnds(workers, signal);
+    if (!this.#shuttingDown && workers.every(isUnfinished)) await this.#untilOneEnds(workers, signal);
     if (this.#shuttingDown) throw new WorkerError("conflict", BROKER_ENDED_TEXT);
     return {
       finished: workers
-        .filter((worker) => !isAtWork(worker))
+        .filter((worker) => !isUnfinished(worker))
         .map((worker) => ({
           ...this.#workerSummary(worker),
+          worktreeRemoved: worker.worktreeRemoved,
           outcome: outcomeOf(worker),
           stopReason: sanitizeValue(worker.lastStopReason, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
           refusedPermission: sanitizeValue(worker.refusedPermission, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
         })),
-      working: workers.filter(isAtWork).map(({ id }) => id),
+      working: workers.filter(isUnfinished).map(({ id }) => id),
     };
   }
 
@@ -1003,6 +1012,16 @@ export class WorkerPool {
 
   async #stopWorker({ id, removeWorktree: shouldRemove = false } = {}) {
     const worker = this.#requireWorker(id);
+    worker.stopsInProgress += 1;
+    try {
+      return await this.#endWorker(worker, shouldRemove);
+    } finally {
+      worker.stopsInProgress -= 1;
+      this.#wakeWaiters(worker);
+    }
+  }
+
+  async #endWorker(worker, shouldRemove) {
     this.#closeRoute(worker.routeToken);
     if (worker.state !== "stopped") this.#pushPost(worker, "stopped", "The worker was stopped.");
     this.#endWork(worker, "stopped");
@@ -1103,6 +1122,7 @@ export class WorkerPool {
       worker.client = null;
       if (client) this.#closeClient(client);
     }
+    for (const { wake } of this.#waiters) wake();
     await Promise.allSettled(this.#closings);
 
     const gw = this.#gateway;
