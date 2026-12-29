@@ -405,12 +405,37 @@ test("README command count matches the broker CLI", () => {
   );
 });
 
-test("README names no removed planning feature", () => {
-  const readme = readRepoFile("README.md");
-  for (const removed of ["Deep Review", "native_first", "handoff.md"]) {
-    assert.ok(!readme.includes(removed), `README.md must not name removed feature: ${removed}`);
+test("README and docs/REFERENCE.md name no removed planning feature", () => {
+  for (const file of ["README.md", "docs/REFERENCE.md"]) {
+    const content = readRepoFile(...file.split("/"));
+    for (const removed of ["Deep Review", "native_first", "handoff.md"]) {
+      assert.ok(!content.includes(removed), `${file} must not name removed feature: ${removed}`);
+    }
+    assert.doesNotMatch(content, /\bMixed\b/, `${file} must not name the Mixed mode`);
   }
-  assert.doesNotMatch(readme, /\bMixed\b/, "README.md must not name the Mixed mode");
+});
+
+test("README.md fits in the 32 KB that a plugin registry reads", () => {
+  const size = Buffer.byteLength(readRepoFile("README.md"), "utf8");
+  assert.ok(size < 32 * 1024, `README.md has ${size} bytes, not less than ${32 * 1024}`);
+});
+
+test("the links between README.md, docs/REFERENCE.md and the repository lead somewhere", () => {
+  const anchorsOf = (content) =>
+    new Set(
+      [...content.replace(/^```[\s\S]*?^```/gm, "").matchAll(/^#{1,6} (.+?)\s*$/gm)].map(([, title]) =>
+        title.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-")
+      )
+    );
+  for (const file of ["README.md", "docs/REFERENCE.md"]) {
+    const links = [...readRepoFile(...file.split("/")).matchAll(/\]\(([^)\s]+)\)/g)].map(([, link]) => link);
+    for (const link of links.filter((target) => !/^[a-z]+:/i.test(target))) {
+      const [target, anchor] = link.split("#");
+      const full = target ? path.join(ROOT, path.dirname(file), target) : path.join(ROOT, file);
+      assert.ok(fs.existsSync(full), `${file} links to a missing file: ${link}`);
+      if (anchor) assert.ok(anchorsOf(fs.readFileSync(full, "utf8")).has(anchor), `${file} links to a missing heading: ${link}`);
+    }
+  }
 });
 
 test("docs/adr/INDEX.md lists every ADR file", () => {
@@ -680,12 +705,12 @@ test("SECURITY.md documents DeepSeek ACP worker security boundaries", () => {
 test("DeepSeek ACP workers, MCP App panel, ToS compliance, and Est. USD are documented", () => {
   const swarmSkill = readRepoFile("skills", "ignis-swarm", "SKILL.md");
   const modelRouting = readRepoFile("skills", "ignis-swarm", "references", "model-routing.md");
-  const readme = readRepoFile("README.md");
+  const reference = readRepoFile("docs", "REFERENCE.md");
 
   for (const [label, content] of [
     ["skills/ignis-swarm/SKILL.md", swarmSkill],
     ["skills/ignis-swarm/references/model-routing.md", modelRouting],
-    ["README.md", readme],
+    ["docs/REFERENCE.md", reference],
   ]) {
     for (const anchor of [
       "agy acp",
@@ -841,10 +866,10 @@ test("model-routing.md names the default model of each kind of swarm worker", ()
   }
 });
 
-test("model-routing.md and README.md document unified Mission Control and where the API cost is shown", () => {
+test("model-routing.md and docs/REFERENCE.md document unified Mission Control and where the API cost is shown", () => {
   const files = [
     ["skills/ignis-swarm/references/model-routing.md", readRepoFile("skills", "ignis-swarm", "references", "model-routing.md")],
-    ["README.md", readRepoFile("README.md")],
+    ["docs/REFERENCE.md", readRepoFile("docs", "REFERENCE.md")],
   ];
 
   for (const [label, content] of files) {
@@ -880,7 +905,7 @@ test("model-routing.md and README.md document unified Mission Control and where 
     );
     assert.match(
       content,
-      label === "README.md" ? /shown for plugin workers (only|and for review steps on a worker provider)/i : COST_SHOWN_FOR,
+      label === "docs/REFERENCE.md" ? /shown for plugin workers (only|and for review steps on a worker provider)/i : COST_SHOWN_FOR,
       `${label} must state where Est. USD is shown`
     );
   }
@@ -980,7 +1005,8 @@ function sectionOf(file, start, end) {
 
 test("every list of worker providers names every id, and says who may allow extra usage", () => {
   for (const [file, start, end] of [
-    ["README.md", "### Worker providers", "\n### "],
+    ["README.md", "## Worker Providers", "\n## "],
+    ["docs/REFERENCE.md", "## Worker providers", "\n## "],
     ["SECURITY.md", "### DeepSeek ACP workers", "\n### "],
     ["skills/ignis-onboarding/SKILL.md", "**Q7", "### Batch 2"],
     ["skills/ignis-onboarding/references/saved-fields.md", "- `workers.enabled`", "\n## "],
@@ -992,6 +1018,10 @@ test("every list of worker providers names every id, and says who may allow extr
       assert.ok(section.includes(anchor), `${file}, from "${start}", must contain: ${anchor}`);
     }
   }
-  const readme = sectionOf("README.md", "### Worker providers", "\n### ");
-  assert.ok(readme.includes(MIN_CLAUDE_VERSION), `README.md must state the minimum Claude Code version ${MIN_CLAUDE_VERSION}`);
+  for (const [file, start] of [
+    ["README.md", "## Worker Providers"],
+    ["docs/REFERENCE.md", "## Worker providers"],
+  ]) {
+    assert.ok(sectionOf(file, start, "\n## ").includes(MIN_CLAUDE_VERSION), `${file} must state the minimum Claude Code version ${MIN_CLAUDE_VERSION}`);
+  }
 });
