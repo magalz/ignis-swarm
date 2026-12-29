@@ -10,13 +10,13 @@ import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { pluginScript } from "../scripts/lib/common.mjs";
 import { AcpWorkerClient } from "../scripts/workers/acp-client.mjs";
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
-import { DEEPSEEK_MODELS, MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
+import { DEEPSEEK_MODELS, MAX_DIFF_PREVIEW_BYTES, MAX_EVENTS_PER_WORKER, MAX_SNAPSHOT_BYTES, WorkerError } from "../scripts/workers/constants.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { listProviderModels } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
-import { removeWorktree } from "../scripts/workers/worktree.mjs";
+import { capNestedRepos, removeWorktree } from "../scripts/workers/worktree.mjs";
 import { describeRun, killIfOwn, listServer, removeTree, runNode, waitUntil } from "./helpers.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
@@ -1906,6 +1906,7 @@ describe("WorkerPool worktree removal", () => {
       const { cwd: worktreePath } = await h.spawn("w1", { isolation: "worktree" });
       h.worktrees.inUse = true;
       await h.pool.stop({ id: "w1", removeWorktree: true });
+      h.worktrees.diffed.length = 0;
 
       for (const mode of ["diff", "check", "apply"]) {
         await assert.rejects(h.pool.diff({ id: "w1", mode }), isStillInUse(worktreePath));
@@ -1973,6 +1974,89 @@ describe("WorkerPool worktree removal", () => {
       await h.pool.shutdown();
     },
   ));
+
+  const diffViews = async ({ pool }) => [
+    (await pool.status({ id: "w1", includeDiff: true })).diff,
+    (await pool.status({ includeDiff: true })).workers[0].diff,
+    (await pool.snapshot({ selectedId: "w1" })).selected.diff,
+  ];
+  const diffOf = (name, more = {}) => ({
+    files: [{ path: name, status: "M" }],
+    stat: ` ${name} | 1 +`,
+    patch: `+${name}`,
+    truncated: false,
+    bytes: name.length + 1,
+    ...more,
+  });
+  const removal = { id: "w1", removeWorktree: true };
+
+  it("keeps the diff read just before the removal, reads nothing after it, and still refuses to apply", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    h.worktrees.nextDiff = diffOf("early.txt");
+    await h.pool.snapshot({ selectedId: "w1" });
+    const nestedRepos = Array.from({ length: 60 }, (_, i) => `nested-${i}/`);
+    const last = diffOf("late.txt", { nestedRepos });
+    h.worktrees.nextDiff = last;
+    const live = await h.pool.status({ id: "w1", includeDiff: true });
+    assert.deepEqual(live.diff, last);
+    h.worktrees.diffed.length = 0;
+
+    const stopped = await h.pool.stop(removal);
+    assert.deepEqual([stopped.worktreeRemoved, stopped.filesChanged], [true, 1]);
+    assert.equal(h.worktrees.diffed.length, 1);
+    assert.equal(h.worktrees.diffed[0].maxBytes, MAX_DIFF_PREVIEW_BYTES);
+    const kept = { ...last, worktreeRemoved: true };
+    const [one, all, shown] = await diffViews(h);
+    assert.deepEqual([one, all], [kept, kept]);
+    assert.deepEqual(shown, capNestedRepos(kept));
+    assert.ok(shown.nestedReposMore > 0);
+    assert.equal(h.worktrees.diffed.length, 1);
+    assert.equal((await h.pool.status({ id: "w1" })).filesChanged, 1);
+    await assert.rejects(h.pool.diff({ id: "w1", mode: "apply" }), /has already been removed/);
+    await h.pool.shutdown();
+  }));
+
+  for (const [label, nextDiff] of [
+    ["changed nothing", { files: [], stat: "", patch: "", truncated: false, bytes: 0 }],
+    ["has a diff that cannot be read", () => {
+      throw new Error("git failed");
+    }],
+  ]) {
+    it(`removes the worktree of a worker that ${label}, and gives no diff after it`, withDir(makeEnabledDir, async (tmp) => {
+      const h = makePoolHarness(tmp);
+      await h.spawn("w1", { isolation: "worktree" });
+      h.worktrees.nextDiff = nextDiff;
+      assert.equal((await h.pool.stop(removal)).worktreeRemoved, true);
+      assert.deepEqual(await diffViews(h), [null, null, null]);
+      await h.pool.shutdown();
+    }));
+  }
+
+  it("keeps the diff read before a removal that failed for the later one that works", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    h.worktrees.nextDiff = diffOf("whole.txt");
+    h.worktrees.inUse = true;
+    assert.equal((await h.pool.stop(removal)).worktreeRemoved, false);
+    assert.deepEqual(await diffViews(h), [null, null, null]);
+
+    h.worktrees.nextDiff = diffOf("part.txt");
+    h.worktrees.inUse = false;
+    assert.equal((await h.pool.stop(removal)).worktreeRemoved, true);
+    const kept = { ...diffOf("whole.txt"), worktreeRemoved: true };
+    assert.deepEqual(await diffViews(h), [kept, kept, kept]);
+    await h.pool.shutdown();
+  }));
+
+  it("does not give the diff of an old worker to a new one with its ID", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    await h.pool.stop(removal);
+    await h.spawn("w1");
+    assert.deepEqual(await diffViews(h), [null, null, null]);
+    await h.pool.shutdown();
+  }));
 
   it("gives a worktreeError only after a removal that was asked and failed", withDir(makeEnabledDir, async (tmp) => {
     const h = makePoolHarness(tmp);
