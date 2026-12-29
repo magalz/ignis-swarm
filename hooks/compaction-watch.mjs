@@ -7,6 +7,8 @@ import { isInteractiveUserSession, readStdin, sanitizeConversationId } from "./l
 const DEFAULT_THRESHOLD_KB = 550;
 const COOLDOWN_BYTES = 150 * 1024;
 const CHECKPOINT_NEEDLE = Buffer.from('"CHECKPOINT"');
+const MAX_STATE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const STATE_FILE_RE = /^compact-watch-.+\.json$/;
 
 function isCheckpointLine(line) {
   try {
@@ -92,6 +94,22 @@ function writeState(statePath, activeBytes, lastMarkerEnd) {
   } catch {}
 }
 
+function pruneOldStateFiles(dataDir, currentStatePath) {
+  try {
+    const currentName = path.basename(currentStatePath);
+    for (const name of fs.readdirSync(dataDir)) {
+      if (name === currentName || !STATE_FILE_RE.test(name)) continue;
+      const filePath = path.join(dataDir, name);
+      try {
+        const stat = fs.statSync(filePath);
+        if (stat.isFile() && Date.now() - stat.mtimeMs > MAX_STATE_AGE_MS) {
+          fs.unlinkSync(filePath);
+        }
+      } catch {}
+    }
+  } catch {}
+}
+
 function main() {
   const payload = readStdin();
   if (!isInteractiveUserSession(payload)) {
@@ -140,6 +158,7 @@ function main() {
   }
 
   writeState(statePath, activeBytes, lastMarkerEnd);
+  pruneOldStateFiles(dataDir, statePath);
 
   const activeKb = Math.round(activeBytes / 1024);
   const message =

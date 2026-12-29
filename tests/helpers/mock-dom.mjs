@@ -139,6 +139,16 @@ export function createMockDom(html) {
       if (child.id) byId.set(child.id, child);
       return child;
     }
+    insertBefore(child, ref) {
+      if (child === ref) return child;
+      this.appendChild(child);
+      if (ref) {
+        const at = this.children.indexOf(ref);
+        if (at < 0) throw new Error("NotFoundError: the reference is no child of this node");
+        this.children.splice(at, 0, this.children.pop());
+      }
+      return child;
+    }
     removeChild(child) {
       const idx = this.children.indexOf(child);
       if (idx >= 0) {

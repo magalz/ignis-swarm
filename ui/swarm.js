@@ -3,6 +3,7 @@
 
   const panel = window.IgnisPanel;
   const bees = window.IgnisBees;
+  const { el, put, arrange, keepFocus } = panel.dom;
 
   const USER = "user";
   const COORDINATOR = "native:coordinator";
@@ -56,43 +57,8 @@
   let isVisible = false;
   let activeTab = "board";
 
-  function el(tag, options, children) {
-    const { className, text, attrs, on } = options || {};
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    for (const [name, value] of Object.entries(attrs || {})) {
-      if (value !== null && value !== undefined) node.setAttribute(name, String(value));
-    }
-    for (const [type, fn] of Object.entries(on || {})) node.addEventListener(type, fn);
-    for (const child of children || []) {
-      if (child) node.appendChild(child);
-    }
-    return node;
-  }
-
   function button(text, onClick, className = "btn") {
     return el("button", { className, text, attrs: { type: "button" }, on: { click: onClick } });
-  }
-
-  function put(node, text) {
-    if (node.textContent !== text) node.textContent = text;
-  }
-
-  function arrange(parent, nodes) {
-    const wanted = new Set(nodes);
-    for (const child of [...parent.children]) {
-      if (!wanted.has(child)) parent.removeChild(child);
-    }
-    const from = nodes.findIndex((node, i) => parent.children[i] !== node);
-    if (from === -1) return;
-    for (const node of nodes.slice(from)) parent.appendChild(node);
-  }
-
-  function keepFocus(change) {
-    const before = document.activeElement;
-    change();
-    if (before && before !== document.activeElement && document.body.contains(before)) before.focus({ preventScroll: true });
   }
 
   function fillOptions(select, options, value) {
@@ -357,6 +323,30 @@
     return el("select", { className: "swarm-select", attrs: { "aria-label": label }, on: { change: onChange } });
   }
 
+  function goalText(goal) {
+    if (!goal || typeof goal !== "object") return String(goal || "");
+    const parts = [goal.title, goal.summary, goal.description].filter(Boolean).map(String);
+    return parts.length > 0 ? parts.join("\n") : JSON.stringify(goal);
+  }
+
+  function planThread(thread) {
+    const members = Array.isArray(thread.tasks) ? thread.tasks.join(", ") : "";
+    return el("li", {}, [
+      el("strong", { text: thread.title || thread.id || "Thread" }),
+      thread.goal && el("div", { text: thread.goal }),
+      members && el("div", { className: "swarm-plan-members", text: "Members: " + members }),
+    ]);
+  }
+
+  function planNodes(plan) {
+    const goal = goalText(plan?.goal);
+    const threads = (Array.isArray(plan?.threads) ? plan.threads : []).filter((thread) => thread && typeof thread === "object");
+    return [
+      goal && el("p", { className: "swarm-plan-goal", text: goal }),
+      threads.length > 0 && el("ul", { className: "swarm-plan-threads" }, threads.map(planThread)),
+    ].filter(Boolean);
+  }
+
   function makeBoard() {
     const list = postList("Posts");
     const newLine = el("li", { className: "swarm-new", text: "New" });
@@ -371,6 +361,8 @@
     const jump = button("", jumpToNewest, "btn swarm-jump");
     const leftOut = el("p", { className: "swarm-left-out" });
     const empty = el("p", { className: "empty-state swarm-empty" });
+    const planBody = el("div", { className: "swarm-plan-body" });
+    const plan = el("details", { className: "swarm-plan" }, [el("summary", { text: "Plan" }), planBody]);
 
     let seen = null;
     let unseen = new Set();
@@ -378,6 +370,7 @@
     let isFollowing = true;
     let isAway = false;
     let lastTop = 0;
+    let planLook = null;
 
     function isLooking() {
       return isVisible && activeTab === "board" && !document.hidden;
@@ -485,8 +478,18 @@
       return fresh.length > 0;
     }
 
+    function paintPlan() {
+      const nextLook = JSON.stringify(view.swarm?.plan ?? null);
+      if (planLook === nextLook) return;
+      planLook = nextLook;
+      const parts = planNodes(view.swarm?.plan);
+      plan.hidden = parts.length === 0;
+      planBody.replaceChildren(...parts);
+    }
+
     function update() {
       const options = authorOptions(view.posts);
+      paintPlan();
       list.update(view.posts);
       fillOptions(author, options, options.some(({ value }) => value === author.value) ? author.value : "");
       const hasNew = receive(view.posts);
@@ -499,6 +502,7 @@
       unseen.clear();
       lineKey = null;
       author.value = "";
+      plan.open = false;
       setFollowing(true);
     }
 
@@ -519,9 +523,11 @@
     list.node.setAttribute("tabindex", "0");
     list.node.addEventListener("scroll", handleScroll);
     fillOptions(source, SOURCES, "");
+    plan.hidden = true;
     setFollowing(true);
     paint();
     panes.board.replaceChildren(
+      plan,
       el("div", { className: "swarm-tools" }, [search, author, source, followButton]),
       leftOut,
       empty,
@@ -530,10 +536,19 @@
     return { update, reset, leave, open };
   }
 
+  function plainMarkdown(text) {
+    return text
+      .replace(/^[ \t]*`{3,}.*$/gm, "")
+      .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+)+/gm, "")
+      .replace(/`([^`\n]+)`/g, "$1")
+      .replace(/(^|[\s([{"'])\*\*(?![\s/])(.+?)(?<=\S)\*\*(?=$|[\s).,;:!?"'\]}])/gm, "$1$2");
+  }
+
   function workOf(member) {
+    const summary = member.worker?.taskSummary || member.worker?.threadTitle;
     const task = view.posts.find((post) => (post.kind === "task" || post.kind === "review") && post.to.includes(member.id));
-    const text = member.worker?.taskSummary || member.worker?.threadTitle || (task ? task.text : "");
-    return String(text).slice(0, WORK_CHARS).replace(/\s+/g, " ").trim();
+    const text = summary ? String(summary) : plainMarkdown((task ? task.text : "").slice(0, 4 * WORK_CHARS));
+    return text.slice(0, WORK_CHARS).replace(/\s+/g, " ").trim();
   }
 
   function providerOf(worker) {

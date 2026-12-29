@@ -25,6 +25,10 @@ import {
 import { WORKER_PROVIDER_IDS } from "./providers/index.mjs";
 import { cancelReviewRun } from "./review-runs.mjs";
 
+const MAX_WAIT_IDS = 20;
+const CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const CONVERSATION_META_KEYS = ["antigravity.google/root_conversation_id", "antigravity.google/conversation_id"];
+const PANEL_BESIDE = { type: "aux_pane", title: "Ignis Workers", tabKey: "resourceUri" };
 const POSTS_DESCRIPTION =
   "Give the posts of all workers, in place of the selected detail and the board messages.";
 
@@ -38,6 +42,11 @@ function asObject(value) {
     throw badInput("request arguments must be an object");
   }
   return value;
+}
+
+function conversationOf(meta) {
+  const ids = CONVERSATION_META_KEYS.map((key) => meta?.[key]);
+  return ids.find((id) => typeof id === "string" && CONVERSATION_ID_RE.test(id)) ?? null;
 }
 
 function runValidator(fn) {
@@ -140,6 +149,18 @@ export function validateStatusInput(rawArgs) {
   const includeDiff = optionalBoolean(args, "includeDiff", false);
   const includeEvents = optionalBoolean(args, "includeEvents", true);
   return { id, includeDiff, includeEvents };
+}
+
+export function validateWaitInput(rawArgs) {
+  const { ids } = asObject(rawArgs);
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_WAIT_IDS) {
+    throw badInput(`parameter "ids" must be a list of 1 to ${MAX_WAIT_IDS} worker ids`);
+  }
+  const valid = ids.map((id) => runValidator(() => validateWorkerId(id)));
+  if (new Set(valid).size !== valid.length) {
+    throw badInput('parameter "ids" names a worker more than once');
+  }
+  return { ids: valid };
 }
 
 export function validateDiffInput(rawArgs) {
@@ -270,7 +291,7 @@ export function workerToolsCatalog() {
         ui: { resourceUri: WORKERS_UI_URI },
         "com.google.antigravity/ui": {
           entrypoints: [
-            { type: "aux_pane", title: "Ignis Workers" },
+            PANEL_BESIDE,
             { type: "global", title: "Ignis Workers" },
           ],
         },
@@ -279,7 +300,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_spawn",
       description:
-        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task. Use it to hand over a self-contained task that can run beside your own work. The provider claude-code runs Claude Code on the Claude plan of the user: only with accept-edits in a worktree, and with no terminal, so run the checks yourself.",
+        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task. Use it to hand over a self-contained task that can run beside your own work. The provider claude-code runs Claude Code on the Claude plan of the user: only with accept-edits in a worktree, and with no terminal, so run the checks yourself. After it, call worker_wait with the id: the result arrives by itself.",
       inputSchema: {
         type: "object",
         properties: {
@@ -328,12 +349,13 @@ export function workerToolsCatalog() {
       },
       _meta: {
         ui: { resourceUri: WORKERS_UI_URI },
+        "com.google.antigravity/ui": { entrypoints: [PANEL_BESIDE] },
       },
     },
     {
       name: "worker_send",
       description:
-        "Send a follow-up message to a waiting ACP worker. Use it to answer its question, or to ask for a correction with its context kept.",
+        "Send a follow-up message to a waiting ACP worker. Use it to answer its question, or to ask for a correction with its context kept. After it, call worker_wait with the id: the result arrives by itself.",
       inputSchema: {
         type: "object",
         properties: {
@@ -371,7 +393,7 @@ export function workerToolsCatalog() {
     {
       name: "worker_status",
       description:
-        "Inspect status, usage, optional event history, and optional worktree diff for one or all workers. Use it to see whether a worker has finished; includeDiff true also shows what it changed.",
+        "Inspect status, usage, optional event history, and optional worktree diff for one or all workers. Use it for a look at one moment; includeDiff true also shows what a worker changed. To learn when a worker finishes, use worker_wait and do not call this again and again, unless your client cannot run a tool in the background.",
       inputSchema: {
         type: "object",
         properties: {
@@ -379,6 +401,30 @@ export function workerToolsCatalog() {
           includeDiff: { type: "boolean", description: "Include worktree diff preview." },
           includeEvents: { type: "boolean", description: "Include event stream for single worker." },
         },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    {
+      name: "worker_wait",
+      description:
+        "Wait until at least one of the given workers is no longer at work, and return how each finished one ended (answered, cancelled, failed or stopped) with its last answer; stopReason max_tokens means that the answer was cut. Use it after worker_spawn or worker_send, then go on with other work or end your turn: it runs in the background and the result arrives by itself. Do not poll worker_status and set no timers. To go on waiting, call it again with the ids in working.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string" },
+            minItems: 1,
+            maxItems: MAX_WAIT_IDS,
+            description: "Identifiers of the workers to wait for, each one once.",
+          },
+        },
+        required: ["ids"],
       },
       annotations: {
         readOnlyHint: true,
@@ -564,28 +610,33 @@ export function workerToolsCatalog() {
 
 export const WORKER_TOOL_NAMES = new Set(workerToolsCatalog().map((tool) => tool.name));
 
+function askedBoard({ selectedId, sourceFilter, swarmId }, args) {
+  return { id: selectedId, sourceFilter: args?.sourceFilter?.trim() ? sourceFilter : null, swarmId };
+}
+
 export async function handleWorkerToolCall(workerPool, toolName, args, context = {}) {
   const snapshotProvider = context?.boardAggregator ?? workerPool;
   const cancelReview = typeof context?.cancelReview === "function" ? context.cancelReview : cancelReviewRun;
+  const conversation = conversationOf(context?.meta);
   const resolvedDataDir = context?.dataDir ?? context?.boardAggregator?.dataDir ?? brokerDataDir();
 
   if (toolName === "worker_board") {
     const validated = validateUiSnapshotInput(args);
-    const snap = await snapshotProvider.snapshot(validated);
+    const snap = await snapshotProvider.snapshot({ ...validated, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
-      structuredContent: snap,
+      structuredContent: { ...snap, asked: askedBoard(validated, args) },
       isError: false,
     };
   }
 
   if (toolName === "worker_spawn") {
     const validated = validateSpawnInput(args);
-    const out = await workerPool.spawn(validated);
-    const snap = await snapshotProvider.snapshot({ selectedId: validated.id });
+    const out = await workerPool.spawn({ ...validated, conversation });
+    const snap = await snapshotProvider.snapshot({ selectedId: validated.id, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
-      structuredContent: snap,
+      structuredContent: { ...snap, asked: { id: validated.id, sourceFilter: null, swarmId: null } },
       isError: false,
     };
   }
@@ -617,6 +668,15 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
     };
   }
 
+  if (toolName === "worker_wait") {
+    const validated = validateWaitInput(args);
+    const out = await workerPool.wait({ ...validated, signal: context?.signal });
+    return {
+      content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+      isError: false,
+    };
+  }
+
   if (toolName === "worker_apply_diff") {
     const validated = validateDiffInput(args);
     const out = await workerPool.diff(validated);
@@ -637,7 +697,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
 
   if (toolName === "worker_ui_snapshot") {
     const validated = { ...validateUiSnapshotInput(args), posts: optionalBoolean(asObject(args), "posts", false) };
-    const snap = await snapshotProvider.snapshot(validated);
+    const snap = await snapshotProvider.snapshot({ ...validated, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
       structuredContent: snap,
@@ -664,6 +724,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
       sourceFilter: validated.sourceFilter,
       cwd: validated.cwd,
       posts: validated.posts,
+      conversation,
     });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],

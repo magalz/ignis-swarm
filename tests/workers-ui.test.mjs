@@ -74,8 +74,13 @@ function makeSampleSnapshot(overrides = {}) {
     selected: {
       id: "w-alpha",
       events: [
-        { seq: 1, ts: "2026-12-09T21:30:05.000Z", type: "turn_started", data: { turn: 1 } },
-        { seq: 2, ts: "2026-12-09T21:32:10.000Z", type: "tool_call", data: { tool: "edit_file", path: "src/parser.js" } },
+        { seq: 1, ts: "2026-12-09T21:30:05.000Z", type: "message", data: { text: "I start with the parser." } },
+        {
+          seq: 2,
+          ts: "2026-12-09T21:32:10.000Z",
+          type: "tool_call",
+          data: { toolCallId: "c-1", title: "Edit file", kind: "edit", status: "pending", locations: [{ path: "src/parser.js" }], rawInput: null },
+        },
       ],
       diff: {
         files: [
@@ -91,6 +96,23 @@ function makeSampleSnapshot(overrides = {}) {
     ...overrides,
   };
 }
+
+function showSnapshot(panel, structuredContent, asked) {
+  const content = asked ? { ...structuredContent, asked: { id: null, sourceFilter: null, swarmId: null, ...asked } } : structuredContent;
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: content } });
+}
+
+const cardsOf = (panel) => panel.document.getElementById("roster-list").querySelectorAll(".worker-card");
+const cardOf = (panel, id) => cardsOf(panel).find((card) => card.getAttribute("data-worker-id") === id);
+const headOf = (panel, id) => {
+  const head = cardOf(panel, id)?.querySelector(".worker-card-head");
+  assert.ok(head, "the card of " + id + " has a header");
+  return head;
+};
+const openCards = (panel) =>
+  cardsOf(panel)
+    .filter((card) => card.querySelector(".worker-card-head")?.getAttribute("aria-expanded") === "true")
+    .map((card) => card.getAttribute("data-worker-id"));
 
 test("static security and self-contained HTML invariants", () => {
   assert.ok(fs.existsSync(PANEL_PATH), "ui/workers-panel.html must exist");
@@ -115,6 +137,38 @@ test("static security and self-contained HTML invariants", () => {
   assert.match(html, /#16181D/i, "Must include obsidian secondary fallback");
 
   assert.equal(/action["']?\s*[:=]\s*["']apply["']/i.test(html), false, "Must not expose an apply action");
+});
+
+test("the view tabs stay in the middle of the header grid, also when Settings hides the header controls", () => {
+  const html = fs.readFileSync(PANEL_PATH, "utf8");
+  const css = html.slice(html.indexOf("<style"), html.indexOf("</style>"));
+  const rule = (selector) => {
+    const match = css.match(new RegExp("\\n  " + selector.replace(/\./g, "\\.") + " \\{([^}]*)\\}"));
+    return match ? match[1] : "";
+  };
+
+  const headerTop = rule(".header-top");
+  assert.match(headerTop, /display:\s*grid;/);
+  assert.match(headerTop, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto\s*minmax\(0,\s*1fr\);/);
+  assert.doesNotMatch(headerTop, /justify-content/);
+  assert.match(rule(".header-top > .brand"), /grid-column:\s*1;[\s\S]*justify-self:\s*start;/);
+  assert.match(rule(".header-top > .tabs"), /grid-column:\s*2;[\s\S]*justify-self:\s*center;/);
+  assert.match(rule(".header-top > .header-controls"), /grid-column:\s*3;[\s\S]*justify-self:\s*end;/);
+
+  const narrow = css.slice(css.indexOf("@media (max-width: 760px)"));
+  assert.match(narrow, /\.header-top > \.tabs \{[^}]*grid-column:\s*1 \/ -1;[^}]*grid-row:\s*2;/);
+  assert.match(
+    narrow,
+    /\n    #header-controls\[hidden\] \{\s*display:\s*flex;\s*visibility:\s*hidden;\s*\}/,
+    "a narrow header keeps the room of the hidden controls, so the tabs do not move",
+  );
+  assert.equal(css.split("#header-controls[hidden]").length, 2, "a wide header keeps no room for them");
+
+  const panel = bootPanelSandbox();
+  panel.completeHandshake();
+  panel.byId.get("nav-settings").click();
+  assert.equal(panel.byId.get("header-controls").hidden, true, "Settings hides the header controls");
+  assert.equal(panel.byId.get("nav-settings").getAttribute("aria-selected"), "true");
 });
 
 test("completes SEP-1865 ui/initialize handshake, responds to ping, and applies hostContext theme/variables", async () => {
@@ -172,12 +226,13 @@ test("completes SEP-1865 ui/initialize handshake, responds to ping, and applies 
 });
 
 test("renders snapshot telemetry, roster, feed, and diff safely without innerHTML and neutralizes XSS payloads", async () => {
-  const { document, deliverFromHost, completeHandshake } = bootPanelSandbox();
+  const panel = bootPanelSandbox();
+  const { document, deliverFromHost, completeHandshake } = panel;
   completeHandshake();
   await Promise.resolve();
 
   const xssPayload = "<script>alert(1)</script><img src=x onerror=alert(2)>";
-  const snapshot = makeSampleSnapshot();
+  const snapshot = makeSampleSnapshot({ asked: { id: "w-alpha" } });
   snapshot.workers[0].lastResponsePreview = xssPayload;
   snapshot.workers[0].lastError = `Err: ${xssPayload}`;
   snapshot.selected.events.push({
@@ -257,18 +312,13 @@ test("enforces single in-flight guard on worker_ui_snapshot during auto-poll and
   assert.equal(snapshotCalls().length, countAfterDisable, "Disabling auto-poll must stop polling");
 });
 
-test("handles tool-input selection and Windows file URI conversion on diff click", async () => {
+test("handles the worker that a call asked for and Windows file URI conversion on diff click", async () => {
   const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
   completeHandshake();
   await Promise.resolve();
 
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-input",
-    params: { arguments: { selectedId: "w-beta" } },
-  });
-
   const snapshot = makeSampleSnapshot({
+    asked: { id: "w-beta" },
     selectedId: "w-beta",
     selected: {
       id: "w-beta",
@@ -301,15 +351,11 @@ test("handles tool-input selection and Windows file URI conversion on diff click
 });
 
 test("dispatches cancel, stop, and send via worker_ui_action and opens diff files via toggle-aux-pane", async () => {
-  const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
+  const panel = bootPanelSandbox();
+  const { document, postedMessages, completeHandshake } = panel;
   completeHandshake();
   await Promise.resolve();
-
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-result",
-    params: { structuredContent: makeSampleSnapshot() },
-  });
+  showSnapshot(panel, makeSampleSnapshot(), { id: "w-alpha" });
 
   document.getElementById("btn-cancel").click();
   document.getElementById("btn-stop").click();
@@ -627,7 +673,7 @@ function makeUnifiedSnapshot(overrides = {}) {
         repoRoot: "/repo",
       },
       events: [
-        { seq: 1, ts: "2026-12-10T18:49:10Z", type: "turn_started", data: { turn: 1 } },
+        { seq: 1, ts: "2026-12-10T18:49:10Z", type: "message", data: { text: "words of w-ds-1" } },
       ],
       diff: {
         files: [{ path: "src/parser.mjs", status: "M" }],
@@ -780,150 +826,80 @@ test("shows no cost on the card of a native member or of a review on a subscript
   }
 });
 
-test("renders Live Feed reviewer fallback chain, Swarm Board tab, and opens Native + DeepSeek diff files via fileView", async () => {
-  const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
+test("renders the reviewer fallback chain in the feed, and opens native diff files via fileView", async () => {
+  const panel = bootPanelSandbox();
+  const { document, postedMessages, completeHandshake } = panel;
   completeHandshake();
   await Promise.resolve();
 
   const xss = "<script>alert('xss')</script><img src=x onerror=alert(1)>";
-  const reviewerSnapshot = makeUnifiedSnapshot({
-    selectedId: "reviewer:blind-1",
-    selected: {
-      worker: {
-        id: "reviewer:blind-1",
-        source: "reviewer",
-        role: "blind",
-        state: "running",
-      },
-      events: [
-        { seq: 1, ts: "2026-12-10T18:49:10Z", type: "step_start", data: { stepIndex: 0, provider: "codex", model: "o3" } },
-        { seq: 2, ts: "2026-12-10T18:49:15Z", type: "stdout", data: `Reviewing edge cases ${xss}` },
-      ],
-      diff: null,
-      review: {
-        runId: "blind-1",
-        role: "blind",
-        chain: [
-          { provider: "codex", model: "o3", effort: "high" },
-          { provider: "claude", model: "claude-opus-4-1", effort: "high" },
+  showSnapshot(
+    panel,
+    makeUnifiedSnapshot({
+      selectedId: "reviewer:blind-1",
+      selected: {
+        worker: { id: "reviewer:blind-1", source: "reviewer", role: "blind", state: "running" },
+        events: [
+          { seq: 1, ts: "2026-12-10T18:49:10Z", type: "step_start", data: { stepIndex: 0, provider: "codex", model: "o3" } },
+          { seq: 2, ts: "2026-12-10T18:49:15Z", type: "stdout", data: `Reviewing edge cases ${xss}` },
         ],
-        currentStepIndex: 1,
-        attempts: [
-          {
-            stepIndex: 0,
-            provider: "codex",
-            model: "o3",
-            effort: "high",
-            status: "failed",
-            reason: `rate limit ${xss}`,
-            durationMs: 1200,
-          },
-          {
-            stepIndex: 1,
-            provider: "claude",
-            model: "claude-opus-4-1",
-            effort: "high",
-            status: "running",
-            reason: null,
-            durationMs: null,
-          },
-        ],
-        verdict: "ISSUES",
-        reason: "Found edge case",
-        durationMs: 4200,
-        outputPreview: `Line 1 finding ${xss}`,
+        diff: null,
+        review: {
+          runId: "blind-1",
+          role: "blind",
+          chain: [
+            { provider: "codex", model: "o3", effort: "high" },
+            { provider: "claude", model: "claude-opus-4-1", effort: "high" },
+          ],
+          currentStepIndex: 1,
+          attempts: [
+            { stepIndex: 0, status: "failed", reason: `rate limit ${xss}`, durationMs: 1200 },
+            { stepIndex: 1, status: "running", reason: null, durationMs: null },
+          ],
+          verdict: "ISSUES",
+          reason: "Found edge case",
+          durationMs: 4200,
+          outputPreview: `Line 1 finding ${xss}`,
+        },
       },
-    },
-  });
-  reviewerSnapshot.swarm.boardMessages.push({
-    seq: 23,
-    agent: "worker-w2",
-    text: `Board note ${xss}`,
-    time: "2026-12-10T18:50:00Z",
-  });
-
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-result",
-    params: { structuredContent: reviewerSnapshot },
-  });
+    }),
+    { id: "reviewer:blind-1" },
+  );
 
   const feedText = document.getElementById("pane-feed").textContent;
-  assert.match(feedText, /codex/i);
-  assert.match(feedText, /claude-opus-4-1/i);
-  assert.match(feedText, /ISSUES/);
-  assert.match(feedText, /4\.2s|4200/);
-  assert.match(feedText, /Line 1 finding/);
+  for (const part of [/codex/i, /claude-opus-4-1/i, /ISSUES/, /4\.2s/, /Line 1 finding/, /Reviewing edge cases/]) assert.match(feedText, part);
   assert.ok(feedText.includes(xss), "XSS payload in reviewer preview must stay literal textContent");
+  assert.ok(feedText.indexOf("Review Run") < feedText.indexOf("Reviewing edge cases"), "the review stands above the events");
 
-  const tabBoard = document.getElementById("tab-board");
-  const paneBoard = document.getElementById("pane-board");
-  assert.ok(tabBoard, "Expected #tab-board tab button");
-  assert.ok(paneBoard, "Expected #pane-board tab pane");
-
-  tabBoard.click();
-  assert.equal(paneBoard.hidden, false, "Swarm Board pane must become visible on click");
-  assert.equal(document.getElementById("pane-feed").hidden, true);
-  assert.equal(document.getElementById("pane-diff").hidden, true);
-
-  const boardText = paneBoard.textContent;
-  assert.match(boardText, /Ship unified board/);
-  assert.match(boardText, /UI Upgrade/);
-  assert.match(boardText, /@worker-w2 start t6/);
-  assert.match(boardText, /Implementing unified UI/);
-  assert.ok(boardText.includes(xss), "XSS payload in board messages must stay literal textContent");
-
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-result",
-    params: {
-      structuredContent: makeUnifiedSnapshot({
-        swarm: null,
-        selectedId: "native:worker-w2",
-        selected: {
-          worker: {
-            id: "native:worker-w2",
-            source: "native",
-            cwd: "C:\\Repos\\ignis\\.worktrees\\worker-w2",
-            repoRoot: "C:\\Repos\\ignis",
-          },
-          events: [
-            { seq: 22, agent: "worker-w2", text: "Completed UI edit", time: "2026-12-10T18:50:10Z" },
-          ],
-          diff: {
-            files: [{ path: "ui/workers-panel.html", status: "M" }],
-            stat: " ui/workers-panel.html | 42 ++++----",
-            patch: "@@ -1 +1 @@\n-a\n+b\n",
-            truncated: false,
-            bytes: 60,
-          },
+  showSnapshot(
+    panel,
+    makeUnifiedSnapshot({
+      selectedId: "native:worker-w2",
+      selected: {
+        worker: { id: "native:worker-w2", source: "native" },
+        events: [{ seq: 22, agent: "worker-w2", text: "Completed UI edit", time: "2026-12-10T18:50:10Z" }],
+        diff: {
+          files: [{ path: "ui/workers-panel.html", status: "M" }],
+          stat: " ui/workers-panel.html | 42 ++++----",
+          patch: "@@ -1 +1 @@\n-a\n+b\n",
+          truncated: false,
+          bytes: 60,
         },
-      }),
-    },
-  });
-
-  assert.match(paneBoard.textContent, /no active/i, "Swarm Board must show graceful empty state when swarm is null");
-
-  const nativeFeedText = document.getElementById("pane-feed").textContent;
-  assert.match(nativeFeedText, /worker-w2/);
-  assert.match(nativeFeedText, /Completed UI edit/);
-
-  const tabDiff = document.getElementById("tab-diff");
-  tabDiff.click();
-  assert.equal(document.getElementById("pane-diff").hidden, false);
-
-  const nativeFileBtn = document.querySelector("[data-diff-file='ui/workers-panel.html']");
-  assert.ok(nativeFileBtn, "Expected clickable diff file button for native worker");
-  nativeFileBtn.click();
-
-  const nativePaneCall = postedMessages.find(
-    (m) =>
-      m.msg.method === "com.google.antigravity/toggle-aux-pane" &&
-      m.msg.params?.uri === "file:///C:/Repos/ignis/.worktrees/worker-w2/ui/workers-panel.html"
+      },
+    }),
+    { id: "native:worker-w2" },
   );
-  assert.ok(nativePaneCall, "Clicking native diff file must invoke toggle-aux-pane fileView with file:/// URI");
-  assert.equal(nativePaneCall.msg.params.tabType, "fileView");
+  assert.deepEqual(openCards(panel), ["native:worker-w2"], "a later call of the agent opens its worker");
+  assert.match(document.getElementById("pane-feed").textContent, /Completed UI edit/);
 
+  document.getElementById("tab-diff").click();
+  assert.equal(document.getElementById("pane-diff").hidden, false);
+  document.querySelector("[data-diff-file='ui/workers-panel.html']").click();
+  const paneCall = postedMessages.find((m) => m.msg.method === "com.google.antigravity/toggle-aux-pane");
+  assert.deepEqual(paneCall?.msg.params, {
+    tabType: "fileView",
+    uri: "file:///C:/Repos/ignis/.worktrees/worker-w2/ui/workers-panel.html",
+  });
   assert.equal(document.querySelectorAll("script").length, 0);
   assert.equal(document.querySelectorAll("img").length, 0);
 });
@@ -936,7 +912,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:blind-1" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "reviewer:blind-1" }, selectedId: "reviewer:blind-1" }) },
   });
 
   const btnSend = document.getElementById("btn-send");
@@ -962,11 +938,12 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
     .filter((m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_action")
     .map((m) => m.msg.params.arguments);
   assert.deepEqual(reviewerActions, [{ action: "cancel", id: "reviewer:blind-1", sourceFilter: "all" }]);
+  input.value = "";
 
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "native:worker-w2" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "native:worker-w2" }, selectedId: "native:worker-w2" }) },
   });
 
   assert.equal(btnSend.disabled, true, "Native worker must disable Send");
@@ -988,7 +965,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "w-ds-1" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "w-ds-1" }, selectedId: "w-ds-1" }) },
   });
 
   assert.equal(btnSend.disabled, false, "DeepSeek worker must enable Send");
@@ -1001,7 +978,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:plan-2" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "reviewer:plan-2" }, selectedId: "reviewer:plan-2" }) },
   });
 
   assert.equal(btnSend.disabled, true, "Finished Reviewer must disable Send");
@@ -1010,25 +987,14 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   assert.equal(btnStop.disabled, true, "Finished Reviewer must disable Stop");
 });
 
-test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator metadata-only for Reviewer and Native", async () => {
+test("applies the sourceFilter and swarmId that a call asked for and keeps Notify Coordinator metadata-only for Reviewer and Native", async () => {
   const { document, postedMessages, deliverFromHost, tickIntervals, completeHandshake } = bootPanelSandbox();
   completeHandshake({ capabilities: { message: true, serverTools: true } });
   await Promise.resolve();
 
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-input",
-    params: {
-      arguments: {
-        selectedId: "reviewer:blind-1",
-        sourceFilter: "reviewer",
-        swarmId: "swarm-beta",
-      },
-    },
-  });
-
   const secret = "PROMPT_INJECTION_SECRET_TOKEN_999";
   const snap = makeUnifiedSnapshot({
+    asked: { id: "reviewer:blind-1", sourceFilter: "reviewer", swarmId: "swarm-beta" },
     selectedId: "reviewer:blind-1",
     selected: {
       worker: { id: "reviewer:blind-1", source: "reviewer", role: "blind", state: "running" },
@@ -1048,6 +1014,7 @@ test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator meta
     },
   });
   snap.swarm.boardMessages.push({ seq: 24, agent: "worker-w2", text: secret, time: "2026-12-10T18:50:01Z" });
+  snap.swarm.id = "swarm-beta";
 
   deliverFromHost({
     jsonrpc: "2.0",
@@ -1056,7 +1023,7 @@ test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator meta
   });
 
   const cards = document.getElementById("roster-list").querySelectorAll(".worker-card");
-  assert.equal(cards.length, 2, "tool-input sourceFilter=reviewer must filter roster to reviewers");
+  assert.equal(cards.length, 2, "the filter that the call asked for must filter roster to reviewers");
 
   postedMessages.length = 0;
   tickIntervals();
@@ -1077,25 +1044,19 @@ test("supports tool-input sourceFilter/swarmId and keeps Notify Coordinator meta
 });
 
 test("runWorkerAction includes active swarmId and sourceFilter in worker_ui_action calls", async () => {
+  const snapshot = makeUnifiedSnapshot({
+    asked: { id: "reviewer:blind-1", sourceFilter: "reviewer", swarmId: "swarm-beta" },
+    selectedId: "reviewer:blind-1",
+  });
+  snapshot.swarm.id = "swarm-beta";
   const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
   completeHandshake();
   await Promise.resolve();
 
   deliverFromHost({
     jsonrpc: "2.0",
-    method: "ui/notifications/tool-input",
-    params: {
-      arguments: {
-        selectedId: "reviewer:blind-1",
-        sourceFilter: "reviewer",
-        swarmId: "swarm-beta",
-      },
-    },
-  });
-  deliverFromHost({
-    jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:blind-1" }) },
+    params: { structuredContent: snapshot },
   });
 
   postedMessages.length = 0;
@@ -1115,15 +1076,11 @@ test("runWorkerAction includes active swarmId and sourceFilter in worker_ui_acti
 });
 
 test("queues user card/filter/swarm clicks during in-flight auto-poll and ignores stale poll responses", async () => {
-  const { document, postedMessages, deliverFromHost, tickIntervals, completeHandshake } = bootPanelSandbox();
+  const panel = bootPanelSandbox();
+  const { document, postedMessages, deliverFromHost, tickIntervals, completeHandshake } = panel;
   completeHandshake();
   await Promise.resolve();
-
-  deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "w-ds-1" }) },
-  });
+  showSnapshot(panel, makeUnifiedSnapshot({ selectedId: "w-ds-1" }));
 
   const snapshotCalls = () =>
     postedMessages.filter(
@@ -1136,12 +1093,10 @@ test("queues user card/filter/swarm clicks during in-flight auto-poll and ignore
   const stalePollCall = snapshotCalls()[0];
   assert.equal(stalePollCall.msg.params.arguments.selectedId, "w-ds-1");
 
-  const targetCard = document.querySelector("[data-worker-id='reviewer:blind-1']");
-  assert.ok(targetCard, "Expected reviewer:blind-1 card");
-  targetCard.click();
+  headOf(panel, "reviewer:blind-1").click();
 
   assert.equal(snapshotCalls().length, 1, "Queued click must wait for in-flight poll to settle");
-  assert.equal(document.getElementById("selected-worker-label").textContent, "blind-edge-hunter");
+  assert.equal(document.getElementById("selected-worker-label").textContent, "To: blind-edge-hunter");
 
   deliverFromHost({
     jsonrpc: "2.0",
@@ -1154,7 +1109,7 @@ test("queues user card/filter/swarm clicks during in-flight auto-poll and ignore
 
   assert.equal(
     document.getElementById("selected-worker-label").textContent,
-    "blind-edge-hunter",
+    "To: blind-edge-hunter",
     "Stale poll response from older generation must NOT revert newer user selection"
   );
   assert.equal(snapshotCalls().length, 2, "Queued user selection must flush immediately after in-flight poll settles");
@@ -1187,11 +1142,7 @@ async function bootReadyPanel() {
   const panel = bootPanelSandbox();
   panel.completeHandshake();
   await flushPromises();
-  panel.deliverFromHost({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-result",
-    params: { structuredContent: makeSampleSnapshot() },
-  });
+  showSnapshot(panel, makeSampleSnapshot(), { id: "w-alpha" });
   const calls = (name) =>
     panel.postedMessages.map((m) => m.msg).filter((m) => m.method === "tools/call" && m.params?.name === name);
   return {
@@ -1309,7 +1260,7 @@ test("ends a send without an answer after 30 s and ignores the late answer", asy
   await panel.answer(panel.actionCalls()[0], { structuredContent: makeSampleSnapshot({ workers: [] }) });
   assert.equal(panel.banner.textContent, timeoutText);
   assert.equal(panel.input.value, "are you there");
-  assert.equal(panel.document.getElementById("selected-worker-label").textContent, "w-alpha");
+  assert.equal(panel.document.getElementById("selected-worker-label").textContent, "To: w-alpha");
 
   panel.sendBtn.click();
   assert.equal(panel.actionCalls().length, 2);
@@ -1534,7 +1485,10 @@ test("ignores every message that does not come from the parent window", async ()
       { id: 902, method: "unknown" },
       { id: callId, result: { structuredContent: empty } },
       { method: "ui/notifications/tool-result", params: { structuredContent: empty } },
-      { method: "ui/notifications/tool-input", params: { arguments: { selectedId: "w-beta", sourceFilter: "native" } } },
+      {
+        method: "ui/notifications/tool-result",
+        params: { structuredContent: makeSampleSnapshot({ asked: { id: "w-beta", sourceFilter: "native", swarmId: null } }) },
+      },
       { method: "ui/notifications/host-context-changed", params: { theme: "light" } },
     ]) {
       panel.deliverFrom(source, { jsonrpc: "2.0", ...message });
@@ -1642,10 +1596,10 @@ function withTimeZone(t, zone) {
   process.env.TZ = zone;
 }
 
-for (const [zone, updated, worker, board] of [
-  ["America/Fortaleza", "22:05:09", "21:30:05", "23:15:00"],
-  ["Asia/Kolkata", "06:35:09", "06:00:05", "07:45:00"],
-  ["UTC", "01:05:09", "00:30:05", "02:15:00"],
+for (const [zone, updated, worker] of [
+  ["America/Fortaleza", "22:05:09", "21:30:05"],
+  ["Asia/Kolkata", "06:35:09", "06:00:05"],
+  ["UTC", "01:05:09", "00:30:05"],
 ]) {
   test("shows every time of the panel in local time: " + zone, async (t) => {
     withTimeZone(t, zone);
@@ -1655,14 +1609,6 @@ for (const [zone, updated, worker, board] of [
       { seq: 1, ts: "2026-12-10T00:30:05.000Z", type: "info" },
       { seq: 2, ts: "2026-12-10Tbroken", type: "info" },
     ];
-    snapshot.swarm = {
-      id: "s1",
-      boardMessages: [
-        { seq: 1, agent: "w1", text: "zone given", time: "2026-12-10T02:15:00+00:00" },
-        { seq: 2, agent: "w1", text: "already local", time: "2026-12-10 15:31:15" },
-        { seq: 3, agent: "w1", text: "no time" },
-      ],
-    };
     panel.deliverFromHost({
       jsonrpc: "2.0",
       method: "ui/notifications/tool-result",
@@ -1673,7 +1619,6 @@ for (const [zone, updated, worker, board] of [
       panel.document.getElementById(id).querySelectorAll(".event-ts").map((node) => node.textContent);
     assert.equal(panel.document.getElementById("snapshot-updated").textContent, updated);
     assert.deepEqual(times("pane-feed"), [worker, "broken"]);
-    assert.deepEqual(times("pane-board"), [board, "2026-12-10 15:31:15", ""]);
   });
 }
 
@@ -1733,14 +1678,13 @@ test("leaves a text that is not a complete link as it is", async () => {
   }
 });
 
-test("shows links as labels on the board, in the feed of a native worker and in the answer of a reviewer", async () => {
+test("shows links as labels in the feed of a native worker and in the answer of a reviewer", async () => {
   const answer = "See [count.mjs](file:///C:/count.mjs).";
   const { document, inside } = await showAnswer("x", (snapshot) => {
     snapshot.selected.events = [{ seq: 1, agent: "w1", text: answer }];
-    snapshot.swarm = { id: "s1", boardMessages: [{ seq: 1, agent: "w1", text: answer }] };
   });
   const expected = { text: "See count.mjs.", links: [["count.mjs", "file:///C:/count.mjs"]], clickable: 0 };
-  assert.deepEqual(document.querySelectorAll(".event-body").map(inside), [expected, expected]);
+  assert.deepEqual(document.querySelectorAll(".event-body").map(inside), [expected]);
 
   const reviewer = await showAnswer("x", (snapshot) => {
     snapshot.workers[0].source = "reviewer";
@@ -1803,17 +1747,18 @@ test("shows the text of an event as text, and other data with all its fields", a
   panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
   assert.deepEqual(panel.document.querySelectorAll(".event-body").map((node) => node.textContent), [
     "I read\nthe <b>file</b>",
-    '{"title":"read","status":"pending"}',
     "it broke",
   ]);
-  assert.deepEqual(panel.document.querySelectorAll(".event-type").map((node) => node.textContent), ["#1 thought", "#41 tool_call", "#42 error"]);
+  assert.deepEqual(panel.document.querySelectorAll(".event-summary").map((node) => node.textContent), ["read"]);
+  assert.deepEqual(panel.document.querySelectorAll(".event-badge").map((node) => node.textContent), ["pending"]);
+  assert.doesNotMatch(panel.document.getElementById("pane-feed").textContent, /#|tool_call|thought/, "no number and no name of a type");
 });
 
 async function showBoard(mutate) {
   const panel = await bootReadyPanel();
   const snapshot = makeUnifiedSnapshot();
   mutate(snapshot);
-  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  showSnapshot(panel, snapshot, { id: snapshot.selectedId });
   const card = (id) =>
     panel.document.querySelectorAll(".worker-card").find((node) => node.getAttribute("data-worker-id") === id);
   return {
@@ -1878,7 +1823,13 @@ function makePlanWorker(snapshot, planQuota) {
 for (const [label, planQuota, shown] of [
   ["no quota yet", null, ""],
   ["the use of each limit", planQuotaOf(), " · 5-hour limit 42% · weekly limit 10%"],
-  ["a limit of another name", planQuotaOf({ windows: [{ name: "seven_day_<b>big</b>", used: 1, resetsAt: null }] }), " · seven day <b>big</b> 100%"],
+  ["a limit of another name", planQuotaOf({ windows: [{ name: "seven_day_<b>big</b>", used: 1, resetsAt: null }] }), " · seven day b big b 100%"],
+  ["a use below zero", planQuotaOf({ windows: [{ name: "five_hour", used: -0.2, resetsAt: null }] }), " · 5-hour limit 0%"],
+  ...[undefined, null, NaN, Infinity, "many"].map((used) => [
+    `a use that is not a number (${used})`,
+    planQuotaOf({ windows: [{ name: "five_hour", used, resetsAt: null }, { name: "seven_day", used: 0.1, resetsAt: null }] }),
+    " · 5-hour limit · weekly limit 10%",
+  ]),
   ["extra usage", planQuotaOf({ extraUsage: true }), " · 5-hour limit 42% · weekly limit 10% · " + EXTRA_USAGE],
   ["extra usage without limits", planQuotaOf({ windows: [], extraUsage: true }), " · " + EXTRA_USAGE],
 ]) {
@@ -2067,3 +2018,1709 @@ test("the filter of the plugin workers says why it is empty while other workers 
   board.document.getElementById("filter-deepseek").click();
   assert.equal(board.text("roster-list"), OFF_TEXT);
 });
+
+const FEED_TS = "2026-12-09T21:34:00.000Z";
+
+async function showFeed(events) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  snapshot.selected.events = events;
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  const rows = () => panel.document.getElementById("pane-feed").querySelectorAll(".event-row");
+  return { ...panel, rows };
+}
+
+const lineOf = (row) => ({
+  summary: row.querySelector(".event-summary")?.textContent ?? null,
+  badge: row.querySelectorAll(".event-badge").find((badge) => !badge.hidden)?.textContent ?? null,
+});
+
+function toolPair(callStatus, updateStatus) {
+  const call = {
+    id: 10,
+    seq: 10,
+    ts: FEED_TS,
+    type: "tool_call",
+    data: {
+      toolCallId: "t-1",
+      title: "Edit file",
+      kind: "edit",
+      status: callStatus,
+      locations: [{ path: "src/parser.js" }],
+      rawInput: { file_path: "src/parser.js" },
+    },
+  };
+  const update = { id: 11, seq: 11, ts: FEED_TS, type: "tool_update", data: { toolCallId: "t-1", status: updateStatus } };
+  return { call, update, events: [call, update] };
+}
+
+test("merges a tool_call and its completed tool_update into one line with the tool, the target and ok", async () => {
+  const { events } = toolPair("pending", "completed");
+  const { rows } = await showFeed(events);
+  assert.equal(rows().length, 1);
+  const [row] = rows();
+  assert.deepEqual(lineOf(row), { summary: "Edit file src/parser.js", badge: "ok" });
+  assert.equal(row.querySelector(".event-badge").className, "event-badge is-success");
+  assert.equal(row.querySelector(".event-body"), null);
+  assert.equal(row.querySelector(".event-details").hidden, true);
+  assert.equal(row.querySelector(".event-summary").textContent.includes("{"), false);
+});
+
+test("merges a tool_call and its failed tool_update into one line that shows failed", async () => {
+  const call = {
+    id: 20,
+    seq: 20,
+    ts: FEED_TS,
+    type: "tool_call",
+    data: { toolCallId: "t-2", title: "Run command", status: "in_progress", rawInput: { command: "npm test" } },
+  };
+  const update = { id: 21, seq: 21, ts: FEED_TS, type: "tool_update", data: { toolCallId: "t-2", status: "failed" } };
+  const { rows } = await showFeed([call, update]);
+  assert.equal(rows().length, 1);
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Run command npm test", badge: "failed" });
+  assert.equal(rows()[0].querySelector(".event-badge").className, "event-badge is-error");
+});
+
+test("the details of an action open and close with the toggle and show the pretty JSON of call and updates", async () => {
+  const { call, update, events } = toolPair("pending", "completed");
+  const { rows } = await showFeed(events);
+  const row = rows()[0];
+  const toggle = row.querySelector(".event-action");
+  const details = row.querySelector(".event-details");
+  assert.deepEqual([toggle.tagName, toggle.type], ["BUTTON", "button"]);
+  assert.ok(toggle.querySelector(".event-summary"), "the line itself is the button");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(details.hidden, true);
+
+  toggle.click();
+  assert.equal(details.hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(details.textContent, JSON.stringify({ call: call.data, updates: [update.data] }, null, 2));
+
+  toggle.click();
+  assert.equal(details.hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+});
+
+test("keeps an open details block open when an auto-poll snapshot re-renders the feed", async () => {
+  const { events } = toolPair("pending", "completed");
+  const panel = await showFeed(events);
+  panel.rows()[0].querySelector(".event-action").click();
+
+  panel.tickIntervals();
+  const snapshot = makeSampleSnapshot();
+  snapshot.selected.events = [...events, { id: 12, seq: 12, ts: FEED_TS, type: "message", data: { text: "still running" } }];
+  await panel.answer(panel.snapshotCalls()[0], { structuredContent: snapshot });
+
+  assert.equal(panel.rows().length, 2);
+  const toggle = panel.rows()[0].querySelector(".event-action");
+  assert.equal(panel.rows()[0].querySelector(".event-details").hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+});
+
+test("tool calls without a toolCallId keep one line each and a call without a title is called Tool", async () => {
+  const { rows } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { title: "grep", status: "completed", rawInput: { pattern: "TODO" } } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "tool_call", data: { status: "pending" } },
+  ]);
+  assert.deepEqual(rows().map((row) => lineOf(row).summary), ["grep TODO", "Tool"]);
+  assert.deepEqual(rows().map((row) => lineOf(row).badge), ["ok", "pending"]);
+});
+
+test("an orphan tool_update is a line of its own, with its target, its status and details", async () => {
+  const orphan = {
+    id: 5,
+    seq: 5,
+    ts: FEED_TS,
+    type: "tool_update",
+    data: { toolCallId: "t-404", title: "Bash", status: "failed", rawInput: { command: "npm test" } },
+  };
+  const { rows } = await showFeed([orphan]);
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Bash npm test", badge: "failed" });
+  rows()[0].querySelector(".event-action").click();
+  assert.equal(JSON.parse(rows()[0].querySelector(".event-details").textContent).status, "failed");
+});
+
+test("permission events say what was allowed or denied, and why when denied", async () => {
+  const allow = { id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "permission", kind: "write", decision: "allow", reason: "a file of the worktree" } };
+  const deny = {
+    id: 2,
+    seq: 2,
+    ts: FEED_TS,
+    type: "info",
+    data: { event: "permission", kind: "shell", decision: "deny", reason: "outside the workspace" },
+  };
+  const { rows } = await showFeed([allow, deny]);
+  assert.deepEqual(rows().map((row) => lineOf(row).summary), ["Permission: write", "Permission: shell · outside the workspace"]);
+  assert.deepEqual(rows().map((row) => lineOf(row).badge), ["allowed", "denied"]);
+  assert.equal(rows()[0].querySelector(".event-badge").className, "event-badge is-success");
+  assert.equal(rows()[1].querySelector(".event-badge").className, "event-badge is-error");
+
+  rows()[1].querySelector(".event-action").click();
+  assert.deepEqual(JSON.parse(rows()[1].querySelector(".event-details").textContent), deny.data);
+});
+
+test("plan quota, cancel, usage, the end of a worker and a refused mode read as one line each", async () => {
+  const windows = [
+    { name: "five_hour", used: 0.42, resetsAt: null },
+    { name: "seven_day", used: 0.1, resetsAt: null },
+  ];
+  const { rows } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "plan_quota", windows, extraUsage: true } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "info", data: { event: "cancel_requested" } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "usage", data: { inputTokens: 12000, outputTokens: 200, cachedReadTokens: 0, totalTokens: 12200 } },
+    { id: 4, seq: 4, ts: FEED_TS, type: "usage", data: { totalTokens: 900 } },
+    { id: 5, seq: 5, ts: FEED_TS, type: "info", data: { event: "set_mode_rejected", modeId: "accept-edits", message: "no such mode" } },
+    { id: 6, seq: 6, ts: FEED_TS, type: "info", data: { event: "stopped", removeWorktree: true } },
+  ]);
+  assert.deepEqual(rows().map((row) => lineOf(row)), [
+    { summary: "Plan quota · 5-hour limit 42% · weekly limit 10% · extra usage", badge: null },
+    { summary: "Cancel requested", badge: null },
+    { summary: "Usage: 12.2k tokens (12.0k in, 200 out)", badge: null },
+    { summary: "Usage: 900 tokens", badge: null },
+    { summary: "Set mode rejected · no such mode", badge: "failed" },
+    { summary: "Stopped", badge: null },
+  ]);
+  for (const row of rows()) {
+    assert.equal(row.querySelector(".event-body"), null);
+    assert.equal(row.querySelector(".event-details").hidden, true);
+  }
+});
+
+test("the line of a plan quota and the card read a bad number in the same way", async () => {
+  const windows = [{ name: "five_hour", used: null, resetsAt: null }, { name: "seven_day", used: -0.2, resetsAt: null }];
+  const { rows } = await showFeed([{ id: 1, seq: 1, ts: FEED_TS, type: "info", data: { event: "plan_quota", windows, extraUsage: false } }]);
+  assert.equal(lineOf(rows()[0]).summary, "Plan quota · 5-hour limit · weekly limit 0%");
+  const board = await showBoard((snapshot) => makePlanWorker(snapshot, { windows, extraUsage: false }));
+  assert.match(board.card("w-ds-1").querySelector(".worker-meta").textContent, /included in your plan · 5-hour limit · weekly limit 0%$/);
+});
+
+test("review steps read as one line each with their status and their reason", async () => {
+  const step = { stepIndex: 0, provider: "codex", model: "o3" };
+  const events = [
+    ["step_start", { ...step, effort: "high" }],
+    ["step_failed", { ...step, reason: "rate limit", durationMs: 10 }],
+    ["handoff", { ...step, reason: "no CLI is left" }],
+    ["finish", { state: "passed", verdict: "PASS", reason: null, durationMs: 10 }],
+    ["finish", { state: "issues", verdict: "ISSUES", reason: "two findings", durationMs: 10 }],
+    ["finish", { state: "blocked", verdict: null, reason: "no CLI found", durationMs: 10 }],
+    ["cancel", { reason: "stopped by the user" }],
+  ];
+  const { rows } = await showFeed(events.map(([type, data], i) => ({ seq: i + 1, ts: FEED_TS, type, data })));
+  assert.deepEqual(rows().map((row) => lineOf(row)), [
+    { summary: "Step 1 started · codex/o3", badge: "running" },
+    { summary: "Step 1 failed · codex/o3 · rate limit", badge: "failed" },
+    { summary: "Step 1 handed over · codex/o3 · no CLI is left", badge: null },
+    { summary: "Review finished · PASS", badge: "passed" },
+    { summary: "Review finished · ISSUES · two findings", badge: "issues" },
+    { summary: "Review finished · no CLI found", badge: "blocked" },
+    { summary: "Review cancelled · stopped by the user", badge: "cancelled" },
+  ]);
+  assert.deepEqual(rows().map((row) => row.classList.contains("is-error")), [false, true, false, false, false, true, false]);
+});
+
+test("an event that the panel does not know shows its data in the line, cut, and all of it in the details", async () => {
+  const plan = { sessionUpdate: "plan", entries: [{ content: "<b>Read</b> " + "x".repeat(200), status: "pending" }] };
+  const { rows, document } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "info", data: plan },
+    { id: 2, seq: 2, ts: FEED_TS, type: "info", data: { event: "new_thing", size: 3 } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "later_type", data: [1, 2] },
+  ]);
+  const [first, ...others] = rows().map((row) => lineOf(row).summary);
+  assert.ok(first.startsWith('Info · {"sessionUpdate":"plan","entries":[{"content":"<b>Read</b> xxx'), first);
+  assert.ok(first.length <= 120 && first.endsWith("..."), first);
+  assert.deepEqual(others, ['New thing · {"event":"new_thing","size":3}', "Later type · [1,2]"]);
+  assert.deepEqual(JSON.parse(rows()[0].querySelector(".event-details").textContent), plan);
+  assert.equal(document.querySelectorAll("b").length, 0);
+});
+
+test("a structured title with markup shows as literal text in the line and the details", async () => {
+  const title = "<img src=x onerror=alert(1)><b>Edit</b>";
+  const { rows, document } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { title, status: "completed" } },
+  ]);
+  assert.equal(lineOf(rows()[0]).summary, title);
+  rows()[0].querySelector(".event-action").click();
+  assert.equal(JSON.parse(rows()[0].querySelector(".event-details").textContent).title, title);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.equal(document.querySelectorAll("b").length, 0);
+});
+
+test("plain text events keep the text body with Markdown link labels and get no action line", async () => {
+  const xss = "<img src=x onerror=alert(1)><b>x</b>";
+  const { rows, document } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "message", data: { message: "Wrote [count.mjs](file:///C:/Repos/demo/count.mjs)." } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "thought", data: { text: xss } },
+    { id: 3, seq: 3, agent: "worker-w2", text: "Completed [UI](file:///C:/ui.html) edit" },
+    { id: 4, seq: 4, ts: FEED_TS, type: "error", data: { message: "it broke" } },
+  ]);
+  const bodies = rows().map((row) => row.querySelector(".event-body"));
+  assert.deepEqual(bodies.map((body) => body.textContent), ["Wrote count.mjs.", xss, "Completed UI edit", "it broke"]);
+  assert.deepEqual(bodies[0].querySelectorAll("[title]").map((node) => [node.textContent, node.getAttribute("title")]), [
+    ["count.mjs", "file:///C:/Repos/demo/count.mjs"],
+  ]);
+  assert.deepEqual(rows().map((row) => row.querySelector(".event-action")), [null, null, null, null]);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.equal(document.querySelectorAll("b").length, 0);
+});
+
+async function showToolLine({ rawInput, title = "Read", cwd = "/repo/.worktrees/w-alpha", repoRoot = "/repo" }) {
+  const panel = await bootReadyPanel();
+  const snapshot = makeSampleSnapshot();
+  Object.assign(snapshot.workers[0], { cwd, repoRoot });
+  snapshot.selected.events = [
+    { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { toolCallId: "t-path", title, status: "completed", rawInput } },
+  ];
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: snapshot } });
+  const row = panel.document.getElementById("pane-feed").querySelectorAll(".event-row")[0];
+  return { ...panel, row, summary: row.querySelector(".event-summary") };
+}
+
+test("shows a Windows worktree path relative to the worktree, with the filename intact", async () => {
+  const worktree = "C:\\Users\\user\\.ignis-broker\\worktrees\\31438ab3a5301bce\\w1";
+  const { summary } = await showToolLine({
+    rawInput: { file_path: worktree + "\\ui\\workers-panel.html" },
+    cwd: worktree,
+    repoRoot: "C:\\Users\\user\\repo",
+  });
+  assert.equal(summary.textContent, "Read ui/workers-panel.html");
+  assert.equal(summary.title, worktree + "\\ui\\workers-panel.html");
+});
+
+test("strips the longest matching base: a nested worktree inside repoRoot, and a POSIX repoRoot", async () => {
+  const nested = await showToolLine({
+    rawInput: { file_path: "/repo/.worktrees/w-alpha/src/x.js" },
+    cwd: "/repo/.worktrees/w-alpha",
+    repoRoot: "/repo",
+  });
+  assert.equal(nested.summary.textContent, "Read src/x.js");
+
+  const repoOnly = await showToolLine({ rawInput: { file_path: "/repo/src/parser.js" }, cwd: null });
+  assert.equal(repoOnly.summary.textContent, "Read src/parser.js");
+});
+
+test("does not strip a sibling folder that only shares the base name as a prefix", async () => {
+  const { summary } = await showToolLine({ rawInput: { file_path: "/repo-other/file.js" } });
+  assert.equal(summary.textContent, "Read /repo-other/file.js");
+});
+
+test("matches a Windows drive letter case-insensitively and keeps the sibling folder boundary", async () => {
+  const inside = await showToolLine({
+    rawInput: { file_path: "c:\\Repos\\app\\src\\a.mjs" },
+    cwd: "C:\\Repos\\app",
+    repoRoot: "C:\\Repos\\app",
+  });
+  assert.equal(inside.summary.textContent, "Read src/a.mjs");
+
+  const sibling = await showToolLine({
+    rawInput: { file_path: "c:\\Repos\\app-old\\a.mjs" },
+    cwd: "C:\\Repos\\app",
+    repoRoot: "C:\\Repos\\app",
+  });
+  assert.equal(sibling.summary.textContent, "Read c:/Repos/app-old/a.mjs");
+});
+
+test("shortens a long path from the beginning and keeps the filename, with the full path as tooltip", async () => {
+  const longDir = "d".repeat(70);
+  const full = "/repo/" + longDir + "/target-file.mjs";
+  const { summary } = await showToolLine({ rawInput: { file_path: full } });
+  assert.equal(summary.textContent, "Read .../target-file.mjs");
+  assert.equal(summary.title, full);
+
+  const withParent = await showToolLine({
+    rawInput: { file_path: "/repo/a-very-long-directory-name-number-one/another-quite-long-directory-name-two/target-file.mjs" },
+  });
+  assert.equal(withParent.summary.textContent, "Read .../another-quite-long-directory-name-two/target-file.mjs");
+  assert.ok(withParent.summary.textContent.endsWith("/target-file.mjs"));
+});
+
+test("puts the parts of a path in spans so the filename stays visible when the panel is narrow", async () => {
+  const { summary, row } = await showToolLine({ rawInput: { file_path: "/repo/src/parser.js" } });
+  assert.equal(summary.classList.contains("is-path"), true);
+  const parts = summary.querySelectorAll("span").map((node) => [node.className, node.textContent]);
+  assert.deepEqual(parts, [
+    ["event-path-prefix", "Read "],
+    ["event-path-dir", "src/"],
+    ["event-path-file", "parser.js"],
+  ]);
+  assert.equal(row.querySelector(".event-badge").textContent, "ok");
+});
+
+test("keeps the end of a long command or query, as before", async () => {
+  const command = "x".repeat(100);
+  const { summary } = await showToolLine({ title: "Run command", rawInput: { command } });
+  assert.equal(summary.textContent, "Run command " + "x".repeat(69) + "...");
+  assert.equal(summary.classList.contains("is-path"), false);
+
+  const query = await showToolLine({ title: "Search", rawInput: { query: "q".repeat(100) } });
+  assert.equal(query.summary.textContent, "Search " + "q".repeat(69) + "...");
+});
+
+test("shows markup in a file path as literal text", async () => {
+  const path = "/repo/<img src=x onerror=alert(1)><b>w</b>.mjs";
+  const { summary, document } = await showToolLine({ rawInput: { file_path: path } });
+  assert.equal(summary.textContent, "Read <img src=x onerror=alert(1)><b>w</b>.mjs");
+  assert.equal(summary.title, path);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.equal(document.querySelectorAll("b").length, 0);
+});
+
+async function bootClosedPanel(snapshot = makeUnifiedSnapshot(), globals = {}) {
+  const panel = bootPanelSandbox({ globals });
+  panel.completeHandshake();
+  await flushPromises();
+  showSnapshot(panel, snapshot);
+  const calls = () => panel.postedMessages.map((m) => m.msg).filter((m) => m.params?.name === "worker_ui_snapshot");
+  const answer = async (structuredContent) => {
+    panel.deliverFromHost({ jsonrpc: "2.0", id: calls().at(-1).id, result: { structuredContent } });
+    await flushPromises();
+  };
+  const poll = async (next) => {
+    panel.tickIntervals();
+    await answer(next);
+  };
+  return { ...panel, calls, answer, poll, $: (id) => panel.document.getElementById(id) };
+}
+
+const messageEvent = (id, text, changes = {}) => ({ id, seq: id, ts: FEED_TS, type: "message", data: { text }, ...changes });
+
+function detailOf(id, events = [], diff = null) {
+  return makeUnifiedSnapshot({ selectedId: id, selected: { id, events, diff } });
+}
+
+test("no card is open at the start, also when the tool call named no worker", async () => {
+  const panel = await bootClosedPanel();
+  assert.deepEqual(openCards(panel), []);
+  assert.equal(cardOf(panel, "w-ds-1").classList.contains("selected"), true, "the first worker is selected for the bottom bar");
+  showSnapshot(panel, makeUnifiedSnapshot(), {});
+  assert.deepEqual(openCards(panel), []);
+  assert.equal(panel.$("roster-list").querySelector(".tab-pane"), null);
+});
+
+test("a tool call that asked for a worker opens its card, also on a later call", async () => {
+  const panel = await bootClosedPanel();
+  for (const id of ["native:worker-w2", "w-ds-1"]) {
+    showSnapshot(panel, detailOf(id, [messageEvent(1, "words of " + id)]), { id });
+    assert.deepEqual(openCards(panel), [id]);
+    assert.match(cardOf(panel, id).textContent, new RegExp("words of " + id));
+  }
+});
+
+test("a click on a header opens the card in place, a click on another closes the first, and a second click closes it", async () => {
+  const panel = await bootClosedPanel();
+  const head = headOf(panel, "w-ds-1");
+  assert.equal(head.tagName, "BUTTON");
+  assert.deepEqual([head.type, head.getAttribute("aria-expanded")], ["button", "false"]);
+  const region = panel.$(head.getAttribute("aria-controls"));
+  assert.equal(region.parentNode, cardOf(panel, "w-ds-1"), "the details are beside the button, not in it");
+  assert.equal(region.hidden, true);
+
+  head.click();
+  assert.deepEqual([openCards(panel), region.hidden], [["w-ds-1"], false]);
+  assert.deepEqual(region.querySelectorAll("[role='tab']").map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]), [
+    ["Live Feed", "true"],
+    ["Diff (1)", "false"],
+  ]);
+  assert.equal(panel.calls().at(-1).params.arguments.selectedId, "w-ds-1");
+  await panel.answer(makeUnifiedSnapshot());
+
+  headOf(panel, "native:worker-w2").click();
+  assert.deepEqual([openCards(panel), region.hidden, region.children.length], [["native:worker-w2"], true, 0]);
+  assert.equal(cardOf(panel, "native:worker-w2").classList.contains("selected"), true);
+  assert.match(cardOf(panel, "native:worker-w2").textContent, /on its way/, "not the feed of the other worker");
+  assert.doesNotMatch(cardOf(panel, "native:worker-w2").textContent, /words of w-ds-1/);
+  await panel.answer(detailOf("native:worker-w2", [messageEvent(1, "hello from w2")]));
+  assert.match(cardOf(panel, "native:worker-w2").textContent, /hello from w2/);
+
+  headOf(panel, "native:worker-w2").click();
+  assert.deepEqual(openCards(panel), []);
+  await panel.answer(detailOf("native:worker-w2"));
+  assert.deepEqual(openCards(panel), [], "a snapshot does not open it again");
+});
+
+async function bootMeasuredPanel({ top, height = 480, scrollY = 0 }) {
+  const scrolled = [];
+  const panel = await bootClosedPanel(makeUnifiedSnapshot(), { innerHeight: 800, scrollY, scrollBy: (...by) => scrolled.push(by) });
+  Object.defineProperty(panel.$("top-bars"), "offsetHeight", { value: 200 });
+  Object.defineProperty(panel.$("action-bar"), "offsetHeight", { value: 100 });
+  const card = cardOf(panel, "native:worker-w2");
+  Object.defineProperty(card, "offsetTop", { get: () => (typeof top === "function" ? top(panel) : top) });
+  Object.defineProperty(card, "offsetHeight", { get: () => (openCards(panel).includes("native:worker-w2") ? height : 80) });
+  return { ...panel, scrolled };
+}
+
+for (const [label, geometry, expected] of [
+  ["that fits does not scroll the page", { top: 220 }, []],
+  ["behind the bottom bar comes up just enough to be whole", { top: 600 }, [[0, 380]]],
+  ["on a scrolled page comes up just enough too", { top: 1600, scrollY: 1000 }, [[0, 380]]],
+  ["that is too tall for the page stops with its header below the top bars", { top: 600, height: 700 }, [[0, 400]]],
+  ["with its header partly under the top bars comes down", { top: 1150, scrollY: 1000 }, [[0, -50]]],
+  [
+    "that fits after another card above it closed keeps its header in place",
+    { top: (panel) => (openCards(panel).includes("w-ds-1") ? 900 : 420), scrollY: 600, height: 300 },
+    [[0, -480]],
+  ],
+]) {
+  test("a card " + label, async () => {
+    const panel = await bootMeasuredPanel(geometry);
+    if (typeof geometry.top === "function") headOf(panel, "w-ds-1").click();
+    panel.scrolled.length = 0;
+    headOf(panel, "native:worker-w2").click();
+    assert.deepEqual(panel.scrolled, expected);
+    panel.scrolled.length = 0;
+    headOf(panel, "native:worker-w2").click();
+    assert.deepEqual(panel.scrolled, [], "closing it does not scroll");
+  });
+}
+
+test("a card that a tool call opens comes into view once, and a poll does not scroll the page", async () => {
+  const panel = await bootMeasuredPanel({ top: 600 });
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
+  assert.deepEqual(panel.scrolled, [[0, 380]]);
+  await panel.poll(detailOf("native:worker-w2", [messageEvent(1, "more")]));
+  assert.equal(panel.scrolled.length, 1);
+});
+
+async function bootSizedPanel(sizes) {
+  const observed = new Set();
+  let resized = null;
+  class ResizeObserver {
+    constructor(fn) {
+      resized = fn;
+    }
+    observe(node) {
+      observed.add(node);
+    }
+    unobserve(node) {
+      observed.delete(node);
+    }
+  }
+  const panel = await bootClosedPanel(makeUnifiedSnapshot(), { ResizeObserver, scrollBy() {} });
+  Object.defineProperty(panel.window, "innerHeight", { get: () => sizes.window });
+  const bodyHeight = (node) => Number.parseInt(node.style.getPropertyValue("--area-height") || "240", 10);
+  const heightOf = (node) => {
+    if (node.id === "top-bars") return sizes.top;
+    if (node.id === "action-bar") return sizes.bottom;
+    if (node.classList.contains("worker-area-body")) return bodyHeight(node);
+    if (!node.classList.contains("worker-card")) return 0;
+    return sizes.head + node.querySelectorAll(".worker-area-body").reduce((sum, body) => sum + bodyHeight(body), 0);
+  };
+  Object.defineProperty(Object.getPrototypeOf(panel.$("top-bars")), "offsetHeight", { get() { return heightOf(this); } });
+  const areaHeight = () => panel.document.querySelector(".worker-area-body").style.getPropertyValue("--area-height");
+  return { ...panel, observed, areaHeight, resize: () => resized?.(), resizeWindow: () => panel.window.onresize() };
+}
+
+for (const [label, sizes, expected] of [
+  ["fills the room between the bars", { window: 900, top: 193, bottom: 111, head: 100 }, "496px"],
+  ["gives room to bars that wrap", { window: 900, top: 300, bottom: 150, head: 130 }, "320px"],
+  ["is never below 240 px", { window: 700, top: 232, bottom: 161, head: 100 }, "240px"],
+  ["is never above 520 px", { window: 1600, top: 200, bottom: 100, head: 80 }, "520px"],
+  ["is never above 60% of the window", { window: 800, top: 100, bottom: 60, head: 60 }, "480px"],
+]) {
+  test("the height of an open area " + label, async () => {
+    const panel = await bootSizedPanel(sizes);
+    headOf(panel, "w-ds-1").click();
+    assert.equal(panel.areaHeight(), expected);
+    const rule = fs.readFileSync(PANEL_PATH, "utf8").match(/\.worker-area-body \{([^}]*)\}/)[1];
+    assert.match(rule, /[^-]height: var\(--area-height, 240px\)/);
+  });
+}
+
+test("the open area takes a new height when a bar, its header or the window changes, and the feed stays at its end", async () => {
+  const sizes = { window: 900, top: 193, bottom: 111, head: 100 };
+  const panel = await bootSizedPanel(sizes);
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1", [messageEvent(1, "words")]));
+  for (const node of [panel.$("top-bars"), panel.$("action-bar"), headOf(panel, "w-ds-1")]) assert.ok(panel.observed.has(node));
+  const scroller = panel.document.querySelector(".feed-scroll");
+  scroller.scrollHeight = 777;
+  sizes.bottom = 151;
+  panel.resize();
+  assert.deepEqual([panel.areaHeight(), scroller.scrollTop], ["456px", 777]);
+  sizes.window = 800;
+  panel.resizeWindow();
+  assert.equal(panel.areaHeight(), "356px");
+  const old = headOf(panel, "w-ds-1");
+  headOf(panel, "native:worker-w2").click();
+  assert.deepEqual([panel.observed.has(old), panel.observed.has(headOf(panel, "native:worker-w2"))], [false, true]);
+});
+
+const UNKNOWN = "w-new";
+const withNewWorker = (snapshot) => {
+  snapshot.workers.push({ ...snapshot.workers[0], id: UNKNOWN, displayName: UNKNOWN });
+  return snapshot;
+};
+const barOf = (panel) => panel.$("selected-worker-label").textContent;
+const stopTarget = (panel) => {
+  panel.$("btn-stop").click();
+  const calls = panel.postedMessages.map((m) => m.msg.params).filter((params) => params?.name === "worker_ui_action");
+  return calls.at(-1)?.arguments.id;
+};
+const callAgent = (panel, args) =>
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: args } });
+
+test("the bar and the target of its buttons are the same worker between tool-input and tool-result", async () => {
+  const known = withNewWorker(makeUnifiedSnapshot());
+  const panel = await bootClosedPanel(known);
+  callAgent(panel, { id: UNKNOWN });
+  assert.equal(barOf(panel), "To: " + stopTarget(panel));
+  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)), { id: UNKNOWN });
+  assert.deepEqual([barOf(panel), stopTarget(panel)], ["To: " + UNKNOWN, UNKNOWN]);
+});
+
+test("a poll that comes before the named worker exists does not lose its opening", async () => {
+  const panel = await bootClosedPanel();
+  showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
+  callAgent(panel, { id: UNKNOWN });
+  await panel.poll(makeUnifiedSnapshot({ selectedId: "native:coordinator" }));
+  assert.deepEqual([openCards(panel), barOf(panel), stopTarget(panel)], [["w-ds-1"], "To: w-ds-1", "w-ds-1"]);
+  showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)), { id: UNKNOWN });
+  assert.deepEqual([openCards(panel), barOf(panel)], [[UNKNOWN], "To: " + UNKNOWN]);
+});
+
+test("a wait for an unknown worker keeps the target when no card is open, and ends with the tool result", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  showSnapshot(panel, makeUnifiedSnapshot({ selectedId: "native:worker-w2" }), { id: UNKNOWN });
+  assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: w-ds-1"]);
+  await panel.poll(withNewWorker(detailOf("w-ds-1")));
+  assert.deepEqual(openCards(panel), [], "the call is over");
+});
+
+test("the filter goes back to All when it hides the worker that the agent named", async () => {
+  const panel = await bootClosedPanel();
+  panel.$("filter-native").click();
+  await panel.answer(makeUnifiedSnapshot());
+  showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
+  assert.deepEqual(openCards(panel), ["w-ds-1"]);
+  assert.equal(panel.$("filter-all").getAttribute("aria-pressed"), "true");
+  panel.$("filter-native").click();
+  await panel.answer(makeUnifiedSnapshot());
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
+  assert.equal(panel.$("filter-native").getAttribute("aria-pressed"), "true", "a filter that shows the worker stays");
+});
+
+for (const [label, hold] of [
+  ["a card that the user opened", async (panel) => {
+    headOf(panel, "w-ds-1").click();
+    await panel.answer(detailOf("w-ds-1"));
+  }],
+  ["a text in the note box", async (panel) => {
+    showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
+    panel.$("steering-input").value = "wait for me";
+  }],
+]) {
+  test("a call of the agent does not take the panel away from " + label, async () => {
+    const panel = await bootClosedPanel();
+    await hold(panel);
+    const state = () => [openCards(panel), barOf(panel), stopTarget(panel), panel.$("filter-all").getAttribute("aria-pressed")];
+    const before = state();
+    assert.deepEqual(before, [["w-ds-1"], "To: w-ds-1", "w-ds-1", "true"]);
+    callAgent(panel, { id: UNKNOWN, sourceFilter: "native", swarmId: "swarm-beta" });
+    showSnapshot(panel, withNewWorker(detailOf(UNKNOWN)), { id: UNKNOWN, sourceFilter: "native", swarmId: "swarm-beta" });
+    assert.deepEqual(state(), before);
+    assert.ok(cardOf(panel, UNKNOWN), "the new worker is in the list");
+    await panel.poll(withNewWorker(detailOf("w-ds-1")));
+    assert.deepEqual(state(), before, "also after the next poll");
+    assert.equal(panel.calls().at(-1).params.arguments.swarmId, undefined);
+  });
+}
+
+test("a tool result of another swarm does not close the native card that the user opened", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "native:worker-w2").click();
+  await panel.answer(detailOf("native:worker-w2"));
+  const asked = panel.calls().length;
+  const other = makeUnifiedSnapshot();
+  other.swarm.id = "swarm-beta";
+  showSnapshot(panel, other);
+  assert.deepEqual([openCards(panel), barOf(panel)], [["native:worker-w2"], "To: worker-w2"]);
+  assert.equal(panel.calls().length, asked + 1, "the panel asks for its own view");
+});
+
+test("the agent opens the named worker again when the user closed the card and the note box is empty", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1"));
+  panel.$("steering-input").value = "  ";
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
+  assert.deepEqual(openCards(panel), ["native:worker-w2"]);
+});
+
+test("the bar tells two entries of the same name apart, and its tooltip has the id", async () => {
+  const snapshot = makeUnifiedSnapshot();
+  const [first] = snapshot.workers;
+  snapshot.workers.push(
+    { ...first, id: "reviewer:blind-7", source: "reviewer", displayName: "Blind Reviewer" },
+    { ...first, id: "reviewer:blind-8", source: "reviewer", displayName: "Blind Reviewer" },
+  );
+  const panel = await bootClosedPanel(snapshot);
+  const shown = (id) => {
+    headOf(panel, id).click();
+    return [barOf(panel), panel.$("selected-worker-label").title];
+  };
+  assert.deepEqual(shown("reviewer:blind-8"), ["To: Blind Reviewer (reviewer:blind-8)", "reviewer:blind-8"]);
+  assert.deepEqual(shown("native:worker-w2"), ["To: worker-w2", "native:worker-w2"]);
+});
+
+test("a poll keeps the cards, the open tab, the scroll position, the focus and the rows that did not change", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  const events = [
+    messageEvent(1, "first words"),
+    { id: 2, seq: 2, ts: FEED_TS, type: "tool_call", data: { toolCallId: "t-1", title: "Read", status: "completed" } },
+  ];
+  const diff = { files: [{ path: "a.mjs", status: "M" }], stat: "s", patch: "+new", truncated: false };
+  await panel.answer(detailOf("w-ds-1", events, diff));
+  const cards = cardsOf(panel);
+  const nodes = () => [headOf(panel, "w-ds-1"), ...panel.$("pane-feed").querySelectorAll(".event-row"), ...panel.$("pane-diff").children];
+  const before = nodes();
+  panel.$("tab-diff").click();
+  panel.$("pane-diff").scrollTop = 70;
+  const file = panel.document.querySelector("[data-diff-file='a.mjs']");
+  file.focus();
+
+  const next = detailOf("w-ds-1", [...events, messageEvent(3, "more words")], diff);
+  next.workers.splice(0, 0, { ...next.workers[0], id: "w-new", displayName: "w-new" });
+  next.workers[1].state = "waiting";
+  await panel.poll(next);
+
+  assert.deepEqual(cardsOf(panel).slice(1), cards);
+  assert.equal(cardsOf(panel)[0].getAttribute("data-worker-id"), "w-new");
+  assert.match(headOf(panel, "w-ds-1").textContent, /waiting/);
+  const after = nodes();
+  assert.equal(after.length, before.length + 1);
+  assert.deepEqual(after.filter((node) => before.includes(node)), before);
+  assert.deepEqual([panel.$("pane-diff").hidden, panel.$("pane-diff").scrollTop], [false, 70]);
+  assert.equal(panel.document.activeElement, file);
+  assert.deepEqual(openCards(panel), ["w-ds-1"]);
+});
+
+test("the open card keeps its worker when a snapshot has another one selected", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1", [messageEvent(1, "kept words")]));
+  showSnapshot(panel, detailOf("native:coordinator", [messageEvent(1, "other words")]));
+  assert.deepEqual(openCards(panel), ["w-ds-1"]);
+  assert.match(panel.$("pane-feed").textContent, /kept words/);
+  assert.equal(panel.$("selected-worker-label").textContent, "To: w-ds-1");
+});
+
+test("the open card closes when the filter hides it or its worker is gone, and the focus is not lost", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(makeUnifiedSnapshot());
+  panel.$("filter-native").click();
+  assert.deepEqual(openCards(panel), []);
+  await panel.answer(makeUnifiedSnapshot({ selectedId: "native:coordinator" }));
+  panel.$("filter-all").click();
+  assert.deepEqual(openCards(panel), [], "it stays closed");
+  await panel.answer(makeUnifiedSnapshot({ selectedId: "native:coordinator" }));
+
+  headOf(panel, "native:worker-w2").click();
+  await panel.answer(detailOf("native:worker-w2"));
+  panel.$("tab-diff").focus();
+  const gone = makeUnifiedSnapshot();
+  gone.workers = gone.workers.filter((worker) => worker.id !== "native:worker-w2");
+  await panel.poll(gone);
+  assert.deepEqual(openCards(panel), []);
+  assert.equal(panel.document.activeElement, panel.$("workers-title"));
+});
+
+test("the open native worker of one swarm closes when another swarm is shown", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "native:coordinator").click();
+  await panel.answer(detailOf("native:coordinator", [messageEvent(1, "words of the first swarm")]));
+  const other = detailOf("native:coordinator");
+  other.swarm.id = "swarm-beta";
+  await panel.poll(other);
+  assert.deepEqual(openCards(panel), []);
+  assert.doesNotMatch(panel.$("roster-list").textContent, /words of the first swarm/);
+});
+
+test("the tabs of an open card move with the arrow keys, Home and End", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  const tabs = [panel.$("tab-feed"), panel.$("tab-diff")];
+  const press = (key) => panel.document.activeElement.dispatchEvent({ type: "keydown", key });
+  const state = () => tabs.map((tab) => tab?.getAttribute("aria-selected") + " " + tab?.getAttribute("tabindex"));
+  assert.deepEqual(state(), ["true 0", "false -1"]);
+  tabs[0].focus();
+  for (const [key, at] of [["ArrowRight", 1], ["ArrowRight", 0], ["ArrowLeft", 1], ["Home", 0], ["End", 1]]) {
+    press(key);
+    assert.equal(panel.document.activeElement, tabs[at], key);
+    assert.deepEqual([panel.$("pane-feed").hidden, panel.$("pane-diff").hidden], [at !== 0, at !== 1]);
+  }
+  assert.deepEqual(state(), ["false -1", "true 0"]);
+});
+
+test("the bottom bar names the selected worker", async () => {
+  const panel = await bootClosedPanel();
+  const shown = () => [panel.$("selected-worker-label").textContent, panel.$("steering-input").placeholder];
+  assert.deepEqual(shown(), ["To: w-ds-1", "Send a note to w-ds-1…"]);
+  headOf(panel, "reviewer:blind-1").click();
+  assert.deepEqual(shown(), ["To: blind-edge-hunter", "Selected item does not accept steering notes"]);
+  await panel.answer(makeUnifiedSnapshot({ workers: [], selectedId: null, selected: null }));
+  assert.deepEqual(shown(), ["No worker selected", "Select a worker to send it a note"]);
+});
+
+test("the words of the worker are a plain paragraph, with no number, no name of a type, and a quiet time", async () => {
+  const { rows } = await showFeed([messageEvent(7, "I read the parser."), messageEvent(8, "Now I fix it.")]);
+  assert.deepEqual(rows().map((row) => row.querySelector("p")?.textContent), ["I read the parser.", "Now I fix it."], "oldest first");
+  for (const row of rows()) {
+    assert.equal(row.querySelectorAll(".event-label").filter((label) => !label.hidden).length, 0);
+    assert.match(row.querySelector(".event-ts").textContent, /^\d\d:\d\d:\d\d$/);
+    assert.doesNotMatch(row.textContent, /#|message/);
+  }
+});
+
+test("the words of another sender have its name, and the words of the worker have none", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "native:worker-w2").click();
+  await panel.answer(
+    detailOf("native:worker-w2", [
+      { seq: 1, agent: "coordinator", text: "@worker-w2 start", time: "2026-12-10 15:31:15" },
+      { seq: 2, agent: "worker-w2", text: "Started.", time: "2026-12-10 15:32:15" },
+    ]),
+  );
+  const rows = panel.$("pane-feed").querySelectorAll(".event-row");
+  const labels = rows.map((row) => row.querySelectorAll(".event-label").filter((label) => !label.hidden).map((label) => label.textContent));
+  assert.deepEqual(labels, [["coordinator"], []]);
+  assert.deepEqual(rows.map((row) => row.querySelector(".event-ts").textContent), ["15:31:15", "15:32:15"]);
+});
+
+const thoughtEvent = (id, text) => messageEvent(id, text, { type: "thought" });
+const labelsOf = (rows) => rows.map((row) => row.querySelectorAll(".event-label").find((label) => !label.hidden)?.textContent ?? "");
+
+test("the thoughts are muted, and the first of each run says Thinking", async () => {
+  const { rows } = await showFeed([
+    thoughtEvent(1, "Where is it?"),
+    thoughtEvent(2, "In the parser."),
+    messageEvent(3, "It is in the parser."),
+    thoughtEvent(4, "Now the test."),
+  ]);
+  assert.deepEqual(labelsOf(rows()), ["Thinking", "", "", "Thinking"]);
+  assert.deepEqual(rows().map((row) => row.classList.contains("is-quiet")), [true, true, false, true]);
+});
+
+test("the muted text has a contrast of 4.5:1 or more on each background, in both themes", () => {
+  const html = fs.readFileSync(PANEL_PATH, "utf8");
+  const rule = html.match(/\.event-row\.is-quiet \.event-body \{([^}]*)\}/)[1];
+  const name = rule.match(/color: var\((--[a-z-]+)\)/)[1];
+  const light = (hex) => {
+    const parts = [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
+    const [r, g, b] = parts.map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const [theme, start] of [["dark", ":root {"], ["light", ':root[data-theme="light"] {']]) {
+    const block = html.slice(html.indexOf(start), html.indexOf("}", html.indexOf(start)));
+    const hexOf = (key) => block.match(new RegExp(key + ":[^;]*(#[0-9A-F]{6})"))[1];
+    for (const background of ["--bg-primary", "--bg-secondary", "--bg-tertiary"]) {
+      const [low, high] = [light(hexOf(name)), light(hexOf(background))].sort((a, b) => a - b);
+      const contrast = (high + 0.05) / (low + 0.05);
+      assert.ok(contrast >= 4.5, theme + " " + background + " " + contrast.toFixed(2));
+    }
+  }
+});
+
+test("the label moves to the next thought when the first of a run leaves the feed", async () => {
+  const thoughts = [1, 2, 3].map((id) => thoughtEvent(id, "thought " + id));
+  const panel = await showFeed(thoughts);
+  const kept = panel.rows().slice(1);
+  const next = makeSampleSnapshot();
+  next.selected.events = thoughts.slice(1);
+  showSnapshot(panel, next);
+  assert.deepEqual(panel.rows(), kept);
+  assert.deepEqual(labelsOf(kept), ["Thinking", ""]);
+});
+
+test("a failure and a refused permission stand out with a mark and with words", async () => {
+  const { rows } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "error", data: { message: "it broke" } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "tool_call", data: { toolCallId: "t", title: "Bash", status: "failed" } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "info", data: { event: "permission", kind: "shell", decision: "deny" } },
+    { id: 4, seq: 4, ts: FEED_TS, type: "tool_call", data: { toolCallId: "u", title: "Read", status: "completed" } },
+    messageEvent(5, "all good"),
+  ]);
+  assert.deepEqual(rows().map((row) => row.classList.contains("is-error")), [true, true, true, false, false]);
+  assert.equal(rows()[0].querySelector(".event-label")?.textContent, "Error");
+  assert.deepEqual(rows().slice(1, 3).map((row) => lineOf(row).badge), ["failed", "denied"]);
+});
+
+test("an event without data is one line that does not open", async () => {
+  const { rows } = await showFeed([{ id: 1, seq: 1, ts: FEED_TS, type: "info" }]);
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Info", badge: null });
+  assert.equal(rows()[0].querySelector("button"), null);
+});
+
+test("a text that grows and an action that ends are changed in their rows, which stay the same nodes", async () => {
+  const { call, update } = toolPair("pending", "completed");
+  const panel = await showFeed([call, messageEvent(20, "I am wri")]);
+  const before = panel.rows();
+  const line = before[0].querySelector(".event-action");
+  line.click();
+  line.focus();
+  const next = makeSampleSnapshot();
+  next.selected.events = [call, update, messageEvent(20, "I am writing", { seq: 25 })];
+  showSnapshot(panel, next);
+  assert.deepEqual(panel.rows(), before);
+  assert.equal(before[1].querySelector(".event-body").textContent, "I am writing");
+  assert.equal(lineOf(before[0]).badge, "ok");
+  assert.equal(before[0].querySelector(".event-action"), line);
+  assert.equal(panel.document.activeElement, line);
+  assert.equal(before[0].querySelector(".event-details").hidden, false);
+});
+
+test("two calls with the same id stay two rows in their order", async () => {
+  const { call } = toolPair("completed");
+  const { rows } = await showFeed([call, messageEvent(11, "between"), { ...call, id: 12, seq: 12 }]);
+  assert.deepEqual(rows().map((row) => lineOf(row).summary), ["Edit file src/parser.js", null, "Edit file src/parser.js"]);
+});
+
+async function openLongFeed() {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1", [messageEvent(1, "one")]));
+  const scroller = panel.$("pane-feed").querySelector(".feed-scroll");
+  assert.ok(scroller, "the feed has its own scroll");
+  Object.assign(scroller, { scrollHeight: 1000, clientHeight: 300 });
+  const scrollTo = (top) => {
+    scroller.scrollTop = top;
+    scroller.dispatchEvent({ type: "scroll" });
+  };
+  const jump = panel.$("pane-feed").querySelector(".feed-jump");
+  const show = (count, text = "one") =>
+    panel.poll(detailOf("w-ds-1", [messageEvent(1, text), ...Array.from({ length: count }, (_, i) => messageEvent(i + 2, "more " + i))]));
+  return { ...panel, scroller, scrollTo, jump, show };
+}
+
+test("the feed follows new lines, stops when the user scrolls up, and goes to the newest with one click", async () => {
+  const panel = await openLongFeed();
+  const { scroller, scrollTo, jump, show } = panel;
+  assert.equal(jump.hidden, true);
+  await show(1);
+  assert.equal(scroller.scrollTop, 1000);
+
+  scrollTo(700);
+  scrollTo(200);
+  assert.deepEqual([jump.hidden, jump.getAttribute("aria-label"), jump.querySelector(".feed-new").hidden], [false, "Go to the newest", true]);
+  await show(3);
+  assert.equal(scroller.scrollTop, 200, "it does not move while the user reads");
+  assert.deepEqual([jump.querySelector(".feed-new").hidden, jump.querySelector(".feed-new").textContent], [false, "2"]);
+  assert.equal(jump.getAttribute("aria-label"), "Go to the newest, 2 new");
+
+  jump.click();
+  assert.deepEqual([jump.hidden, scroller.scrollTop, panel.document.activeElement], [true, 1000, scroller]);
+  await show(4);
+  assert.deepEqual([jump.hidden, scroller.scrollTop], [true, 1000]);
+});
+
+test("the feed follows again when the user scrolls to its end, and follows a text that grows", async () => {
+  const { scroller, scrollTo, jump, show } = await openLongFeed();
+  scrollTo(700);
+  scrollTo(200);
+  await show(0, "one and");
+  assert.deepEqual([jump.hidden, jump.querySelector(".feed-new").textContent, scroller.scrollTop], [false, "1", 200]);
+  scrollTo(695);
+  assert.equal(jump.hidden, true);
+  scroller.scrollHeight = 1200;
+  await show(0, "one and more");
+  assert.equal(scroller.scrollTop, 1200);
+});
+
+function resetScrollWhenHidden(scroller, holders) {
+  let top = scroller.scrollTop;
+  const isHidden = () => holders.some((holder) => holder.hidden);
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => top,
+    set: (value) => {
+      if (!isHidden()) top = value;
+    },
+  });
+  for (const holder of holders) {
+    const inherited = Object.getOwnPropertyDescriptor(holder, "hidden");
+    let hidden = inherited.get ? inherited.get() : inherited.value;
+    Object.defineProperty(holder, "hidden", {
+      configurable: true,
+      get: () => hidden,
+      set: (value) => {
+        hidden = value;
+        inherited.set?.(value);
+        if (!value) return;
+        top = 0;
+        scroller.dispatchEvent({ type: "scroll" });
+      },
+    });
+  }
+}
+
+for (const [label, leave, back] of [
+  ["behind the Diff tab", "tab-diff", "tab-feed"],
+  ["behind another view", "nav-swarm", "nav-workers"],
+]) {
+  test("a feed that was hidden " + label + " is at its newest line again, or where the user was", async () => {
+    const panel = await openLongFeed();
+    const { scroller, scrollTo, jump, show } = panel;
+    resetScrollWhenHidden(scroller, [panel.$("pane-feed"), panel.$("view-workers")]);
+    await show(1);
+    assert.equal(scroller.scrollTop, 1000);
+    panel.$(leave).click();
+    assert.equal(scroller.scrollTop, 0);
+    await show(2);
+    panel.$(back).click();
+    assert.deepEqual([scroller.scrollTop, jump.hidden], [1000, true]);
+
+    scrollTo(700);
+    scrollTo(200);
+    panel.$(leave).click();
+    panel.$(back).click();
+    await show(2);
+    assert.deepEqual([scroller.scrollTop, jump.hidden], [200, false]);
+  });
+}
+
+test("a diff that was hidden behind the Live Feed tab or another view is where the user was", async () => {
+  const panel = await openLongFeed();
+  const pane = panel.$("pane-diff");
+  resetScrollWhenHidden(pane, [pane, panel.$("view-workers")]);
+  panel.$("tab-diff").click();
+  pane.scrollTop = 150;
+  pane.dispatchEvent({ type: "scroll" });
+  for (const [leave, back] of [["tab-feed", "tab-diff"], ["nav-swarm", "nav-workers"]]) {
+    panel.$(leave).click();
+    assert.equal(pane.scrollTop, 0);
+    await panel.show(1);
+    panel.$(back).click();
+    await panel.show(1);
+    assert.equal(pane.scrollTop, 150, leave);
+  }
+});
+
+test("the plan of a worker stands above the feed, out of its scroll", async () => {
+  const panel = await showBoard((snapshot) => makePlanWorker(snapshot, planQuotaOf()));
+  const pane = panel.document.getElementById("pane-feed");
+  assert.equal(pane.querySelectorAll(".plan-use").filter((node) => !node.hidden).length, 1);
+  assert.equal(pane.querySelector(".feed-scroll")?.querySelector(".plan-use"), null);
+  assert.equal(pane.children[0], pane.querySelector(".plan-use"));
+});
+
+const keptDiff = (count, changes = {}) => ({
+  files: Array.from({ length: count }, (_, i) => ({ path: `src/file-${i}.mjs`, status: "M" })),
+  stat: " src/file-0.mjs | 2 +-",
+  patch: "@@ -1 +1 @@\n-old\n+new",
+  truncated: false,
+  nestedRepos: [],
+  worktreeRemoved: true,
+  ...changes,
+});
+
+for (const [count, words] of [[1, "1 file"], [2, "2 files"]]) {
+  test(`the kept diff of a removed folder with ${words} says so, and its files are text`, async () => {
+    const panel = await showWorktreeError(null, keptDiff(count));
+    const pane = panel.document.getElementById("pane-diff");
+    assert.equal(pane.children[0].textContent, `Working folder removed. The worker had changed ${words}. This is the last diff.`);
+    assert.equal(panel.document.getElementById("tab-diff").textContent, `Diff (${count})`);
+    assert.equal(pane.querySelectorAll("button").length, 0, "the folder is gone, so no file can be opened");
+    assert.deepEqual(pane.querySelectorAll(".diff-path").map((node) => node.textContent), keptDiff(count).files.map((file) => file.path));
+    assert.match(pane.textContent, /\+new/);
+  });
+}
+
+test("the files of an open diff become text when the folder is removed", async () => {
+  const panel = await bootReadyPanel();
+  assert.ok(panel.document.querySelector("[data-diff-file='src/parser.js']"));
+  const next = makeSampleSnapshot();
+  next.selected.diff.worktreeRemoved = true;
+  showSnapshot(panel, next);
+  assert.equal(panel.document.getElementById("pane-diff").querySelectorAll("button").length, 0);
+});
+
+test("a removed folder without changes says that there are no changes, and a failed removal stays as it was", async () => {
+  assert.equal((await showWorktreeError(null, keptDiff(0, { stat: "", patch: "" }))).diffText, "No file changes yet.");
+  const failed = await showWorktreeError(REMOVAL_ERROR);
+  assert.ok(failed.diffText.startsWith(REMOVAL_ERROR));
+  assert.doesNotMatch(failed.diffText, /Working folder removed/);
+  assert.equal(failed.document.querySelector("[data-diff-file='src/parser.js']").tagName, "BUTTON");
+});
+
+test("a long title of a tool is cut before its path, so the name of the file stays", async () => {
+  const { summary } = await showToolLine({ title: "Edit " + "the parser ".repeat(20), rawInput: { file_path: "/repo/src/parser.js" } });
+  const [prefix, , file] = summary.querySelectorAll("span").map((node) => node.textContent);
+  assert.ok(prefix.length <= 62 && prefix.endsWith("... "), prefix);
+  assert.equal(file, "parser.js");
+  const rule = fs.readFileSync(PANEL_PATH, "utf8").match(/\.event-path-prefix \{([^}]*)\}/)[1];
+  assert.doesNotMatch(rule, /flex-shrink: 0/);
+  assert.match(rule, /text-overflow: ellipsis/);
+});
+
+test("the folder of a path is cut at its start: its text is isolated from the direction that puts the cut there", async () => {
+  const { summary } = await showToolLine({ rawInput: { file_path: "/repo/src/deep/parser.js" } });
+  assert.equal(summary.querySelector("bdi")?.textContent, "src/deep/");
+  assert.doesNotMatch(fs.readFileSync(PANEL_PATH, "utf8"), /unicode-bidi: plaintext/);
+});
+
+test("the working folder itself is a dot, also with a slash at its end", async () => {
+  for (const file_path of ["/repo", "/repo/"]) {
+    const { summary } = await showToolLine({ rawInput: { file_path }, cwd: "/repo" });
+    assert.equal(summary.textContent, "Read .", file_path);
+  }
+});
+
+for (const [title, file_path, expected] of [
+  ["File parser.js", "/repo/src/parser.js", "File src/parser.js"],
+  ["Read /repo/src/parser.js", "/repo/src/parser.js", "Read src/parser.js"],
+  ["Read src/parser.js", "/repo/src/parser.js", "Read src/parser.js"],
+  ["Edit `parser.js`", "/repo/src/parser.js", "Edit src/parser.js"],
+  ["Read C:\\repo\\a b\\x.mjs", "c:\\repo\\a b\\x.mjs", "Read c:/repo/a b/x.mjs"],
+  ["parser.js", "/repo/src/parser.js", "src/parser.js"],
+  ["Read myparser.js", "/repo/src/parser.js", "Read myparser.js src/parser.js"],
+  ["Read other/parser.js", "/repo/src/parser.js", "Read other/parser.js src/parser.js"],
+  ["List repo", "/repo/", "List repo ."],
+  ["List src/", "/repo/src/", "List src/"],
+  ["List `src\\`", "/repo/src/", "List src/"],
+  ["List src/", "/repo/src", "List src"],
+]) {
+  test("the line of a tool names its file once: " + title, async () => {
+    const { summary } = await showToolLine({ title, rawInput: { file_path }, cwd: "/repo" });
+    assert.equal(summary.textContent, expected);
+  });
+}
+
+const MINE = "w-ds-1";
+const FOREIGN = "w-far";
+
+function conversationSnapshot({ own = {}, isKnown = true, ids = null, ...overrides } = {}) {
+  const snapshot = makeUnifiedSnapshot({ conversation: isKnown, ...overrides });
+  const [first] = snapshot.workers;
+  snapshot.workers.push({ ...first, id: FOREIGN, displayName: FOREIGN });
+  const belongs = { [MINE]: true, [FOREIGN]: false, "native:coordinator": false, "native:worker-w2": false, ...own };
+  for (const worker of snapshot.workers) worker.inConversation = isKnown ? (belongs[worker.id] ?? null) : null;
+  if (ids) snapshot.workers = snapshot.workers.filter((worker) => ids.includes(worker.id));
+  return snapshot;
+}
+
+const listedOf = (panel) => cardsOf(panel).map((card) => card.getAttribute("data-worker-id"));
+const switchOf = (panel) => {
+  const pressed = (id) => panel.$(id)?.getAttribute("aria-pressed");
+  return [panel.$("conversation-switch")?.hidden, pressed("conversation-this"), pressed("conversation-all")];
+};
+const EVERYONE = [MINE, "native:coordinator", "native:worker-w2", "reviewer:blind-1", "reviewer:plan-2", FOREIGN];
+
+test("with a conversation the panel starts with its workers and the unknown ones, and the switch shows all", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  const counts = () => ["filter-all", "filter-native", "filter-deepseek", "filter-reviewer"].map((id) => panel.$(id).textContent);
+  assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+  assert.deepEqual(listedOf(panel), [MINE, "reviewer:blind-1", "reviewer:plan-2"]);
+  assert.deepEqual(counts(), ["All (3)", "Native (0)", "Plugin workers (1)", "Reviewers (2)"]);
+  assert.equal(panel.$("totals-note").hidden, false);
+  assert.match(fs.readFileSync(PANEL_PATH, "utf8"), /id="totals-note" hidden>Totals of all conversations</);
+
+  panel.$("conversation-all").click();
+  assert.deepEqual(switchOf(panel), [false, "false", "true"]);
+  assert.deepEqual(listedOf(panel), EVERYONE);
+  assert.deepEqual(counts(), ["All (6)", "Native (2)", "Plugin workers (2)", "Reviewers (2)"]);
+  assert.equal(panel.$("totals-note").hidden, true);
+  await panel.answer(conversationSnapshot());
+  await panel.poll(conversationSnapshot());
+  assert.deepEqual(listedOf(panel), EVERYONE, "the choice is kept");
+
+  panel.$("conversation-this").click();
+  assert.deepEqual(listedOf(panel), [MINE, "reviewer:blind-1", "reviewer:plan-2"]);
+});
+
+test("the note of the totals is hidden when the switch hides nobody", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+  assert.deepEqual([switchOf(panel)[0], panel.$("totals-note")?.hidden], [false, true]);
+});
+
+test("without a conversation, or with an older broker, there is no switch and every worker is listed", async () => {
+  for (const snapshot of [conversationSnapshot({ isKnown: false }), makeUnifiedSnapshot()]) {
+    const panel = await bootClosedPanel(snapshot);
+    assert.deepEqual([switchOf(panel)[0], panel.$("totals-note")?.hidden], [true, true]);
+    assert.equal(listedOf(panel).length, snapshot.workers.length);
+  }
+});
+
+test("a conversation without workers says so, targets nobody, and Show all lists the others", async () => {
+  const others = { ids: [FOREIGN, "native:worker-w2"], selectedId: FOREIGN, selected: null };
+  const panel = await bootClosedPanel(conversationSnapshot(others));
+  const empty = panel.$("roster-list").querySelector(".empty-state");
+  assert.match(empty?.textContent ?? "", /^No workers in this conversation\./);
+  assert.deepEqual([barOf(panel), panel.$("btn-stop").disabled], ["No worker selected", true], "no hidden worker is the target");
+  const button = empty.querySelector("button");
+  assert.equal(button?.textContent, "Show all");
+  button.focus();
+  await panel.poll(conversationSnapshot(others));
+  assert.equal(panel.$("roster-list").querySelector("button"), button, "a poll keeps the button");
+  button.click();
+  assert.deepEqual(listedOf(panel), ["native:worker-w2", FOREIGN]);
+  assert.equal(panel.document.activeElement, panel.$("conversation-all"));
+});
+
+test("a source filter that hides the workers of this conversation still speaks of the filter", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  panel.$("filter-native").click();
+  assert.equal(panel.$("roster-list").textContent, "No workers match the selected filter.");
+});
+
+test("no worker at all reads as before", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot({ ids: [], selectedId: null, selected: null }));
+  assert.equal(panel.$("roster-list").textContent, "No active workers.");
+});
+
+test("a worker that the agent named is shown and stays shown", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
+  assert.deepEqual([openCards(panel), switchOf(panel)[1]], [[FOREIGN], "true"]);
+  await panel.poll(conversationSnapshot());
+  assert.ok(listedOf(panel).includes(FOREIGN));
+  assert.equal(listedOf(panel).includes("native:worker-w2"), false);
+});
+
+test("a worker that the agent named is shown also while the user holds the panel", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  headOf(panel, MINE).click();
+  await panel.answer(conversationSnapshot());
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
+  assert.ok(listedOf(panel).includes(FOREIGN));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[MINE], "To: " + MINE]);
+});
+
+test("back to this conversation closes the card of another one, and the bar goes to a listed worker", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  assert.equal(switchOf(panel)[0], false);
+  panel.$("conversation-all").click();
+  await panel.answer(conversationSnapshot());
+  headOf(panel, FOREIGN).click();
+  await panel.answer(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[FOREIGN], "To: " + FOREIGN]);
+  panel.$("conversation-this").click();
+  assert.deepEqual([openCards(panel), barOf(panel), stopTarget(panel)], [[], "To: " + MINE, MINE]);
+  await panel.answer(conversationSnapshot({ selectedId: MINE }));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: " + MINE]);
+});
+
+const refuseCall = (panel) =>
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { isError: true, content: [{ type: "text", text: "refused" }] },
+  });
+const isMineOnly = (panel) =>
+  assert.deepEqual(
+    [openCards(panel), listedOf(panel).includes(FOREIGN), barOf(panel), stopTarget(panel)],
+    [[], false, "To: " + MINE, MINE],
+  );
+
+for (const [label, end] of [["with its result", refuseCall], ["and no result from the host", () => {}]]) {
+  test("393: a refused spawn of a worker of another conversation shows and targets nothing, " + label, async () => {
+    const panel = await bootClosedPanel(conversationSnapshot());
+    callAgent(panel, { id: FOREIGN, task: "Work" });
+    end(panel);
+    await panel.poll(conversationSnapshot());
+    isMineOnly(panel);
+    await panel.poll(conversationSnapshot());
+    isMineOnly(panel);
+  });
+
+  test("393: an id that was refused for the limit is not opened when another conversation starts it later, " + label, async () => {
+    const before = () => conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] });
+    const panel = await bootClosedPanel(before());
+    callAgent(panel, { id: FOREIGN, task: "Work" });
+    end(panel);
+    await panel.poll(before());
+    await panel.poll(conversationSnapshot());
+    isMineOnly(panel);
+  });
+}
+
+test("393: a refused call changes neither the filter nor the swarm", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  callAgent(panel, { selectedId: FOREIGN, sourceFilter: "native", swarmId: "swarm-beta" });
+  refuseCall(panel);
+  panel.tickIntervals();
+  assert.deepEqual(panel.calls().at(-1).params.arguments, { sourceFilter: "all", selectedId: MINE });
+});
+
+test("393: a name of an earlier successful call stays after a refused one, which does not open its card", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
+  assert.deepEqual(openCards(panel), [FOREIGN]);
+  headOf(panel, FOREIGN).click();
+  await panel.answer(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  callAgent(panel, { id: FOREIGN, task: "Work" });
+  await panel.poll(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  refuseCall(panel);
+  await panel.poll(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.deepEqual([openCards(panel), listedOf(panel).includes(FOREIGN)], [[], true]);
+});
+
+test("393: a named worker that left the snapshot is not listed when its id comes back", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
+  assert.equal(listedOf(panel).includes(FOREIGN), true);
+  await panel.poll(conversationSnapshot({ ids: [MINE] }));
+  await panel.poll(conversationSnapshot());
+  assert.equal(listedOf(panel).includes(FOREIGN), false);
+});
+
+const onSwarm = (id, snapshot = conversationSnapshot()) => {
+  snapshot.swarm.id = id;
+  snapshot.swarm.availableSwarms = [{ id: "swarm-alpha" }, { id: "swarm-beta" }];
+  return snapshot;
+};
+
+test("393: a named native worker is forgotten when another swarm is shown", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha"));
+  showSnapshot(panel, onSwarm("swarm-alpha", conversationSnapshot({ selectedId: "native:worker-w2", selected: null })), { id: "native:worker-w2" });
+  assert.equal(listedOf(panel).includes("native:worker-w2"), true);
+  await panel.poll(onSwarm("swarm-beta"));
+  assert.equal(listedOf(panel).includes("native:worker-w2"), false);
+});
+
+const chooseByHand = async (panel, id, next) => {
+  const select = panel.$("swarm-select");
+  select.value = id;
+  select.dispatchEvent({ type: "change" });
+  await panel.answer(next);
+};
+const chooseByAgent = async (panel, swarmId, next) => {
+  showSnapshot(panel, next, { swarmId });
+};
+
+for (const [label, choose] of [["the user", chooseByHand], ["a successful call of the agent", chooseByAgent]]) {
+  test("393: a swarm of another conversation that is chosen by " + label + " turns the switch to all conversations", async () => {
+    const panel = await bootClosedPanel(onSwarm("swarm-alpha"));
+    await choose(panel, "swarm-beta", onSwarm("swarm-beta"));
+    assert.deepEqual(switchOf(panel), [false, "false", "true"]);
+    assert.equal(listedOf(panel).includes("native:worker-w2"), true);
+    panel.$("conversation-this").click();
+    await panel.answer(onSwarm("swarm-beta"));
+    assert.deepEqual(switchOf(panel), [false, "true", "false"], "the user can go back");
+  });
+
+  test("393: the swarm of this conversation that is chosen by " + label + " leaves the switch", async () => {
+    const own = { "native:coordinator": true, "native:worker-w2": true };
+    const panel = await bootClosedPanel(onSwarm("swarm-alpha"));
+    await choose(panel, "swarm-beta", onSwarm("swarm-beta", conversationSnapshot({ own })));
+    assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+  });
+}
+
+for (const [label, hide] of [["switch", "conversation-this"], ["source filter", "filter-reviewer"]]) {
+  test("393: the " + label + " does not move the bar away from the worker the user writes to", async () => {
+    const panel = await bootClosedPanel(conversationSnapshot());
+    const next = () => conversationSnapshot({ selectedId: FOREIGN, selected: null });
+    panel.$("conversation-all").click();
+    await panel.answer(conversationSnapshot());
+    headOf(panel, FOREIGN).click();
+    await panel.answer(next());
+    panel.$("steering-input").value = "for the far worker";
+    panel.$(hide).click();
+    assert.deepEqual([barOf(panel), stopTarget(panel)], ["To: " + FOREIGN, FOREIGN]);
+    assert.equal(listedOf(panel).includes(FOREIGN), label === "switch");
+    await panel.answer(next());
+    assert.deepEqual([barOf(panel), stopTarget(panel)], ["To: " + FOREIGN, FOREIGN]);
+    if (label !== "switch") return;
+    panel.$("steering-input").value = "";
+    await panel.poll(next());
+    assert.deepEqual([listedOf(panel).includes(FOREIGN), barOf(panel)], [false, "To: " + MINE]);
+  });
+}
+
+const closedOn = async (panel, id, next) => {
+  headOf(panel, id).click();
+  await panel.answer(next());
+  headOf(panel, id).click();
+  await panel.answer(next());
+};
+const barState = (panel) => [barOf(panel), stopTarget(panel)];
+
+for (const [label, args] of [["no arguments", {}], ["only a filter", { sourceFilter: "deepseek" }]]) {
+  test("396: a call of the board with " + label + " does not move the bar from the worker the user chose", async () => {
+    const panel = await bootClosedPanel();
+    await closedOn(panel, "reviewer:blind-1", () => detailOf("reviewer:blind-1"));
+    const before = barOf(panel);
+    callAgent(panel, args);
+    showSnapshot(panel, detailOf("w-ds-1"), args);
+    assert.equal(barOf(panel), before);
+    await panel.poll(detailOf("reviewer:blind-1"));
+    assert.equal(barOf(panel), before);
+  });
+}
+
+test("396: the default worker of the broker never replaces a listed target, and a target that is gone falls to the first one", async () => {
+  const panel = await bootClosedPanel(withNewWorker(makeUnifiedSnapshot()));
+  await closedOn(panel, UNKNOWN, () => withNewWorker(detailOf(UNKNOWN)));
+  await panel.poll(withNewWorker(detailOf("native:coordinator")));
+  assert.deepEqual(barState(panel), ["To: " + UNKNOWN, UNKNOWN]);
+  await panel.answer(withNewWorker(detailOf(UNKNOWN)));
+  await panel.poll(detailOf("native:coordinator"));
+  assert.deepEqual(barState(panel), ["To: w-ds-1", "w-ds-1"]);
+});
+
+test("396: a native target is not kept when another swarm is shown", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha", makeUnifiedSnapshot()));
+  await closedOn(panel, "native:worker-w2", () => onSwarm("swarm-alpha", detailOf("native:worker-w2")));
+  callAgent(panel, { swarmId: "swarm-beta" });
+  showSnapshot(panel, onSwarm("swarm-beta", detailOf("native:worker-w2")), { swarmId: "swarm-beta" });
+  assert.equal(barOf(panel), "To: w-ds-1");
+});
+
+test("396: a held panel does not show the swarm of a call, and asks for its own view", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha", makeUnifiedSnapshot()));
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(onSwarm("swarm-alpha", detailOf("w-ds-1")));
+  const asked = panel.calls().length;
+  callAgent(panel, { swarmId: "swarm-beta" });
+  showSnapshot(panel, onSwarm("swarm-beta", detailOf("w-ds-1")), { swarmId: "swarm-beta" });
+  assert.equal(panel.window.IgnisPanel.snapshot().swarm.id, "swarm-alpha");
+  assert.equal(panel.calls().length, asked + 1);
+  assert.equal(panel.calls().at(-1).params.arguments.swarmId, undefined);
+});
+
+test("396: a poll before the result only lists the worker, and the result brings its card into view once", async () => {
+  const panel = await bootMeasuredPanel({ top: 600 });
+  callAgent(panel, { id: "native:worker-w2", task: "Work" });
+  await panel.poll(detailOf("native:worker-w2"));
+  assert.deepEqual([openCards(panel), panel.scrolled], [[], []]);
+  showSnapshot(panel, detailOf("native:worker-w2"), { id: "native:worker-w2" });
+  await panel.poll(detailOf("native:worker-w2"));
+  assert.deepEqual([openCards(panel), panel.scrolled], [["native:worker-w2"], [[0, 380]]]);
+});
+
+const withPair = (ids, selectedId) => {
+  const snapshot = detailOf(selectedId);
+  for (const id of ids) snapshot.workers.push({ ...snapshot.workers[0], id, displayName: id });
+  return snapshot;
+};
+const callsOf = async (snapshot, ...calls) => {
+  const panel = await bootClosedPanel(snapshot);
+  for (const args of calls) callAgent(panel, args);
+  return panel;
+};
+
+for (const order of [["w-a", "w-b"], ["w-b", "w-a"]]) {
+  test("396: of two spawns at once the card of the last result is open, " + order.join(" then "), async () => {
+    const panel = await callsOf(undefined, { id: "w-a", task: "Work" }, { id: "w-b", task: "Work" });
+    for (const id of order) showSnapshot(panel, withPair(["w-a", "w-b"], id), { id });
+    await panel.poll(withPair(["w-a", "w-b"], order[1]));
+    assert.deepEqual([openCards(panel), barOf(panel)], [[order[1]], "To: " + order[1]]);
+  });
+}
+
+const REFUSED = { id: FOREIGN, task: "Work" };
+const boardAnswer = (panel) => showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), {});
+for (const [callOrder, calls] of [["spawn, board", [REFUSED, {}]], ["board, spawn", [{}, REFUSED]]]) {
+  for (const [resultOrder, results] of [["refusal, board", [refuseCall, boardAnswer]], ["board, refusal", [boardAnswer, refuseCall]]]) {
+    test("396: a refused spawn beside a board call names nobody, calls: " + callOrder + ", results: " + resultOrder, async () => {
+      const panel = await callsOf(conversationSnapshot(), ...calls);
+      for (const show of results) show(panel);
+      isMineOnly(panel);
+      await panel.poll(conversationSnapshot({ selectedId: MINE }));
+      isMineOnly(panel);
+    });
+  }
+}
+
+test("396: a refused spawn of a worker that exists does not take the opening from the new one", async () => {
+  const known = () => withPair(["w-old"], "w-ds-1");
+  const panel = await callsOf(known(), { id: "w-a", task: "Work" }, { id: "w-old", task: "Work" });
+  refuseCall(panel);
+  await panel.poll(known());
+  assert.deepEqual(openCards(panel), []);
+  showSnapshot(panel, withPair(["w-old", "w-a"], "w-a"), { id: "w-a" });
+  assert.deepEqual([openCards(panel), barOf(panel)], [["w-a"], "To: w-a"]);
+});
+
+test("396: a call whose result is lost opens nothing later", async () => {
+  const panel = await callsOf(undefined, { id: "w-lost", task: "Work" }, { id: "w-a", task: "Work" });
+  refuseCall(panel);
+  await panel.poll(withPair(["w-lost", "w-a"], "w-ds-1"));
+  showSnapshot(panel, withPair(["w-lost", "w-a"], "w-lost"), {});
+  assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: w-ds-1"]);
+});
+
+test("396: two calls for the same worker, and two calls of the board, each have their own result", async () => {
+  const same = { id: "w-a", task: "Work" };
+  const panel = await callsOf(undefined, same, same, { sourceFilter: "native" }, {});
+  refuseCall(panel);
+  showSnapshot(panel, withPair(["w-a"], "w-ds-1"), {});
+  assert.deepEqual([openCards(panel), panel.$("filter-all").getAttribute("aria-pressed")], [[], "true"]);
+  showSnapshot(panel, withPair(["w-a"], "w-a"), { id: "w-a" });
+  assert.deepEqual(openCards(panel), ["w-a"]);
+  showSnapshot(panel, withPair(["w-a"], "w-ds-1"), { sourceFilter: "native" });
+  assert.equal(panel.$("filter-native").getAttribute("aria-pressed"), "true");
+});
+
+const barAfter = async (asked) => {
+  const panel = await bootClosedPanel();
+  callAgent(panel, { id: "native:worker-w2", sourceFilter: "native", swarmId: "swarm-beta" });
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: { ...detailOf("native:worker-w2"), ...asked } },
+  });
+  panel.tickIntervals();
+  return [openCards(panel), barOf(panel), panel.calls().at(-1).params.arguments];
+};
+for (const [label, asked] of [
+  ["no asked", {}],
+  ["asked null", { asked: null }],
+  ["a text as asked", { asked: "native:worker-w2" }],
+  ["a list as asked", { asked: ["native:worker-w2"] }],
+  ["fields of a wrong type", { asked: { id: ["native:worker-w2"], sourceFilter: ["native"], swarmId: { id: "swarm-beta" } } }],
+  ["a filter that does not exist", { asked: { id: 7, sourceFilter: "constructor", swarmId: "" } }],
+  ["a worker that is not in the answer", { asked: { id: "w-nobody", sourceFilter: null, swarmId: null } }],
+]) {
+  test("396: an answer with " + label + " opens nothing and keeps the target, the filter and the swarm", async () => {
+    assert.deepEqual(await barAfter(asked), [[], "To: w-ds-1", { sourceFilter: "all", selectedId: "w-ds-1" }]);
+  });
+}
+
+test("396: a poll that was asked before the result does not take the new worker out again", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+  panel.tickIntervals();
+  const asked = panel.calls().length;
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }), { id: FOREIGN });
+  await panel.answer(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[FOREIGN], "To: " + FOREIGN]);
+  assert.equal(panel.calls().length, asked + 1, "the panel asks again");
+  assert.equal(panel.calls().at(-1).params.arguments.selectedId, FOREIGN);
+});
+
+const loseTarget = async () => {
+  const panel = await bootClosedPanel(withNewWorker(makeUnifiedSnapshot()));
+  await closedOn(panel, UNKNOWN, () => withNewWorker(detailOf(UNKNOWN)));
+  panel.$("steering-input").value = "only for this worker";
+  await panel.poll(makeUnifiedSnapshot());
+  return panel;
+};
+const hasNoTarget = (panel) => {
+  assert.equal(barOf(panel), "No worker selected");
+  assert.deepEqual(["btn-send", "btn-cancel", "btn-stop"].map((id) => panel.$(id).disabled), [true, true, true]);
+  assert.deepEqual([panel.$("steering-input").value, panel.$("steering-input").disabled], ["only for this worker", false]);
+};
+
+test("396: a note whose worker is gone keeps its text and has no target, also after polls, a call and the switch", async () => {
+  const panel = await loseTarget();
+  hasNoTarget(panel);
+  await panel.poll(withNewWorker(makeUnifiedSnapshot()));
+  hasNoTarget(panel);
+  showSnapshot(panel, detailOf("w-ds-1"), { id: "w-ds-1" });
+  hasNoTarget(panel);
+  panel.$("conversation-this").click();
+  await panel.answer(makeUnifiedSnapshot());
+  hasNoTarget(panel);
+  assert.deepEqual(openCards(panel), []);
+});
+
+test("396: a note without a target gets the worker that the user picks", async () => {
+  const panel = await loseTarget();
+  hasNoTarget(panel);
+  headOf(panel, "w-ds-1").click();
+  assert.deepEqual([barOf(panel), panel.$("btn-send").disabled], ["To: w-ds-1", false]);
+  assert.equal(panel.$("steering-input").value, "only for this worker");
+});
+
+for (const [label, turn] of [
+  ["stops taking notes", async (panel) => {
+    const next = makeUnifiedSnapshot();
+    next.workers[0].capabilities = { ...next.workers[0].capabilities, send: false };
+    await panel.poll(next);
+  }],
+  ["is a native worker that the user clicked", async (panel) => {
+    headOf(panel, "native:worker-w2").click();
+  }],
+]) {
+  test("396: the user can empty the note box when its target " + label + ", and nothing is sent", async () => {
+    const panel = await bootClosedPanel();
+    const input = panel.$("steering-input");
+    const state = () => [input.value, input.disabled, panel.$("btn-send").disabled];
+    input.value = "words";
+    await turn(panel);
+    assert.deepEqual(state(), ["words", false, true]);
+    input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    panel.$("btn-send").dispatchEvent({ type: "click" });
+    await flushPromises();
+    assert.equal(panel.postedMessages.some(({ msg }) => msg.params?.name === "worker_ui_action"), false);
+    assert.deepEqual(state(), ["words", false, true]);
+    input.value = "";
+    input.dispatchEvent({ type: "input" });
+    assert.deepEqual(state(), ["", true, true]);
+  });
+}
+
+test("396: the bar has a target again when the user empties the note box", async () => {
+  const panel = await loseTarget();
+  panel.$("steering-input").value = "";
+  panel.$("steering-input").dispatchEvent({ type: "input" });
+  assert.deepEqual(barState(panel), ["To: w-ds-1", "w-ds-1"]);
+});
+
+test("396: a note to a native worker has no target when another swarm is shown", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha", makeUnifiedSnapshot()));
+  await closedOn(panel, "native:worker-w2", () => onSwarm("swarm-alpha", detailOf("native:worker-w2")));
+  panel.$("steering-input").value = "words";
+  await chooseByHand(panel, "swarm-beta", onSwarm("swarm-beta", detailOf("native:worker-w2")));
+  assert.equal(barOf(panel), "No worker selected");
+});
+
+async function openWholeCard() {
+  const size = { head: 100, bottom: 100 };
+  const scrollBy = (x, y) => {
+    panel.window.scrollY += y;
+    panel.window.onscroll?.();
+  };
+  const panel = await bootClosedPanel(makeUnifiedSnapshot(), { innerHeight: 700, scrollY: 0, scrollBy });
+  Object.defineProperty(panel.$("top-bars"), "offsetHeight", { value: 200 });
+  Object.defineProperty(panel.$("action-bar"), "offsetHeight", { get: () => size.bottom });
+  const card = cardOf(panel, "native:worker-w2");
+  Object.defineProperty(card, "offsetTop", { value: 600 });
+  Object.defineProperty(card, "offsetHeight", { get: () => size.head + (openCards(panel).includes("native:worker-w2") ? 240 : 0) });
+  headOf(panel, "native:worker-w2").click();
+  await panel.answer(detailOf("native:worker-w2"));
+  assert.equal(panel.window.scrollY, 340);
+  return { ...panel, size, scrollBy };
+}
+
+for (const [label, part, grown, expected] of [
+  ["its header grows", "head", 128, 368],
+  ["the bottom bar grows", "bottom", 128, 368],
+  ["its header shrinks, without a scroll", "head", 80, 340],
+  ["its header grows too much, but never puts it under the top bars", "head", 200, 400],
+]) {
+  test("396: an open card that was whole stays whole when " + label, async () => {
+    const panel = await openWholeCard();
+    panel.size[part] = grown;
+    if (part === "head") await panel.poll(detailOf("native:worker-w2"));
+    else panel.window.onresize();
+    assert.equal(panel.window.scrollY, expected);
+  });
+}
+
+test("396: a card that the user scrolled partly away stays there when its header grows", async () => {
+  const panel = await openWholeCard();
+  panel.scrollBy(0, -60);
+  panel.size.head = 128;
+  await panel.poll(detailOf("native:worker-w2"));
+  assert.equal(panel.window.scrollY, 280);
+});
+
+for (const [label, isHeld] of [["", false], [" while the user holds the panel", true]]) {
+  test("393: a worker of this conversation that the agent named" + label + " is not listed when another conversation reuses its id", async () => {
+    const own = { [UNKNOWN]: true };
+    const mine = (changes) => {
+      const snapshot = withNewWorker(conversationSnapshot({ selected: null, ...changes }));
+      snapshot.workers.at(-1).inConversation = own[UNKNOWN];
+      return snapshot;
+    };
+    const panel = await bootClosedPanel(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+    if (isHeld) {
+      headOf(panel, "reviewer:blind-1").click();
+      await panel.answer(conversationSnapshot());
+    }
+    callAgent(panel, { id: UNKNOWN, task: "Work" });
+    const result = mine({ selectedId: UNKNOWN });
+    if (isHeld) result.workers = result.workers.filter((worker) => worker.id !== "reviewer:blind-1");
+    showSnapshot(panel, result, { id: UNKNOWN });
+    if (isHeld) await panel.answer(mine());
+    assert.equal(listedOf(panel).includes(UNKNOWN), true);
+    own[UNKNOWN] = false;
+    await panel.poll(mine());
+    assert.equal(listedOf(panel).includes(UNKNOWN), false);
+  });
+}
+
+test("393: a worker of another conversation leaves the list, its card and the bar as soon as the note to it is sent", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  const next = () => conversationSnapshot({ selectedId: FOREIGN, selected: null });
+  panel.$("conversation-all").click();
+  await panel.answer(conversationSnapshot());
+  headOf(panel, FOREIGN).click();
+  await panel.answer(next());
+  panel.$("steering-input").value = "for the far worker";
+  panel.$("conversation-this").click();
+  await panel.answer(next());
+  assert.deepEqual([openCards(panel), barOf(panel)], [[FOREIGN], "To: " + FOREIGN]);
+  panel.$("btn-send").click();
+  const { id } = panel.postedMessages.map((m) => m.msg).filter((m) => m.params?.name === "worker_ui_action").at(-1);
+  panel.deliverFromHost({ jsonrpc: "2.0", id, result: { structuredContent: next() } });
+  await flushPromises();
+  assert.equal(panel.$("steering-input").value, "");
+  assert.deepEqual([listedOf(panel).includes(FOREIGN), openCards(panel), barOf(panel), stopTarget(panel)], [false, [], "To: " + MINE, MINE]);
+});
+
+for (const chosen of [undefined, "swarm-beta"]) {
+  test("396: a call that names a swarm that does not exist leaves the switch and the swarm choice, which is " + (chosen ?? "none"), async () => {
+    const own = { "native:coordinator": true, "native:worker-w2": true };
+    const shown = () => onSwarm(chosen ?? "swarm-alpha", conversationSnapshot({ own }));
+    const panel = await bootClosedPanel(onSwarm("swarm-alpha", conversationSnapshot({ own })));
+    if (chosen) await chooseByHand(panel, chosen, shown());
+    showSnapshot(panel, onSwarm("swarm-alpha", conversationSnapshot({ own })), { swarmId: "swarm-gone" });
+    assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+    for (let i = 0; i < 2; i += 1) {
+      await panel.poll(shown());
+      assert.equal(panel.calls().at(-1).params.arguments.swarmId, chosen);
+      assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+    }
+  });
+}
+
+const at = (second, snapshot) => ({ ...snapshot, generatedAt: "2026-12-10T19:00:0" + second + ".000Z" });
+const viewOf = (panel) => [listedOf(panel), openCards(panel), barOf(panel)];
+
+test("396: an older result that comes late does not take the list, the card and the bar back", async () => {
+  const panel = await bootClosedPanel();
+  showSnapshot(panel, at(5, withPair(["w-a", "w-b"], "w-b")), { id: "w-b" });
+  const before = viewOf(panel);
+  assert.deepEqual(before.slice(1), [["w-b"], "To: w-b"]);
+  const asked = panel.calls().length;
+  showSnapshot(panel, at(2, detailOf("w-ds-1")), {});
+  assert.deepEqual(viewOf(panel), before);
+  assert.equal(panel.calls().length, asked + 1, "the panel asks for a fresh view");
+  assert.equal(panel.calls().at(-1).params.arguments.selectedId, "w-b");
+  await panel.answer(at(6, withPair(["w-a", "w-b"], "w-b")));
+  assert.deepEqual(viewOf(panel), before);
+});
+
+test("396: an older result still opens the worker that its call asked for, when that worker is still there", async () => {
+  const panel = await bootClosedPanel();
+  showSnapshot(panel, at(5, withPair(["w-a", "w-b"], "w-b")), { id: "w-b" });
+  showSnapshot(panel, at(2, withPair(["w-gone"], "w-gone")), { id: "w-gone" });
+  assert.deepEqual(viewOf(panel).slice(1), [["w-b"], "To: w-b"], "a worker that is gone opens nothing");
+  await panel.answer(at(6, withPair(["w-a", "w-b"], "w-b")));
+  showSnapshot(panel, at(3, withPair(["w-a"], "w-a")), { id: "w-a", sourceFilter: "deepseek" });
+  assert.deepEqual(viewOf(panel).slice(1), [["w-a"], "To: w-a"]);
+  assert.ok(listedOf(panel).includes("w-b"));
+  assert.equal(panel.$("filter-deepseek").getAttribute("aria-pressed"), "true");
+});
+
+test("396: an older result does not take the name from a worker of another conversation", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  showSnapshot(panel, at(5, conversationSnapshot({ selectedId: FOREIGN, selected: null })), { id: FOREIGN });
+  showSnapshot(panel, at(2, conversationSnapshot({ ids: [MINE] })), {});
+  await panel.poll(at(6, conversationSnapshot({ selectedId: FOREIGN, selected: null })));
+  assert.deepEqual([listedOf(panel).includes(FOREIGN), openCards(panel), barOf(panel)], [true, [FOREIGN], "To: " + FOREIGN]);
+});
+
+test("396: an older result of another swarm does not open the native worker with the same id", async () => {
+  const panel = await bootClosedPanel();
+  showSnapshot(panel, at(5, onSwarm("swarm-alpha", detailOf("w-ds-1"))), { id: "w-ds-1" });
+  showSnapshot(panel, at(2, onSwarm("swarm-beta", detailOf("native:worker-w2"))), { id: "native:worker-w2" });
+  assert.deepEqual([openCards(panel), barOf(panel)], [["w-ds-1"], "To: w-ds-1"]);
+});
+
+for (const generatedAt of [undefined, null, "", "yesterday", { at: 1 }]) {
+  test("396: a result with the time " + JSON.stringify(generatedAt) + " is shown as it is", async () => {
+    const panel = await bootClosedPanel();
+    showSnapshot(panel, { ...withPair(["w-a"], "w-a"), generatedAt }, { id: "w-a" });
+    assert.deepEqual(openCards(panel), ["w-a"]);
+    assert.equal(panel.calls().length, 0);
+  });
+}

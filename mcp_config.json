@@ -2,7 +2,11 @@
   "mcpServers": {
     "broker": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/scripts/ignis-broker.mjs", "mcp-bridge"]
+      "args": ["${PLUGIN_ROOT}/scripts/ignis-broker.mjs", "mcp-bridge"],
+      "timeoutSeconds": 3600,
+      "tools": {
+        "worker_wait": { "background": "always" }
+      }
     }
   }
 }

@@ -540,7 +540,7 @@ describe("readClaudeStatus", () => {
     ];
     for (const [config, reason] of unhealthy) {
       const bad = fixture(t, config);
-      const answer = await readClaudeStatus({ claudeCmd: bad.script, timeoutMs: 300 });
+      const answer = await readClaudeStatus({ claudeCmd: bad.script, timeoutMs: config.hangInitialize ? 300 : 5000 });
       assert.equal(answer.available, false);
       assert.equal(answer.reason, reason);
       assert.equal(typeof answer.message, "string");

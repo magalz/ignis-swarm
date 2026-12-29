@@ -100,9 +100,16 @@ describe("saving the choice of Claude Code", () => {
 
   it("refuses a model or an effort that the plan does not have", async (t) => {
     const h = setup(t, { workers: CHOICE });
-    await assertRefused(h, { defaultModel: "model-gone" }, /has no model "model-gone".*model-fast, model-plain, model-paid/);
+    await assertRefused(h, { defaultModel: "model-gone" }, /has no model "model-gone" for workers; choose one of: model-fast, model-plain$/);
     await assertRefused(h, { defaultEffort: "max" }, /"model-fast" has no effort "max" \(accepted levels: low, high\)/);
     await assertRefused(h, { defaultModel: "model-plain", defaultEffort: "low" }, /"model-plain" has no known effort levels/);
+  });
+
+  it("refuses a model id of another shape, also when Claude Code offers it", async (t) => {
+    const id = "sonnet[1m]";
+    const h = setup(t, { workers: CHOICE, status: { ...STATUS, models: [...STATUS.models, { ...STATUS.models[0], id }] } });
+    await assertRefused(h, { defaultModel: id }, /defaultModel/);
+    assert.equal(h.reads(), 0);
   });
 
   it("refuses a model that needs credits until extra usage is allowed, in the same patch or before", async (t) => {

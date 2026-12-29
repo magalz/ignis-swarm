@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { BROKER_ENDED_TEXT } from "../broker/bridge.mjs";
 import { brokerDataDir, brokerHome } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { AcpWorkerClient } from "./acp-client.mjs";
@@ -42,6 +43,7 @@ import {
 } from "./worktree.mjs";
 
 const ACTIVE_STATES = new Set(["starting", "working", "waiting"]);
+export const WAIT_SLICE_MS = 25_000;
 const MAX_RESPONSE_PREVIEW_CHARS = 2000;
 const MAX_SNAPSHOT_EVENTS = 100;
 const MAX_EVENT_STRING_BYTES = 4096;
@@ -51,6 +53,18 @@ const SANDBOX_WRITE_NOTE =
   "Note from ignis-swarm, not part of the task: create and change files with the file edit tools, because a terminal command may be unable to write in this folder.";
 const PLAN_NOTE =
   "Note from ignis-swarm, not part of the task: first read AGENTS.md and CLAUDE.md of the project when they exist, because they are not loaded for you. You have no terminal, so say at the end which checks remain to be run.";
+
+function isAtWork({ state }) {
+  return state === "starting" || state === "working";
+}
+
+const isUnfinished = (worker) => isAtWork(worker) || worker.stopsInProgress > 0;
+
+function outcomeOf({ state, lastStopReason }) {
+  if (state === "error") return "failed";
+  if (state === "stopped") return "stopped";
+  return lastStopReason === "cancelled" ? "cancelled" : "answered";
+}
 
 function firstMessage(task, permissionMode, sandbox) {
   const sandboxed = permissionMode === "sandbox" || (permissionMode !== "full" && sandbox);
@@ -151,6 +165,8 @@ export class WorkerPool {
   #closings = new Set();
   #shuttingDown = false;
   #stopReads = new AbortController();
+  #waitSliceMs;
+  #waiters = new Set();
 
   constructor({
     home,
@@ -163,11 +179,13 @@ export class WorkerPool {
     listModels = listProviderModels,
     env,
     now = () => new Date(),
+    waitSliceMs = WAIT_SLICE_MS,
   } = {}) {
     this.#home = typeof home === "string" && home.trim() ? home : brokerHome();
     this.#dataDir = typeof dataDir === "string" && dataDir.trim() ? dataDir : brokerDataDir(this.#home);
     this.#env = env;
     this.#now = now;
+    this.#waitSliceMs = waitSliceMs;
     this.#listModels = listModels;
     this.#claudeFactory = claudeFactory;
     this.#readClaude = readClaude;
@@ -426,8 +444,20 @@ export class WorkerPool {
     if (worker.posts.length > MAX_POSTS_PER_WORKER) worker.posts.shift();
   }
 
+  #endWork(worker, state) {
+    worker.state = state;
+    this.#wakeWaiters(worker);
+  }
+
+  #wakeWaiters(worker) {
+    if (isUnfinished(worker)) return;
+    for (const { workers, wake } of this.#waiters) {
+      if (workers.includes(worker)) wake();
+    }
+  }
+
   #failWorker(worker, message) {
-    worker.state = "error";
+    this.#endWork(worker, "error");
     worker.lastError = message;
     this.#pushEvent(worker, "error", { message });
   }
@@ -517,11 +547,18 @@ export class WorkerPool {
     };
   }
 
+  #keepLastDiff(worker) {
+    const diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
+    if (diff?.files?.length > 0 || diff?.nestedRepos?.length > 0) worker.lastDiff = diff;
+  }
+
   #getWorkerDiff(worker, maxBytes = MAX_DIFF_PREVIEW_BYTES) {
+    if (worker.worktreeRemoved) {
+      return worker.lastDiff && { ...worker.lastDiff, worktreeRemoved: true };
+    }
     if (
       worker.isolation !== "worktree" ||
       !worker.worktreePath ||
-      worker.worktreeRemoved ||
       worker.worktreeError
     ) {
       return null;
@@ -560,6 +597,8 @@ export class WorkerPool {
 
   #runTurn(worker, text) {
     worker.state = "working";
+    worker.lastStopReason = null;
+    worker.refusedPermission = null;
     worker.turns += 1;
     worker.currentTurnUsage = null;
     worker.updatedAt = new Date().toISOString();
@@ -583,7 +622,8 @@ export class WorkerPool {
         }
 
         if (worker.state === "working") {
-          worker.state = "waiting";
+          worker.lastStopReason = result?.stopReason ?? "end_turn";
+          this.#endWork(worker, "waiting");
           if (result?.stopReason === "cancelled") this.#pushPost(worker, "cancelled", "The turn was cancelled.");
         }
         worker.updatedAt = new Date().toISOString();
@@ -624,6 +664,7 @@ export class WorkerPool {
     permissionMode = "accept-edits",
     sandbox: requestedSandbox,
     wait = false,
+    conversation = null,
   } = {}) {
     validateWorkerId(id);
     if (requestedProvider !== undefined) validateWorkerProvider(requestedProvider);
@@ -720,19 +761,24 @@ export class WorkerPool {
         baseSha,
         worktreeRemoved: false,
         worktreeError: null,
+        stopsInProgress: 0,
         startedAt: now,
         updatedAt: now,
         turns: 0,
         filesChanged: 0,
         shownDiff: null,
+        lastDiff: null,
         committedUsage: zeroUsage(),
         costs: prepared.costs,
         currentTurnUsage: null,
         lastError: null,
+        lastStopReason: null,
+        refusedPermission: null,
         lastResponsePreview: "",
         eventSeq: 0,
         events: [],
         runId: crypto.randomUUID(),
+        conversation,
         postSeq: 0,
         posts: [],
         askedBy: COORDINATOR_ID,
@@ -759,6 +805,9 @@ export class WorkerPool {
           if (ev.type === "info" && ev.data?.event === "plan_quota") {
             worker.planQuota = { windows: ev.data.windows, extraUsage: ev.data.extraUsage };
           }
+          if (ev.type === "info" && ev.data?.event === "permission" && ev.data.decision === "deny") {
+            worker.refusedPermission = { kind: ev.data.kind, reason: ev.data.reason };
+          }
           if (Object.hasOwn(worker.heldText, ev.type) && typeof ev.data?.text === "string") {
             this.#pushText(worker, ev.type, ev.data);
             return;
@@ -769,17 +818,17 @@ export class WorkerPool {
           this.#closeRoute(worker.routeToken);
           worker.shownDiff = null;
           this.#releaseHeldText(worker);
-          if (worker.state === "stopped" || worker.state === "error") return;
+          if (worker.state !== "working" && worker.state !== "waiting") return;
           const err = info?.error;
           if (err || (info?.code !== 0 && info?.code !== null && info?.code !== undefined)) {
             const msg = this.#redact(
               err?.message || `ACP worker exited (code=${info?.code}, signal=${info?.signal})`,
             );
-            if (worker.state === "working" || worker.state === "waiting") this.#pushPost(worker, "error", msg);
+            this.#pushPost(worker, "error", msg);
             this.#failWorker(worker, msg);
           } else {
-            if (worker.state !== "starting") this.#pushPost(worker, "stopped", "The worker ended.");
-            worker.state = "stopped";
+            this.#pushPost(worker, "stopped", "The worker ended.");
+            this.#endWork(worker, "stopped");
             worker.updatedAt = new Date().toISOString();
           }
         },
@@ -879,7 +928,7 @@ export class WorkerPool {
     for (const worker of this.#workers.values()) {
       const summary = this.#workerSummary(worker);
       if (includeDiff) {
-        summary.diff = this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
+        summary.diff = worker.worktreeRemoved ? null : this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES);
       }
       workers.push(summary);
     }
@@ -889,6 +938,40 @@ export class WorkerPool {
       totals: this.#computeTotals(),
       workers,
     };
+  }
+
+  async wait({ ids, signal } = {}) {
+    const workers = ids.map((id) => this.#requireWorker(id));
+    if (!this.#shuttingDown && workers.every(isUnfinished)) await this.#untilOneEnds(workers, signal);
+    if (this.#shuttingDown) throw new WorkerError("conflict", BROKER_ENDED_TEXT);
+    return {
+      finished: workers
+        .filter((worker) => !isUnfinished(worker))
+        .map((worker) => ({
+          ...this.#workerSummary(worker),
+          worktreeRemoved: worker.worktreeRemoved,
+          outcome: outcomeOf(worker),
+          stopReason: sanitizeValue(worker.lastStopReason, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
+          refusedPermission: sanitizeValue(worker.refusedPermission, this.#usedSecrets, MAX_EVENT_STRING_BYTES),
+        })),
+      working: workers.filter(isUnfinished).map(({ id }) => id),
+    };
+  }
+
+  #untilOneEnds(workers, signal) {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", wake);
+        this.#waiters.delete(waiter);
+        resolve();
+      };
+      const waiter = { workers, wake };
+      const timer = setTimeout(wake, this.#waitSliceMs);
+      signal?.addEventListener("abort", wake);
+      this.#waiters.add(waiter);
+    });
   }
 
   async diff({ id, mode = "diff" } = {}) {
@@ -929,9 +1012,19 @@ export class WorkerPool {
 
   async #stopWorker({ id, removeWorktree: shouldRemove = false } = {}) {
     const worker = this.#requireWorker(id);
+    worker.stopsInProgress += 1;
+    try {
+      return await this.#endWorker(worker, shouldRemove);
+    } finally {
+      worker.stopsInProgress -= 1;
+      this.#wakeWaiters(worker);
+    }
+  }
+
+  async #endWorker(worker, shouldRemove) {
     this.#closeRoute(worker.routeToken);
     if (worker.state !== "stopped") this.#pushPost(worker, "stopped", "The worker was stopped.");
-    worker.state = "stopped";
+    this.#endWork(worker, "stopped");
     worker.updatedAt = new Date().toISOString();
 
     const client = worker.client;
@@ -945,6 +1038,7 @@ export class WorkerPool {
     this.#releaseHeldText(worker);
 
     if (shouldRemove && worker.worktreePath && !worker.worktreeRemoved) {
+      this.#keepLastDiff(worker);
       worker.worktreeRemoved = this.#worktreeOps.removeWorktree({
         dataDir: this.#dataDir,
         repoRoot: worker.repoRoot,
@@ -966,7 +1060,7 @@ export class WorkerPool {
     };
   }
 
-  async snapshot({ selectedId = null } = {}) {
+  async snapshot({ selectedId = null, conversation = null } = {}) {
     const workerList = [...this.#workers.values()];
     let resolvedSelectedId = null;
     if (selectedId !== null && selectedId !== undefined) {
@@ -989,13 +1083,17 @@ export class WorkerPool {
       };
     }
 
-    const workers = workerList.map((worker) => this.#workerSummary(worker));
+    const workers = workerList.map((worker) => ({
+      ...this.#workerSummary(worker),
+      inConversation: conversation && worker.conversation ? worker.conversation === conversation : null,
+    }));
 
     const payload = {
       version: 1,
       generatedAt: new Date().toISOString(),
       gateway: this.#gatewayStats(),
       totals: this.#computeTotals(),
+      conversation: conversation !== null,
       selectedId: resolvedSelectedId,
       workers,
       selected,
@@ -1017,13 +1115,14 @@ export class WorkerPool {
     for (const worker of this.#workers.values()) {
       this.#closeRoute(worker.routeToken);
       if (ACTIVE_STATES.has(worker.state)) {
-        worker.state = "stopped";
+        this.#endWork(worker, "stopped");
         worker.updatedAt = new Date().toISOString();
       }
       const client = worker.client;
       worker.client = null;
       if (client) this.#closeClient(client);
     }
+    for (const { wake } of this.#waiters) wake();
     await Promise.allSettled(this.#closings);
 
     const gw = this.#gateway;

@@ -315,6 +315,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
     "worker_send",
     "worker_cancel",
     "worker_status",
+    "worker_wait",
     "worker_apply_diff",
     "worker_stop",
     "worker_ui_snapshot",
@@ -329,7 +330,6 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
     }
   }
   assert.equal(toolMap.get("worker_board")._meta?.ui?.resourceUri, WORKERS_UI_URI);
-  assert.equal(toolMap.get("worker_board")._meta?.["com.google.antigravity/ui"]?.entrypoints?.length, 2);
   assert.equal(toolMap.get("worker_spawn")._meta?.ui?.resourceUri, WORKERS_UI_URI);
   assert.deepEqual(toolMap.get("worker_ui_snapshot")._meta?.ui?.visibility, ["app"]);
   assert.deepEqual(toolMap.get("worker_ui_action")._meta?.ui?.visibility, ["app"]);
@@ -402,8 +402,11 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
       permissionMode: "accept-edits",
       wait: true,
     },
+    _meta: { "antigravity.google/conversation_id": "conv-e2e-1" },
   });
   assert.equal(spawnResp.result.isError, false, JSON.stringify(spawnResp.result));
+  assert.equal(spawnResp.result.structuredContent.workers[0].inConversation, true);
+  assert.equal(JSON.stringify(spawnResp).includes("conv-e2e-1"), false);
   const spawned = JSON.parse(spawnResp.result.content[0].text);
   assert.equal(spawned.id, "w1");
   assert.equal(spawned.model, "deepseek-flash");
@@ -823,6 +826,18 @@ test("unified worker_board, worker_ui_snapshot, and worker_ui_action succeed wit
 
   await postRoute(info, "/admin/shutdown", {});
   await waitFor(() => daemonProc.exitCode !== null, 15_000);
+});
+
+test("worker_board and worker_spawn open the same tab beside the conversation, and only worker_board has the full page", () => {
+  const catalog = workerToolsCatalog();
+  const opened = catalog
+    .filter((tool) => tool._meta?.["com.google.antigravity/ui"])
+    .map((tool) => [tool.name, tool._meta.ui.resourceUri, tool._meta["com.google.antigravity/ui"].entrypoints]);
+  const beside = { type: "aux_pane", title: "Ignis Workers", tabKey: "resourceUri" };
+  assert.deepEqual(opened, [
+    ["worker_board", WORKERS_UI_URI, [beside, { type: "global", title: "Ignis Workers" }]],
+    ["worker_spawn", WORKERS_UI_URI, [beside]],
+  ]);
 });
 
 test("validateSpawnInput passes model and sandbox only when the caller gave them, and worker_spawn says where the defaults come from", () => {

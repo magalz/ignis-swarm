@@ -98,7 +98,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    - Options (each also saves `headlessBackend: null`, `headlessModel: null` and `effort: "medium"`):
      - `"Disabled — skip automated Phase 0 plan review"` → `planReview.strategy: "disabled"`, `fallbackChain: null`
      - `"Native subagent only — fresh-context Antigravity plan reviewer"` → `planReview.strategy: "native_subagent"`, `fallbackChain: null`
-     - `"Reuse Phase 4 fallback chain"` → `planReview.strategy: "chain"`, reuses the Q3 `fallbackChain` (with `effort: "medium"` on `claude` steps)
+     - `"Reuse Phase 4 fallback chain"` → `planReview.strategy: "chain"`, reuses the Q3 `fallbackChain`, each step with its own effort
      - `"External CLI -> Internal Quota Claude -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 3-step preset (uses Batch 2 Q8–Q9)
      - `"Internal Quota Claude -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 2-step `agy` preset
      - `"External CLI -> Gemini Neon High"` → `planReview.strategy: "chain"` with the 2-step external + Gemini Neon High preset (uses Batch 2 Q9)

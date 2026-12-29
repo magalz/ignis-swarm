@@ -176,13 +176,17 @@ export async function findWorkerModel(choice, listModels, options) {
 
 export function findPlanModel({ model, effort = null }, { available, message, models }, settings) {
   if (!available) throw new WorkerError("config", message);
+  const allowExtraUsage = settings.allowExtraUsage === true;
   const offered = models.find(({ id }) => id === model);
   if (!offered) {
-    const known = models.map(({ id }) => id).join(", ");
-    throw new WorkerError("validation", `${CLAUDE_CODE.label} has no model "${model}" for workers; choose one of: ${known}`);
+    const valid = models.filter(({ id }) => MODEL_ID_RE.test(id));
+    const usable = valid.filter(({ needsCredits }) => allowExtraUsage || !needsCredits).map(({ id }) => id);
+    const none = valid.length > 0 ? "none is usable without extra usage" : "Claude Code offers no model that workers can use";
+    const choices = usable.length > 0 ? `choose one of: ${usable.join(", ")}` : none;
+    throw new WorkerError("validation", `${CLAUDE_CODE.label} has no model "${model}" for workers; ${choices}`);
   }
   if (effort !== null) requireOfferedEffort(model, offered.efforts, effort);
-  if (offered.needsCredits && settings.allowExtraUsage !== true) throw new ClaudeCodeError("credits");
+  if (offered.needsCredits && !allowExtraUsage) throw new ClaudeCodeError("credits");
   return { model, effort };
 }
 

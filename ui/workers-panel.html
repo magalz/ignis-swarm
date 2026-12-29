@@ -18,6 +18,7 @@
     --text-primary: var(--color-text-primary, #F3F4F6);
     --text-secondary: var(--color-text-secondary, #A1A7B3);
     --text-tertiary: var(--color-text-tertiary, #6E7585);
+    --text-muted: #8A91A0;
     --border-primary: var(--color-border-primary, #262A34);
     --border-secondary: var(--color-border-secondary, #343946);
     --ring-primary: var(--color-ring-primary, #FF2A3D);
@@ -45,6 +46,7 @@
     --text-primary: var(--color-text-primary, #111827);
     --text-secondary: var(--color-text-secondary, #4B5563);
     --text-tertiary: var(--color-text-tertiary, #6B7280);
+    --text-muted: #646B79;
     --border-primary: var(--color-border-primary, #E5E7EB);
     --border-secondary: var(--color-border-secondary, #D1D5DB);
     --ignis-ember-soft: rgba(217, 4, 41, 0.08);
@@ -91,11 +93,45 @@
   }
 
   .header-top {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    flex-wrap: wrap;
+  }
+
+  .header-top > .brand {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .header-top > .tabs {
+    grid-column: 2;
+    justify-self: center;
+  }
+
+  .header-top > .header-controls {
+    grid-column: 3;
+    justify-self: end;
+  }
+
+  @media (max-width: 760px) {
+    .header-top {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .header-top > .header-controls {
+      grid-column: 2;
+    }
+
+    #header-controls[hidden] {
+      display: flex;
+      visibility: hidden;
+    }
+
+    .header-top > .tabs {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
   }
 
   .brand {
@@ -267,6 +303,16 @@
     text-overflow: ellipsis;
   }
 
+  .totals-note {
+    grid-column: 1 / -1;
+    font-size: 10px;
+    color: var(--text-secondary);
+  }
+
+  .totals-note[hidden] {
+    display: none;
+  }
+
   .status-banner {
     margin: 8px 12px 0;
     padding: 6px 10px;
@@ -318,25 +364,15 @@
   }
 
   .worker-card {
-    text-align: left;
-    width: 100%;
     background: var(--bg-secondary);
     border: 1px solid var(--border-primary);
     border-left: 3px solid transparent;
     border-radius: var(--radius-md);
-    padding: 8px 10px;
-    cursor: pointer;
-    color: var(--text-primary);
-    font-family: var(--font-ui);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
+    transition: border-color 0.15s ease;
   }
 
   .worker-card:hover {
     border-color: var(--border-secondary);
-    background: var(--bg-tertiary);
   }
 
   .worker-card.selected {
@@ -345,18 +381,86 @@
     background: linear-gradient(90deg, var(--ignis-ember-soft), var(--bg-secondary) 45%);
   }
 
+  .worker-card-head {
+    appearance: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    padding: 8px 10px;
+    border: none;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+
+  .worker-card-head:hover {
+    background: var(--bg-tertiary);
+  }
+
+  .worker-card-head:focus-visible,
+  .worker-area .tab-btn:focus-visible,
+  .feed-scroll:focus-visible,
+  .event-action:focus-visible {
+    outline: 2px solid var(--ring-primary);
+    outline-offset: -2px;
+  }
+
   .worker-card-top {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 6px;
   }
 
+  .worker-card-top .worker-badges {
+    flex: 1 1 0;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  .worker-arrow {
+    flex: 0 0 auto;
+    width: 5px;
+    height: 5px;
+    margin: 0 4px 0 2px;
+    border: solid var(--text-secondary);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+    transition: transform 0.15s ease;
+  }
+
+  .worker-card-head[aria-expanded="true"] .worker-arrow {
+    transform: rotate(45deg);
+  }
+
   .worker-id {
+    flex: 0 0 auto;
+    max-width: 45%;
+    overflow-wrap: anywhere;
     font-family: var(--font-mono);
     font-weight: 700;
     font-size: 12px;
     color: var(--text-primary);
+  }
+
+  .worker-area {
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+    background: var(--bg-secondary);
+  }
+
+  .worker-area[hidden] {
+    display: none;
+  }
+
+  .worker-area-body {
+    display: flex;
+    flex-direction: column;
+    height: var(--area-height, 240px);
+    border-top: 1px solid var(--border-primary);
   }
 
   .worker-badges {
@@ -445,6 +549,14 @@
     flex-wrap: wrap;
   }
 
+  #conversation-switch {
+    margin-right: auto;
+  }
+
+  .filter-pills[hidden] {
+    display: none;
+  }
+
   .filter-pill {
     appearance: none;
     border: 1px solid var(--border-primary);
@@ -486,9 +598,11 @@
   }
 
   .plan-use {
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-primary);
     font-size: 11px;
     color: var(--text-secondary);
-    margin-bottom: 8px;
   }
 
   .review-summary {
@@ -551,59 +665,6 @@
     overflow-y: auto;
   }
 
-  .board-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-
-  .board-title {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--text-primary);
-  }
-
-  .board-plan {
-    background: var(--bg-primary);
-    border: 1px solid var(--border-primary);
-    border-radius: var(--radius-sm);
-    padding: 8px;
-    margin-bottom: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .board-goal {
-    font-size: 12px;
-    color: var(--text-primary);
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
-  .board-threads {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .board-thread {
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-primary);
-    border-radius: var(--radius-sm);
-    padding: 5px 7px;
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  .board-thread-title {
-    font-weight: 700;
-    color: var(--text-primary);
-    margin-bottom: 2px;
-  }
-
   .readonly-badge {
     display: inline-flex;
     align-items: center;
@@ -623,15 +684,14 @@
   }
 
   .worker-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    overflow-wrap: anywhere;
     font-size: 11px;
     color: var(--text-secondary);
     font-family: var(--font-mono);
   }
 
   .worker-preview {
+    display: block;
     font-size: 11px;
     color: var(--text-tertiary);
     white-space: nowrap;
@@ -640,6 +700,7 @@
   }
 
   .worker-error {
+    display: block;
     font-size: 11px;
     color: var(--state-error);
     white-space: nowrap;
@@ -647,22 +708,11 @@
     text-overflow: ellipsis;
   }
 
-  .detail-panel {
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-primary);
-    border-radius: var(--radius-md);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
   .tab-bar {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex: 0 0 auto;
     border-bottom: 1px solid var(--border-primary);
     padding: 0 8px;
-    background: var(--bg-tertiary);
   }
 
   .tabs {
@@ -694,10 +744,18 @@
     color: var(--text-tertiary);
   }
 
+  .action-bar .selected-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .tab-pane {
+    flex: 1 1 auto;
+    min-height: 0;
     padding: 10px;
-    max-height: 320px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .tab-pane[hidden] {
@@ -711,48 +769,233 @@
     text-align: center;
   }
 
-  .event-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+  .empty-state .btn {
+    display: block;
+    margin: 8px auto 0;
   }
 
-  .event-row {
-    background: var(--bg-primary);
-    border: 1px solid var(--border-primary);
-    border-radius: var(--radius-sm);
-    padding: 6px 8px;
-    display: flex;
+  #pane-feed {
+    position: relative;
     flex-direction: column;
-    gap: 3px;
+    padding: 0;
+    overflow: hidden;
   }
 
-  .event-head {
+  #pane-feed:not([hidden]) {
+    display: flex;
+  }
+
+  .feed-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .feed-jump {
+    position: absolute;
+    right: 18px;
+    bottom: 10px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    font-family: var(--font-mono);
-    font-size: 11px;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   }
 
-  .event-type {
-    color: var(--ignis-ember-start);
-    font-weight: 600;
+  .feed-jump::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    margin-top: -4px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+
+  .feed-new {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--ignis-ember-end);
+    color: #FFFFFF;
+    font-size: 10px;
+    line-height: 16px;
+  }
+
+  .feed-jump[hidden],
+  .feed-new[hidden],
+  .event-label[hidden],
+  .event-badge[hidden] {
+    display: none;
+  }
+
+  .event-row + .event-row {
+    margin-top: 8px;
+  }
+
+  .event-row.is-action + .event-row.is-action {
+    margin-top: 0;
+  }
+
+  .event-label {
+    display: block;
+    font-size: 11px;
+    color: var(--text-secondary);
   }
 
   .event-ts {
-    color: var(--text-tertiary);
+    flex-shrink: 0;
     font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-tertiary);
+  }
+
+  .event-row.is-text .event-ts {
+    float: right;
+    margin: 2px 0 0 8px;
   }
 
   .event-body {
+    margin: 0;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .event-row.is-quiet .event-label,
+  .event-row.is-quiet .event-body {
+    color: var(--text-muted);
+  }
+
+  .event-row.is-error .event-label,
+  .event-row.is-error .event-body,
+  .event-row.is-error .event-action {
+    color: var(--state-error);
+  }
+
+  .event-action {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    padding: 2px 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.45;
+    text-align: left;
+  }
+
+  button.event-action {
+    cursor: pointer;
+  }
+
+  button.event-action:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+  }
+
+  .event-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .event-summary.is-path {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+  }
+
+  .event-summary .event-path-prefix {
+    flex: 0 1 auto;
+    min-width: 4ch;
+    overflow: hidden;
+    white-space: pre;
+    text-overflow: ellipsis;
+  }
+
+  .event-summary .event-path-dir {
+    flex: 0 10000 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    direction: rtl;
+    text-align: left;
+  }
+
+  .event-summary .event-path-file {
+    flex: 0 0 auto;
+    max-width: calc(100% - 4ch);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .event-badge {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+  }
+
+  .event-badge.is-success {
+    color: var(--diff-add-fg);
+    border-color: rgba(34, 197, 94, 0.35);
+    background: var(--diff-add-bg);
+  }
+
+  .event-badge.is-error {
+    color: var(--state-error);
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+
+  .event-badge.is-running {
+    color: var(--state-starting);
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .event-badge.is-muted {
+    color: var(--text-tertiary);
+  }
+
+  .event-details {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    margin: 2px 0 6px;
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-secondary);
     white-space: pre-wrap;
     word-break: break-word;
-    margin: 0;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+
+  .event-details[hidden] {
+    display: none;
   }
 
   .diff-files {
@@ -762,7 +1005,7 @@
     margin-bottom: 10px;
   }
 
-  .diff-file-btn {
+  .diff-file {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -772,10 +1015,13 @@
     border: 1px solid var(--border-primary);
     border-radius: var(--radius-sm);
     padding: 5px 8px;
-    cursor: pointer;
     color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 11px;
+  }
+
+  .diff-file-btn {
+    cursor: pointer;
   }
 
   .diff-file-btn:hover {
@@ -816,6 +1062,7 @@
     margin-bottom: 6px;
   }
 
+  .diff-removed,
   .diff-removal-help {
     font-size: 11px;
     color: var(--text-secondary);
@@ -904,6 +1151,14 @@
     gap: 6px;
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .worker-card,
+    .worker-card-head,
+    .worker-arrow {
+      transition: none;
+    }
+  }
+
   [data-view][hidden],
   #setup-notice[hidden],
   .settings-view [hidden] {
@@ -914,7 +1169,7 @@
 </head>
 <body>
 <div class="app-shell">
-  <header class="header">
+  <header class="header" id="top-bars">
     <div class="header-top">
       <div class="brand">
         <svg class="brand-logo" viewBox="0 0 512 512" fill="none" aria-hidden="true">
@@ -964,6 +1219,7 @@
         <div class="metric-value cost-est" id="metric-cost">Est. $0.0000</div>
         <div class="metric-sub" id="metric-cost-sub">Plugin workers only</div>
       </div>
+      <div class="totals-note" id="totals-note" hidden>Totals of all conversations</div>
     </div>
 
     <div class="filter-toolbar" id="filter-toolbar" data-view="workers">
@@ -972,6 +1228,10 @@
         <button type="button" class="filter-pill" id="filter-native" data-source-filter="native">Native (0)</button>
         <button type="button" class="filter-pill" id="filter-deepseek" data-source-filter="deepseek">Plugin workers (0)</button>
         <button type="button" class="filter-pill" id="filter-reviewer" data-source-filter="reviewer">Reviewers (0)</button>
+      </div>
+      <div class="filter-pills" id="conversation-switch" role="group" aria-label="Filter by conversation" hidden>
+        <button type="button" class="filter-pill active" id="conversation-this" aria-pressed="true">This conversation</button>
+        <button type="button" class="filter-pill" id="conversation-all" aria-pressed="false">All conversations</button>
       </div>
       <select class="swarm-select" id="swarm-select" aria-label="Switch active swarm" hidden></select>
     </div>
@@ -990,26 +1250,6 @@
       </div>
       <div class="roster-list" id="roster-list">
         <div class="empty-state">Waiting for worker snapshot…</div>
-      </div>
-    </section>
-
-    <section class="detail-panel" aria-label="Worker Details">
-      <div class="tab-bar">
-        <div class="tabs" role="tablist">
-          <button type="button" class="tab-btn active" id="tab-feed" role="tab" aria-selected="true">Live Feed</button>
-          <button type="button" class="tab-btn" id="tab-board" role="tab" aria-selected="false">Swarm Board</button>
-          <button type="button" class="tab-btn" id="tab-diff" role="tab" aria-selected="false">Diff</button>
-        </div>
-        <span class="selected-label" id="selected-worker-label">No worker selected</span>
-      </div>
-      <div class="tab-pane" id="pane-feed" role="tabpanel">
-        <div class="empty-state">Select a worker to view live events.</div>
-      </div>
-      <div class="tab-pane" id="pane-board" role="tabpanel" hidden>
-        <div class="empty-state">No active native /swarm session.</div>
-      </div>
-      <div class="tab-pane" id="pane-diff" role="tabpanel" hidden>
-        <div class="empty-state">Select a worker to inspect file changes.</div>
       </div>
     </section>
   </main>
@@ -1044,8 +1284,9 @@
   </section>
 
   <footer class="action-bar" id="action-bar" data-view="workers">
+    <label class="selected-label" id="selected-worker-label" for="steering-input">No worker selected</label>
     <div class="steering-row">
-      <input type="text" class="steering-input" id="steering-input" placeholder="Send steering note to selected worker…">
+      <input type="text" class="steering-input" id="steering-input" placeholder="Select a worker to send it a note">
       <button type="button" class="btn btn-primary" id="btn-send" disabled>Send</button>
     </div>
     <div class="action-buttons">
@@ -1064,13 +1305,18 @@
   const PROTOCOL_VERSION = "2026-01-26";
   const APP_INFO = { name: "ignis-workers", version: "2.2.2" };
   const POLL_INTERVAL_MS = 3000;
-  const MAX_BOARD_MESSAGES = 100;
   const RPC_TIMEOUT_MS = 30_000;
   const MESSAGE_TIMEOUT_MS = 120_000;
   const MAX_LINK_CHARS = 2048;
   const VALID_FILTERS = new Set(["all", "native", "deepseek", "reviewer"]);
 
   const VIEWS = ["workers", "swarm", "settings"];
+  const AREA_TABS = ["feed", "diff"];
+  const FEED_END_PX = 8;
+  const AREA_MIN_PX = 240;
+  const AREA_MAX_PX = 520;
+  const AREA_MAX_SHARE = 0.6;
+  const UNNAMED_EVENTS = ["", "message", "thought", "stdout"];
   const LIMIT_NAMES = new Map([
     ["five_hour", "5-hour limit"],
     ["seven_day", "weekly limit"],
@@ -1085,9 +1331,17 @@
   let hostCapabilities = {};
   let snapshot = null;
   let selectedId = null;
-  let activeTab = "feed";
+  let openId = null;
+  let isOpenedByUser = false;
+  let area = null;
+  let isCardWhole = false;
+  let cardCount = 0;
+  const cards = new Map();
   let activeSourceFilter = "all";
+  let isConversationOnly = true;
+  const namedIds = new Set();
   let activeSwarmId = null;
+  let chosenSwarmId = null;
   let snapshotInFlight = false;
   let viewGeneration = 0;
   let queuedSnapshotOpts = null;
@@ -1111,18 +1365,19 @@
   const elFilterNative = document.getElementById("filter-native");
   const elFilterDeepSeek = document.getElementById("filter-deepseek");
   const elFilterReviewer = document.getElementById("filter-reviewer");
+  const elConversationSwitch = document.getElementById("conversation-switch");
+  const elThisConversation = document.getElementById("conversation-this");
+  const elAllConversations = document.getElementById("conversation-all");
+  const elTotalsNote = document.getElementById("totals-note");
   const elSwarmSelect = document.getElementById("swarm-select");
   const elStatusBanner = document.getElementById("status-banner");
   const elSnapshotUpdated = document.getElementById("snapshot-updated");
   const elRosterList = document.getElementById("roster-list");
-  const elTabFeed = document.getElementById("tab-feed");
-  const elTabBoard = document.getElementById("tab-board");
-  const elTabDiff = document.getElementById("tab-diff");
   const elSelectedWorkerLabel = document.getElementById("selected-worker-label");
-  const elPaneFeed = document.getElementById("pane-feed");
-  const elPaneBoard = document.getElementById("pane-board");
-  const elPaneDiff = document.getElementById("pane-diff");
   const elSteeringInput = document.getElementById("steering-input");
+  const elTopBars = document.getElementById("top-bars");
+  const elActionBar = document.getElementById("action-bar");
+  const barSizes = window.ResizeObserver ? new window.ResizeObserver(fitArea) : null;
   const elBtnSend = document.getElementById("btn-send");
   const elBtnCancel = document.getElementById("btn-cancel");
   const elBtnStop = document.getElementById("btn-stop");
@@ -1197,6 +1452,7 @@
 
   function showView(view) {
     activeView = VIEWS.includes(view) ? view : "workers";
+    if (area && activeView !== "workers") area.leave();
     for (const part of document.querySelectorAll("[data-view]")) part.hidden = !part.dataset.view.split(" ").includes(activeView);
     for (const name of VIEWS) {
       const tab = document.getElementById("nav-" + name);
@@ -1242,6 +1498,64 @@
         node.removeChild(node.firstChild);
       }
     }
+  }
+
+  function el(tag, options, children) {
+    const { className, text, attrs, on } = options || {};
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    for (const [name, value] of Object.entries(attrs || {})) {
+      if (value !== null && value !== undefined) node.setAttribute(name, String(value));
+    }
+    for (const [type, fn] of Object.entries(on || {})) node.addEventListener(type, fn);
+    for (const child of children || []) {
+      if (child) node.appendChild(child);
+    }
+    return node;
+  }
+
+  function put(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  function arrange(parent, nodes) {
+    const wanted = new Set(nodes);
+    for (const child of [...parent.children]) {
+      if (!wanted.has(child)) parent.removeChild(child);
+    }
+    nodes.forEach((node, i) => {
+      if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] || null);
+    });
+  }
+
+  function keepFocus(change) {
+    const before = document.activeElement;
+    change();
+    if (before && before !== document.activeElement && document.body.contains(before)) before.focus({ preventScroll: true });
+  }
+
+  function keptParts() {
+    const parts = new Map();
+    return (name, data, make) => {
+      const look = JSON.stringify(data);
+      if (!parts.has(name) || parts.get(name).look !== look) parts.set(name, { look, node: make() });
+      return parts.get(name).node;
+    };
+  }
+
+  function emptyState(text) {
+    return el("div", { className: "empty-state", text });
+  }
+
+  const emptyConversation = el("div", { className: "empty-state" }, [
+    el("span", { text: "No workers in this conversation." }),
+    el("button", { className: "btn", text: "Show all", attrs: { type: "button" }, on: { click: showAllConversations } }),
+  ]);
+
+  function showAllConversations() {
+    setConversationOnly(false);
+    elAllConversations.focus();
   }
 
   function showStatus(text, isError) {
@@ -1304,18 +1618,22 @@
     return (isIncomplete ? "at least $" : "Est. $") + usd.toFixed(4);
   }
 
-  function planParts(worker, withResets) {
-    if (!worker || worker.billing !== "plan") return [];
-    const quota = worker.planQuota || {};
-    const limits = (quota.windows || []).map(({ name, used, resetsAt }) => {
+  function limitParts(windows, withResets) {
+    return (Array.isArray(windows) ? windows : []).filter(isRecord).map(({ name, used, resetsAt }) => {
       const reset = withResets && resetsAt ? new Date(resetsAt) : null;
       return (
-        (LIMIT_NAMES.get(name) || String(name).replaceAll("_", " ")) +
-        " " + Math.round(used * 100) + "%" +
+        (LIMIT_NAMES.get(name) ?? String(name ?? "").replace(/[\W_]+/g, " ").trim()) +
+        (Number.isFinite(used) ? " " + Math.max(0, Math.round(used * 100)) + "%" : "") +
         (reset && !Number.isNaN(reset.getTime()) ? ", resets " + reset.toLocaleString() : "")
       );
     });
-    return ["included in your plan", ...limits, quota.extraUsage ? "using extra usage, which your Claude account pays" : ""].filter(Boolean);
+  }
+
+  function planParts(worker, withResets) {
+    if (!worker || worker.billing !== "plan") return [];
+    const quota = worker.planQuota || {};
+    const extraUsage = quota.extraUsage ? "using extra usage, which your Claude account pays" : "";
+    return ["included in your plan", ...limitParts(quota.windows, withResets), extraUsage].filter(Boolean);
   }
 
   function formatDuration(ms) {
@@ -1336,7 +1654,7 @@
         .map((part) => String(part).padStart(2, "0"))
         .join(":");
     }
-    return iso.slice(0, 19);
+    return iso.slice(iso.indexOf(" ") + 1).slice(0, 19);
   }
 
   function matchCodeSpans(text) {
@@ -1535,13 +1853,30 @@
     return { send: true, cancel: worker.state === "working", stop: true, applyDiff: false, openFiles: true };
   }
 
+  function nameOf(worker) {
+    return String(worker.displayName || worker.id || "");
+  }
+
   function getAllWorkers() {
     if (!snapshot || !Array.isArray(snapshot.workers)) return [];
     return snapshot.workers.filter((w) => w && typeof w === "object");
   }
 
-  function getFilteredWorkers() {
+  function barNameOf(worker) {
+    const name = nameOf(worker);
+    const hasTwin = getAllWorkers().some((other) => other.id !== worker.id && nameOf(other) === name);
+    return hasTwin ? name + " (" + String(worker.id) + ")" : name;
+  }
+
+  function getListedWorkers() {
     const all = getAllWorkers();
+    if (!isConversationOnly || !snapshot || snapshot.conversation !== true) return all;
+    const writtenToId = hasNote() ? selectedId : null;
+    return all.filter((w) => w.inConversation !== false || namedIds.has(w.id) || w.id === writtenToId);
+  }
+
+  function getFilteredWorkers() {
+    const all = getListedWorkers();
     if (activeSourceFilter === "all") return all;
     return all.filter((w) => getWorkerSource(w) === activeSourceFilter);
   }
@@ -1607,10 +1942,17 @@
     }
     if (elBtnStop) elBtnStop.disabled = !hasWorker || !caps.stop;
     if (elBtnSend) elBtnSend.disabled = !hasWorker || !caps.send || sendInFlight;
+    const name = hasWorker ? barNameOf(worker) : "";
+    if (elSelectedWorkerLabel) {
+      put(elSelectedWorkerLabel, hasWorker ? "To: " + name : "No worker selected");
+      elSelectedWorkerLabel.title = hasWorker ? String(worker.id) : "";
+    }
     if (elSteeringInput) {
-      elSteeringInput.disabled = !hasWorker || !caps.send;
-      if (!hasWorker || caps.send) {
-        elSteeringInput.placeholder = "Send steering note to selected worker…";
+      elSteeringInput.disabled = !caps.send && !hasNote();
+      if (!hasWorker) {
+        elSteeringInput.placeholder = "Select a worker to send it a note";
+      } else if (caps.send) {
+        elSteeringInput.placeholder = "Send a note to " + name + "…";
       } else if (source === "native") {
         elSteeringInput.placeholder = "Native /swarm members are read-only in this panel";
       } else {
@@ -1680,13 +2022,19 @@
     if (elMetricCostSub) {
       elMetricCostSub.textContent = isPartial ? "Partial: a price or a usage is unknown" : "Plugin workers only";
     }
+    elTotalsNote.hidden = getListedWorkers().length === getAllWorkers().length;
     if (elSnapshotUpdated) {
       elSnapshotUpdated.textContent = snapshot && snapshot.generatedAt ? shortTime(snapshot.generatedAt) : "";
     }
   }
 
   function renderFilterBar() {
-    const all = getAllWorkers();
+    elConversationSwitch.hidden = !snapshot || snapshot.conversation !== true;
+    for (const [button, isActive] of [[elThisConversation, isConversationOnly], [elAllConversations, !isConversationOnly]]) {
+      button.classList.toggle("active", isActive);
+      button.setAttribute("aria-pressed", String(isActive));
+    }
+    const all = getListedWorkers();
     const counts = { all: all.length, native: 0, deepseek: 0, reviewer: 0 };
     for (const w of all) {
       const src = getWorkerSource(w);
@@ -1738,231 +2086,239 @@
     }
   }
 
-  function renderRoster() {
-    clearNode(elRosterList);
-    const allWorkers = getAllWorkers();
-    const workers = getFilteredWorkers();
+  function pillsOf(worker, source) {
+    const modelText =
+      source === "reviewer" && worker.provider && worker.model
+        ? String(worker.provider) + "/" + String(worker.model)
+        : String(worker.model || worker.provider || "");
+    const effortText = source !== "native" && worker.effort ? "effort " + String(worker.effort) : "";
+    return [
+      ["pill pill-source-" + source, source === "deepseek" ? getProviderLabel(worker) : getSourceLabel(source)],
+      ...[modelText, effortText].filter(Boolean).map((text) => ["pill", text]),
+      ["pill pill-state-" + String(worker.state || "stopped").replace(/[^a-z-]/g, ""), String(worker.state || "")],
+    ];
+  }
 
-    if (workers.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      empty.textContent = emptyRosterText(allWorkers.length > 0);
-      elRosterList.appendChild(empty);
-      return;
+  function metaOf(worker, source) {
+    const usage = worker.usage || {};
+    const tokens = Number(usage.totalTokens) > 0 ? formatNumber(usage.totalTokens) + " tok" : "";
+    if (source === "deepseek") {
+      return [
+        worker.isolation,
+        worker.permissionMode,
+        "turns:" + String(worker.turns || 0),
+        "files:" + String(worker.filesChanged || 0),
+        formatNumber(usage.totalTokens) + " tok",
+        ...(worker.billing === "plan" ? planParts(worker, false) : [formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete)]),
+      ];
+    }
+    if (source === "native") return [worker.role, worker.workspaceMode, worker.threadTitle, tokens];
+    const hasCost = Number.isFinite(usage.estimatedCostUsd) || usage.costIncomplete;
+    return [
+      worker.role,
+      worker.verdict ? "verdict:" + String(worker.verdict) : "",
+      formatDuration(worker.durationMs),
+      tokens,
+      hasCost ? formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete) : "",
+      mayBillText(worker),
+    ];
+  }
+
+  function previewOf(worker, source) {
+    if (worker.lastError) return ["worker-error", worker.lastError];
+    if (source === "reviewer" && worker.reason) return ["worker-preview", worker.reason];
+    if (worker.taskSummary) return ["worker-preview", worker.taskSummary];
+    return worker.lastResponsePreview ? ["worker-preview", worker.lastResponsePreview, true] : null;
+  }
+
+  function workerCard(id) {
+    cardCount += 1;
+    const nameId = "worker-name-" + String(cardCount);
+    const areaId = "worker-area-" + String(cardCount);
+    const keep = keptParts();
+    const name = el("span", { className: "worker-id", attrs: { id: nameId } });
+    const badges = el("span", { className: "worker-badges" });
+    const arrow = el("span", { className: "worker-arrow", attrs: { "aria-hidden": "true" } });
+    const top = el("span", { className: "worker-card-top" }, [arrow, name, badges]);
+    const meta = el("span", { className: "worker-meta" });
+    const head = el("button", {
+      className: "worker-card-head",
+      attrs: { type: "button", "aria-expanded": "false", "aria-controls": areaId },
+      on: { click: () => toggleCard(id) },
+    });
+    const holder = el("div", { className: "worker-area", attrs: { id: areaId, role: "region", "aria-labelledby": nameId } });
+    const node = el("div", { className: "worker-card", attrs: { "data-worker-id": id } }, [head, holder]);
+
+    function makePreview([className, text, isAnswer]) {
+      const preview = el("span", { className });
+      if (isAnswer) setAnswerText(preview, text);
+      else preview.textContent = String(text);
+      return preview;
     }
 
-    for (const worker of workers) {
+    function update(worker) {
       const source = getWorkerSource(worker);
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "worker-card" + (worker.id === selectedId ? " selected" : "");
-      card.setAttribute("data-worker-id", String(worker.id || ""));
-      card.setAttribute("data-worker-source", source);
+      const isOpen = id === openId;
+      const pills = pillsOf(worker, source);
+      const preview = previewOf(worker, source);
+      node.setAttribute("data-worker-source", source);
+      node.classList.toggle("selected", id === selectedId);
+      head.setAttribute("aria-expanded", String(isOpen));
+      holder.hidden = !isOpen;
+      put(name, nameOf(worker));
+      arrange(badges, pills.map((pill, i) => keep("pill" + String(i), pill, () => el("span", { className: pill[0], text: pill[1] }))));
+      put(meta, metaOf(worker, source).filter(Boolean).join(" · "));
+      arrange(head, [top, meta, preview && keep("preview", preview, () => makePreview(preview))].filter(Boolean));
+    }
 
-      const top = document.createElement("div");
-      top.className = "worker-card-top";
+    return { node, head, holder, update };
+  }
 
-      const idSpan = document.createElement("span");
-      idSpan.className = "worker-id";
-      idSpan.textContent = String(worker.displayName || worker.id || "");
-      top.appendChild(idSpan);
+  function toggleCard(id) {
+    const { node } = cards.get(id);
+    const before = node.offsetTop;
+    openId = openId === id ? null : id;
+    isOpenedByUser = openId !== null;
+    selectedId = id;
+    viewGeneration += 1;
+    renderAll();
+    const moved = node.offsetTop - before;
+    if (openId === id) revealCard(id, moved);
+    else if (moved) window.scrollBy(0, moved);
+    requestSnapshot({ selectedId: id, userInitiated: true });
+  }
 
-      const badges = document.createElement("div");
-      badges.className = "worker-badges";
+  function fitArea() {
+    if (!area || activeView !== "workers") return;
+    const cardRest = cards.get(area.id).node.offsetHeight - area.node.offsetHeight;
+    const room = window.innerHeight - elTopBars.offsetHeight - elActionBar.offsetHeight - cardRest;
+    const height = Math.max(AREA_MIN_PX, Math.min(window.innerHeight * AREA_MAX_SHARE, AREA_MAX_PX, room));
+    area.setHeight(String(Math.floor(height)) + "px");
+    if (isCardWhole) revealCard(area.id, 0);
+    else noteCardView();
+  }
 
-      const sourcePill = document.createElement("span");
-      sourcePill.className = "pill pill-source-" + source;
-      sourcePill.textContent = source === "deepseek" ? getProviderLabel(worker) : getSourceLabel(source);
-      badges.appendChild(sourcePill);
+  function cardOverhang(id) {
+    const { node } = cards.get(id);
+    const toTop = node.offsetTop - window.scrollY - elTopBars.offsetHeight;
+    const toBottom = node.offsetTop + node.offsetHeight - window.scrollY - window.innerHeight + elActionBar.offsetHeight;
+    return { toTop, toBottom };
+  }
 
-      const modelText =
-        source === "reviewer" && worker.provider && worker.model
-          ? String(worker.provider) + "/" + String(worker.model)
-          : String(worker.model || worker.provider || "");
-      const effortText = source !== "native" && worker.effort ? "effort " + String(worker.effort) : "";
-      for (const text of [modelText, effortText].filter(Boolean)) {
-        const pill = document.createElement("span");
-        pill.className = "pill";
-        pill.textContent = text;
-        badges.appendChild(pill);
-      }
+  function noteCardView() {
+    if (!area || activeView !== "workers") return;
+    const { toTop, toBottom } = cardOverhang(area.id);
+    isCardWhole = toTop >= -1 && toBottom <= 1;
+  }
 
-      const statePill = document.createElement("span");
-      const safeState = String(worker.state || "stopped").replace(/[^a-z-]/g, "");
-      statePill.className = "pill pill-state-" + safeState;
-      statePill.textContent = String(worker.state || "");
-      badges.appendChild(statePill);
+  function revealCard(id, moved) {
+    const { toTop, toBottom } = cardOverhang(id);
+    const distance = Math.min(toTop, Math.max(moved, toBottom));
+    if (distance) window.scrollBy(0, distance);
+    noteCardView();
+  }
 
-      top.appendChild(badges);
-      card.appendChild(top);
-
-      const meta = document.createElement("div");
-      meta.className = "worker-meta";
-      const usage = worker.usage || {};
-      const metaParts = [];
-
-      if (source === "deepseek") {
-        if (worker.isolation) metaParts.push(String(worker.isolation));
-        if (worker.permissionMode) metaParts.push(String(worker.permissionMode));
-        metaParts.push("turns:" + String(worker.turns || 0));
-        metaParts.push("files:" + String(worker.filesChanged || 0));
-        metaParts.push(formatNumber(usage.totalTokens) + " tok");
-        if (worker.billing === "plan") metaParts.push(...planParts(worker, false));
-        else metaParts.push(formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete));
-      } else if (source === "native") {
-        if (worker.role) metaParts.push(String(worker.role));
-        if (worker.workspaceMode) metaParts.push(String(worker.workspaceMode));
-        if (worker.threadTitle) metaParts.push(String(worker.threadTitle));
-        if (Number(usage.totalTokens) > 0) metaParts.push(formatNumber(usage.totalTokens) + " tok");
-      } else {
-        if (worker.role) metaParts.push(String(worker.role));
-        if (worker.verdict) metaParts.push("verdict:" + String(worker.verdict));
-        const dur = formatDuration(worker.durationMs);
-        if (dur) metaParts.push(dur);
-        if (Number(usage.totalTokens) > 0) metaParts.push(formatNumber(usage.totalTokens) + " tok");
-        if (Number.isFinite(usage.estimatedCostUsd) || usage.costIncomplete) {
-          metaParts.push(formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete));
-        }
-        metaParts.push(mayBillText(worker));
-      }
-
-      meta.textContent = metaParts.filter(Boolean).join(" · ");
-      card.appendChild(meta);
-
-      if (worker.lastError) {
-        const errEl = document.createElement("div");
-        errEl.className = "worker-error";
-        errEl.textContent = String(worker.lastError);
-        card.appendChild(errEl);
-      } else if (source === "reviewer" && worker.reason) {
-        const reasonEl = document.createElement("div");
-        reasonEl.className = "worker-preview";
-        reasonEl.textContent = String(worker.reason);
-        card.appendChild(reasonEl);
-      } else if (worker.taskSummary) {
-        const taskEl = document.createElement("div");
-        taskEl.className = "worker-preview";
-        taskEl.textContent = String(worker.taskSummary);
-        card.appendChild(taskEl);
-      } else if (worker.lastResponsePreview) {
-        const prevEl = document.createElement("div");
-        prevEl.className = "worker-preview";
-        setAnswerText(prevEl, worker.lastResponsePreview);
-        card.appendChild(prevEl);
-      }
-
-      card.addEventListener("click", () => {
-        selectedId = worker.id;
-        viewGeneration += 1;
-        renderAll();
-        requestSnapshot({ selectedId: worker.id, userInitiated: true });
-      });
-
-      elRosterList.appendChild(card);
+  function syncArea() {
+    if (area && area.id !== openId) {
+      const hadFocus = area.node.contains(document.activeElement);
+      const card = cards.get(area.id);
+      area.node.parentNode.removeChild(area.node);
+      if (barSizes) barSizes.unobserve(area.head);
+      area = null;
+      if (hadFocus) (card ? card.head : document.getElementById("workers-title")).focus({ preventScroll: true });
+    }
+    if (openId !== null && !area) {
+      const { head, holder } = cards.get(openId);
+      area = { head, ...workerArea(getAllWorkers().find((worker) => worker.id === openId)) };
+      holder.appendChild(area.node);
+      isCardWhole = false;
+      if (barSizes) barSizes.observe(head);
     }
   }
 
-  function renderReviewerSection(worker, review) {
-    const box = document.createElement("div");
-    box.className = "review-summary";
+  function emptyRoster() {
+    const hasListed = getListedWorkers().length > 0;
+    return !hasListed && getAllWorkers().length > 0 ? emptyConversation : emptyState(emptyRosterText(hasListed));
+  }
 
-    const head = document.createElement("div");
-    head.className = "review-head";
-
-    const title = document.createElement("span");
-    const roleLabel = review.role || (worker && worker.role) || "review";
-    title.textContent = "Review Run · " + String(roleLabel) + (review.runId ? " (" + String(review.runId) + ")" : "");
-    head.appendChild(title);
-
-    const metaBadges = document.createElement("div");
-    metaBadges.className = "worker-badges";
-
-    const verdict = review.verdict || (worker && worker.verdict) || null;
-    if (verdict) {
-      const verdictPill = document.createElement("span");
-      const vState = verdict === "PASS" ? "passed" : verdict === "ISSUES" ? "issues" : "blocked";
-      verdictPill.className = "pill pill-state-" + vState;
-      verdictPill.textContent = String(verdict);
-      metaBadges.appendChild(verdictPill);
+  function renderRoster() {
+    const shown = new Map(getFilteredWorkers().map((worker) => [worker.id, worker]));
+    if (!shown.has(openId)) openId = null;
+    for (const id of [...cards.keys()]) {
+      if (!shown.has(id)) cards.delete(id);
     }
-
-    const dur = formatDuration(review.durationMs != null ? review.durationMs : worker && worker.durationMs);
-    if (dur) {
-      const durPill = document.createElement("span");
-      durPill.className = "pill";
-      durPill.textContent = dur;
-      metaBadges.appendChild(durPill);
+    for (const [id, worker] of shown) {
+      if (!cards.has(id)) cards.set(id, workerCard(id));
+      cards.get(id).update(worker);
     }
+    syncArea();
+    const nodes = [...shown.keys()].map((id) => cards.get(id).node);
+    const place = () => arrange(elRosterList, nodes.length > 0 ? nodes : [emptyRoster()]);
+    keepFocus(() => (area ? area.keepScroll(place) : place()));
+  }
 
-    head.appendChild(metaBadges);
-    box.appendChild(head);
+  function reviewHead(worker, review) {
+    const roleLabel = review.role || worker.role || "review";
+    const verdict = review.verdict || worker.verdict || null;
+    const vState = verdict === "PASS" ? "passed" : verdict === "ISSUES" ? "issues" : "blocked";
+    const dur = formatDuration(review.durationMs != null ? review.durationMs : worker.durationMs);
+    return el("div", { className: "review-head" }, [
+      el("span", { text: "Review Run · " + String(roleLabel) + (review.runId ? " (" + String(review.runId) + ")" : "") }),
+      el("div", { className: "worker-badges" }, [
+        verdict && el("span", { className: "pill pill-state-" + vState, text: verdict }),
+        dur && el("span", { className: "pill", text: dur }),
+      ]),
+    ]);
+  }
 
-    if (review.reason) {
-      const reasonEl = document.createElement("div");
-      reasonEl.className = "worker-preview";
-      reasonEl.textContent = String(review.reason);
-      box.appendChild(reasonEl);
-    }
-
-    const chain = Array.isArray(review.chain) ? review.chain : [];
+  function reviewSteps(worker, review, chain) {
     const attempts = Array.isArray(review.attempts) ? review.attempts : [];
-    const attemptByStep = new Map();
-    for (const att of attempts) {
-      if (att && typeof att === "object" && Number.isInteger(att.stepIndex)) {
-        attemptByStep.set(att.stepIndex, att);
-      }
-    }
+    const attemptByStep = new Map(attempts.filter((att) => isRecord(att) && Number.isInteger(att.stepIndex)).map((att) => [att.stepIndex, att]));
+    const isActive = worker.state === "running" || worker.state === "starting";
+    const steps = chain.map((entry, i) => {
+      const step = entry || {};
+      const att = attemptByStep.get(i) || null;
+      const isCurrent = review.currentStepIndex === i;
+      const waiting = isCurrent ? "current" : "pending";
+      const label = [
+        String(i + 1) + ".",
+        step.provider ? String(step.provider) : "provider",
+        step.model ? "/ " + String(step.model) : "",
+        step.effort ? "(" + String(step.effort) + ")" : "",
+      ];
+      const status = [
+        att && att.status ? String(att.status) : isActive ? waiting : "not run",
+        mayBillText(att),
+        att && att.durationMs != null ? formatDuration(att.durationMs) : "",
+        att && att.reason ? String(att.reason) : "",
+      ];
+      return el("div", { className: "chain-step" + (isCurrent ? " current" : "") }, [
+        el("span", { text: label.filter(Boolean).join(" ") }),
+        el("span", { text: status.filter(Boolean).join(" · ") }),
+      ]);
+    });
+    return el("div", { className: "chain-steps" }, steps);
+  }
 
-    if (chain.length > 0) {
-      const stepsWrap = document.createElement("div");
-      stepsWrap.className = "chain-steps";
-      const isActive = worker.state === "running" || worker.state === "starting";
-      for (let i = 0; i < chain.length; i += 1) {
-        const step = chain[i] || {};
-        const att = attemptByStep.get(i) || null;
-        const isCurrent = Number.isInteger(review.currentStepIndex) && review.currentStepIndex === i;
+  function reviewPreview(text) {
+    const pre = el("pre", { className: "review-preview" });
+    setAnswerText(pre, text);
+    return pre;
+  }
 
-        const stepEl = document.createElement("div");
-        stepEl.className = "chain-step" + (isCurrent ? " current" : "");
-
-        const left = document.createElement("span");
-        const stepLabel = [
-          String(i + 1) + ".",
-          step.provider ? String(step.provider) : "provider",
-          step.model ? "/ " + String(step.model) : "",
-          step.effort ? "(" + String(step.effort) + ")" : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        left.textContent = stepLabel;
-        stepEl.appendChild(left);
-
-        const right = document.createElement("span");
-        const waiting = isCurrent ? "current" : "pending";
-        const stepStatus = att && att.status ? String(att.status) : isActive ? waiting : "not run";
-        const rightParts = [stepStatus, mayBillText(att)].filter(Boolean);
-        if (att && att.durationMs != null) {
-          const attDur = formatDuration(att.durationMs);
-          if (attDur) rightParts.push(attDur);
-        }
-        if (att && att.reason) {
-          rightParts.push(String(att.reason));
-        }
-        right.textContent = rightParts.join(" · ");
-        stepEl.appendChild(right);
-
-        stepsWrap.appendChild(stepEl);
-      }
-      box.appendChild(stepsWrap);
-    }
-
-    if (review.outputPreview) {
-      const pre = document.createElement("pre");
-      pre.className = "review-preview";
-      setAnswerText(pre, review.outputPreview);
-      box.appendChild(pre);
-    }
-
+  function renderReviewerSection(keep, worker, review) {
+    const box = keep("review", null, () => el("div", { className: "review-summary" }));
+    const chain = Array.isArray(review.chain) ? review.chain : [];
+    const { role, verdict, durationMs, state } = worker;
+    const { outputPreview, ...facts } = review;
+    const parts = [
+      keep("review-head", [role, verdict, durationMs, facts], () => reviewHead(worker, review)),
+      review.reason && keep("review-reason", review.reason, () => el("div", { className: "worker-preview", text: review.reason })),
+      chain.length > 0 &&
+        keep("review-chain", [state, chain, review.attempts, review.currentStepIndex], () => reviewSteps(worker, review, chain)),
+      outputPreview && keep("review-preview", outputPreview, () => reviewPreview(outputPreview)),
+    ];
+    arrange(box, parts.filter(Boolean));
     return box;
   }
 
@@ -1973,208 +2329,463 @@
     return isText && typeof data[keys[0]] === "string" ? data[keys[0]] : null;
   }
 
-  function renderFeed(worker, selected) {
-    clearNode(elPaneFeed);
-    const source = worker ? getWorkerSource(worker) : null;
-    const review = selected && selected.review && typeof selected.review === "object" ? selected.review : null;
-    const events = selected && Array.isArray(selected.events) ? selected.events : [];
+  const expandedDetails = new Set();
+  const REVIEW_EVENTS = new Set(["step_start", "step_failed", "handoff", "finish", "cancel"]);
+  const BADGE_TEXT = new Map([
+    ["completed", "ok"],
+    ["in_progress", "running"],
+  ]);
+  const BADGE_KIND = new Map([
+    ["ok", "success"],
+    ["passed", "success"],
+    ["failed", "error"],
+    ["blocked", "error"],
+    ["running", "running"],
+  ]);
 
-    if (source === "reviewer" && review) {
-      elPaneFeed.appendChild(renderReviewerSection(worker, review));
-    }
-    const planText = planParts(worker, true).join(" · ");
-    if (planText) {
-      const planEl = document.createElement("div");
-      planEl.className = "plan-use";
-      planEl.textContent = planText;
-      elPaneFeed.appendChild(planEl);
-    }
+  function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
 
-    if (events.length === 0) {
-      if (!(source === "reviewer" && review)) {
-        const empty = document.createElement("div");
-        empty.className = "empty-state";
-        empty.textContent = selected ? "No events recorded yet." : "Select a worker to view live events.";
-        elPaneFeed.appendChild(empty);
+  function nonEmptyText(value) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  function shortText(value, max) {
+    const flat = String(value).replace(/\s+/g, " ").trim();
+    return flat.length > max ? flat.slice(0, max - 3) + "..." : flat;
+  }
+
+  function capitalize(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function eventPayload(evt) {
+    return evt.data !== undefined && evt.data !== null ? evt.data : evt.text;
+  }
+
+  function statusBadge(status) {
+    const raw = nonEmptyText(status).toLowerCase();
+    if (!raw) return null;
+    const text = BADGE_TEXT.get(raw) || shortText(raw, 24);
+    return { text, kind: BADGE_KIND.get(text) || "muted" };
+  }
+
+  function mergeToolPayloads(payloads) {
+    const merged = { title: "", kind: "", status: "", locations: null, rawInput: null };
+    for (const payload of payloads) {
+      if (!isRecord(payload)) continue;
+      const status = nonEmptyText(payload.status);
+      if (status) merged.status = status;
+      for (const field of ["title", "kind"]) {
+        if (!merged[field]) merged[field] = nonEmptyText(payload[field]);
       }
-      return;
+      if (!merged.locations && Array.isArray(payload.locations) && payload.locations.length > 0) {
+        merged.locations = payload.locations;
+      }
+      if (!merged.rawInput && isRecord(payload.rawInput)) merged.rawInput = payload.rawInput;
     }
+    return merged;
+  }
 
-    const list = document.createElement("div");
-    list.className = "event-list";
+  function normalizeSeparators(value) {
+    return String(value).replace(/\\/g, "/");
+  }
 
-    for (const evt of events) {
+  function baseDirs(worker) {
+    if (!isRecord(worker)) return [];
+    return [worker.cwd, worker.repoRoot]
+      .map((base) => (typeof base === "string" ? normalizeSeparators(base.trim()).replace(/\/+$/, "") : ""))
+      .filter((base) => base !== "");
+  }
+
+  function relativeToolPath(rawPath, worker) {
+    const path = normalizeSeparators(rawPath);
+    const fold = /^[a-zA-Z]:\//.test(path) ? (value) => value.toLowerCase() : (value) => value;
+    const folded = fold(path);
+    let best = "";
+    for (const base of baseDirs(worker)) {
+      const foldedBase = fold(base);
+      const inside = folded === foldedBase || folded.startsWith(foldedBase + "/");
+      if (inside && base.length > best.length) best = base;
+    }
+    if (best === "") return path;
+    return path.slice(best.length + 1) || ".";
+  }
+
+  function shortPath(relPath, max = 64) {
+    if (relPath.length <= max) return relPath;
+    const parts = relPath.split("/");
+    const file = parts[parts.length - 1];
+    if (parts.length === 1) return "..." + file.slice(-(max - 3));
+    if ((".../" + file).length > max) {
+      return file.length <= max ? ".../" + file : "..." + file.slice(-(max - 3));
+    }
+    let tail = file;
+    for (let index = parts.length - 2; index >= 0; index -= 1) {
+      const candidate = parts[index] + "/" + tail;
+      if ((".../" + candidate).length > max) break;
+      tail = candidate;
+    }
+    return ".../" + tail;
+  }
+
+  function toolTarget(merged) {
+    const first = Array.isArray(merged.locations) && isRecord(merged.locations[0]) ? merged.locations[0] : {};
+    const raw = merged.rawInput || {};
+    for (const candidate of [first.path, raw.file_path, raw.path]) {
+      const target = nonEmptyText(candidate);
+      if (target) return { path: target };
+    }
+    for (const candidate of [raw.pattern, raw.command, raw.query]) {
+      const target = nonEmptyText(candidate);
+      if (target) return { text: shortText(target, 72) };
+    }
+    return null;
+  }
+
+  function withoutPath(title, path) {
+    const plain = title.replace(/[\\/]*[`'"]?$/, "");
+    const folded = normalizeSeparators(plain).toLowerCase();
+    const parts = normalizeSeparators(path).toLowerCase().replace(/\/+$/, "").split("/");
+    for (let index = 0; index < parts.length; index += 1) {
+      const tail = parts.slice(index).join("/");
+      const start = plain.length - tail.length;
+      if (tail && folded.endsWith(tail) && /^$|[\s`'"]$/.test(plain.slice(0, start))) {
+        return plain.slice(0, start).replace(/[\s`'"]+$/, "");
+      }
+    }
+    return title;
+  }
+
+  function describeTool(payload, updates, worker) {
+    const updatePayloads = updates.map(eventPayload);
+    const merged = mergeToolPayloads([payload, ...updatePayloads]);
+    const name = shortText(merged.title || merged.kind || "Tool", 60);
+    const target = toolTarget(merged);
+    const described = {
+      summary: name,
+      badge: statusBadge(merged.status),
+      details: updates.length > 0 ? { call: payload, updates: updatePayloads } : payload,
+    };
+    if (target && target.path !== undefined) {
+      const relative = relativeToolPath(target.path, worker);
+      const shown = shortPath(relative, 64);
+      const dirEnd = shown.lastIndexOf("/") + 1;
+      const label = merged.title && relative !== "." ? shortText(withoutPath(merged.title, target.path), 60) : name;
+      const prefix = label && label + " ";
+      described.summary = prefix + shown;
+      described.summaryParts = { prefix, dir: shown.slice(0, dirEnd), file: shown.slice(dirEnd) };
+      described.tooltip = target.path;
+    } else if (target) {
+      described.summary = name + " " + target.text;
+    }
+    return described;
+  }
+
+  function describeInfo(data) {
+    if (data.event === "permission") {
+      const isDenied = data.decision === "deny";
+      const kind = nonEmptyText(data.kind);
+      const reason = isDenied ? nonEmptyText(data.reason) : "";
+      return {
+        summary: "Permission" + (kind ? ": " + kind : "") + withLabel(shortText(reason, 60)),
+        badge: isDenied ? { text: "denied", kind: "error" } : { text: "allowed", kind: "success" },
+      };
+    }
+    if (data.event === "plan_quota") {
+      const extraUsage = data.extraUsage ? "extra usage" : "";
+      return { summary: ["Plan quota", ...limitParts(data.windows, false), extraUsage].filter(Boolean).join(" · "), badge: null };
+    }
+    if (data.event === "set_mode_rejected") {
+      return { summary: "Set mode rejected" + withLabel(nonEmptyText(data.message)), badge: statusBadge("failed") };
+    }
+    if (data.event === "cancel_requested") return { summary: "Cancel requested", badge: null };
+    if (data.event === "stopped") return { summary: "Stopped", badge: null };
+    return null;
+  }
+
+  function describeUsage({ inputTokens, outputTokens, totalTokens }) {
+    const hasParts = Number.isFinite(inputTokens) && Number.isFinite(outputTokens);
+    const parts = hasParts ? " (" + formatNumber(inputTokens) + " in, " + formatNumber(outputTokens) + " out)" : "";
+    return { summary: "Usage: " + formatNumber(totalTokens) + " tokens" + parts, badge: null };
+  }
+
+  function stepName(data) {
+    return Number.isInteger(data.stepIndex) ? "Step " + String(data.stepIndex + 1) : "Step";
+  }
+
+  function reviewStepLabel(data) {
+    return [nonEmptyText(data.provider), nonEmptyText(data.model)].filter(Boolean).join("/");
+  }
+
+  function withLabel(label) {
+    return label ? " · " + label : "";
+  }
+
+  function describeReview(type, data) {
+    const label = withLabel(reviewStepLabel(data));
+    const reason = withLabel(shortText(nonEmptyText(data.reason), 60));
+    if (type === "step_start") return { summary: stepName(data) + " started" + label, badge: statusBadge("running") };
+    if (type === "step_failed") return { summary: stepName(data) + " failed" + label + reason, badge: statusBadge("failed") };
+    if (type === "handoff") return { summary: stepName(data) + " handed over" + label + reason, badge: null };
+    if (type === "finish") {
+      return { summary: "Review finished" + withLabel(nonEmptyText(data.verdict)) + reason, badge: statusBadge(data.state) };
+    }
+    return { summary: "Review cancelled" + reason, badge: statusBadge("cancelled") };
+  }
+
+  function describeUnknown(type, payload) {
+    const name = capitalize((nonEmptyText(payload?.event) || type || "event").replace(/_/g, " "));
+    return { summary: name + (payload ? withLabel(JSON.stringify(payload)) : ""), badge: null };
+  }
+
+  function describeEvent(evt, payload, updates, worker) {
+    const type = String(evt.type || "");
+    const isKnown = isRecord(payload);
+    if (isKnown && (type === "tool_call" || type === "tool_update")) return describeTool(payload, updates, worker);
+    if (isKnown && type === "usage") return describeUsage(payload);
+    if (isKnown && REVIEW_EVENTS.has(type)) return describeReview(type, payload);
+    return (isKnown && type === "info" && describeInfo(payload)) || describeUnknown(type, payload);
+  }
+
+  function describeStructured(evt, payload, updates, worker) {
+    const described = describeEvent(evt, payload, updates, worker);
+    return { ...described, details: described.details ?? payload };
+  }
+
+  function buildFeedItems(events) {
+    const items = [];
+    const callsById = new Map();
+    for (let index = 0; index < events.length; index += 1) {
+      const evt = events[index];
       if (!evt || typeof evt !== "object") continue;
-      const row = document.createElement("div");
-      row.className = "event-row";
-
-      const head = document.createElement("div");
-      head.className = "event-head";
-
-      const typeEl = document.createElement("span");
-      typeEl.className = "event-type";
-      const evtLabel = evt.type ? String(evt.type) : evt.agent ? String(evt.agent) : "event";
-      typeEl.textContent = "#" + String(evt.id ?? evt.seq ?? "") + " " + evtLabel;
-      head.appendChild(typeEl);
-
-      const tsEl = document.createElement("span");
-      tsEl.className = "event-ts";
-      tsEl.textContent = shortTime(evt.ts || evt.time);
-      head.appendChild(tsEl);
-
-      row.appendChild(head);
-
-      const bodyValue = evt.data !== undefined && evt.data !== null ? evt.data : evt.text;
-      if (bodyValue !== undefined && bodyValue !== null && bodyValue !== "") {
-        const body = document.createElement("pre");
-        body.className = "event-body";
-        const text = eventText(bodyValue);
-        if (text !== null) setAnswerText(body, text);
-        else body.textContent = JSON.stringify(bodyValue);
-        row.appendChild(body);
+      const payload = eventPayload(evt);
+      const callId = nonEmptyText(isRecord(payload) ? payload.toolCallId : "") || nonEmptyText(evt.toolCallId);
+      if (evt.type === "tool_call" && isRecord(payload) && callId) {
+        const item = { evt, index, key: "tool:" + callId, updates: [] };
+        callsById.set(callId, item);
+        items.push(item);
+      } else if (evt.type === "tool_update" && callId && callsById.has(callId)) {
+        callsById.get(callId).updates.push(evt);
+      } else {
+        items.push({ evt, index, key: null, updates: [] });
       }
-
-      list.appendChild(row);
     }
-
-    elPaneFeed.appendChild(list);
+    return items;
   }
 
-  function formatPlanGoal(goal) {
-    if (!goal) return "";
-    if (typeof goal === "string") return goal;
-    if (typeof goal === "object") {
-      const parts = [];
-      if (goal.title) parts.push(String(goal.title));
-      if (goal.summary) parts.push(String(goal.summary));
-      if (goal.description) parts.push(String(goal.description));
-      if (parts.length > 0) return parts.join(" — ");
-      return JSON.stringify(goal);
-    }
-    return String(goal);
+  function summaryParts({ summary, summaryParts: parts }) {
+    if (!parts) return [document.createTextNode(shortText(summary, 120))];
+    return [
+      el("span", { className: "event-path-prefix", text: parts.prefix }),
+      el("span", { className: "event-path-dir" }, [el("bdi", { text: parts.dir })]),
+      el("span", { className: "event-path-file", text: parts.file }),
+    ];
   }
 
-  function renderSwarmBoard() {
-    clearNode(elPaneBoard);
-    const swarm = snapshot && snapshot.swarm && typeof snapshot.swarm === "object" ? snapshot.swarm : null;
-    const messages = swarm && Array.isArray(swarm.boardMessages) ? swarm.boardMessages : [];
+  function actionRow(canOpen, detailsKey) {
+    const summary = el("span", { className: "event-summary" });
+    const badge = el("span", { className: "event-badge" });
+    const time = el("time", { className: "event-ts" });
+    const line = canOpen
+      ? el("button", { className: "event-action", attrs: { type: "button" }, on: { click: () => setOpen(details.hidden) } }, [summary, badge, time])
+      : el("div", { className: "event-action" }, [summary, badge, time]);
+    const details = canOpen && el("pre", { className: "event-details" });
+    const node = el("div", { className: "event-row is-action" }, [line, details]);
 
-    if (elTabBoard) {
-      elTabBoard.textContent = messages.length > 0 ? "Swarm Board (" + String(messages.length) + ")" : "Swarm Board";
+    function setOpen(isOpen) {
+      details.hidden = !isOpen;
+      line.setAttribute("aria-expanded", String(isOpen));
+      if (isOpen) expandedDetails.add(detailsKey);
+      else expandedDetails.delete(detailsKey);
     }
 
-    if (!swarm) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      empty.textContent = "No active native /swarm session.";
-      elPaneBoard.appendChild(empty);
-      return;
+    function update({ evt, updates }, worker) {
+      const described = describeStructured(evt, eventPayload(evt), updates, worker);
+      node.classList.toggle("is-error", described.badge?.kind === "error");
+      summary.classList.toggle("is-path", Boolean(described.summaryParts));
+      summary.title = described.tooltip || "";
+      summary.replaceChildren(...summaryParts(described));
+      badge.hidden = !described.badge;
+      badge.className = "event-badge" + (described.badge ? " is-" + described.badge.kind : "");
+      put(badge, described.badge ? described.badge.text : "");
+      put(time, shortTime(evt.ts || evt.time));
+      if (details) put(details, JSON.stringify(described.details, null, 2));
     }
 
-    const header = document.createElement("div");
-    header.className = "board-header";
+    if (canOpen) setOpen(expandedDetails.has(detailsKey));
+    return { node, update };
+  }
 
-    const titleEl = document.createElement("div");
-    titleEl.className = "board-title";
-    titleEl.textContent = String(swarm.title || swarm.id || "Swarm");
-    header.appendChild(titleEl);
+  function speakerOf(evt, worker) {
+    const agent = nonEmptyText(evt.agent);
+    if (agent && "native:" + agent !== worker.id) return agent;
+    const type = String(evt.type || "");
+    return UNNAMED_EVENTS.includes(type) ? "" : capitalize(type.replace(/_/g, " "));
+  }
 
-    const headEl = document.createElement("span");
-    headEl.className = "selected-label";
-    headEl.textContent = "head #" + String(swarm.head || 0);
-    header.appendChild(headEl);
+  function textRow() {
+    const time = el("time", { className: "event-ts" });
+    const label = el("strong", { className: "event-label" });
+    const body = el("p", { className: "event-body" });
+    const node = el("div", { className: "event-row is-text" }, [time, label, body]);
+    let shownText = null;
 
-    elPaneBoard.appendChild(header);
+    function update({ evt }, worker) {
+      const text = eventText(eventPayload(evt));
+      node.classList.toggle("is-error", evt.type === "error");
+      node.classList.toggle("is-quiet", evt.type === "thought");
+      put(time, shortTime(evt.ts || evt.time));
+      time.title = String(evt.ts || evt.time || "");
+      if (shownText === text) return;
+      shownText = text;
+      body.replaceChildren();
+      setAnswerText(body, text);
+    }
 
-    const plan = swarm.plan && typeof swarm.plan === "object" ? swarm.plan : null;
-    const goalText = plan ? formatPlanGoal(plan.goal) : "";
-    const threads = plan && Array.isArray(plan.threads) ? plan.threads : [];
+    function setSpeaker(speaker) {
+      label.hidden = !speaker;
+      put(label, speaker);
+    }
 
-    if (goalText || threads.length > 0) {
-      const planWrap = document.createElement("div");
-      planWrap.className = "board-plan";
+    return { node, update, setSpeaker };
+  }
 
-      if (goalText) {
-        const goalEl = document.createElement("div");
-        goalEl.className = "board-goal";
-        goalEl.textContent = "Goal: " + goalText;
-        planWrap.appendChild(goalEl);
-      }
+  function rowKind({ evt }) {
+    const payload = eventPayload(evt);
+    if (payload === undefined || payload === null || payload === "") return "line";
+    return eventText(payload) === null ? "action" : "text";
+  }
 
-      if (threads.length > 0) {
-        const threadsWrap = document.createElement("div");
-        threadsWrap.className = "board-threads";
-        for (const thread of threads) {
-          if (!thread || typeof thread !== "object") continue;
-          const tEl = document.createElement("div");
-          tEl.className = "board-thread";
+  function feedList(worker) {
+    const node = el("div", { className: "event-list" });
+    const rows = new Map();
 
-          const tTitle = document.createElement("div");
-          tTitle.className = "board-thread-title";
-          tTitle.textContent = String(thread.title || thread.id || "Thread");
-          tEl.appendChild(tTitle);
+    function makeRow(key, kind) {
+      return { kind, look: null, ...(kind === "text" ? textRow() : actionRow(kind === "action", worker.id + "\n" + key)) };
+    }
 
-          const tParts = [];
-          if (thread.goal) tParts.push(String(thread.goal));
-          if (Array.isArray(thread.tasks) && thread.tasks.length > 0) {
-            tParts.push("members: " + thread.tasks.join(", "));
-          }
-          if (tParts.length > 0) {
-            const tMeta = document.createElement("div");
-            tMeta.textContent = tParts.join(" · ");
-            tEl.appendChild(tMeta);
-          }
-
-          threadsWrap.appendChild(tEl);
+    function update(events, { cwd, repoRoot }) {
+      const nodes = [];
+      const keys = new Set();
+      const changed = new Set();
+      let hasChange = false;
+      let lastType = "";
+      for (const item of buildFeedItems(events)) {
+        let key = item.key || "evt:" + String(item.evt.id ?? item.evt.seq ?? item.index);
+        while (keys.has(key)) key += "+";
+        keys.add(key);
+        const kind = rowKind(item);
+        const isNew = rows.get(key)?.kind !== kind;
+        if (isNew) rows.set(key, makeRow(key, kind));
+        const row = rows.get(key);
+        const look = JSON.stringify([item.evt, item.updates, cwd, repoRoot]);
+        if (row.look !== look) {
+          row.look = look;
+          row.update(item, { id: worker.id, cwd, repoRoot });
+          hasChange = true;
+          if (isNew || kind === "text") changed.add(key);
         }
-        planWrap.appendChild(threadsWrap);
+        if (kind === "text") {
+          const isNewThought = item.evt.type === "thought" && lastType !== "thought";
+          row.setSpeaker([speakerOf(item.evt, worker), isNewThought && "Thinking"].filter(Boolean).join(" · "));
+        }
+        lastType = item.evt.type;
+        nodes.push(row.node);
       }
-
-      elPaneBoard.appendChild(planWrap);
-    }
-
-    if (messages.length === 0) {
-      const emptyMsgs = document.createElement("div");
-      emptyMsgs.className = "empty-state";
-      emptyMsgs.textContent = "No swarm board messages yet.";
-      elPaneBoard.appendChild(emptyMsgs);
-      return;
-    }
-
-    const list = document.createElement("div");
-    list.className = "event-list";
-
-    for (const msg of messages) {
-      if (!msg || typeof msg !== "object") continue;
-      const row = document.createElement("div");
-      row.className = "event-row";
-
-      const head = document.createElement("div");
-      head.className = "event-head";
-
-      const agentEl = document.createElement("span");
-      agentEl.className = "event-type";
-      agentEl.textContent = "#" + String(msg.seq ?? "") + " " + String(msg.agent || "board");
-      head.appendChild(agentEl);
-
-      const timeEl = document.createElement("span");
-      timeEl.className = "event-ts";
-      timeEl.textContent = shortTime(msg.time);
-      head.appendChild(timeEl);
-
-      row.appendChild(head);
-
-      if (msg.text) {
-        const body = document.createElement("pre");
-        body.className = "event-body";
-        setAnswerText(body, msg.text);
-        row.appendChild(body);
+      for (const key of [...rows.keys()]) {
+        if (!keys.has(key)) rows.delete(key);
       }
-
-      list.appendChild(row);
+      arrange(node, nodes);
+      return { keys, changed, hasChange };
     }
 
-    elPaneBoard.appendChild(list);
+    return { node, update };
+  }
+
+  function feedView(pane, worker, isShown) {
+    const keep = keptParts();
+    const list = feedList(worker);
+    const plan = el("div", { className: "plan-use" });
+    const scroller = el("div", {
+      className: "feed-scroll",
+      attrs: { tabindex: "0", role: "group", "aria-label": "Live feed" },
+      on: { scroll: handleScroll },
+    });
+    const count = el("span", { className: "feed-new" });
+    const jump = el("button", { className: "btn feed-jump", attrs: { type: "button" }, on: { click: jumpToNewest } }, [count]);
+    let isFollowing = true;
+    let isAway = true;
+    let lastTop = 0;
+    let unseen = new Set();
+
+    function paintJump() {
+      const label = "Go to the newest" + (unseen.size > 0 ? ", " + String(unseen.size) + " new" : "");
+      jump.hidden = isFollowing;
+      jump.title = label;
+      jump.setAttribute("aria-label", label);
+      count.hidden = unseen.size === 0;
+      put(count, String(unseen.size));
+    }
+
+    function scrollToEnd() {
+      scroller.scrollTop = scroller.scrollHeight;
+      lastTop = scroller.scrollTop;
+    }
+
+    function goToNewest() {
+      isFollowing = true;
+      unseen.clear();
+      paintJump();
+      scrollToEnd();
+    }
+
+    function jumpToNewest() {
+      goToNewest();
+      scroller.focus({ preventScroll: true });
+    }
+
+    function handleScroll() {
+      if (!isShown() || isAway) return;
+      const { scrollTop, scrollHeight, clientHeight } = scroller;
+      const isAtEnd = scrollHeight - scrollTop - clientHeight <= FEED_END_PX;
+      if (scrollTop < lastTop && !isAtEnd) isFollowing = false;
+      else if (scrollTop > lastTop && isAtEnd && !isFollowing) goToNewest();
+      lastTop = scrollTop;
+      paintJump();
+    }
+
+    function settle(hasChange) {
+      if (!isShown()) {
+        isAway = true;
+        return;
+      }
+      if (isFollowing && (hasChange || isAway)) scrollToEnd();
+      else if (isAway) scroller.scrollTop = lastTop;
+      isAway = false;
+    }
+
+    function parts(next, selected, events) {
+      const review = getWorkerSource(next) === "reviewer" && isRecord(selected?.review) ? selected.review : null;
+      const emptyText = selected ? "No events recorded yet." : "The feed of this worker is on its way.";
+      if (events.length > 0) return [review && renderReviewerSection(keep, next, review), list.node];
+      return [review ? renderReviewerSection(keep, next, review) : keep("empty", emptyText, () => emptyState(emptyText))];
+    }
+
+    function update(next, selected) {
+      const events = Array.isArray(selected?.events) ? selected.events : [];
+      const planText = planParts(next, true).join(" · ");
+      const { keys, changed, hasChange } = list.update(events, next);
+      if (!isFollowing) unseen = new Set([...unseen, ...changed].filter((key) => keys.has(key)));
+      put(plan, planText);
+      arrange(pane, [planText && plan, scroller, jump].filter(Boolean));
+      arrange(scroller, parts(next, selected, events).filter(Boolean));
+      paintJump();
+      settle(hasChange);
+    }
+
+    return { scroller, update, settle };
   }
 
   function openDiffFile(worker, filePath) {
@@ -2213,165 +2824,197 @@
     );
   }
 
-  function renderDiff(worker, selected) {
-    clearNode(elPaneDiff);
-    const diff = selected && selected.diff ? selected.diff : null;
-    const files = diff && Array.isArray(diff.files) ? diff.files : [];
+  function removalParts(keep, worker) {
+    const reason = worker.worktreeError;
+    if (!reason) return [];
+    const parts = [keep("removal-error", reason, () => el("div", { className: "diff-removal-error", text: reason }))];
+    if (!canRetryRemoval(worker)) return parts;
+    const help =
+      "A program may still be using the folder: end it and try again. " +
+      "The removal deletes the folder with all changes in it that were not applied, so save first what you still need.";
+    const retry = keep("removal-retry", null, () =>
+      el("button", {
+        className: "btn btn-danger diff-retry-removal",
+        text: "Retry removal",
+        attrs: { type: "button" },
+        on: { click: () => retryRemoval() },
+      }),
+    );
+    retry.disabled = removalInFlight;
+    return [...parts, keep("removal-help", null, () => el("div", { className: "diff-removal-help", text: help })), retry];
+  }
 
-    const worktreeError = worker && worker.worktreeError;
+  function diffFile(file, worker, isRemoved) {
+    const parts = [
+      el("span", { className: "diff-status", text: file.status || "M" }),
+      el("span", { className: "diff-path", text: file.path, attrs: { title: file.path } }),
+    ];
+    if (isRemoved) return el("div", { className: "diff-file" }, parts);
+    const attrs = { type: "button", "data-diff-file": file.path };
+    return el("button", { className: "diff-file diff-file-btn", attrs, on: { click: () => openDiffFile(worker, file.path) } }, parts);
+  }
 
-    if (worktreeError) {
-      const removalError = document.createElement("div");
-      removalError.className = "diff-removal-error";
-      removalError.textContent = String(worktreeError);
-      elPaneDiff.appendChild(removalError);
-    }
-    if (canRetryRemoval(worker)) {
-      const help = document.createElement("div");
-      help.className = "diff-removal-help";
-      help.textContent =
-        "A program may still be using the folder: end it and try again. " +
-        "The removal deletes the folder with all changes in it that were not applied, so save first what you still need.";
-      elPaneDiff.appendChild(help);
-      const retryBtn = document.createElement("button");
-      retryBtn.type = "button";
-      retryBtn.className = "btn btn-danger diff-retry-removal";
-      retryBtn.textContent = "Retry removal";
-      retryBtn.disabled = removalInFlight;
-      retryBtn.addEventListener("click", () => retryRemoval());
-      elPaneDiff.appendChild(retryBtn);
-    }
+  function diffPatch(patch) {
+    const kindOf = (line) => {
+      if (line.startsWith("+") && !line.startsWith("+++")) return " add";
+      if (line.startsWith("-") && !line.startsWith("---")) return " del";
+      return line.startsWith("@@") ? " hunk" : "";
+    };
+    const lines = String(patch).split(/\r?\n/);
+    return el("div", { className: "diff-patch" }, lines.map((line) => el("div", { className: "diff-line" + kindOf(line), text: line })));
+  }
 
+  function diffParts(keep, worker, selected) {
+    if (!selected) return [keep("no-diff", "waiting", () => emptyState("The changes of this worker are on their way."))];
+    const removal = removalParts(keep, worker);
+    const diff = selected.diff || null;
+    const files = (diff && Array.isArray(diff.files) ? diff.files : []).filter((file) => file && file.path);
     const nestedText = diff ? nestedReposText(diff) : "";
-
     if (!diff || (files.length === 0 && !diff.patch && !diff.stat && !nestedText)) {
-      if (worktreeError) return;
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      empty.textContent = selected ? "No file changes yet." : "Select a worker to inspect file changes.";
-      elPaneDiff.appendChild(empty);
-      return;
+      return removal.length > 0 ? removal : [keep("no-diff", "none", () => emptyState("No file changes yet."))];
+    }
+    const list = keep("files", null, () => el("div", { className: "diff-files" }));
+    const { cwd, repoRoot } = worker;
+    const isRemoved = diff.worktreeRemoved === true && !worker.worktreeError;
+    const rows = files.map((file) =>
+      keep("file:" + String(file.path), [file, cwd, repoRoot, isRemoved], () => diffFile(file, worker, isRemoved)),
+    );
+    arrange(list, [...new Set(rows)]);
+    const changedFiles = String(files.length) + (files.length === 1 ? " file" : " files");
+    const removed =
+      "Working folder removed. " + (files.length > 0 ? "The worker had changed " + changedFiles + ". " : "") + "This is the last diff.";
+    const truncated = "Diff preview truncated (" + String(diff.bytes || 0) + " bytes).";
+    return [
+      ...removal,
+      isRemoved && keep("removed", removed, () => el("div", { className: "diff-removed", text: removed })),
+      files.length > 0 && list,
+      diff.truncated && keep("truncated", truncated, () => el("div", { className: "diff-truncated", text: truncated })),
+      nestedText && keep("nested", nestedText, () => el("div", { className: "diff-nested-repos", text: nestedText })),
+      diff.stat && keep("stat", diff.stat, () => el("pre", { className: "diff-stat", text: diff.stat })),
+      diff.patch && keep("patch", diff.patch, () => diffPatch(diff.patch)),
+    ].filter(Boolean);
+  }
+
+  function workerArea(worker) {
+    const { id } = worker;
+    const keepDiff = keptParts();
+    let activeTab = "feed";
+    let shown = null;
+    let diffTop = 0;
+    let isDiffAway = true;
+
+    const tab = (name, text) =>
+      el("button", {
+        className: "tab-btn",
+        text,
+        attrs: { type: "button", id: "tab-" + name, role: "tab", "aria-controls": "pane-" + name },
+        on: { click: () => selectTab(name), keydown: moveTab },
+      });
+    const pane = (name) => el("div", { className: "tab-pane", attrs: { id: "pane-" + name, role: "tabpanel", "aria-labelledby": "tab-" + name } });
+    const tabs = { feed: tab("feed", "Live Feed"), diff: tab("diff", "Diff") };
+    const panes = { feed: pane("feed"), diff: pane("diff") };
+    const tabList = el("div", { className: "tabs", attrs: { role: "tablist", "aria-label": "Worker details" } }, Object.values(tabs));
+    const node = el("div", { className: "worker-area-body" }, [el("div", { className: "tab-bar" }, [tabList]), ...Object.values(panes)]);
+    const feed = feedView(panes.feed, worker, () => activeTab === "feed" && activeView === "workers");
+    const scrollers = [feed.scroller, panes.diff];
+    const isDiffShown = () => activeTab === "diff" && activeView === "workers";
+
+    function settleDiff() {
+      if (isDiffShown() && isDiffAway) panes.diff.scrollTop = diffTop;
+      isDiffAway = !isDiffShown();
     }
 
-    const diffWorker = worker || (selected && selected.worker) || null;
+    function leave() {
+      feed.settle(false);
+      settleDiff();
+    }
 
-    if (files.length > 0) {
-      const filesWrap = document.createElement("div");
-      filesWrap.className = "diff-files";
-      for (const file of files) {
-        if (!file || !file.path) continue;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "diff-file-btn";
-        btn.setAttribute("data-diff-file", String(file.path));
-
-        const statusSpan = document.createElement("span");
-        statusSpan.className = "diff-status";
-        statusSpan.textContent = String(file.status || "M");
-        btn.appendChild(statusSpan);
-
-        const pathSpan = document.createElement("span");
-        pathSpan.className = "diff-path";
-        pathSpan.textContent = String(file.path);
-        btn.appendChild(pathSpan);
-
-        btn.addEventListener("click", () => {
-          openDiffFile(diffWorker, file.path);
-        });
-        filesWrap.appendChild(btn);
+    function selectTab(name) {
+      activeTab = name;
+      for (const other of AREA_TABS) {
+        const isActive = other === name;
+        tabs[other].classList.toggle("active", isActive);
+        tabs[other].setAttribute("aria-selected", String(isActive));
+        tabs[other].setAttribute("tabindex", isActive ? "0" : "-1");
+        panes[other].hidden = !isActive;
       }
-      elPaneDiff.appendChild(filesWrap);
+      feed.settle(false);
+      settleDiff();
     }
 
-    if (diff.truncated) {
-      const warn = document.createElement("div");
-      warn.className = "diff-truncated";
-      warn.textContent = "Diff preview truncated (" + String(diff.bytes || 0) + " bytes).";
-      elPaneDiff.appendChild(warn);
+    function moveTab(event) {
+      const at = AREA_TABS.indexOf(activeTab);
+      const last = AREA_TABS.length - 1;
+      const next = { ArrowRight: at + 1, ArrowLeft: at + last, Home: 0, End: last }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      selectTab(AREA_TABS[next % AREA_TABS.length]);
+      tabs[activeTab].focus();
     }
 
-    if (nestedText) {
-      const nested = document.createElement("div");
-      nested.className = "diff-nested-repos";
-      nested.textContent = nestedText;
-      elPaneDiff.appendChild(nested);
+    function keepScroll(change) {
+      const tops = scrollers.map((scroller) => scroller.scrollTop);
+      change();
+      scrollers.forEach((scroller, i) => {
+        if (scroller.scrollTop !== tops[i]) scroller.scrollTop = tops[i];
+      });
     }
 
-    if (diff.stat) {
-      const statPre = document.createElement("pre");
-      statPre.className = "diff-stat";
-      statPre.textContent = String(diff.stat);
-      elPaneDiff.appendChild(statPre);
+    function update(next, selected) {
+      shown = selected || shown;
+      const count = shown && shown.diff && Array.isArray(shown.diff.files) ? shown.diff.files.length : 0;
+      put(tabs.diff, count > 0 ? "Diff (" + String(count) + ")" : "Diff");
+      feed.update(next, shown);
+      arrange(panes.diff, diffParts(keepDiff, next, shown));
+      settleDiff();
     }
 
-    if (diff.patch) {
-      const patchWrap = document.createElement("div");
-      patchWrap.className = "diff-patch";
-      const lines = String(diff.patch).split(/\r?\n/);
-      for (const line of lines) {
-        const lineEl = document.createElement("div");
-        lineEl.className = "diff-line";
-        if (line.startsWith("+") && !line.startsWith("+++")) {
-          lineEl.classList.add("add");
-        } else if (line.startsWith("-") && !line.startsWith("---")) {
-          lineEl.classList.add("del");
-        } else if (line.startsWith("@@")) {
-          lineEl.classList.add("hunk");
-        }
-        lineEl.textContent = line;
-        patchWrap.appendChild(lineEl);
-      }
-      elPaneDiff.appendChild(patchWrap);
+    function setHeight(height) {
+      if (node.style.getPropertyValue("--area-height") === height) return;
+      node.style.setProperty("--area-height", height);
+      feed.settle(true);
     }
+
+    panes.diff.setAttribute("tabindex", "0");
+    panes.diff.addEventListener("scroll", () => {
+      if (isDiffShown() && !isDiffAway) diffTop = panes.diff.scrollTop;
+    });
+    selectTab("feed");
+    return { id, node, update, keepScroll, setHeight, leave };
   }
 
   function renderDetails() {
-    const worker = getSelectedWorker();
-    const selected = getSelectedDetail();
-    const diffCount =
-      selected && selected.diff && Array.isArray(selected.diff.files) ? selected.diff.files.length : 0;
-
-    if (elSelectedWorkerLabel) {
-      elSelectedWorkerLabel.textContent = worker ? worker.displayName || worker.id : "No worker selected";
-    }
-    if (elTabDiff) {
-      elTabDiff.textContent = diffCount > 0 ? "Diff (" + String(diffCount) + ")" : "Diff";
-    }
-
-    renderFeed(worker, selected);
-    renderSwarmBoard();
-    renderDiff(worker, selected);
-  }
-
-  function setActiveTab(tab) {
-    activeTab = tab === "diff" || tab === "board" ? tab : "feed";
-    if (elTabFeed) {
-      elTabFeed.classList.toggle("active", activeTab === "feed");
-      elTabFeed.setAttribute("aria-selected", activeTab === "feed" ? "true" : "false");
-    }
-    if (elTabBoard) {
-      elTabBoard.classList.toggle("active", activeTab === "board");
-      elTabBoard.setAttribute("aria-selected", activeTab === "board" ? "true" : "false");
-    }
-    if (elTabDiff) {
-      elTabDiff.classList.toggle("active", activeTab === "diff");
-      elTabDiff.setAttribute("aria-selected", activeTab === "diff" ? "true" : "false");
-    }
-    if (elPaneFeed) elPaneFeed.hidden = activeTab !== "feed";
-    if (elPaneBoard) elPaneBoard.hidden = activeTab !== "board";
-    if (elPaneDiff) elPaneDiff.hidden = activeTab !== "diff";
+    if (!area) return;
+    const worker = getAllWorkers().find((w) => w.id === area.id);
+    if (worker) keepFocus(() => area.update(worker, getSelectedDetail()));
   }
 
   function setSourceFilter(nextFilter) {
     if (!VALID_FILTERS.has(nextFilter)) return;
     activeSourceFilter = nextFilter;
     const filtered = getFilteredWorkers();
-    if (filtered.length > 0 && !filtered.some((w) => w.id === selectedId)) {
+    if (!hasNote() && filtered.length > 0 && !filtered.some((w) => w.id === selectedId)) {
       selectedId = filtered[0].id;
     }
     viewGeneration += 1;
     renderAll();
     requestSnapshot({ userInitiated: true });
+  }
+
+  function setConversationOnly(isOnly) {
+    isConversationOnly = isOnly;
+    chosenSwarmId = null;
+    const listed = getListedWorkers();
+    if (!listed.some((w) => w.id === selectedId)) selectedId = firstTarget(listed);
+    viewGeneration += 1;
+    renderAll();
+    requestSnapshot({ userInitiated: true });
+  }
+
+  function firstTarget(listed) {
+    if (hasNote()) return null;
+    const first = getFilteredWorkers()[0] || listed[0];
+    return first ? first.id : null;
   }
 
   function renderAll() {
@@ -2380,46 +3023,117 @@
     renderRoster();
     renderDetails();
     updateActionButtons();
+    fitArea();
   }
 
-  function applySnapshot(nextSnapshot, expectedGeneration) {
+  function hasWorkerIn(next, id) {
+    return Array.isArray(next.workers) && next.workers.some((worker) => worker && worker.id === id);
+  }
+
+  function hasNote() {
+    return elSteeringInput.value.trim() !== "";
+  }
+
+  function isHeldByUser() {
+    return hasNote() || (openId !== null && isOpenedByUser && Boolean(getSelectedWorker()));
+  }
+
+  function targetAfterNote() {
+    const listed = getListedWorkers();
+    if (hasNote() || listed.some((w) => w.id === selectedId)) return;
+    selectedId = firstTarget(listed);
+    viewGeneration += 1;
+    renderAll();
+  }
+
+  function askedOf(next) {
+    const asked = isRecord(next.asked) ? next.asked : {};
+    const id = nonEmptyText(asked.id);
+    return {
+      id: id && hasWorkerIn(next, id) ? id : null,
+      sourceFilter: VALID_FILTERS.has(asked.sourceFilter) ? asked.sourceFilter : null,
+      swarmId: nonEmptyText(asked.swarmId) && next.swarm?.id === asked.swarmId ? asked.swarmId : null,
+    };
+  }
+
+  function isNativeId(id) {
+    return String(id).startsWith("native:");
+  }
+
+  function addName(id, { workers }) {
+    if (id && workers.some((w) => w && w.id === id && w.inConversation === false)) namedIds.add(id);
+  }
+
+  function pruneNames(isOtherSwarm) {
+    for (const id of [...namedIds]) {
+      if (!hasWorkerIn(snapshot, id) || (isOtherSwarm && isNativeId(id))) namedIds.delete(id);
+    }
+  }
+
+  function applyToolResult(next) {
+    const asked = askedOf(next);
+    const isHeld = isHeldByUser();
+    const isLate = Date.parse(next.generatedAt) < Date.parse(snapshot?.generatedAt);
+    const shown = isLate ? snapshot : next;
+    const isOtherWorker = isNativeId(asked.id) && shown.swarm?.id !== next.swarm?.id;
+    const askedId = !isOtherWorker && hasWorkerIn(shown, asked.id) ? asked.id : null;
+    const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== shown.swarm?.id;
+    const isTargetGone = selectedId !== null && !hasWorkerIn(shown, selectedId);
+    const isShown = !isHeld || (!isTargetGone && !isOtherSwarm);
+    if (!isHeld) {
+      activeSourceFilter = asked.sourceFilter || activeSourceFilter;
+      if (asked.swarmId) activeSwarmId = chosenSwarmId = asked.swarmId;
+    }
+    viewGeneration += 1;
+    if (isShown) applySnapshot(shown, viewGeneration, askedId);
+    else if (!isOtherSwarm || !isNativeId(askedId)) addName(askedId, shown);
+    if (!isShown || isLate || snapshotInFlight) requestSnapshot({ userInitiated: true });
+  }
+
+  function applySnapshot(nextSnapshot, expectedGeneration, askedId = null) {
     if (!nextSnapshot || typeof nextSnapshot !== "object") return;
     if (expectedGeneration !== undefined && expectedGeneration !== viewGeneration) return;
+    const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== nextSnapshot.swarm?.id;
+    const isFirst = snapshot === null;
+    if (isOtherSwarm && isNativeId(openId)) openId = null;
+    if (isOtherSwarm && isNativeId(selectedId)) selectedId = null;
     snapshot = nextSnapshot.feed ? withWorkersView(nextSnapshot) : nextSnapshot;
-    const workers = getAllWorkers();
+    pruneNames(isOtherSwarm);
     if (snapshot.swarm && Array.isArray(snapshot.swarm.availableSwarms)) {
       if (activeSwarmId && !snapshot.swarm.availableSwarms.some((s) => s && s.id === activeSwarmId)) {
         activeSwarmId = snapshot.swarm.id || null;
       }
     }
-    const incomingSelectedId = snapshot.selectedId || getSelectedIdFromDetail(snapshot.selected);
-    if (incomingSelectedId && workers.some((w) => w.id === incomingSelectedId)) {
-      selectedId = incomingSelectedId;
-    } else if (!selectedId || !workers.some((w) => w.id === selectedId)) {
-      const visible = getFilteredWorkers();
-      const first = visible[0] || workers[0] || null;
-      selectedId = first ? first.id : null;
+    if (chosenSwarmId !== null && snapshot.swarm?.id === chosenSwarmId) {
+      chosenSwarmId = null;
+      if (getAllWorkers().some((w) => getWorkerSource(w) === "native" && w.inConversation === false)) isConversationOnly = false;
     }
+    addName(askedId, snapshot);
+    const isOpening = askedId !== null && !isHeldByUser();
+    if (isOpening) {
+      openId = askedId;
+      isOpenedByUser = false;
+      if (!getFilteredWorkers().some((w) => w.id === openId)) activeSourceFilter = "all";
+    }
+    const workers = getListedWorkers();
+    if (!workers.some((w) => w.id === openId)) openId = null;
+    const targetId = openId || (isFirst ? snapshot.selectedId || getSelectedIdFromDetail(snapshot.selected) : selectedId);
+    selectedId = workers.some((w) => w.id === targetId) ? targetId : firstTarget(workers);
     if (activeView === "swarm") renderTelemetry();
     else renderAll();
+    if (isOpening && activeView === "workers") revealCard(openId, 0);
     for (const listen of snapshotListeners) listen(snapshot);
   }
 
   function withWorkersView(next) {
-    const swarm = next.swarm && {
-      ...next.swarm,
-      boardMessages: next.feed.posts
-        .filter((post) => post.source === "native")
-        .slice(-MAX_BOARD_MESSAGES)
-        .map((post) => ({ seq: post.seq, agent: post.from.slice("native:".length), text: post.text, time: post.at || "" })),
-    };
     const isSameSwarm = snapshot?.swarm?.id === next.swarm?.id;
     const isNative = getSelectedIdFromDetail(snapshot?.selected)?.startsWith("native:");
-    return { ...next, swarm, selected: (isSameSwarm || !isNative) && snapshot ? snapshot.selected : null };
+    return { ...next, selected: (isSameSwarm || !isNative) && snapshot ? snapshot.selected : null };
   }
 
   function setSwarm(id) {
     activeSwarmId = id || null;
+    chosenSwarmId = activeSwarmId;
     viewGeneration += 1;
     requestSnapshot({ userInitiated: true });
   }
@@ -2518,6 +3232,7 @@
     const sent = await runWorkerAction("send", { message: note });
     sendInFlight = false;
     if (sent && elSteeringInput.value === typed) elSteeringInput.value = "";
+    targetAfterNote();
     updateActionButtons();
   }
 
@@ -2618,37 +3333,9 @@
       return;
     }
 
-    if (msg.method === "ui/notifications/tool-input") {
-      const args = msg.params && msg.params.arguments;
-      if (args && typeof args === "object") {
-        let changed = false;
-        if (typeof args.selectedId === "string" && args.selectedId) {
-          selectedId = args.selectedId;
-          changed = true;
-        } else if (typeof args.id === "string" && args.id) {
-          selectedId = args.id;
-          changed = true;
-        }
-        if (typeof args.sourceFilter === "string" && VALID_FILTERS.has(args.sourceFilter)) {
-          activeSourceFilter = args.sourceFilter;
-          changed = true;
-        }
-        if (typeof args.swarmId === "string" && args.swarmId) {
-          activeSwarmId = args.swarmId;
-          changed = true;
-        }
-        if (changed) {
-          viewGeneration += 1;
-        }
-      }
-      return;
-    }
-
     if (msg.method === "ui/notifications/tool-result") {
       const params = msg.params;
-      if (params && params.structuredContent) {
-        applySnapshot(params.structuredContent);
-      }
+      if (params && params.structuredContent && params.isError !== true) applyToolResult(params.structuredContent);
     }
   }
 
@@ -2656,17 +3343,22 @@
   if (elFilterNative) elFilterNative.addEventListener("click", () => setSourceFilter("native"));
   if (elFilterDeepSeek) elFilterDeepSeek.addEventListener("click", () => setSourceFilter("deepseek"));
   if (elFilterReviewer) elFilterReviewer.addEventListener("click", () => setSourceFilter("reviewer"));
+  elThisConversation.addEventListener("click", () => setConversationOnly(true));
+  elAllConversations.addEventListener("click", () => setConversationOnly(false));
   if (elSwarmSelect) {
     elSwarmSelect.addEventListener("change", () => setSwarm(elSwarmSelect.value));
   }
-  if (elTabFeed) elTabFeed.addEventListener("click", () => setActiveTab("feed"));
-  if (elTabBoard) elTabBoard.addEventListener("click", () => setActiveTab("board"));
-  if (elTabDiff) elTabDiff.addEventListener("click", () => setActiveTab("diff"));
   if (elBtnRefresh) elBtnRefresh.addEventListener("click", () => requestSnapshot());
   if (elTogglePoll) elTogglePoll.addEventListener("change", () => syncPolling());
   if (elBtnCancel) elBtnCancel.addEventListener("click", () => runWorkerAction("cancel"));
   if (elBtnStop) elBtnStop.addEventListener("click", () => runWorkerAction("stop"));
   if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
+  if (elSteeringInput) {
+    elSteeringInput.addEventListener("input", () => {
+      targetAfterNote();
+      updateActionButtons();
+    });
+  }
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
   for (const name of VIEWS) {
@@ -2675,6 +3367,12 @@
 
   document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("message", handleIncomingMessage);
+  window.onresize = fitArea;
+  window.onscroll = noteCardView;
+  if (barSizes) {
+    barSizes.observe(elTopBars);
+    barSizes.observe(elActionBar);
+  }
 
   const hostAnswered = rpcRequest("ui/initialize", {
     protocolVersion: PROTOCOL_VERSION,
@@ -2716,6 +3414,7 @@
     canMessageChat,
     messageChat,
     setText: setAnswerText,
+    dom: { el, put, arrange, keepFocus },
   };
 })();
 </script>

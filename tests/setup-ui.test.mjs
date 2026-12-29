@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { parseOnboardingInput } from "../scripts/broker/onboarding.mjs";
 import { buildPanelHtml } from "../scripts/workers/panel-html.mjs";
 import { PANEL_PATH, bootPanelSandbox } from "./helpers/mock-dom.mjs";
 
@@ -401,7 +402,7 @@ test("a second run knows a plan review with the steps of the code review, and th
   const chain = [{ provider: "claude", model: null, effort: "medium" }];
   const settings = {
     ...DONE,
-    reviewRouting: { ...DONE.reviewRouting, fallbackChain: [{ provider: "claude", model: null, effort: "high" }] },
+    reviewRouting: { ...DONE.reviewRouting, fallbackChain: chain },
     planReview: { ...DONE.planReview, fallbackChain: chain },
   };
   const panel = await startFound({ settings });
@@ -413,6 +414,72 @@ test("a second run knows a plan review with the steps of the code review, and th
   await save(panel);
   assert.deepEqual(lastPatch(panel).planReview.fallbackChain, FRESH.reviewRouting.fallbackChain);
 });
+
+test("a plan review is the same only with the exact steps of the code review, and a saved effort never changes in silence", async () => {
+  const claude = (effort) => [{ provider: "claude", model: null, effort }];
+  for (const [effort, expected] of [["high", /The same steps as the code review/], ["medium", /Claude Code medium/], ["low", /Claude Code low/]]) {
+    const settings = {
+      ...DONE,
+      reviewRouting: { ...DONE.reviewRouting, fallbackChain: claude("high") },
+      planReview: { ...DONE.planReview, fallbackChain: claude(effort) },
+    };
+    const panel = await startFound({ settings });
+    for (let i = 0; i < 9; i += 1) press(panel, "Next");
+    assert.match(rowText(panel, "plan"), expected);
+    await save(panel);
+    assert.deepEqual(lastPatch(panel).planReview.fallbackChain, claude(effort));
+  }
+});
+
+const CLAUDE_FIRST = "Claude Code or Codex, then Gemini Neon in Antigravity";
+const effortCards = (panel) => {
+  const group = rootOf(panel).querySelectorAll("fieldset").find((node) => node.querySelector("legend").textContent === "Effort of Claude Code");
+  return group?.querySelectorAll("label").map((node) => node.textContent);
+};
+
+test("the effort of Claude Code is offered with medium as the default, and not for Codex", async () => {
+  const panel = await startFound();
+  await toReview(panel);
+  onStep(panel, "Code review");
+  pick(panel, CLAUDE_FIRST);
+  assert.equal(effortCards(panel), undefined, "no program is chosen yet");
+  pick(panel, "Claude Code");
+  assert.deepEqual(effortCards(panel), ["low", "medium (default)", "high", "xhigh", "max"]);
+  assert.equal(option(panel, "medium (default)").checked, true);
+  pick(panel, "Codex");
+  assert.equal(effortCards(panel), undefined);
+  assert.match(textOf(panel), /Effort of Codex/);
+});
+
+for (const [name, chosen, effort] of [["the default effort", null, "medium"], ["another effort", "max", "max"]]) {
+  test(`${name} of Claude Code is kept, shown and saved for the code and the plans`, async () => {
+    const panel = await startFound();
+    await toReview(panel);
+    pick(panel, CLAUDE_FIRST);
+    pick(panel, "Claude Code");
+    if (chosen) pick(panel, chosen);
+    const listed = new RegExp(`Claude Code ${effort}Antigravity`);
+    assert.match(textOf(panel), listed);
+    press(panel, "Next");
+    press(panel, "Back");
+    assert.equal(option(panel, chosen ?? "medium (default)").checked, true);
+    assert.match(textOf(panel), listed);
+    press(panel, "Next");
+    assert.doesNotMatch(textOf(panel), /medium effort/);
+    pick(panel, "The same steps as the code review");
+    assert.match(textOf(panel), listed);
+    press(panel, "Next");
+    answer(panel, "/boost and /teamwork", "No");
+    answer(panel, "Update alerts", "No");
+    assert.match(rowText(panel, "review"), new RegExp(`Claude Code ${effort}, then`));
+    await save(panel);
+    const chain = [{ provider: "claude", model: null, effort }, ...FRESH.reviewRouting.fallbackChain];
+    const patch = lastPatch(panel);
+    assert.deepEqual(patch.reviewRouting.fallbackChain, chain);
+    assert.deepEqual(patch.planReview.fallbackChain, chain);
+    assert.doesNotThrow(() => parseOnboardingInput(JSON.stringify(patch)));
+  });
+}
 
 test("the total counts only the steps that apply, and changes with the answer", async () => {
   const panel = await startFound();
