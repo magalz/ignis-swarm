@@ -323,7 +323,7 @@
     }
 
     function planSteps() {
-      if (answers.plan.kind === "same") return reviewSteps().map((step) => ({ ...step }));
+      if (answers.plan.kind === "same") return reviewSteps();
       return answers.plan.kind === "own" ? answers.plan.own : null;
     }
 
