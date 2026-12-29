@@ -86,6 +86,52 @@
   flex: 0 0 auto;
 }
 
+.swarm-plan {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.swarm-plan summary {
+  width: fit-content;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.swarm-plan summary:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: 1px;
+}
+
+.swarm-plan-body {
+  max-height: 40vh;
+  margin-top: 6px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.swarm-plan-goal {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}
+
+.swarm-plan-threads {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.swarm-plan-threads strong {
+  color: var(--text-primary);
+}
+
+.swarm-plan-members {
+  color: var(--text-tertiary);
+}
+
 .swarm-tools {
   display: flex;
   flex-wrap: wrap;

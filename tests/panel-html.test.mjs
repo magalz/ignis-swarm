@@ -49,3 +49,8 @@ test("the real panel is one page without marks, outside addresses or HTML writer
   assert.doesNotMatch(html, /ignis:styles|ignis:scripts|__IGNIS_PANEL_TOKEN__/);
   assert.doesNotMatch(html, /https?:\/\/|innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new\s+Function/);
 });
+
+test("the page has no details area beside the list of workers", () => {
+  const html = buildPanelHtml({ htmlPath: PANEL_PATH, token: "tok" });
+  assert.doesNotMatch(html, /detail-panel|"pane-board"|"tab-board"|Swarm Board|boardMessages/);
+});
