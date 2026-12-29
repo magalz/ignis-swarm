@@ -898,3 +898,33 @@ describe("the board tools marked as read-only", () => {
     });
   }
 });
+
+describe("the conversation of native workers and reviewers", () => {
+  it("a native swarm belongs to the conversation of its id, and a reviewer to none that is known", async () => {
+    const root = makeTempDir();
+    try {
+      const brainDir = path.join(root, "brain");
+      const dataDir = path.join(root, "data");
+      createFakeNativeSwarm(brainDir, "conv-native-1", { members: { worker1: { role: "worker", phase: "WORKING" } } });
+      createReviewRunRecorder({
+        dataDir,
+        role: "blind",
+        chain: [{ provider: "claude", model: "claude-sonnet-4-6", effort: "high" }],
+        runnerPid: process.pid,
+      }).stepStart(0, { provider: "claude", model: "claude-sonnet-4-6", effort: "high" });
+      const boardAggregator = new BoardAggregator({ workerPool: createFakeWorkerPool({ workers: [{ id: "w1", state: "waiting" }] }), home: root, dataDir, brainDir, env: {} });
+      const seen = async (id) => {
+        const meta = id === null ? undefined : { "antigravity.google/conversation_id": id };
+        const { structuredContent } = await handleWorkerToolCall(null, "worker_board", { selectedId: "native:worker1" }, { boardAggregator, meta });
+        const bySource = Object.fromEntries(structuredContent.workers.map((w) => [w.source, w.inConversation]));
+        assert.equal(structuredContent.selected.worker.inConversation, bySource.native);
+        return bySource;
+      };
+      assert.deepEqual(await seen("conv-native-1"), { deepseek: null, native: true, reviewer: null });
+      assert.deepEqual(await seen("conv-other"), { deepseek: null, native: false, reviewer: null });
+      assert.deepEqual(await seen(null), { deepseek: null, native: null, reviewer: null });
+    } finally {
+      removeTree(root);
+    }
+  });
+});

@@ -2842,3 +2842,82 @@ describe("WorkerPool snapshot diff cache", () => {
     await h.pool.shutdown();
   }));
 });
+
+describe("the conversation that started a worker", () => {
+  const ID = "antigravity.google/conversation_id";
+  const ROOT_ID = "antigravity.google/root_conversation_id";
+  const FIRST = "conv-first-1111";
+  const SECOND = "conv_second_2222";
+  const SUB = "conv-sub-3333";
+
+  function makeCaller(tmp) {
+    const h = makePoolHarness(tmp);
+    const boardAggregator = new BoardAggregator({ workerPool: h.pool, home: tmp, dataDir: tmp, brainDir: path.join(tmp, "brain"), env: {} });
+    const answers = [];
+    const call = async (name, args, meta) => {
+      const res = await handleWorkerToolCall(h.pool, name, args, { boardAggregator, dataDir: tmp, meta });
+      answers.push(JSON.stringify(res));
+      return res.structuredContent;
+    };
+    const spawn = (id, meta, extra = {}) => call("worker_spawn", { id, task: "Work", cwd: tmp, isolation: "shared", ...extra }, meta);
+    const seen = async (meta, name = "worker_ui_snapshot") => {
+      const snap = await call(name, {}, meta);
+      return [snap.conversation, Object.fromEntries(snap.workers.map((w) => [w.id, w.inConversation]))];
+    };
+    return { ...h, call, spawn, seen, answers };
+  }
+
+  it("is compared with the conversation of each call that asks, and never leaves the broker", withDir(makeEnabledDir, async (tmp) => {
+    const { pool, call, spawn, seen, answers } = makeCaller(tmp);
+    const first = await spawn("w1", { [ID]: FIRST, [ROOT_ID]: FIRST });
+    assert.deepEqual([first.conversation, first.workers[0].inConversation], [true, true]);
+    await spawn("w2", { [ID]: SECOND });
+    await spawn("w3", undefined, { conversation: FIRST, _meta: { [ID]: FIRST } });
+
+    for (const name of ["worker_board", "worker_ui_snapshot"]) {
+      assert.deepEqual(await seen({ [ID]: FIRST }, name), [true, { w1: true, w2: false, w3: null }]);
+      assert.deepEqual(await seen({ [ID]: SECOND }, name), [true, { w1: false, w2: true, w3: null }]);
+      assert.deepEqual(await seen(undefined, name), [false, { w1: null, w2: null, w3: null }]);
+    }
+    const acted = await call("worker_ui_action", { action: "stop", id: "w3" }, { [ID]: SECOND });
+    assert.deepEqual([acted.conversation, acted.workers.map((w) => w.inConversation)], [true, [false, true, null]]);
+    await call("worker_status", { id: "w1" }, { [ID]: FIRST });
+    await call("worker_status", {}, { [ID]: FIRST });
+    await call("worker_wait", { ids: ["w1"] }, { [ID]: FIRST });
+    await call("worker_stop", { id: "w1" }, { [ID]: FIRST });
+    for (const answer of answers) {
+      for (const id of [FIRST, SECOND]) assert.equal(answer.includes(id), false);
+    }
+    await pool.shutdown();
+  }));
+
+  it("is the main conversation when a subagent starts the worker", withDir(makeEnabledDir, async (tmp) => {
+    const { pool, spawn, seen } = makeCaller(tmp);
+    await spawn("w1", { [ID]: SUB, [ROOT_ID]: FIRST });
+    assert.deepEqual(await seen({ [ID]: FIRST }), [true, { w1: true }]);
+    assert.deepEqual(await seen({ [ID]: SUB }), [true, { w1: false }]);
+    assert.deepEqual(await seen({ [ID]: SUB, [ROOT_ID]: FIRST }), [true, { w1: true }]);
+    await pool.shutdown();
+  }));
+
+  it("counts as none when its id is malformed", withDir(makeEnabledDir, async (tmp) => {
+    const { pool, spawn, seen } = makeCaller(tmp);
+    const malformed = ["", " ", "a b", "../x", "a\n", "é", "x".repeat(129), 7, null, ["a"], { a: 1 }];
+    await spawn("w1", { [ID]: "a b" });
+    await spawn("w2", { [ID]: "x".repeat(128) });
+    for (const id of malformed) {
+      assert.deepEqual(await seen({ [ID]: id }), [false, { w1: null, w2: null }], JSON.stringify(id));
+    }
+    for (const meta of [null, "text", [], 5]) assert.equal((await seen(meta))[0], false);
+    assert.deepEqual(await seen({ [ID]: "x".repeat(128) }), [true, { w1: null, w2: true }]);
+    await pool.shutdown();
+  }));
+
+  it("is in the snapshot of the pool too, when there is no aggregator", withDir(makeEnabledDir, async (tmp) => {
+    const { pool, spawn } = makeCaller(tmp);
+    await spawn("w1", { [ID]: FIRST });
+    const { structuredContent } = await handleWorkerToolCall(pool, "worker_board", {}, { meta: { [ID]: SECOND } });
+    assert.deepEqual([structuredContent.conversation, structuredContent.workers[0].inConversation], [true, false]);
+    await pool.shutdown();
+  }));
+});
