@@ -52,5 +52,5 @@ test("the real panel is one page without marks, outside addresses or HTML writer
 
 test("the page has no details area beside the list of workers", () => {
   const html = buildPanelHtml({ htmlPath: PANEL_PATH, token: "tok" });
-  assert.doesNotMatch(html, /detail-panel|pane-board|tab-board|Swarm Board|boardMessages/);
+  assert.doesNotMatch(html, /detail-panel|"pane-board"|"tab-board"|Swarm Board|boardMessages/);
 });

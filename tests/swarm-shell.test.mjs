@@ -136,6 +136,7 @@ test("a poll that was asked before an action does not undo what the action answe
 
 test("while the Swarm tab is open, a poll leaves the hidden Workers tab alone, and it is right when it is opened", async () => {
   const panel = await openPanel();
+  panel.deliverFromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: makeSwarmSnapshot({ feed: undefined }) } });
   await panel.openSwarm();
   const roster = panel.byId.get("roster-list");
   const before = [...roster.children];
