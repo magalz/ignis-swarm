@@ -5,8 +5,8 @@
 <h1 align="center">Ignis Swarm (<code>ignis-swarm</code>)</h1>
 
 <p align="center">
-  <strong>Adaptive, contract-driven engineering workflow for Google Antigravity (<code>/plan</code>, <code>/swarm</code>, <code>/boost</code>, <code>/teamwork</code>, Solo).</strong><br/>
-  Zero external dependencies · Tested in CI on Linux, Windows and macOS · Node.js &ge; 22
+  <strong>See what your Google Antigravity <code>/swarm</code> is doing, and have the result reviewed before you trust it.</strong><br/>
+  A free plugin. No setup needed to start.
 </p>
 
 <p align="center">
@@ -15,27 +15,40 @@
   <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" width="78" height="20" />
   <img src="https://img.shields.io/badge/dependencies-zero-blue" alt="Zero Dependencies" width="118" height="20" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" width="78" height="20" /></a>
-  <a href="https://github.com/magalz/ignis-swarm/wiki"><img src="https://img.shields.io/badge/docs-GitHub%20Wiki-informational" alt="GitHub Wiki" width="110" height="20" /></a>
-  <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" width="134" height="20" /></a>
-  <a href="https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme"><img src="https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db" alt="M8ven Score" width="245" height="20" /></a>
-  <a href="https://github.com/hashgraph-online/hol-guard"><img src="https://img.shields.io/badge/HOL%20Guard-passing-00a67e" alt="HOL Guard Scanner" width="122" height="20" /></a>
-  <a href="https://hol.org/registry/plugins/magalz%2Fignis-swarm"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dmagalz%252Fignis-swarm%26metric%3Dverified" alt="HOL verified" width="97" height="20" /></a>
 </p>
 
----
+<p align="center">
+  <img src="assets/swarm-graph.gif" alt="Replay of a real swarm: four workers and a coordinator, with an arrow for each message they send" width="960" height="382" />
+</p>
 
-## Why Ignis Swarm?
+<p align="center"><em>The Graph tab, replaying a real run: three Gemini workers agree on their interfaces, then a Claude Code worker writes the docs.</em></p>
 
-Most multi-agent setups rely on verbose personas and hope the model remembers every rule across long sessions. **`ignis-swarm`** enforces engineering rigor through **structural mechanisms** instead:
+## Try It in Two Minutes
 
-- **Adaptive `/plan` with silent triage & early mode selection** — `/plan` classifies work into three archetypes (`Bootstrap`, `Build / Change`, `Investigate`) plus the `Split Gate`, picks `Solo`, `/swarm`, `/boost`, or `/teamwork` early, and offers an opt-in 1-pass plan review.
-- **Ephemeral `.ignis-swarm/` workspace state (`scripts/ignis-workspace.mjs`)** — Post-approval Phase 0.5 creates self-ignored `.ignis-swarm/active/` artifacts (`manifest.json`, `plan.md`, and for `/swarm` only, pre-baked `briefs/<task-id>.md`) in one atomic `prepare` step, enabling slim pointer-based `/compact` handoffs, automatic `SessionStart` resume detection, and clean archival on completion. The same machine-local, git-ignored folder holds `project.json` (project setup, fingerprint, trackers and backlog destination), `backlog.json` (local backlog) and, for a local brief, `project-brief.md`; the default brief is the committed `.agents/rules/ignis-project.md`.
-- **Outer-loop BDD + inner-loop TDD & cache-preserving escalation** — Every task starts with observable `Given / When / Then` criteria and a failing test first, while `/swarm` keeps the Coordinator at `medium` effort and escalates repeated gate failures to a fresh-context specialist.
-- **Auditable decision trails** — Technical choices (`docs/adr/ADR-NNN-*.md`) and business rules (`docs/bdr/BDR-NNN-*.md`) live in 1 file per decision with a lean `INDEX.md`, enforced by a deterministic `Stop` hook.
-- **Unbiased 3-lens final audit** — Configurable multi-step fallback chains (`claude`, `codex`, `agy`, and [worker provider](#worker-providers) steps; among Gemini models only Neon and Carbon) drive both the diff-only blind reviewer (`scripts/run-blind-review.mjs` / `@blind-edge-hunter`) and the independent acceptance auditor (`scripts/run-acceptance-review.mjs` / `@acceptance-auditor`), using hybrid `/swarm` handoffs (`--execution-context swarm`) in swarm sessions and headless `agy` CLI execution in standalone runs.
-- **Resilient local MCP broker (`ignis-swarm_broker`)** — Supervises `stdio` and Streamable HTTP MCP servers behind 4 compact meta-tools with auto-reconnect, per-workspace pooling, local-first/global-fallback config, and spill-to-file output truncation.
-- **Code intelligence, if you want it:** Agents can ask the language servers of your computer for definitions, uses and errors, through [mcpls or a server you already have](#code-intelligence). Each project names the servers it lacks; the plugin installs nothing by itself.
-- **One panel for the whole team:** The Ignis Workers panel shows native `/swarm` workers, optional plugin workers on [your own provider key or your Claude plan](#worker-providers) and external reviewers side by side. Its **Swarm** tab has a board, the members and a graph with a replay; its **Settings** tab holds the setup, one question per screen.
+You need Google Antigravity (the app or the `agy` CLI) and Node.js 22 or newer.
+
+```bash
+agy plugin install https://github.com/magalz/ignis-swarm
+```
+
+Open a new conversation in a repository with uncommitted changes and run:
+
+```text
+/ignis-review Review my uncommitted changes.
+```
+
+A separate reviewer, which starts with a clean context, reads your diff and reports what it finds. With no setup, it runs Gemini 4 Neon (High) on your Antigravity sign-in. Then run a `/swarm` and ask the agent to open the Ignis Workers panel.
+
+## What You Get
+
+- **A view of your swarm.** The board shows every post, the members list shows each worker and its model, and the graph replays who wrote to whom.
+- **Independent reviews.** One reviewer sees only the diff; another checks the result against what you asked for. You can give the reviews to another model, such as Claude or GPT.
+- **A plan before the code.** `/plan` sets the acceptance criteria and splits large work into tasks that do not touch the same files.
+- **Workers outside Antigravity, if you want them.** Use your own Claude plan, through the official `claude` CLI, or your own provider key. They are off by default. See [Worker providers](#worker-providers).
+
+<p align="center">
+  <img src="assets/swarm-members.png" alt="Members tab: a coordinator, three Gemini workers and one Claude Code worker, each with its model" width="960" height="384" />
+</p>
 
 ---
 
@@ -74,6 +87,21 @@ node <plugin-root>/scripts/ignis-update.mjs install
 ```
 
 When enabled, `SessionStart` checks for newer stable releases at most once every 24 hours via a bounded, rate-limit-free `HEAD` redirect check. When an update is available, the agent presents 4 choices at the end of its turn (**Install now**, **Remind me tomorrow**, **Skip this version**, or **Disable update alerts**). `install` stops the local broker daemon first, detects Antigravity Marketplace installs (`ignis-swarm@<source>`) or falls back to GitHub, refuses to overwrite symlinks and git checkouts with local work (a clean clone of this repository, which is what `agy plugin install` leaves, is fine), and requires explicit confirmation via `PreToolUse`. From v2.2.2 on, the update also works on Windows while Antigravity is open. To update from a version before v2.2.2, close Antigravity and run `agy plugin install https://github.com/magalz/ignis-swarm` once, from a terminal outside the plugin folder. Do the same if the folder is still locked. Set `IGNIS_DISABLE_UPDATE_CHECK=1` to suppress all checks regardless of config.
+
+---
+
+## How It Works
+
+Most multi-agent setups rely on verbose personas and hope the model remembers every rule across long sessions. **`ignis-swarm`** enforces engineering rigor through **structural mechanisms** instead:
+
+- **Adaptive `/plan` with silent triage & early mode selection** — `/plan` classifies work into three archetypes (`Bootstrap`, `Build / Change`, `Investigate`) plus the `Split Gate`, picks `Solo`, `/swarm`, `/boost`, or `/teamwork` early, and offers an opt-in 1-pass plan review.
+- **Ephemeral `.ignis-swarm/` workspace state (`scripts/ignis-workspace.mjs`)** — Post-approval Phase 0.5 creates self-ignored `.ignis-swarm/active/` artifacts (`manifest.json`, `plan.md`, and for `/swarm` only, pre-baked `briefs/<task-id>.md`) in one atomic `prepare` step, enabling slim pointer-based `/compact` handoffs, automatic `SessionStart` resume detection, and clean archival on completion. The same machine-local, git-ignored folder holds `project.json` (project setup, fingerprint, trackers and backlog destination), `backlog.json` (local backlog) and, for a local brief, `project-brief.md`; the default brief is the committed `.agents/rules/ignis-project.md`.
+- **Outer-loop BDD + inner-loop TDD & cache-preserving escalation** — Every task starts with observable `Given / When / Then` criteria and a failing test first, while `/swarm` keeps the Coordinator at `medium` effort and escalates repeated gate failures to a fresh-context specialist.
+- **Auditable decision trails** — Technical choices (`docs/adr/ADR-NNN-*.md`) and business rules (`docs/bdr/BDR-NNN-*.md`) live in 1 file per decision with a lean `INDEX.md`, enforced by a deterministic `Stop` hook.
+- **Unbiased 3-lens final audit** — Configurable multi-step fallback chains (`claude`, `codex`, `agy`, and [worker provider](#worker-providers) steps; among Gemini models only Neon and Carbon) drive both the diff-only blind reviewer (`scripts/run-blind-review.mjs` / `@blind-edge-hunter`) and the independent acceptance auditor (`scripts/run-acceptance-review.mjs` / `@acceptance-auditor`), using hybrid `/swarm` handoffs (`--execution-context swarm`) in swarm sessions and headless `agy` CLI execution in standalone runs.
+- **Resilient local MCP broker (`ignis-swarm_broker`)** — Supervises `stdio` and Streamable HTTP MCP servers behind 4 compact meta-tools with auto-reconnect, per-workspace pooling, local-first/global-fallback config, and spill-to-file output truncation.
+- **Code intelligence, if you want it:** Agents can ask the language servers of your computer for definitions, uses and errors, through [mcpls or a server you already have](#code-intelligence). Each project names the servers it lacks; the plugin installs nothing by itself.
+- **One panel for the whole team:** The Ignis Workers panel shows native `/swarm` workers, optional plugin workers on [your own provider key or your Claude plan](#worker-providers) and external reviewers side by side. Its **Swarm** tab has a board, the members and a graph with a replay; its **Settings** tab holds the setup, one question per screen.
 
 ---
 
@@ -379,6 +407,16 @@ node --test --test-timeout=180000 tests/doc-contracts.test.mjs
 - Architecture Decision Records: [docs/adr/INDEX.md](docs/adr/INDEX.md)
 - Support & Issue Reporting: [agyswarm.magalz.space](https://agyswarm.magalz.space)
 - Security Policy: [SECURITY.md](SECURITY.md) · Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
+
+## Support & External Listings
+
+<p>
+  <a href="https://github.com/magalz/ignis-swarm/wiki"><img src="https://img.shields.io/badge/docs-GitHub%20Wiki-informational" alt="GitHub Wiki" width="110" height="20" /></a>
+  <a href="https://agyswarm.magalz.space"><img src="https://img.shields.io/badge/support-Report%20Issue-red" alt="Support Portal" width="134" height="20" /></a>
+  <a href="https://m8ven.ai/mcp/magalz-ignis-swarm-xuu7dm?s=readme"><img src="https://m8ven.ai/badge/mcp/magalz-ignis-swarm-xuu7dm?v=04b8ffb245fa4157fb459c1e3fb650db" alt="M8ven Score" width="245" height="20" /></a>
+  <a href="https://github.com/hashgraph-online/hol-guard"><img src="https://img.shields.io/badge/HOL%20Guard-passing-00a67e" alt="HOL Guard Scanner" width="122" height="20" /></a>
+  <a href="https://hol.org/registry/plugins/magalz%2Fignis-swarm"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dmagalz%252Fignis-swarm%26metric%3Dverified" alt="HOL verified" width="97" height="20" /></a>
+</p>
 
 ## License
 
