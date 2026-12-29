@@ -974,7 +974,7 @@
     margin-bottom: 10px;
   }
 
-  .diff-file-btn {
+  .diff-file {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -984,10 +984,13 @@
     border: 1px solid var(--border-primary);
     border-radius: var(--radius-sm);
     padding: 5px 8px;
-    cursor: pointer;
     color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 11px;
+  }
+
+  .diff-file-btn {
+    cursor: pointer;
   }
 
   .diff-file-btn:hover {
@@ -1028,6 +1031,7 @@
     margin-bottom: 6px;
   }
 
+  .diff-removed,
   .diff-removal-help {
     font-size: 11px;
     color: var(--text-secondary);
@@ -2754,12 +2758,14 @@
     return [...parts, keep("removal-help", null, () => el("div", { className: "diff-removal-help", text: help })), retry];
   }
 
-  function diffFile(file, worker) {
-    const attrs = { type: "button", "data-diff-file": file.path };
-    return el("button", { className: "diff-file-btn", attrs, on: { click: () => openDiffFile(worker, file.path) } }, [
+  function diffFile(file, worker, isRemoved) {
+    const parts = [
       el("span", { className: "diff-status", text: file.status || "M" }),
       el("span", { className: "diff-path", text: file.path, attrs: { title: file.path } }),
-    ]);
+    ];
+    if (isRemoved) return el("div", { className: "diff-file" }, parts);
+    const attrs = { type: "button", "data-diff-file": file.path };
+    return el("button", { className: "diff-file diff-file-btn", attrs, on: { click: () => openDiffFile(worker, file.path) } }, parts);
   }
 
   function diffPatch(patch) {
@@ -2783,11 +2789,18 @@
     }
     const list = keep("files", null, () => el("div", { className: "diff-files" }));
     const { cwd, repoRoot } = worker;
-    const rows = files.map((file) => keep("file:" + String(file.path), [file, cwd, repoRoot], () => diffFile(file, worker)));
+    const isRemoved = diff.worktreeRemoved === true && !worker.worktreeError;
+    const rows = files.map((file) =>
+      keep("file:" + String(file.path), [file, cwd, repoRoot, isRemoved], () => diffFile(file, worker, isRemoved)),
+    );
     arrange(list, [...new Set(rows)]);
+    const changedFiles = String(files.length) + (files.length === 1 ? " file" : " files");
+    const removed =
+      "Working folder removed. " + (files.length > 0 ? "The worker had changed " + changedFiles + ". " : "") + "This is the last diff.";
     const truncated = "Diff preview truncated (" + String(diff.bytes || 0) + " bytes).";
     return [
       ...removal,
+      isRemoved && keep("removed", removed, () => el("div", { className: "diff-removed", text: removed })),
       files.length > 0 && list,
       diff.truncated && keep("truncated", truncated, () => el("div", { className: "diff-truncated", text: truncated })),
       nestedText && keep("nested", nestedText, () => el("div", { className: "diff-nested-repos", text: nestedText })),
