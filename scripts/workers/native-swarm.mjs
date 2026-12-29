@@ -813,7 +813,8 @@ function discoverAllCandidates(brainDirs, secrets) {
     return a.id.localeCompare(b.id);
   });
 
-  return candidates;
+  const listed = new Set();
+  return candidates.filter(({ id }) => !listed.has(id) && listed.add(id));
 }
 
 function selectActiveCandidate(candidates, { swarmId, cwd, platform }) {

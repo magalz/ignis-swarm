@@ -39,7 +39,7 @@ Parse the JSON output before asking any questions. Do **not** print raw secrets 
 
 ### Damaged `onboarding.json`
 
-When `--probe`, `--get` or a save fails because `onboarding.json` cannot be loaded (invalid JSON, not an object, or an invalid value such as `tracker.kind`), show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. Never reset without the user's answer. After either choice, run `--probe` again and continue.
+When `--probe`, `--get` or a save fails because `onboarding.json` cannot be loaded (invalid JSON or an invalid value), show the error and the file path (`~/.ignis-broker/onboarding.json` unless `IGNIS_BROKER_DATA` or `IGNIS_BROKER_HOME` moves it). Ask the user to choose between correcting the file by hand and `node "<broker-cli>" onboarding --reset`, which discards every saved choice. For an access or file-type error `--reset` fails too: the user fixes the path first. Never reset without the user's answer. After either choice, run `--probe` again and continue.
 
 ### Trust step (only when `localBrokerConfig` is not null and `trusted` is false)
 
@@ -91,7 +91,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    - Options:
      - `"Yes — my plan includes /boost and /teamwork"` → `executionModes.paidPlan: true`: `/plan` includes `/boost` and `/teamwork` whenever they fit the task
      - `"No — my plan does not include /boost and /teamwork"` → `executionModes.paidPlan: false`: `/plan` lists them as not available on your plan and never recommends them
-     - `"Not sure / skip"` → `executionModes.paidPlan: null`: `/plan` includes them tagged `(Paid plan)`, says the plan tier is not recorded, and offers to record it
+     - `"Not sure / skip"` → `executionModes.paidPlan: null`: `/plan` includes them tagged `(Paid plan)` and points to `/ignis-onboarding`
 
 5. **Q5 — Phase 0 Plan Review (`is_multi_select: false`)**
    - Question: *"Enable opt-in Phase 0 pre-proposal plan review before presenting a `/plan` for approval?"* (neutrally explain that Phase 0 plan review uses `planReview.effort: "medium"` for balanced pre-proposal checks, accepts `low`, `medium`, `high`, `xhigh`, or `max`, and accepts only Neon and Carbon among Gemini models; when a Carbon model was probed, offer it through Q8 and show the Carbon cost notice from Q3)

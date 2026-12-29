@@ -19,6 +19,7 @@ The desktop app of Antigravity keeps its conversations in `~/.gemini/antigravity
 - The panel reads both folders and treats their swarms as one list. The choice of the shown swarm is unchanged: the named one, else one of this project among the newest, else the newest.
 - Each swarm is read, and checked for links that lead out, against the folder where it was found.
 - A folder that is missing or cannot be read is skipped.
+- A swarm id that is in both folders is listed once, as its newest copy.
 - `IGNIS_SWARM_BRAIN_DIR` still names the only folder to read.
 
 ## Rejected
