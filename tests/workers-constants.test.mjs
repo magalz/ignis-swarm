@@ -718,19 +718,19 @@ describe("validateSwarmId, validateReviewRunId, and validateSourceFilter", () =>
 
 describe("normalizeHostPath", () => {
   it("strips only a single leading slash before a Windows drive letter on win32", () => {
-    assert.equal(normalizeHostPath("/C:/Users/magal/worktree", "win32"), "C:/Users/magal/worktree");
-    assert.equal(normalizeHostPath("/c:\\Users\\magal\\worktree", "win32"), "c:\\Users\\magal\\worktree");
-    assert.equal(normalizeHostPath("//C:/Users/magal/worktree", "win32"), "//C:/Users/magal/worktree");
-    assert.equal(normalizeHostPath("C:/Users/magal/worktree", "win32"), "C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath("/C:/Users/user/worktree", "win32"), "C:/Users/user/worktree");
+    assert.equal(normalizeHostPath("/c:\\Users\\user\\worktree", "win32"), "c:\\Users\\user\\worktree");
+    assert.equal(normalizeHostPath("//C:/Users/user/worktree", "win32"), "//C:/Users/user/worktree");
+    assert.equal(normalizeHostPath("C:/Users/user/worktree", "win32"), "C:/Users/user/worktree");
     assert.equal(normalizeHostPath("/home/user/wt", "win32"), "/home/user/wt");
     assert.equal(normalizeHostPath("/C:", "win32"), "/C:");
   });
 
   it("leaves POSIX and non-win32 paths unchanged and handles non-strings", () => {
     assert.equal(normalizeHostPath("/home/user/wt", "linux"), "/home/user/wt");
-    assert.equal(normalizeHostPath("/C:/Users/magal/worktree", "linux"), "/C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath("/C:/Users/user/worktree", "linux"), "/C:/Users/user/worktree");
     assert.equal(normalizeHostPath("/Users/dev/repo", "darwin"), "/Users/dev/repo");
-    assert.equal(normalizeHostPath("/C:/Users/magal/worktree", "darwin"), "/C:/Users/magal/worktree");
+    assert.equal(normalizeHostPath("/C:/Users/user/worktree", "darwin"), "/C:/Users/user/worktree");
     assert.equal(normalizeHostPath(null, "win32"), "");
     assert.equal(normalizeHostPath(undefined, "linux"), "");
   });

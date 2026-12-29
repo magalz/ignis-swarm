@@ -160,7 +160,7 @@ describe("readNativeSwarmSnapshot core metadata and normalization", () => {
               phase: "RUNNING",
               wake_mode: "working",
               workspace_mode: "share",
-              workspace: "/C:/Users/magal/worktrees/w1",
+              workspace: "/C:/Users/user/worktrees/w1",
               killed: false,
               model_display_name: "Gemini Pro",
             },
@@ -268,7 +268,7 @@ describe("readNativeSwarmSnapshot core metadata and normalization", () => {
       assert.equal(w1.source, "native");
       assert.equal(w1.model, "Gemini Pro");
       assert.equal(w1.state, "working");
-      assert.equal(w1.cwd, "C:/Users/magal/worktrees/w1");
+      assert.equal(w1.cwd, "C:/Users/user/worktrees/w1");
       assert.equal(w1.repoRoot, null);
       assert.equal(w1.threadId, "t-native-observer");
       assert.equal(w1.threadTitle, "Native Observer (***)");

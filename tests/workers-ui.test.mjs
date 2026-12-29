@@ -2302,11 +2302,11 @@ async function showToolLine({ rawInput, title = "Read", cwd = "/repo/.worktrees/
 }
 
 test("shows a Windows worktree path relative to the worktree, with the filename intact", async () => {
-  const worktree = "C:\\Users\\magal\\.ignis-broker\\worktrees\\31438ab3a5301bce\\w1";
+  const worktree = "C:\\Users\\user\\.ignis-broker\\worktrees\\31438ab3a5301bce\\w1";
   const { summary } = await showToolLine({
     rawInput: { file_path: worktree + "\\ui\\workers-panel.html" },
     cwd: worktree,
-    repoRoot: "C:\\Users\\magal\\repo",
+    repoRoot: "C:\\Users\\user\\repo",
   });
   assert.equal(summary.textContent, "Read ui/workers-panel.html");
   assert.equal(summary.title, worktree + "\\ui\\workers-panel.html");
