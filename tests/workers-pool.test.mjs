@@ -1990,7 +1990,7 @@ describe("WorkerPool worktree removal", () => {
   });
   const removal = { id: "w1", removeWorktree: true };
 
-  it("keeps the diff read just before the removal, reads nothing after it, and still refuses to apply", withDir(makeEnabledDir, async (tmp) => {
+  it("keeps the diff read just before the removal for a named worker, reads nothing after it, and still refuses to apply", withDir(makeEnabledDir, async (tmp) => {
     const h = makePoolHarness(tmp);
     await h.spawn("w1", { isolation: "worktree" });
     h.worktrees.nextDiff = diffOf("early.txt");
@@ -2008,7 +2008,7 @@ describe("WorkerPool worktree removal", () => {
     assert.equal(h.worktrees.diffed[0].maxBytes, MAX_DIFF_PREVIEW_BYTES);
     const kept = { ...last, worktreeRemoved: true };
     const [one, all, shown] = await diffViews(h);
-    assert.deepEqual([one, all], [kept, kept]);
+    assert.deepEqual([one, all], [kept, null]);
     assert.deepEqual(shown, capNestedRepos(kept));
     assert.ok(shown.nestedReposMore > 0);
     assert.equal(h.worktrees.diffed.length, 1);
@@ -2045,7 +2045,17 @@ describe("WorkerPool worktree removal", () => {
     h.worktrees.inUse = false;
     assert.equal((await h.pool.stop(removal)).worktreeRemoved, true);
     const kept = { ...diffOf("whole.txt"), worktreeRemoved: true };
-    assert.deepEqual(await diffViews(h), [kept, kept, kept]);
+    assert.deepEqual(await diffViews(h), [kept, null, kept]);
+    await h.pool.shutdown();
+  }));
+
+  it("keeps a diff that only names a new nested repository", withDir(makeEnabledDir, async (tmp) => {
+    const h = makePoolHarness(tmp);
+    await h.spawn("w1", { isolation: "worktree" });
+    const last = { files: [], stat: "", patch: "", truncated: false, bytes: 0, nestedRepos: ["sub/"] };
+    h.worktrees.nextDiff = last;
+    assert.equal((await h.pool.stop(removal)).worktreeRemoved, true);
+    assert.deepEqual((await h.pool.status({ id: "w1", includeDiff: true })).diff, { ...last, worktreeRemoved: true });
     await h.pool.shutdown();
   }));
 
