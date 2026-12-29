@@ -137,7 +137,7 @@ node <plugin-root>/scripts/ignis-project.mjs status --json
 
 | Step | Command you type | What happens |
 | :--- | :--- | :--- |
-| **1. Plan** | `/plan <feature or slice goal>` | Loads `ignis-plan` (Phase 0): silent three-archetype triage plus the `Split Gate`, early mode selection (`Solo`, `/swarm`, `/boost`, `/teamwork`), YAGNI gate, frozen contracts, optional 1-pass `run-plan-review.mjs`, and post-approval Phase 0.5 `.ignis-swarm/active/` creation via `ignis-workspace.mjs prepare`. |
+| **1. Plan** | `/plan <feature or slice goal>` | Loads `ignis-plan` (Phase 0): silent three-archetype triage plus the `Split Gate`, early mode selection (`Solo`, `/swarm`, `/boost`, `/teamwork`), YAGNI gate, frozen contracts, optional 1-pass `run-plan-review.mjs`, and post-approval Phase 0.5 `.ignis-swarm/active/` creation via `ignis-workspace.mjs prepare`. For a large request written without `/plan`, the agent suggests it in one sentence and waits; a small one goes straight to the work. |
 | **2. Compact** | Run `/compact` via the slash menu with the slim `Preserve: ...` pointer payload *(from Phase 0)* | Compacts the conversation cleanly while pointing to `.ignis-swarm/active/manifest.json`, real branch, `baseSha`, and tracker IDs. |
 | **3. Execute** | Run `/swarm` *(or `/boost`, `/teamwork`, or continue in `Solo`)* via the slash menu with the payload-only launch block | Executes the approved plan natively in the chosen mode. For `/swarm`, loads `ignis-swarm` to read pre-baked briefs from `.ignis-swarm/active/`, dispatch waves, verify each task, write ADRs/BDRs, refresh the project brief, run the 3-lens final audit, and archive `.ignis-swarm/active/`. |
 
