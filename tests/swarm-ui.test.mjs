@@ -406,6 +406,10 @@ test("the work of a member shows its Markdown as plain text, and the cut counts 
     snapshot: { ...base, workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: long }) : w)) },
   });
   assert.equal(textOf(memberRow(longPanel.members, "builder"), ".swarm-work"), "x ".repeat(80).trim());
+  const pathsPanel = await openSwarm({
+    snapshot: { ...base, workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: "src/*.js and tests/*.js, my__file__name" }) : w)) },
+  });
+  assert.equal(textOf(memberRow(pathsPanel.members, "builder"), ".swarm-work"), "src/*.js and tests/*.js, my__file__name");
 });
 
 test("every state has its group and its bee", async () => {
