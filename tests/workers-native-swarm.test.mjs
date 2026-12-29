@@ -1058,7 +1058,7 @@ describe("readNativeSwarmSnapshot in the folders of the desktop app and of the a
   it("shows the members, posts, tokens and title of a CLI swarm", () => {
     withHome(({ home, cli, read }) => {
       addSwarm(cli, CLI_SWARM, { member: "cli-worker", conversationId: CLI_WORKER });
-      writeTranscript(cli, CLI_WORKER, [{ usage: { input_tokens: 40, output_tokens: 2 } }]);
+      writeTranscript(cli, CLI_WORKER, [{ type: "PLANNER_RESPONSE", input_tokens: 40, output_tokens: 2 }]);
       const annotations = path.join(home, ".gemini", "antigravity-cli", "annotations");
       fs.mkdirSync(annotations, { recursive: true });
       fs.writeFileSync(path.join(annotations, `${CLI_SWARM}.pbtxt`), 'title:"From the CLI"\n');
