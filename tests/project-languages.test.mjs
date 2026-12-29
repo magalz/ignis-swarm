@@ -120,7 +120,7 @@ test("languages gives the status, the reason and the install command, and writes
     enabled: true,
     never: false,
     languages: [
-      { id: "python", label: "Python", status: "ready", path: "/tools/python", reason: null, install: null },
+      { id: "python", label: "Python", status: "ready", path: null, reason: null, install: null },
       { id: "go", label: "Go", status: "missing", path: null, reason: "gopls is not on PATH.", install: go },
       { id: "rust", label: "Rust", status: "broken", path: "/tools/rust", reason: "no component", install: rust },
     ],

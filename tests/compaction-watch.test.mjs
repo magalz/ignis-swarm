@@ -307,3 +307,28 @@ test("compaction-watch never prunes the state file of the current conversation",
   assert.equal(fs.existsSync(own), true);
   assert.ok(Date.now() - fs.statSync(own).mtimeMs < THIRTY_ONE_DAYS_MS, "current state file was rewritten, not left stale");
 });
+
+test("compaction-watch leaves old state files alone in a call that writes no state", (t) => {
+  const { iso, transcriptPath, statePath } = setup(t);
+  const stale = statePath("conv-stale-quiet");
+  fs.writeFileSync(stale, "{}");
+  backdate(stale, THIRTY_ONE_DAYS_MS);
+  fs.writeFileSync(transcriptPath, userInput() + pad(1, 10 * KB));
+  runHook({ conversationId: "conv-below", transcriptPath }, iso);
+  assert.equal(fs.existsSync(statePath("conv-below")), false);
+  assert.equal(fs.existsSync(stale), true);
+});
+
+test("compaction-watch still prompts when an old entry of that name cannot be removed", (t) => {
+  const { iso, transcriptPath, statePath } = setup(t);
+  const folder = statePath("conv-folder");
+  const stale = statePath("conv-stale-after");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "kept.txt"), "kept");
+  fs.writeFileSync(stale, "{}");
+  for (const entry of [folder, stale]) backdate(entry, THIRTY_ONE_DAYS_MS);
+  fs.writeFileSync(transcriptPath, userInput() + pad(1, 110 * KB));
+  assert.match(messageOf(runHook({ conversationId: "conv-prune-folder", transcriptPath }, iso)), PROMPT_TAG);
+  assert.equal(fs.existsSync(path.join(folder, "kept.txt")), true);
+  assert.equal(fs.existsSync(stale), false);
+});

@@ -241,7 +241,7 @@ test("the check tells ready, missing and broken languages apart, with a reason a
     stdout: report(ready("python"), failed("typescript", OLD_TSC_ERROR), failed("go", MISSING_ERROR, null), failed("cpp", HANG_ERROR)),
   });
   assert.deepEqual(await evaluate(pc, 'ci.checkLanguages(["python", "typescript", "go", "c", "cpp"])'), [
-    { id: "python", label: "Python", status: "ready", path: "/tools/python", reason: null, install: null },
+    { id: "python", label: "Python", status: "ready", path: null, reason: null, install: null },
     { id: "typescript", label: "TypeScript", status: "broken", path: "/tools/typescript", reason: "Unknown compiler option --lsp", install: installOf("typescript") },
     { id: "go", label: "Go", status: "missing", path: null, reason: "gopls is not on PATH.", install: installOf("go") },
     { id: "c", label: "C", status: "unknown", path: null, reason: "mcpls said nothing about this language.", install: installOf("c") },
