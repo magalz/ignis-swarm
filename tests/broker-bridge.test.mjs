@@ -302,17 +302,18 @@ test("e2e a relative data folder stays in the folder the bridge started in", { t
   const start = path.join(iso.dirs.root, "start");
   fs.mkdirSync(start);
   const env = { ...iso.env, IGNIS_BROKER_DATA: "relative-data" };
-  t.after(() => {
+  try {
+    const b = startBridge(t, env, start);
+    const params = { name: "broker_status", arguments: {} };
+    b.bridge.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params })}\n`);
+    assert.equal(await b.exited, 0);
+    assert.equal(fs.existsSync(path.join(start, "relative-data", "daemon.json")), true);
+    assert.equal(fs.existsSync(path.join(iso.dirs.home, "relative-data")), false);
+  } finally {
     for (const cwd of [start, iso.dirs.home]) {
       spawnSync(process.execPath, [BROKER_ENTRY, "stop"], { env, cwd, timeout: 15_000, windowsHide: true });
     }
-  });
-  const b = startBridge(t, env, start);
-  const params = { name: "broker_status", arguments: {} };
-  b.bridge.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params })}\n`);
-  assert.equal(await b.exited, 0);
-  assert.equal(fs.existsSync(path.join(start, "relative-data", "daemon.json")), true);
-  assert.equal(fs.existsSync(path.join(iso.dirs.home, "relative-data")), false);
+  }
 });
 
 test("an error of stdin rejects the bridge", () => {
