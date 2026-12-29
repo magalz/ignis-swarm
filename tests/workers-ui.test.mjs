@@ -2479,6 +2479,56 @@ test("the clicked header keeps its place on the screen when a card above it clos
   assert.equal(scrolled.length, 1);
 });
 
+async function bootMeasuredPanel({ top, height = 480, scrollY = 0 }) {
+  const scrolled = [];
+  const panel = await bootClosedPanel(makeUnifiedSnapshot(), { innerHeight: 800, scrollY, scrollBy: (...by) => scrolled.push(by) });
+  Object.defineProperty(panel.$("top-bars"), "offsetHeight", { value: 200 });
+  Object.defineProperty(panel.$("action-bar"), "offsetHeight", { value: 100 });
+  const card = cardOf(panel, "native:worker-w2");
+  Object.defineProperty(card, "offsetTop", { get: () => (typeof top === "function" ? top(panel) : top) });
+  Object.defineProperty(card, "offsetHeight", { get: () => (openCards(panel).includes("native:worker-w2") ? height : 80) });
+  return { ...panel, scrolled };
+}
+
+for (const [label, geometry, expected] of [
+  ["that fits does not scroll the page", { top: 220 }, []],
+  ["behind the bottom bar comes up just enough to be whole", { top: 600 }, [[0, 380]]],
+  ["on a scrolled page comes up just enough too", { top: 1600, scrollY: 1000 }, [[0, 380]]],
+  ["that is too tall for the page stops with its header below the top bars", { top: 600, height: 700 }, [[0, 400]]],
+  ["with its header partly under the top bars comes down", { top: 1150, scrollY: 1000 }, [[0, -50]]],
+  [
+    "that fits after another card above it closed keeps its header in place",
+    { top: (panel) => (openCards(panel).includes("w-ds-1") ? 900 : 420), scrollY: 600, height: 300 },
+    [[0, -480]],
+  ],
+]) {
+  test("a card " + label, async () => {
+    const panel = await bootMeasuredPanel(geometry);
+    if (typeof geometry.top === "function") headOf(panel, "w-ds-1").click();
+    panel.scrolled.length = 0;
+    headOf(panel, "native:worker-w2").click();
+    assert.deepEqual(panel.scrolled, expected);
+    panel.scrolled.length = 0;
+    headOf(panel, "native:worker-w2").click();
+    assert.deepEqual(panel.scrolled, [], "closing it does not scroll");
+  });
+}
+
+test("a card that a tool call opens comes into view once, and a poll does not scroll the page", async () => {
+  const panel = await bootMeasuredPanel({ top: 600 });
+  nameWorker(panel, "native:worker-w2");
+  showSnapshot(panel, detailOf("native:worker-w2"));
+  assert.deepEqual(panel.scrolled, [[0, 380]]);
+  await panel.poll(detailOf("native:worker-w2", [messageEvent(1, "more")]));
+  assert.equal(panel.scrolled.length, 1);
+});
+
+test("an open card has its full height from the start, so its feed does not grow behind the bottom bar", () => {
+  const rules = [...fs.readFileSync(PANEL_PATH, "utf8").matchAll(/\.worker-area-body \{([^}]*)\}/g)].map((match) => match[1]);
+  assert.equal(rules.length, 2);
+  for (const rule of rules) assert.match(rule, /^\s*height: |;\s*height: /);
+});
+
 test("a poll keeps the cards, the open tab, the scroll position, the focus and the rows that did not change", async () => {
   const panel = await bootClosedPanel();
   headOf(panel, "w-ds-1").click();
@@ -2603,6 +2653,33 @@ test("the words of another sender have its name, and the words of the worker hav
   const labels = rows.map((row) => row.querySelectorAll(".event-label").filter((label) => !label.hidden).map((label) => label.textContent));
   assert.deepEqual(labels, [["coordinator"], []]);
   assert.deepEqual(rows.map((row) => row.querySelector(".event-ts").textContent), ["15:31:15", "15:32:15"]);
+});
+
+const thoughtEvent = (id, text) => messageEvent(id, text, { type: "thought" });
+const labelsOf = (rows) => rows.map((row) => row.querySelectorAll(".event-label").find((label) => !label.hidden)?.textContent ?? "");
+
+test("the thoughts are muted, and the first of each run says Thinking", async () => {
+  const { rows } = await showFeed([
+    thoughtEvent(1, "Where is it?"),
+    thoughtEvent(2, "In the parser."),
+    messageEvent(3, "It is in the parser."),
+    thoughtEvent(4, "Now the test."),
+  ]);
+  assert.deepEqual(labelsOf(rows()), ["Thinking", "", "", "Thinking"]);
+  assert.deepEqual(rows().map((row) => row.classList.contains("is-quiet")), [true, true, false, true]);
+  const rule = fs.readFileSync(PANEL_PATH, "utf8").match(/\.event-row\.is-quiet \.event-body \{([^}]*)\}/)[1];
+  assert.match(rule, /color: var\(--text-tertiary\)/);
+});
+
+test("the label moves to the next thought when the first of a run leaves the feed", async () => {
+  const thoughts = [1, 2, 3].map((id) => thoughtEvent(id, "thought " + id));
+  const panel = await showFeed(thoughts);
+  const kept = panel.rows().slice(1);
+  const next = makeSampleSnapshot();
+  next.selected.events = thoughts.slice(1);
+  showSnapshot(panel, next);
+  assert.deepEqual(panel.rows(), kept);
+  assert.deepEqual(labelsOf(kept), ["Thinking", ""]);
 });
 
 test("a failure and a refused permission stand out with a mark and with words", async () => {
@@ -2787,3 +2864,20 @@ test("the working folder itself is a dot, also with a slash at its end", async (
     assert.equal(summary.textContent, "Read .", file_path);
   }
 });
+
+for (const [title, file_path, expected] of [
+  ["File parser.js", "/repo/src/parser.js", "File src/parser.js"],
+  ["Read /repo/src/parser.js", "/repo/src/parser.js", "Read src/parser.js"],
+  ["Read src/parser.js", "/repo/src/parser.js", "Read src/parser.js"],
+  ["Edit `parser.js`", "/repo/src/parser.js", "Edit src/parser.js"],
+  ["Read C:\\repo\\a b\\x.mjs", "c:\\repo\\a b\\x.mjs", "Read c:/repo/a b/x.mjs"],
+  ["parser.js", "/repo/src/parser.js", "src/parser.js"],
+  ["Read myparser.js", "/repo/src/parser.js", "Read myparser.js src/parser.js"],
+  ["Read other/parser.js", "/repo/src/parser.js", "Read other/parser.js src/parser.js"],
+  ["List repo", "/repo/", "List repo ."],
+]) {
+  test("the line of a tool names its file once: " + title, async () => {
+    const { summary } = await showToolLine({ title, rawInput: { file_path }, cwd: "/repo" });
+    assert.equal(summary.textContent, expected);
+  });
+}
