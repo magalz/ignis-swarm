@@ -1948,7 +1948,7 @@
       elSelectedWorkerLabel.title = hasWorker ? String(worker.id) : "";
     }
     if (elSteeringInput) {
-      elSteeringInput.disabled = hasWorker ? !caps.send : !hasNote();
+      elSteeringInput.disabled = !caps.send && !hasNote();
       if (!hasWorker) {
         elSteeringInput.placeholder = "Select a worker to send it a note";
       } else if (caps.send) {
@@ -3349,7 +3349,12 @@
   if (elBtnCancel) elBtnCancel.addEventListener("click", () => runWorkerAction("cancel"));
   if (elBtnStop) elBtnStop.addEventListener("click", () => runWorkerAction("stop"));
   if (elBtnSend) elBtnSend.addEventListener("click", () => sendSteeringNote());
-  if (elSteeringInput) elSteeringInput.addEventListener("input", targetAfterNote);
+  if (elSteeringInput) {
+    elSteeringInput.addEventListener("input", () => {
+      targetAfterNote();
+      updateActionButtons();
+    });
+  }
   if (elBtnNotify) elBtnNotify.addEventListener("click", () => notifyCoordinator());
 
   for (const name of VIEWS) {
