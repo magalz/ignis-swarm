@@ -34,6 +34,18 @@ Please include:
 
 `ignis-swarm` bundles local lifecycle hooks, a localhost MCP broker daemon and a headless blind review runner. This section states what each protects, and where the protection stops.
 
+### What code scanners report
+Plugin registries scan the code and may show a risk level such as "elevated". Local hooks, a local MCP server and calls that start programs can each cause it, and this plugin has all three. The level is a reason to look; this is what those calls do.
+
+- **Programs it starts:**
+  - `node`, for its own scripts and the broker, and `git`.
+  - `agy`, for workers, reviews, updates and the list of models; `claude`, for workers, reviews and its list of models; `codex`, for reviews.
+  - The MCP servers and code-intelligence tools you set up, `memtrace` when you turn it on, and the checks you list for an acceptance review.
+  - `taskkill`, `ps` or `powershell`, to find or end a process of its own.
+- **How it starts them.** With a list of arguments and never with the `shell` option of Node.js. On macOS and Linux the session-start hook runs its checks through `/bin/sh` with a fixed script, and the command goes in as arguments, not as script text. On Windows some `.cmd` and `.bat` files need `cmd.exe`: see **Shim execution** below.
+- **What it writes.** Its data folder (`~/.ignis-broker` by default), which also holds the working copies of isolated workers; `.ignis-swarm/` in your project; the project brief, in `.agents/rules/` when you choose to share it; and temporary folders that it removes. Workers change files through `agy` or `claude`. When a worker's changes are applied, the plugin writes them to your project with `git apply`. Git also keeps records of the working copies, and may add an empty object, in the `.git` folder of the project.
+- **What it talks to.** Its own broker and worker gateway on `127.0.0.1`; the HTTP MCP servers you set up; the providers whose key you save or set in the environment; and GitHub for the version check, at session start only when you turn it on, or when `ignis-update.mjs check` is run. It has no telemetry. The programs that it starts make their own connections.
+
 ### Broker daemon
 - **Localhost only.** `ignis-broker` binds to `127.0.0.1` on an ephemeral port, authenticates every HTTP request with a per-run random Bearer token compared with `crypto.timingSafeEqual`, and caps request bodies at 16 MiB.
 - **Folder and file permissions.** On POSIX the broker data directory, `audit/` and `spill/` are created with mode `0700`, and the files it writes (`servers.json`, `.env`, `onboarding.json`, trust records, audit logs, spill files, daemon info, the panel token) are created with mode `0600` (an existing `servers.json` that you made wider keeps its mode); the data directory is tightened to `0700` if it was wider. On Windows these mode bits have no effect: the folders rely on the access control lists inherited from your user profile, so keep `~/.ignis-broker` inside it.
