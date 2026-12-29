@@ -897,24 +897,29 @@
   }
 
   .event-summary .event-path-prefix {
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    min-width: 4ch;
+    overflow: hidden;
     white-space: pre;
+    text-overflow: ellipsis;
   }
 
   .event-summary .event-path-dir {
-    flex: 0 1 auto;
+    flex: 0 100 auto;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
     direction: rtl;
     text-align: left;
-    unicode-bidi: plaintext;
   }
 
   .event-summary .event-path-file {
-    flex-shrink: 0;
+    flex: 0 0 auto;
+    max-width: calc(100% - 4ch);
+    overflow: hidden;
     white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .event-badge {
@@ -1563,18 +1568,22 @@
     return (isIncomplete ? "at least $" : "Est. $") + usd.toFixed(4);
   }
 
-  function planParts(worker, withResets) {
-    if (!worker || worker.billing !== "plan") return [];
-    const quota = worker.planQuota || {};
-    const limits = (quota.windows || []).map(({ name, used, resetsAt }) => {
+  function limitParts(windows, withResets) {
+    return (Array.isArray(windows) ? windows : []).filter(isRecord).map(({ name, used, resetsAt }) => {
       const reset = withResets && resetsAt ? new Date(resetsAt) : null;
       return (
-        (LIMIT_NAMES.get(name) ?? String(name).replace(/[\W_]+/g, " ").trim()) +
+        (LIMIT_NAMES.get(name) ?? String(name ?? "").replace(/[\W_]+/g, " ").trim()) +
         (Number.isFinite(used) ? " " + Math.max(0, Math.round(used * 100)) + "%" : "") +
         (reset && !Number.isNaN(reset.getTime()) ? ", resets " + reset.toLocaleString() : "")
       );
     });
-    return ["included in your plan", ...limits, quota.extraUsage ? "using extra usage, which your Claude account pays" : ""].filter(Boolean);
+  }
+
+  function planParts(worker, withResets) {
+    if (!worker || worker.billing !== "plan") return [];
+    const quota = worker.planQuota || {};
+    const extraUsage = quota.extraUsage ? "using extra usage, which your Claude account pays" : "";
+    return ["included in your plan", ...limitParts(quota.windows, withResets), extraUsage].filter(Boolean);
   }
 
   function formatDuration(ms) {
@@ -2215,25 +2224,14 @@
   const REVIEW_EVENTS = new Set(["step_start", "step_failed", "handoff", "finish", "cancel"]);
   const BADGE_TEXT = new Map([
     ["completed", "ok"],
-    ["ok", "ok"],
-    ["succeeded", "ok"],
-    ["success", "ok"],
-    ["failed", "failed"],
-    ["error", "failed"],
-    ["denied", "failed"],
-    ["rejected", "failed"],
-    ["cancelled", "cancelled"],
-    ["canceled", "cancelled"],
     ["in_progress", "running"],
-    ["running", "running"],
-    ["pending", "pending"],
   ]);
   const BADGE_KIND = new Map([
     ["ok", "success"],
+    ["passed", "success"],
     ["failed", "error"],
+    ["blocked", "error"],
     ["running", "running"],
-    ["pending", "muted"],
-    ["cancelled", "muted"],
   ]);
 
   function isRecord(value) {
@@ -2264,22 +2262,13 @@
     return { text, kind: BADGE_KIND.get(text) || "muted" };
   }
 
-  function permissionDecision(data) {
-    const raw = nonEmptyText(data.decision ?? data.outcome ?? data.status).toLowerCase();
-    if (["allow", "allowed", "approve", "approved", "accept", "accepted"].includes(raw)) return "allowed";
-    if (["deny", "denied", "reject", "rejected"].includes(raw)) return "denied";
-    if (data.allowed === true) return "allowed";
-    if (data.allowed === false) return "denied";
-    return "";
-  }
-
   function mergeToolPayloads(payloads) {
-    const merged = { title: "", kind: "", tool: "", path: "", status: "", locations: null, rawInput: null };
+    const merged = { title: "", kind: "", status: "", locations: null, rawInput: null };
     for (const payload of payloads) {
       if (!isRecord(payload)) continue;
       const status = nonEmptyText(payload.status);
       if (status) merged.status = status;
-      for (const field of ["title", "kind", "tool", "path"]) {
+      for (const field of ["title", "kind"]) {
         if (!merged[field]) merged[field] = nonEmptyText(payload[field]);
       }
       if (!merged.locations && Array.isArray(payload.locations) && payload.locations.length > 0) {
@@ -2312,7 +2301,7 @@
       if (inside && base.length > best.length) best = base;
     }
     if (best === "") return path;
-    return path.length === best.length ? "." : path.slice(best.length + 1);
+    return path.slice(best.length + 1) || ".";
   }
 
   function shortPath(relPath, max = 64) {
@@ -2335,7 +2324,7 @@
   function toolTarget(merged, worker) {
     const first = Array.isArray(merged.locations) && isRecord(merged.locations[0]) ? merged.locations[0] : {};
     const raw = merged.rawInput || {};
-    for (const candidate of [first.path, merged.path, raw.file_path, raw.path]) {
+    for (const candidate of [first.path, raw.file_path, raw.path]) {
       const target = nonEmptyText(candidate);
       if (target) return { path: target };
     }
@@ -2349,7 +2338,7 @@
   function describeTool(payload, updates, worker) {
     const updatePayloads = updates.map(eventPayload);
     const merged = mergeToolPayloads([payload, ...updatePayloads]);
-    const name = merged.title || merged.tool || merged.kind || "Tool";
+    const name = shortText(merged.title || merged.kind || "Tool", 60);
     const target = toolTarget(merged, worker);
     const described = {
       summary: name,
@@ -2369,58 +2358,32 @@
     return described;
   }
 
-  function planQuotaParts(data) {
-    const quota = isRecord(data.planQuota) ? data.planQuota : data;
-    const windows = Array.isArray(quota.windows)
-      ? quota.windows.filter((w) => isRecord(w) && Number.isFinite(Number(w.used)))
-      : [];
-    const parts = windows.map(
-      (w) =>
-        (LIMIT_NAMES.get(w.name) ?? String(w.name ?? "").replace(/[\W_]+/g, " ").trim()) +
-        " " +
-        String(Math.max(0, Math.round(Number(w.used) * 100))) +
-        "%"
-    );
-    if (quota.extraUsage) parts.push("extra usage");
-    return parts;
-  }
-
   function describeInfo(data) {
     if (data.event === "permission") {
-      const decision = permissionDecision(data);
+      const isDenied = data.decision === "deny";
       const kind = nonEmptyText(data.kind);
-      const reason = decision === "denied" ? nonEmptyText(data.reason) : "";
+      const reason = isDenied ? nonEmptyText(data.reason) : "";
       return {
-        summary: "Permission" + (kind ? ": " + kind : "") + (reason ? " · " + shortText(reason, 60) : ""),
-        badge: decision ? { text: decision, kind: decision === "allowed" ? "success" : "error" } : null,
+        summary: "Permission" + (kind ? ": " + kind : "") + withLabel(shortText(reason, 60)),
+        badge: isDenied ? { text: "denied", kind: "error" } : { text: "allowed", kind: "success" },
       };
     }
     if (data.event === "plan_quota") {
-      return { summary: ["Plan quota", ...planQuotaParts(data)].join(" · "), badge: null };
+      const extraUsage = data.extraUsage ? "extra usage" : "";
+      return { summary: ["Plan quota", ...limitParts(data.windows, false), extraUsage].filter(Boolean).join(" · "), badge: null };
+    }
+    if (data.event === "set_mode_rejected") {
+      return { summary: "Set mode rejected" + withLabel(nonEmptyText(data.message)), badge: statusBadge("failed") };
     }
     if (data.event === "cancel_requested") return { summary: "Cancel requested", badge: null };
-    const label = capitalize(String(data.event).replace(/_/g, " "));
-    const error = nonEmptyText(data.error);
-    if (error) return { summary: label + " · " + shortText(error, 60), badge: { text: "failed", kind: "error" } };
-    if (typeof data.code === "number") {
-      return {
-        summary: label,
-        badge: data.code === 0 ? { text: "ok", kind: "success" } : { text: "failed", kind: "error" },
-      };
-    }
-    return { summary: label, badge: statusBadge(data.status) };
+    if (data.event === "stopped") return { summary: "Stopped", badge: null };
+    return null;
   }
 
-  function describeUsage(data) {
-    const total = data.totalTokens ?? (isRecord(data.usage) ? data.usage.totalTokens : undefined);
-    const hasTotal = total !== undefined && total !== null && Number.isFinite(Number(total));
-    return { summary: hasTotal ? "Usage: " + formatNumber(total) + " tokens" : "Usage", badge: null };
-  }
-
-  function describeTurn(data) {
-    const turn = data.turn;
-    const hasTurn = (typeof turn === "number" || typeof turn === "string") && String(turn).trim() !== "";
-    return { summary: hasTurn ? "Turn " + String(turn) + " started" : "Turn started", badge: null };
+  function describeUsage({ inputTokens, outputTokens, totalTokens }) {
+    const hasParts = Number.isFinite(inputTokens) && Number.isFinite(outputTokens);
+    const parts = hasParts ? " (" + formatNumber(inputTokens) + " in, " + formatNumber(outputTokens) + " out)" : "";
+    return { summary: "Usage: " + formatNumber(totalTokens) + " tokens" + parts, badge: null };
   }
 
   function stepName(data) {
@@ -2436,39 +2399,29 @@
   }
 
   function describeReview(type, data) {
-    const label = reviewStepLabel(data);
-    if (type === "step_start") {
-      return { summary: stepName(data) + " started" + withLabel(label), badge: statusBadge("running") };
-    }
-    if (type === "step_failed") {
-      const reason = nonEmptyText(data.reason);
-      return {
-        summary: stepName(data) + " failed" + withLabel(label) + (reason ? " · " + shortText(reason, 60) : ""),
-        badge: statusBadge("failed"),
-      };
-    }
-    if (type === "handoff") {
-      const to = nonEmptyText(data.to) || label;
-      return { summary: "Handoff" + (to ? " to " + to : ""), badge: null };
-    }
+    const label = withLabel(reviewStepLabel(data));
+    const reason = withLabel(shortText(nonEmptyText(data.reason), 60));
+    if (type === "step_start") return { summary: stepName(data) + " started" + label, badge: statusBadge("running") };
+    if (type === "step_failed") return { summary: stepName(data) + " failed" + label + reason, badge: statusBadge("failed") };
+    if (type === "handoff") return { summary: stepName(data) + " handed over" + label + reason, badge: null };
     if (type === "finish") {
-      const verdict = nonEmptyText(data.verdict);
-      return { summary: "Review finished" + (verdict ? " · " + verdict : ""), badge: statusBadge(data.status) };
+      return { summary: "Review finished" + withLabel(nonEmptyText(data.verdict)) + reason, badge: statusBadge(data.state) };
     }
-    return { summary: "Review cancelled", badge: statusBadge("cancelled") };
+    return { summary: "Review cancelled" + reason, badge: statusBadge("cancelled") };
+  }
+
+  function describeUnknown(type, payload) {
+    const name = capitalize((nonEmptyText(payload?.event) || type || "event").replace(/_/g, " "));
+    return { summary: name + (payload ? withLabel(JSON.stringify(payload)) : ""), badge: null };
   }
 
   function describeEvent(evt, payload, updates, worker) {
     const type = String(evt.type || "");
-    if ((type === "tool_call" || type === "tool_update") && isRecord(payload)) return describeTool(payload, updates, worker);
-    if (type === "info" && isRecord(payload) && typeof payload.event === "string") return describeInfo(payload);
-    if (type === "usage" && isRecord(payload)) return describeUsage(payload);
-    if (type === "turn_started" && isRecord(payload)) return describeTurn(payload);
-    if (REVIEW_EVENTS.has(type) && isRecord(payload)) return describeReview(type, payload);
-    return {
-      summary: capitalize(String(type || evt.agent || "event").replace(/_/g, " ")),
-      badge: isRecord(payload) ? statusBadge(payload.status) : null,
-    };
+    const isKnown = isRecord(payload);
+    if (isKnown && (type === "tool_call" || type === "tool_update")) return describeTool(payload, updates, worker);
+    if (isKnown && type === "usage") return describeUsage(payload);
+    if (isKnown && REVIEW_EVENTS.has(type)) return describeReview(type, payload);
+    return (isKnown && type === "info" && describeInfo(payload)) || describeUnknown(type, payload);
   }
 
   function describeStructured(evt, payload, updates, worker) {
@@ -2501,7 +2454,7 @@
     if (!parts) return [document.createTextNode(shortText(summary, 120))];
     return [
       el("span", { className: "event-path-prefix", text: parts.prefix }),
-      el("span", { className: "event-path-dir", text: parts.dir }),
+      el("span", { className: "event-path-dir" }, [el("bdi", { text: parts.dir })]),
       el("span", { className: "event-path-file", text: parts.file }),
     ];
   }
