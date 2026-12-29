@@ -303,6 +303,16 @@
     text-overflow: ellipsis;
   }
 
+  .totals-note {
+    grid-column: 1 / -1;
+    font-size: 10px;
+    color: var(--text-secondary);
+  }
+
+  .totals-note[hidden] {
+    display: none;
+  }
+
   .status-banner {
     margin: 8px 12px 0;
     padding: 6px 10px;
@@ -539,6 +549,14 @@
     flex-wrap: wrap;
   }
 
+  #conversation-switch {
+    margin-right: auto;
+  }
+
+  .filter-pills[hidden] {
+    display: none;
+  }
+
   .filter-pill {
     appearance: none;
     border: 1px solid var(--border-primary);
@@ -749,6 +767,11 @@
     font-size: 12px;
     padding: 12px 4px;
     text-align: center;
+  }
+
+  .empty-state .btn {
+    display: block;
+    margin: 8px auto 0;
   }
 
   #pane-feed {
@@ -1196,6 +1219,7 @@
         <div class="metric-value cost-est" id="metric-cost">Est. $0.0000</div>
         <div class="metric-sub" id="metric-cost-sub">Plugin workers only</div>
       </div>
+      <div class="totals-note" id="totals-note" hidden>Totals of all conversations</div>
     </div>
 
     <div class="filter-toolbar" id="filter-toolbar" data-view="workers">
@@ -1204,6 +1228,10 @@
         <button type="button" class="filter-pill" id="filter-native" data-source-filter="native">Native (0)</button>
         <button type="button" class="filter-pill" id="filter-deepseek" data-source-filter="deepseek">Plugin workers (0)</button>
         <button type="button" class="filter-pill" id="filter-reviewer" data-source-filter="reviewer">Reviewers (0)</button>
+      </div>
+      <div class="filter-pills" id="conversation-switch" role="group" aria-label="Filter by conversation" hidden>
+        <button type="button" class="filter-pill active" id="conversation-this" aria-pressed="true">This conversation</button>
+        <button type="button" class="filter-pill" id="conversation-all" aria-pressed="false">All conversations</button>
       </div>
       <select class="swarm-select" id="swarm-select" aria-label="Switch active swarm" hidden></select>
     </div>
@@ -1310,6 +1338,8 @@
   let cardCount = 0;
   const cards = new Map();
   let activeSourceFilter = "all";
+  let isConversationOnly = true;
+  const namedIds = new Set();
   let activeSwarmId = null;
   let snapshotInFlight = false;
   let viewGeneration = 0;
@@ -1334,6 +1364,10 @@
   const elFilterNative = document.getElementById("filter-native");
   const elFilterDeepSeek = document.getElementById("filter-deepseek");
   const elFilterReviewer = document.getElementById("filter-reviewer");
+  const elConversationSwitch = document.getElementById("conversation-switch");
+  const elThisConversation = document.getElementById("conversation-this");
+  const elAllConversations = document.getElementById("conversation-all");
+  const elTotalsNote = document.getElementById("totals-note");
   const elSwarmSelect = document.getElementById("swarm-select");
   const elStatusBanner = document.getElementById("status-banner");
   const elSnapshotUpdated = document.getElementById("snapshot-updated");
@@ -1417,6 +1451,7 @@
 
   function showView(view) {
     activeView = VIEWS.includes(view) ? view : "workers";
+    if (area && activeView !== "workers") area.leave();
     for (const part of document.querySelectorAll("[data-view]")) part.hidden = !part.dataset.view.split(" ").includes(activeView);
     for (const name of VIEWS) {
       const tab = document.getElementById("nav-" + name);
@@ -1510,6 +1545,16 @@
 
   function emptyState(text) {
     return el("div", { className: "empty-state", text });
+  }
+
+  const emptyConversation = el("div", { className: "empty-state" }, [
+    el("span", { text: "No workers in this conversation." }),
+    el("button", { className: "btn", text: "Show all", attrs: { type: "button" }, on: { click: showAllConversations } }),
+  ]);
+
+  function showAllConversations() {
+    setConversationOnly(false);
+    elAllConversations.focus();
   }
 
   function showStatus(text, isError) {
@@ -1822,8 +1867,14 @@
     return hasTwin ? name + " (" + String(worker.id) + ")" : name;
   }
 
-  function getFilteredWorkers() {
+  function getListedWorkers() {
     const all = getAllWorkers();
+    if (!isConversationOnly || !snapshot || snapshot.conversation !== true) return all;
+    return all.filter((w) => w.inConversation !== false || namedIds.has(w.id));
+  }
+
+  function getFilteredWorkers() {
+    const all = getListedWorkers();
     if (activeSourceFilter === "all") return all;
     return all.filter((w) => getWorkerSource(w) === activeSourceFilter);
   }
@@ -1969,13 +2020,19 @@
     if (elMetricCostSub) {
       elMetricCostSub.textContent = isPartial ? "Partial: a price or a usage is unknown" : "Plugin workers only";
     }
+    elTotalsNote.hidden = getListedWorkers().length === getAllWorkers().length;
     if (elSnapshotUpdated) {
       elSnapshotUpdated.textContent = snapshot && snapshot.generatedAt ? shortTime(snapshot.generatedAt) : "";
     }
   }
 
   function renderFilterBar() {
-    const all = getAllWorkers();
+    elConversationSwitch.hidden = !snapshot || snapshot.conversation !== true;
+    for (const [button, isActive] of [[elThisConversation, isConversationOnly], [elAllConversations, !isConversationOnly]]) {
+      button.classList.toggle("active", isActive);
+      button.setAttribute("aria-pressed", String(isActive));
+    }
+    const all = getListedWorkers();
     const counts = { all: all.length, native: 0, deepseek: 0, reviewer: 0 };
     for (const w of all) {
       const src = getWorkerSource(w);
@@ -2165,6 +2222,11 @@
     }
   }
 
+  function emptyRoster() {
+    const hasListed = getListedWorkers().length > 0;
+    return !hasListed && getAllWorkers().length > 0 ? emptyConversation : emptyState(emptyRosterText(hasListed));
+  }
+
   function renderRoster() {
     const shown = new Map(getFilteredWorkers().map((worker) => [worker.id, worker]));
     if (!shown.has(openId)) openId = null;
@@ -2177,7 +2239,7 @@
     }
     syncArea();
     const nodes = [...shown.keys()].map((id) => cards.get(id).node);
-    const place = () => arrange(elRosterList, nodes.length > 0 ? nodes : [emptyState(emptyRosterText(getAllWorkers().length > 0))]);
+    const place = () => arrange(elRosterList, nodes.length > 0 ? nodes : [emptyRoster()]);
     keepFocus(() => (area ? area.keepScroll(place) : place()));
   }
 
@@ -2369,7 +2431,7 @@
   }
 
   function withoutPath(title, path) {
-    const plain = title.replace(/[`'"]$/, "");
+    const plain = title.replace(/[\\/]*[`'"]?$/, "");
     const folded = normalizeSeparators(plain).toLowerCase();
     const parts = normalizeSeparators(path).toLowerCase().replace(/\/+$/, "").split("/");
     for (let index = 0; index < parts.length; index += 1) {
@@ -2824,6 +2886,8 @@
     const keepDiff = keptParts();
     let activeTab = "feed";
     let shown = null;
+    let diffTop = 0;
+    let isDiffAway = true;
 
     const tab = (name, text) =>
       el("button", {
@@ -2839,6 +2903,17 @@
     const node = el("div", { className: "worker-area-body" }, [el("div", { className: "tab-bar" }, [tabList]), ...Object.values(panes)]);
     const feed = feedView(panes.feed, worker, () => activeTab === "feed" && activeView === "workers");
     const scrollers = [feed.scroller, panes.diff];
+    const isDiffShown = () => activeTab === "diff" && activeView === "workers";
+
+    function settleDiff() {
+      if (isDiffShown() && isDiffAway) panes.diff.scrollTop = diffTop;
+      isDiffAway = !isDiffShown();
+    }
+
+    function leave() {
+      feed.settle(false);
+      settleDiff();
+    }
 
     function selectTab(name) {
       activeTab = name;
@@ -2850,6 +2925,7 @@
         panes[other].hidden = !isActive;
       }
       feed.settle(false);
+      settleDiff();
     }
 
     function moveTab(event) {
@@ -2876,6 +2952,7 @@
       put(tabs.diff, count > 0 ? "Diff (" + String(count) + ")" : "Diff");
       feed.update(next, shown);
       arrange(panes.diff, diffParts(keepDiff, next, shown));
+      settleDiff();
     }
 
     function setHeight(height) {
@@ -2885,8 +2962,11 @@
     }
 
     panes.diff.setAttribute("tabindex", "0");
+    panes.diff.addEventListener("scroll", () => {
+      if (isDiffShown() && !isDiffAway) diffTop = panes.diff.scrollTop;
+    });
     selectTab("feed");
-    return { id, node, update, keepScroll, setHeight };
+    return { id, node, update, keepScroll, setHeight, leave };
   }
 
   function renderDetails() {
@@ -2905,6 +2985,20 @@
     viewGeneration += 1;
     renderAll();
     requestSnapshot({ userInitiated: true });
+  }
+
+  function setConversationOnly(isOnly) {
+    isConversationOnly = isOnly;
+    const listed = getListedWorkers();
+    if (!listed.some((w) => w.id === selectedId)) selectedId = firstTarget(listed);
+    viewGeneration += 1;
+    renderAll();
+    requestSnapshot({ userInitiated: true });
+  }
+
+  function firstTarget(listed) {
+    const first = getFilteredWorkers()[0] || listed[0];
+    return first ? first.id : null;
   }
 
   function renderAll() {
@@ -2926,8 +3020,9 @@
   }
 
   function applyToolInput(args) {
-    if (isHeldByUser()) return;
     const id = nonEmptyText(args.selectedId) || nonEmptyText(args.id);
+    if (id) namedIds.add(id);
+    if (isHeldByUser()) return;
     const hasFilter = VALID_FILTERS.has(args.sourceFilter);
     const swarmId = nonEmptyText(args.swarmId);
     if (id) askedId = id;
@@ -2950,7 +3045,7 @@
     const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== nextSnapshot.swarm?.id;
     if (isOtherSwarm && String(openId).startsWith("native:")) openId = null;
     snapshot = nextSnapshot.feed ? withWorkersView(nextSnapshot) : nextSnapshot;
-    const workers = getAllWorkers();
+    const workers = getListedWorkers();
     if (snapshot.swarm && Array.isArray(snapshot.swarm.availableSwarms)) {
       if (activeSwarmId && !snapshot.swarm.availableSwarms.some((s) => s && s.id === activeSwarmId)) {
         activeSwarmId = snapshot.swarm.id || null;
@@ -2972,9 +3067,7 @@
     if (incomingSelectedId && workers.some((w) => w.id === incomingSelectedId)) {
       selectedId = incomingSelectedId;
     } else if (!selectedId || !workers.some((w) => w.id === selectedId)) {
-      const visible = getFilteredWorkers();
-      const first = visible[0] || workers[0] || null;
-      selectedId = first ? first.id : null;
+      selectedId = firstTarget(workers);
     }
     if (activeView === "swarm") renderTelemetry();
     else renderAll();
@@ -3204,6 +3297,8 @@
   if (elFilterNative) elFilterNative.addEventListener("click", () => setSourceFilter("native"));
   if (elFilterDeepSeek) elFilterDeepSeek.addEventListener("click", () => setSourceFilter("deepseek"));
   if (elFilterReviewer) elFilterReviewer.addEventListener("click", () => setSourceFilter("reviewer"));
+  elThisConversation.addEventListener("click", () => setConversationOnly(true));
+  elAllConversations.addEventListener("click", () => setConversationOnly(false));
   if (elSwarmSelect) {
     elSwarmSelect.addEventListener("change", () => setSwarm(elSwarmSelect.value));
   }

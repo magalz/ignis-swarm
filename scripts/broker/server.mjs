@@ -331,6 +331,7 @@ async function handleMcpRpc(supervisor, workerPool, boardAggregator, settingsSer
         settingsService,
         dataDir,
         signal: gone.signal,
+        meta: params._meta,
       });
       rpcOk(out);
       return;

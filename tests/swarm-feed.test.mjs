@@ -387,12 +387,14 @@ describe("a snapshot without posts", () => {
       lastResponsePreview: "Ready",
       billing: "key",
       planQuota: null,
+      inConversation: null,
     };
     assert.deepEqual(poolSnap, {
       version: 1,
       generatedAt: poolSnap.generatedAt,
       gateway,
       totals,
+      conversation: false,
       selectedId: "helper",
       workers: [helper],
       selected: { id: "helper", events: [], diff: null },
@@ -423,6 +425,7 @@ describe("a snapshot without posts", () => {
       threadId: null,
       threadTitle: null,
       taskSummary: null,
+      inConversation: null,
       usage: { ...zero, estimatedCostUsd: null, costIncomplete: false },
       capabilities: { send: false, cancel: false, stop: false, applyDiff: false, openFiles: false },
       lastResponsePreview: name === "builder" ? "hello" : "",
@@ -435,6 +438,7 @@ describe("a snapshot without posts", () => {
       workersProvider: snap.workersProvider,
       workersKeyCommand: snap.workersKeyCommand,
       totals: { ...totals, allActive: 4, allWorking: 3, allWaiting: 1, bySource: { deepseek: 1, native: 3, reviewer: 0 } },
+      conversation: false,
       swarm: {
         id: "swarm-one",
         title: "swarm-one",

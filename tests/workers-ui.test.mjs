@@ -2969,23 +2969,72 @@ test("the feed follows again when the user scrolls to its end, and follows a tex
   assert.equal(scroller.scrollTop, 1200);
 });
 
-test("a feed that was hidden behind the Diff tab or another view is at its newest line again, or where the user was", async () => {
-  const panel = await openLongFeed();
-  const { scroller, scrollTo, show } = panel;
-  panel.$("tab-diff").click();
-  scroller.scrollTop = 0;
-  scroller.dispatchEvent({ type: "scroll" });
-  await show(2);
-  panel.$("tab-feed").click();
-  assert.equal(scroller.scrollTop, 1000);
+function resetScrollWhenHidden(scroller, holders) {
+  let top = scroller.scrollTop;
+  const isHidden = () => holders.some((holder) => holder.hidden);
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => top,
+    set: (value) => {
+      if (!isHidden()) top = value;
+    },
+  });
+  for (const holder of holders) {
+    const inherited = Object.getOwnPropertyDescriptor(holder, "hidden");
+    let hidden = inherited.get ? inherited.get() : inherited.value;
+    Object.defineProperty(holder, "hidden", {
+      configurable: true,
+      get: () => hidden,
+      set: (value) => {
+        hidden = value;
+        inherited.set?.(value);
+        if (!value) return;
+        top = 0;
+        scroller.dispatchEvent({ type: "scroll" });
+      },
+    });
+  }
+}
 
-  scrollTo(700);
-  scrollTo(200);
+for (const [label, leave, back] of [
+  ["behind the Diff tab", "tab-diff", "tab-feed"],
+  ["behind another view", "nav-swarm", "nav-workers"],
+]) {
+  test("a feed that was hidden " + label + " is at its newest line again, or where the user was", async () => {
+    const panel = await openLongFeed();
+    const { scroller, scrollTo, jump, show } = panel;
+    resetScrollWhenHidden(scroller, [panel.$("pane-feed"), panel.$("view-workers")]);
+    await show(1);
+    assert.equal(scroller.scrollTop, 1000);
+    panel.$(leave).click();
+    assert.equal(scroller.scrollTop, 0);
+    await show(2);
+    panel.$(back).click();
+    assert.deepEqual([scroller.scrollTop, jump.hidden], [1000, true]);
+
+    scrollTo(700);
+    scrollTo(200);
+    panel.$(leave).click();
+    panel.$(back).click();
+    await show(2);
+    assert.deepEqual([scroller.scrollTop, jump.hidden], [200, false]);
+  });
+}
+
+test("a diff that was hidden behind the Live Feed tab or another view is where the user was", async () => {
+  const panel = await openLongFeed();
+  const pane = panel.$("pane-diff");
+  resetScrollWhenHidden(pane, [pane, panel.$("view-workers")]);
   panel.$("tab-diff").click();
-  scroller.scrollTop = 0;
-  scroller.dispatchEvent({ type: "scroll" });
-  panel.$("tab-feed").click();
-  assert.equal(scroller.scrollTop, 200);
+  pane.scrollTop = 150;
+  pane.dispatchEvent({ type: "scroll" });
+  for (const [leave, back] of [["tab-feed", "tab-diff"], ["nav-swarm", "nav-workers"]]) {
+    panel.$(leave).click();
+    assert.equal(pane.scrollTop, 0);
+    await panel.show(1);
+    panel.$(back).click();
+    await panel.show(1);
+    assert.equal(pane.scrollTop, 150, leave);
+  }
 });
 
 test("the plan of a worker stands above the feed, out of its scroll", async () => {
@@ -3068,9 +3117,128 @@ for (const [title, file_path, expected] of [
   ["Read myparser.js", "/repo/src/parser.js", "Read myparser.js src/parser.js"],
   ["Read other/parser.js", "/repo/src/parser.js", "Read other/parser.js src/parser.js"],
   ["List repo", "/repo/", "List repo ."],
+  ["List src/", "/repo/src/", "List src/"],
+  ["List `src\\`", "/repo/src/", "List src/"],
+  ["List src/", "/repo/src", "List src"],
 ]) {
   test("the line of a tool names its file once: " + title, async () => {
     const { summary } = await showToolLine({ title, rawInput: { file_path }, cwd: "/repo" });
     assert.equal(summary.textContent, expected);
   });
 }
+
+const MINE = "w-ds-1";
+const FOREIGN = "w-far";
+
+function conversationSnapshot({ own = {}, isKnown = true, ids = null, ...overrides } = {}) {
+  const snapshot = makeUnifiedSnapshot({ conversation: isKnown, ...overrides });
+  const [first] = snapshot.workers;
+  snapshot.workers.push({ ...first, id: FOREIGN, displayName: FOREIGN });
+  const belongs = { [MINE]: true, [FOREIGN]: false, "native:coordinator": false, "native:worker-w2": false, ...own };
+  for (const worker of snapshot.workers) worker.inConversation = isKnown ? (belongs[worker.id] ?? null) : null;
+  if (ids) snapshot.workers = snapshot.workers.filter((worker) => ids.includes(worker.id));
+  return snapshot;
+}
+
+const listedOf = (panel) => cardsOf(panel).map((card) => card.getAttribute("data-worker-id"));
+const switchOf = (panel) => {
+  const pressed = (id) => panel.$(id)?.getAttribute("aria-pressed");
+  return [panel.$("conversation-switch")?.hidden, pressed("conversation-this"), pressed("conversation-all")];
+};
+const EVERYONE = [MINE, "native:coordinator", "native:worker-w2", "reviewer:blind-1", "reviewer:plan-2", FOREIGN];
+
+test("with a conversation the panel starts with its workers and the unknown ones, and the switch shows all", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  const counts = () => ["filter-all", "filter-native", "filter-deepseek", "filter-reviewer"].map((id) => panel.$(id).textContent);
+  assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+  assert.deepEqual(listedOf(panel), [MINE, "reviewer:blind-1", "reviewer:plan-2"]);
+  assert.deepEqual(counts(), ["All (3)", "Native (0)", "Plugin workers (1)", "Reviewers (2)"]);
+  assert.equal(panel.$("totals-note").hidden, false);
+  assert.match(fs.readFileSync(PANEL_PATH, "utf8"), /id="totals-note" hidden>Totals of all conversations</);
+
+  panel.$("conversation-all").click();
+  assert.deepEqual(switchOf(panel), [false, "false", "true"]);
+  assert.deepEqual(listedOf(panel), EVERYONE);
+  assert.deepEqual(counts(), ["All (6)", "Native (2)", "Plugin workers (2)", "Reviewers (2)"]);
+  assert.equal(panel.$("totals-note").hidden, true);
+  await panel.answer(conversationSnapshot());
+  await panel.poll(conversationSnapshot());
+  assert.deepEqual(listedOf(panel), EVERYONE, "the choice is kept");
+
+  panel.$("conversation-this").click();
+  assert.deepEqual(listedOf(panel), [MINE, "reviewer:blind-1", "reviewer:plan-2"]);
+});
+
+test("the note of the totals is hidden when the switch hides nobody", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] }));
+  assert.deepEqual([switchOf(panel)[0], panel.$("totals-note")?.hidden], [false, true]);
+});
+
+test("without a conversation, or with an older broker, there is no switch and every worker is listed", async () => {
+  for (const snapshot of [conversationSnapshot({ isKnown: false }), makeUnifiedSnapshot()]) {
+    const panel = await bootClosedPanel(snapshot);
+    assert.deepEqual([switchOf(panel)[0], panel.$("totals-note")?.hidden], [true, true]);
+    assert.equal(listedOf(panel).length, snapshot.workers.length);
+  }
+});
+
+test("a conversation without workers says so, targets nobody, and Show all lists the others", async () => {
+  const others = { ids: [FOREIGN, "native:worker-w2"], selectedId: FOREIGN, selected: null };
+  const panel = await bootClosedPanel(conversationSnapshot(others));
+  const empty = panel.$("roster-list").querySelector(".empty-state");
+  assert.match(empty?.textContent ?? "", /^No workers in this conversation\./);
+  assert.deepEqual([barOf(panel), panel.$("btn-stop").disabled], ["No worker selected", true], "no hidden worker is the target");
+  const button = empty.querySelector("button");
+  assert.equal(button?.textContent, "Show all");
+  button.focus();
+  await panel.poll(conversationSnapshot(others));
+  assert.equal(panel.$("roster-list").querySelector("button"), button, "a poll keeps the button");
+  button.click();
+  assert.deepEqual(listedOf(panel), ["native:worker-w2", FOREIGN]);
+  assert.equal(panel.document.activeElement, panel.$("conversation-all"));
+});
+
+test("a source filter that hides the workers of this conversation still speaks of the filter", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  panel.$("filter-native").click();
+  assert.equal(panel.$("roster-list").textContent, "No workers match the selected filter.");
+});
+
+test("no worker at all reads as before", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot({ ids: [], selectedId: null, selected: null }));
+  assert.equal(panel.$("roster-list").textContent, "No active workers.");
+});
+
+test("a worker that the agent named is shown and stays shown", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  nameWorker(panel, FOREIGN);
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.deepEqual([openCards(panel), switchOf(panel)[1]], [[FOREIGN], "true"]);
+  await panel.poll(conversationSnapshot());
+  assert.ok(listedOf(panel).includes(FOREIGN));
+  assert.equal(listedOf(panel).includes("native:worker-w2"), false);
+});
+
+test("a worker that the agent named is shown also while the user holds the panel", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  headOf(panel, MINE).click();
+  await panel.answer(conversationSnapshot());
+  nameWorker(panel, FOREIGN);
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.ok(listedOf(panel).includes(FOREIGN));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[MINE], "To: " + MINE]);
+});
+
+test("back to this conversation closes the card of another one, and the bar goes to a listed worker", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  assert.equal(switchOf(panel)[0], false);
+  panel.$("conversation-all").click();
+  await panel.answer(conversationSnapshot());
+  headOf(panel, FOREIGN).click();
+  await panel.answer(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[FOREIGN], "To: " + FOREIGN]);
+  panel.$("conversation-this").click();
+  assert.deepEqual([openCards(panel), barOf(panel), stopTarget(panel)], [[], "To: " + MINE, MINE]);
+  await panel.answer(conversationSnapshot({ selectedId: MINE }));
+  assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: " + MINE]);
+});

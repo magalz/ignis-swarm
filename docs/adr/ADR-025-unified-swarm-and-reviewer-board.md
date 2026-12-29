@@ -57,7 +57,7 @@ ADR-020 introduced `ui://ignis-swarm/workers.html` and 9 worker tools inside `ig
 - The panel does not poll while its page is hidden, and asks for one snapshot when it is shown again. It reads only messages whose source is `window.parent` (AGYSWM-192).
 - Times are local. A Markdown link in an answer is shown as its label, with the address only as the tooltip, never as something to click. Brackets inside code or directly after a word character, `]` or `)`, addresses without `:`, `/`, `#` or `.`, and labels or addresses of more than 2,048 characters are not links (AGYSWM-296).
 - Emit a single-read `[ignis-swarm][Workers]` notice from `hooks/session-start.mjs` (`buildWorkersNotice`) on interactive sessions when `onboarding.workers.enabled === true`.
-- Instruct the `/swarm` Coordinator (`skills/ignis-swarm/SKILL.md` Phase 1) to invoke `worker_board` unconditionally at swarm startup alongside native `open_board` so the unified `aux_pane` opens automatically regardless of DeepSeek configuration.
+- Instruct the `/swarm` Coordinator (`skills/ignis-swarm/SKILL.md` Phase 1) to invoke `worker_board` unconditionally at swarm startup alongside native `open_board` so the unified `aux_pane` opens automatically regardless of DeepSeek configuration. `worker_spawn` opens the same tab, and the panel starts with the workers of its conversation (ADR-073).
 
 ## Consequences
 - **Positive:** Operators observe Native `/swarm` workers, DeepSeek ACP workers, and Level 2 external/chain reviewers in one hardened side panel with live streaming, read-only native worktree diffs, safe cooperative reviewer cancellation, accurate DeepSeek-only API cost reporting, and zero added dependencies or plugin inventory growth.

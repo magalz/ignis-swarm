@@ -26,6 +26,9 @@ import { WORKER_PROVIDER_IDS } from "./providers/index.mjs";
 import { cancelReviewRun } from "./review-runs.mjs";
 
 const MAX_WAIT_IDS = 20;
+const CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const CONVERSATION_META_KEYS = ["antigravity.google/root_conversation_id", "antigravity.google/conversation_id"];
+const PANEL_BESIDE = { type: "aux_pane", title: "Ignis Workers", tabKey: "resourceUri" };
 const POSTS_DESCRIPTION =
   "Give the posts of all workers, in place of the selected detail and the board messages.";
 
@@ -39,6 +42,11 @@ function asObject(value) {
     throw badInput("request arguments must be an object");
   }
   return value;
+}
+
+function conversationOf(meta) {
+  const ids = CONVERSATION_META_KEYS.map((key) => meta?.[key]);
+  return ids.find((id) => typeof id === "string" && CONVERSATION_ID_RE.test(id)) ?? null;
 }
 
 function runValidator(fn) {
@@ -283,7 +291,7 @@ export function workerToolsCatalog() {
         ui: { resourceUri: WORKERS_UI_URI },
         "com.google.antigravity/ui": {
           entrypoints: [
-            { type: "aux_pane", title: "Ignis Workers" },
+            PANEL_BESIDE,
             { type: "global", title: "Ignis Workers" },
           ],
         },
@@ -341,6 +349,7 @@ export function workerToolsCatalog() {
       },
       _meta: {
         ui: { resourceUri: WORKERS_UI_URI },
+        "com.google.antigravity/ui": { entrypoints: [PANEL_BESIDE] },
       },
     },
     {
@@ -604,11 +613,12 @@ export const WORKER_TOOL_NAMES = new Set(workerToolsCatalog().map((tool) => tool
 export async function handleWorkerToolCall(workerPool, toolName, args, context = {}) {
   const snapshotProvider = context?.boardAggregator ?? workerPool;
   const cancelReview = typeof context?.cancelReview === "function" ? context.cancelReview : cancelReviewRun;
+  const conversation = conversationOf(context?.meta);
   const resolvedDataDir = context?.dataDir ?? context?.boardAggregator?.dataDir ?? brokerDataDir();
 
   if (toolName === "worker_board") {
     const validated = validateUiSnapshotInput(args);
-    const snap = await snapshotProvider.snapshot(validated);
+    const snap = await snapshotProvider.snapshot({ ...validated, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
       structuredContent: snap,
@@ -618,8 +628,8 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
 
   if (toolName === "worker_spawn") {
     const validated = validateSpawnInput(args);
-    const out = await workerPool.spawn(validated);
-    const snap = await snapshotProvider.snapshot({ selectedId: validated.id });
+    const out = await workerPool.spawn({ ...validated, conversation });
+    const snap = await snapshotProvider.snapshot({ selectedId: validated.id, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
       structuredContent: snap,
@@ -683,7 +693,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
 
   if (toolName === "worker_ui_snapshot") {
     const validated = { ...validateUiSnapshotInput(args), posts: optionalBoolean(asObject(args), "posts", false) };
-    const snap = await snapshotProvider.snapshot(validated);
+    const snap = await snapshotProvider.snapshot({ ...validated, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
       structuredContent: snap,
@@ -710,6 +720,7 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
       sourceFilter: validated.sourceFilter,
       cwd: validated.cwd,
       posts: validated.posts,
+      conversation,
     });
     return {
       content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
