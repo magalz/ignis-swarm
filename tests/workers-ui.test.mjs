@@ -1769,7 +1769,7 @@ test("shows the text of an event as text, and other data with all its fields", a
   ]);
   assert.deepEqual(panel.document.querySelectorAll(".event-summary").map((node) => node.textContent), ["read"]);
   assert.deepEqual(panel.document.querySelectorAll(".event-badge").map((node) => node.textContent), ["pending"]);
-  assert.deepEqual(panel.document.querySelectorAll(".event-type").map((node) => node.textContent), ["#1 thought", "#41 tool_call", "#42 error"]);
+  assert.doesNotMatch(panel.document.getElementById("pane-feed").textContent, /#|tool_call|thought/, "no number and no name of a type");
 });
 
 async function showBoard(mutate) {
@@ -2051,8 +2051,7 @@ async function showFeed(events) {
 
 const lineOf = (row) => ({
   summary: row.querySelector(".event-summary")?.textContent ?? null,
-  badge: row.querySelector(".event-badge")?.textContent ?? null,
-  toggle: row.querySelector(".event-toggle")?.textContent ?? null,
+  badge: row.querySelectorAll(".event-badge").find((badge) => !badge.hidden)?.textContent ?? null,
 });
 
 function toolPair(callStatus, updateStatus) {
@@ -2079,7 +2078,7 @@ test("merges a tool_call and its completed tool_update into one line with the to
   const { rows } = await showFeed(events);
   assert.equal(rows().length, 1);
   const [row] = rows();
-  assert.deepEqual(lineOf(row), { summary: "Edit file src/parser.js", badge: "ok", toggle: "Details" });
+  assert.deepEqual(lineOf(row), { summary: "Edit file src/parser.js", badge: "ok" });
   assert.equal(row.querySelector(".event-badge").className, "event-badge is-success");
   assert.equal(row.querySelector(".event-body"), null);
   assert.equal(row.querySelector(".event-details").hidden, true);
@@ -2097,7 +2096,7 @@ test("merges a tool_call and its failed tool_update into one line that shows fai
   const update = { id: 21, seq: 21, ts: FEED_TS, type: "tool_update", data: { toolCallId: "t-2", status: "failed" } };
   const { rows } = await showFeed([call, update]);
   assert.equal(rows().length, 1);
-  assert.deepEqual(lineOf(rows()[0]), { summary: "Run command npm test", badge: "failed", toggle: "Details" });
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Run command npm test", badge: "failed" });
   assert.equal(rows()[0].querySelector(".event-badge").className, "event-badge is-error");
 });
 
@@ -2105,28 +2104,27 @@ test("the details of an action open and close with the toggle and show the prett
   const { call, update, events } = toolPair("pending", "completed");
   const { rows } = await showFeed(events);
   const row = rows()[0];
-  const toggle = row.querySelector(".event-toggle");
+  const toggle = row.querySelector(".event-action");
   const details = row.querySelector(".event-details");
-  assert.equal(toggle.type, "button");
+  assert.deepEqual([toggle.tagName, toggle.type], ["BUTTON", "button"]);
+  assert.ok(toggle.querySelector(".event-summary"), "the line itself is the button");
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(details.hidden, true);
 
   toggle.click();
   assert.equal(details.hidden, false);
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.equal(toggle.textContent, "Hide");
   assert.equal(details.textContent, JSON.stringify({ call: call.data, updates: [update.data] }, null, 2));
 
   toggle.click();
   assert.equal(details.hidden, true);
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
-  assert.equal(toggle.textContent, "Details");
 });
 
 test("keeps an open details block open when an auto-poll snapshot re-renders the feed", async () => {
   const { events } = toolPair("pending", "completed");
   const panel = await showFeed(events);
-  panel.rows()[0].querySelector(".event-toggle").click();
+  panel.rows()[0].querySelector(".event-action").click();
 
   panel.tickIntervals();
   const snapshot = makeSampleSnapshot();
@@ -2134,10 +2132,9 @@ test("keeps an open details block open when an auto-poll snapshot re-renders the
   await panel.answer(panel.snapshotCalls()[0], { structuredContent: snapshot });
 
   assert.equal(panel.rows().length, 2);
-  const toggle = panel.rows()[0].querySelector(".event-toggle");
+  const toggle = panel.rows()[0].querySelector(".event-action");
   assert.equal(panel.rows()[0].querySelector(".event-details").hidden, false);
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.equal(toggle.textContent, "Hide");
 });
 
 test("tool calls without a toolCallId keep one line each and fall back to the tool name", async () => {
@@ -2158,8 +2155,8 @@ test("an orphan tool_update is a line of its own, with its target, its status an
     data: { toolCallId: "t-404", title: "Bash", status: "failed", rawInput: { command: "npm test" } },
   };
   const { rows } = await showFeed([orphan]);
-  assert.deepEqual(lineOf(rows()[0]), { summary: "Bash npm test", badge: "failed", toggle: "Details" });
-  rows()[0].querySelector(".event-toggle").click();
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Bash npm test", badge: "failed" });
+  rows()[0].querySelector(".event-action").click();
   assert.equal(JSON.parse(rows()[0].querySelector(".event-details").textContent).status, "failed");
 });
 
@@ -2178,7 +2175,7 @@ test("permission events say what was allowed or denied, and why when denied", as
   assert.equal(rows()[0].querySelector(".event-badge").className, "event-badge is-success");
   assert.equal(rows()[1].querySelector(".event-badge").className, "event-badge is-error");
 
-  rows()[1].querySelector(".event-toggle").click();
+  rows()[1].querySelector(".event-action").click();
   assert.deepEqual(JSON.parse(rows()[1].querySelector(".event-details").textContent), deny.data);
 });
 
@@ -2226,9 +2223,9 @@ test("review steps read as one line each with their status", async () => {
     { id: 3, seq: 3, ts: FEED_TS, type: "finish", data: { verdict: "PASS", status: "completed" } },
   ]);
   assert.deepEqual(rows().map((row) => lineOf(row)), [
-    { summary: "Step 1 started · codex/o3", badge: "running", toggle: "Details" },
-    { summary: "Step 1 failed · codex/o3 · rate limit", badge: "failed", toggle: "Details" },
-    { summary: "Review finished · PASS", badge: "ok", toggle: "Details" },
+    { summary: "Step 1 started · codex/o3", badge: "running" },
+    { summary: "Step 1 failed · codex/o3 · rate limit", badge: "failed" },
+    { summary: "Review finished · PASS", badge: "ok" },
   ]);
 });
 
@@ -2238,7 +2235,7 @@ test("a structured title with markup shows as literal text in the line and the d
     { id: 1, seq: 1, ts: FEED_TS, type: "tool_call", data: { title, status: "completed" } },
   ]);
   assert.equal(lineOf(rows()[0]).summary, title);
-  rows()[0].querySelector(".event-toggle").click();
+  rows()[0].querySelector(".event-action").click();
   assert.equal(JSON.parse(rows()[0].querySelector(".event-details").textContent).title, title);
   assert.equal(document.querySelectorAll("img").length, 0);
   assert.equal(document.querySelectorAll("b").length, 0);
@@ -2257,7 +2254,7 @@ test("plain text events keep the text body with Markdown link labels and get no 
   assert.deepEqual(bodies[0].querySelectorAll("[title]").map((node) => [node.textContent, node.getAttribute("title")]), [
     ["count.mjs", "file:///C:/Repos/demo/count.mjs"],
   ]);
-  assert.deepEqual(rows().map((row) => row.querySelector(".event-toggle")), [null, null, null, null]);
+  assert.deepEqual(rows().map((row) => row.querySelector(".event-action")), [null, null, null, null]);
   assert.equal(document.querySelectorAll("img").length, 0);
   assert.equal(document.querySelectorAll("b").length, 0);
 });
@@ -2552,4 +2549,150 @@ test("the bottom bar names the selected worker", async () => {
   assert.deepEqual(shown(), ["To: blind-edge-hunter", "Selected item does not accept steering notes"]);
   await panel.answer(makeUnifiedSnapshot({ workers: [], selectedId: null, selected: null }));
   assert.deepEqual(shown(), ["No worker selected", "Select a worker to send it a note"]);
+});
+
+test("the words of the worker are a plain paragraph, with no number, no name of a type, and a quiet time", async () => {
+  const { rows } = await showFeed([messageEvent(7, "I read the parser."), messageEvent(8, "Now I fix it.")]);
+  assert.deepEqual(rows().map((row) => row.querySelector("p")?.textContent), ["I read the parser.", "Now I fix it."], "oldest first");
+  for (const row of rows()) {
+    assert.equal(row.querySelectorAll(".event-label").filter((label) => !label.hidden).length, 0);
+    assert.match(row.querySelector(".event-ts").textContent, /^\d\d:\d\d:\d\d$/);
+    assert.doesNotMatch(row.textContent, /#|message/);
+  }
+});
+
+test("the words of another sender have its name, and the words of the worker have none", async () => {
+  const panel = await bootClosedPanel();
+  headOf(panel, "native:worker-w2").click();
+  await panel.answer(
+    detailOf("native:worker-w2", [
+      { seq: 1, agent: "coordinator", text: "@worker-w2 start", time: "2026-12-10 15:31:15" },
+      { seq: 2, agent: "worker-w2", text: "Started.", time: "2026-12-10 15:32:15" },
+    ]),
+  );
+  const rows = panel.$("pane-feed").querySelectorAll(".event-row");
+  const labels = rows.map((row) => row.querySelectorAll(".event-label").filter((label) => !label.hidden).map((label) => label.textContent));
+  assert.deepEqual(labels, [["coordinator"], []]);
+  assert.deepEqual(rows.map((row) => row.querySelector(".event-ts").textContent), ["15:31:15", "15:32:15"]);
+});
+
+test("a failure and a refused permission stand out with a mark and with words", async () => {
+  const { rows } = await showFeed([
+    { id: 1, seq: 1, ts: FEED_TS, type: "error", data: { message: "it broke" } },
+    { id: 2, seq: 2, ts: FEED_TS, type: "tool_call", data: { toolCallId: "t", title: "Bash", status: "failed" } },
+    { id: 3, seq: 3, ts: FEED_TS, type: "info", data: { event: "permission", kind: "shell", decision: "denied" } },
+    { id: 4, seq: 4, ts: FEED_TS, type: "tool_call", data: { toolCallId: "u", title: "Read", status: "completed" } },
+    messageEvent(5, "all good"),
+  ]);
+  assert.deepEqual(rows().map((row) => row.classList.contains("is-error")), [true, true, true, false, false]);
+  assert.equal(rows()[0].querySelector(".event-label")?.textContent, "Error");
+  assert.deepEqual(rows().slice(1, 3).map((row) => lineOf(row).badge), ["failed", "denied"]);
+});
+
+test("an event without data is one line that does not open", async () => {
+  const { rows } = await showFeed([{ id: 1, seq: 1, ts: FEED_TS, type: "info" }]);
+  assert.deepEqual(lineOf(rows()[0]), { summary: "Info", badge: null });
+  assert.equal(rows()[0].querySelector("button"), null);
+});
+
+test("a text that grows and an action that ends are changed in their rows, which stay the same nodes", async () => {
+  const { call, update } = toolPair("pending", "completed");
+  const panel = await showFeed([call, messageEvent(20, "I am wri")]);
+  const before = panel.rows();
+  const line = before[0].querySelector(".event-action");
+  line.click();
+  line.focus();
+  const next = makeSampleSnapshot();
+  next.selected.events = [call, update, messageEvent(20, "I am writing", { seq: 25 })];
+  showSnapshot(panel, next);
+  assert.deepEqual(panel.rows(), before);
+  assert.equal(before[1].querySelector(".event-body").textContent, "I am writing");
+  assert.equal(lineOf(before[0]).badge, "ok");
+  assert.equal(before[0].querySelector(".event-action"), line);
+  assert.equal(panel.document.activeElement, line);
+  assert.equal(before[0].querySelector(".event-details").hidden, false);
+});
+
+test("two calls with the same id stay two rows in their order", async () => {
+  const { call } = toolPair("completed");
+  const { rows } = await showFeed([call, messageEvent(11, "between"), { ...call, id: 12, seq: 12 }]);
+  assert.deepEqual(rows().map((row) => lineOf(row).summary), ["Edit file src/parser.js", null, "Edit file src/parser.js"]);
+});
+
+async function openLongFeed() {
+  const panel = await bootClosedPanel();
+  headOf(panel, "w-ds-1").click();
+  await panel.answer(detailOf("w-ds-1", [messageEvent(1, "one")]));
+  const scroller = panel.$("pane-feed").querySelector(".feed-scroll");
+  assert.ok(scroller, "the feed has its own scroll");
+  Object.assign(scroller, { scrollHeight: 1000, clientHeight: 300 });
+  const scrollTo = (top) => {
+    scroller.scrollTop = top;
+    scroller.dispatchEvent({ type: "scroll" });
+  };
+  const jump = panel.$("pane-feed").querySelector(".feed-jump");
+  const show = (count, text = "one") =>
+    panel.poll(detailOf("w-ds-1", [messageEvent(1, text), ...Array.from({ length: count }, (_, i) => messageEvent(i + 2, "more " + i))]));
+  return { ...panel, scroller, scrollTo, jump, show };
+}
+
+test("the feed follows new lines, stops when the user scrolls up, and goes to the newest with one click", async () => {
+  const panel = await openLongFeed();
+  const { scroller, scrollTo, jump, show } = panel;
+  assert.equal(jump.hidden, true);
+  await show(1);
+  assert.equal(scroller.scrollTop, 1000);
+
+  scrollTo(700);
+  scrollTo(200);
+  assert.deepEqual([jump.hidden, jump.getAttribute("aria-label"), jump.querySelector(".feed-new").hidden], [false, "Go to the newest", true]);
+  await show(3);
+  assert.equal(scroller.scrollTop, 200, "it does not move while the user reads");
+  assert.deepEqual([jump.querySelector(".feed-new").hidden, jump.querySelector(".feed-new").textContent], [false, "2"]);
+  assert.equal(jump.getAttribute("aria-label"), "Go to the newest, 2 new");
+
+  jump.click();
+  assert.deepEqual([jump.hidden, scroller.scrollTop, panel.document.activeElement], [true, 1000, scroller]);
+  await show(4);
+  assert.deepEqual([jump.hidden, scroller.scrollTop], [true, 1000]);
+});
+
+test("the feed follows again when the user scrolls to its end, and follows a text that grows", async () => {
+  const { scroller, scrollTo, jump, show } = await openLongFeed();
+  scrollTo(700);
+  scrollTo(200);
+  await show(0, "one and");
+  assert.deepEqual([jump.hidden, jump.querySelector(".feed-new").textContent, scroller.scrollTop], [false, "1", 200]);
+  scrollTo(695);
+  assert.equal(jump.hidden, true);
+  scroller.scrollHeight = 1200;
+  await show(0, "one and more");
+  assert.equal(scroller.scrollTop, 1200);
+});
+
+test("a feed that was hidden behind the Diff tab or another view is at its newest line again, or where the user was", async () => {
+  const panel = await openLongFeed();
+  const { scroller, scrollTo, show } = panel;
+  panel.$("tab-diff").click();
+  scroller.scrollTop = 0;
+  scroller.dispatchEvent({ type: "scroll" });
+  await show(2);
+  panel.$("tab-feed").click();
+  assert.equal(scroller.scrollTop, 1000);
+
+  scrollTo(700);
+  scrollTo(200);
+  panel.$("tab-diff").click();
+  scroller.scrollTop = 0;
+  scroller.dispatchEvent({ type: "scroll" });
+  panel.$("tab-feed").click();
+  assert.equal(scroller.scrollTop, 200);
+});
+
+test("the plan of a worker stands above the feed, out of its scroll", async () => {
+  const panel = await showBoard((snapshot) => makePlanWorker(snapshot, planQuotaOf()));
+  const pane = panel.document.getElementById("pane-feed");
+  assert.equal(pane.querySelectorAll(".plan-use").filter((node) => !node.hidden).length, 1);
+  assert.equal(pane.querySelector(".feed-scroll")?.querySelector(".plan-use"), null);
+  assert.equal(pane.children[0], pane.querySelector(".plan-use"));
 });
