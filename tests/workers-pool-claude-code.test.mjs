@@ -631,6 +631,12 @@ describe("the model of a plan worker", () => {
     assert.throws(() => findPlanModel(missing, STATUS, { allowExtraUsage: true }), /choose one of: model-fast, model-plain, model-paid$/);
   });
 
+  it("never suggests a model id that the plugin refuses to spawn", () => {
+    const withBracket = { ...STATUS, models: [...STATUS.models, { id: "sonnet[1m]", label: "Long", efforts: [], needsCredits: false }] };
+    const missing = { provider: "claude-code", model: "model-other", effort: undefined };
+    assert.throws(() => findPlanModel(missing, withBracket, { allowExtraUsage: true }), /choose one of: model-fast, model-plain, model-paid$/);
+  });
+
   it("says that none is usable when every model needs extra usage that is off", () => {
     const paidOnly = { ...STATUS, models: [STATUS.models[2]] };
     const missing = { provider: "claude-code", model: "model-other", effort: undefined };

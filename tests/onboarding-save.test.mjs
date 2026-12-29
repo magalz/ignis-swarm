@@ -100,7 +100,7 @@ describe("saving the choice of Claude Code", () => {
 
   it("refuses a model or an effort that the plan does not have", async (t) => {
     const h = setup(t, { workers: CHOICE });
-    await assertRefused(h, { defaultModel: "model-gone" }, /has no model "model-gone".*model-fast, model-plain, model-paid/);
+    await assertRefused(h, { defaultModel: "model-gone" }, /has no model "model-gone" for workers; choose one of: model-fast, model-plain$/);
     await assertRefused(h, { defaultEffort: "max" }, /"model-fast" has no effort "max" \(accepted levels: low, high\)/);
     await assertRefused(h, { defaultModel: "model-plain", defaultEffort: "low" }, /"model-plain" has no known effort levels/);
   });

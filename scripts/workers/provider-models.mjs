@@ -179,7 +179,9 @@ export function findPlanModel({ model, effort = null }, { available, message, mo
   const allowExtraUsage = settings.allowExtraUsage === true;
   const offered = models.find(({ id }) => id === model);
   if (!offered) {
-    const usable = models.filter((spec) => allowExtraUsage || !spec.needsCredits).map(({ id }) => id);
+    const usable = models
+      .filter((spec) => MODEL_ID_RE.test(spec.id) && (allowExtraUsage || !spec.needsCredits))
+      .map(({ id }) => id);
     const choices = usable.length > 0 ? `choose one of: ${usable.join(", ")}` : "none is usable without extra usage";
     throw new WorkerError("validation", `${CLAUDE_CODE.label} has no model "${model}" for workers; ${choices}`);
   }
