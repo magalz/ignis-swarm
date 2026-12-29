@@ -2969,23 +2969,72 @@ test("the feed follows again when the user scrolls to its end, and follows a tex
   assert.equal(scroller.scrollTop, 1200);
 });
 
-test("a feed that was hidden behind the Diff tab or another view is at its newest line again, or where the user was", async () => {
-  const panel = await openLongFeed();
-  const { scroller, scrollTo, show } = panel;
-  panel.$("tab-diff").click();
-  scroller.scrollTop = 0;
-  scroller.dispatchEvent({ type: "scroll" });
-  await show(2);
-  panel.$("tab-feed").click();
-  assert.equal(scroller.scrollTop, 1000);
+function resetScrollWhenHidden(scroller, holders) {
+  let top = scroller.scrollTop;
+  const isHidden = () => holders.some((holder) => holder.hidden);
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => top,
+    set: (value) => {
+      if (!isHidden()) top = value;
+    },
+  });
+  for (const holder of holders) {
+    const inherited = Object.getOwnPropertyDescriptor(holder, "hidden");
+    let hidden = inherited.get ? inherited.get() : inherited.value;
+    Object.defineProperty(holder, "hidden", {
+      configurable: true,
+      get: () => hidden,
+      set: (value) => {
+        hidden = value;
+        inherited.set?.(value);
+        if (!value) return;
+        top = 0;
+        scroller.dispatchEvent({ type: "scroll" });
+      },
+    });
+  }
+}
 
-  scrollTo(700);
-  scrollTo(200);
+for (const [label, leave, back] of [
+  ["behind the Diff tab", "tab-diff", "tab-feed"],
+  ["behind another view", "nav-swarm", "nav-workers"],
+]) {
+  test("a feed that was hidden " + label + " is at its newest line again, or where the user was", async () => {
+    const panel = await openLongFeed();
+    const { scroller, scrollTo, jump, show } = panel;
+    resetScrollWhenHidden(scroller, [panel.$("pane-feed"), panel.$("view-workers")]);
+    await show(1);
+    assert.equal(scroller.scrollTop, 1000);
+    panel.$(leave).click();
+    assert.equal(scroller.scrollTop, 0);
+    await show(2);
+    panel.$(back).click();
+    assert.deepEqual([scroller.scrollTop, jump.hidden], [1000, true]);
+
+    scrollTo(700);
+    scrollTo(200);
+    panel.$(leave).click();
+    panel.$(back).click();
+    await show(2);
+    assert.deepEqual([scroller.scrollTop, jump.hidden], [200, false]);
+  });
+}
+
+test("a diff that was hidden behind the Live Feed tab or another view is where the user was", async () => {
+  const panel = await openLongFeed();
+  const pane = panel.$("pane-diff");
+  resetScrollWhenHidden(pane, [pane, panel.$("view-workers")]);
   panel.$("tab-diff").click();
-  scroller.scrollTop = 0;
-  scroller.dispatchEvent({ type: "scroll" });
-  panel.$("tab-feed").click();
-  assert.equal(scroller.scrollTop, 200);
+  pane.scrollTop = 150;
+  pane.dispatchEvent({ type: "scroll" });
+  for (const [leave, back] of [["tab-feed", "tab-diff"], ["nav-swarm", "nav-workers"]]) {
+    panel.$(leave).click();
+    assert.equal(pane.scrollTop, 0);
+    await panel.show(1);
+    panel.$(back).click();
+    await panel.show(1);
+    assert.equal(pane.scrollTop, 150, leave);
+  }
 });
 
 test("the plan of a worker stands above the feed, out of its scroll", async () => {
@@ -3068,6 +3117,9 @@ for (const [title, file_path, expected] of [
   ["Read myparser.js", "/repo/src/parser.js", "Read myparser.js src/parser.js"],
   ["Read other/parser.js", "/repo/src/parser.js", "Read other/parser.js src/parser.js"],
   ["List repo", "/repo/", "List repo ."],
+  ["List src/", "/repo/src/", "List src/"],
+  ["List `src\\`", "/repo/src/", "List src/"],
+  ["List src/", "/repo/src", "List src"],
 ]) {
   test("the line of a tool names its file once: " + title, async () => {
     const { summary } = await showToolLine({ title, rawInput: { file_path }, cwd: "/repo" });
