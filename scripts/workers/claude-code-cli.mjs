@@ -12,7 +12,6 @@ import { EXIT_GRACE_MS, resolveSpawnTarget, waitForExit } from "./acp-client.mjs
 import {
   buildWorkerChildEnv,
   collectBrokerSecrets,
-  endHeldText,
   redactSecretValues,
   splitRedactedText,
   WorkerError,
@@ -336,10 +335,7 @@ class ClaudeCodeSession {
     if (!isPlainObject(account) || Object.keys(account).length === 0 || account.tokenSource === "none") {
       throw new ClaudeCodeError("signed_out");
     }
-    if (typeof account.email === "string") {
-      this._secrets.push({ value: account.email.trim(), ignoreCase: true });
-    }
-    this._secrets.push(account.organization);
+    this._secrets.push({ value: account.email, ignoreCase: true }, account.organization);
     if (
       account.apiProvider !== "firstParty" ||
       typeof account.subscriptionType !== "string" ||
@@ -440,7 +436,6 @@ export async function openClaudeCode({
     close: () => session.close(),
     redact: (text) => session._redact(text),
     splitText: (text) => session._splitText(text),
-    endHeld: (text) => endHeldText(text, session._secrets),
   };
 }
 

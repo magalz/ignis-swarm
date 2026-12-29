@@ -382,14 +382,7 @@ export function collectBrokerSecrets(home = brokerHome(), env = process.env, ext
 }
 
 function foldCase(text) {
-  const lower = text.toLowerCase();
-  if (lower.length === text.length) return lower;
-  let out = "";
-  for (const ch of text) {
-    const lowered = ch.toLowerCase();
-    out += lowered.length === ch.length ? lowered : ch;
-  }
-  return out;
+  return text.replace(/[^\u0130]+/g, (part) => part.toLowerCase()).replaceAll("\u03c2", "\u03c3");
 }
 
 function redactionCandidates(secrets) {
