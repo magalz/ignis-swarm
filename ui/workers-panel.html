@@ -91,11 +91,40 @@
   }
 
   .header-top {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    flex-wrap: wrap;
+  }
+
+  .header-top > .brand {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .header-top > .tabs {
+    grid-column: 2;
+    justify-self: center;
+  }
+
+  .header-top > .header-controls {
+    grid-column: 3;
+    justify-self: end;
+  }
+
+  @media (max-width: 760px) {
+    .header-top {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .header-top > .header-controls {
+      grid-column: 2;
+    }
+
+    .header-top > .tabs {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
   }
 
   .brand {

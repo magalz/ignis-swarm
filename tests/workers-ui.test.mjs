@@ -117,6 +117,32 @@ test("static security and self-contained HTML invariants", () => {
   assert.equal(/action["']?\s*[:=]\s*["']apply["']/i.test(html), false, "Must not expose an apply action");
 });
 
+test("the view tabs stay in the middle of the header grid, also when Settings hides the header controls", () => {
+  const html = fs.readFileSync(PANEL_PATH, "utf8");
+  const css = html.slice(html.indexOf("<style"), html.indexOf("</style>"));
+  const rule = (selector) => {
+    const match = css.match(new RegExp("\\n  " + selector.replace(/\./g, "\\.") + " \\{([^}]*)\\}"));
+    return match ? match[1] : "";
+  };
+
+  const headerTop = rule(".header-top");
+  assert.match(headerTop, /display:\s*grid;/);
+  assert.match(headerTop, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto\s*minmax\(0,\s*1fr\);/);
+  assert.doesNotMatch(headerTop, /justify-content/);
+  assert.match(rule(".header-top > .brand"), /grid-column:\s*1;[\s\S]*justify-self:\s*start;/);
+  assert.match(rule(".header-top > .tabs"), /grid-column:\s*2;[\s\S]*justify-self:\s*center;/);
+  assert.match(rule(".header-top > .header-controls"), /grid-column:\s*3;[\s\S]*justify-self:\s*end;/);
+
+  const narrow = css.slice(css.indexOf("@media (max-width: 760px)"));
+  assert.match(narrow, /\.header-top > \.tabs \{[^}]*grid-column:\s*1 \/ -1;[^}]*grid-row:\s*2;/);
+
+  const panel = bootPanelSandbox();
+  panel.completeHandshake();
+  panel.byId.get("nav-settings").click();
+  assert.equal(panel.byId.get("header-controls").hidden, true, "Settings hides the header controls");
+  assert.equal(panel.byId.get("nav-settings").getAttribute("aria-selected"), "true");
+});
+
 test("completes SEP-1865 ui/initialize handshake, responds to ping, and applies hostContext theme/variables", async () => {
   const { document, postedMessages, deliverFromHost, completeHandshake } = bootPanelSandbox();
 
