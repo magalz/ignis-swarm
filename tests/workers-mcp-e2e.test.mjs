@@ -315,6 +315,7 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
     "worker_send",
     "worker_cancel",
     "worker_status",
+    "worker_wait",
     "worker_apply_diff",
     "worker_stop",
     "worker_ui_snapshot",
