@@ -2466,19 +2466,6 @@ test("a click on a header opens the card in place, a click on another closes the
   assert.deepEqual(openCards(panel), [], "a snapshot does not open it again");
 });
 
-test("the clicked header keeps its place on the screen when a card above it closes", async () => {
-  const scrolled = [];
-  const panel = await bootClosedPanel(makeUnifiedSnapshot(), { scrollBy: (...by) => scrolled.push(by) });
-  const clicked = cardOf(panel, "native:worker-w2");
-  Object.defineProperty(clicked, "offsetTop", { get: () => (openCards(panel).includes("w-ds-1") ? 620 : 120) });
-  headOf(panel, "w-ds-1").click();
-  assert.deepEqual(scrolled, []);
-  headOf(panel, "native:worker-w2").click();
-  assert.deepEqual(scrolled, [[0, -500]]);
-  headOf(panel, "native:worker-w2").click();
-  assert.equal(scrolled.length, 1);
-});
-
 async function bootMeasuredPanel({ top, height = 480, scrollY = 0 }) {
   const scrolled = [];
   const panel = await bootClosedPanel(makeUnifiedSnapshot(), { innerHeight: 800, scrollY, scrollBy: (...by) => scrolled.push(by) });

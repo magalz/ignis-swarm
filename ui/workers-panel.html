@@ -447,7 +447,7 @@
   .worker-area-body {
     display: flex;
     flex-direction: column;
-    max-height: max(240px, min(60vh, 520px, 100vh - 380px));
+    height: max(240px, min(60vh, 520px, 100vh - 380px));
     border-top: 1px solid var(--border-primary);
   }
 
@@ -845,8 +845,9 @@
     overflow-wrap: anywhere;
   }
 
+  .event-row.is-quiet .event-label,
   .event-row.is-quiet .event-body {
-    color: var(--text-secondary);
+    color: var(--text-tertiary);
   }
 
   .event-row.is-error .event-label,
@@ -1127,7 +1128,7 @@
 
   @media (max-width: 760px) {
     .worker-area-body {
-      max-height: max(240px, min(60vh, 520px, 100vh - 460px));
+      height: max(240px, min(60vh, 520px, 100vh - 460px));
     }
   }
 
@@ -2114,8 +2115,19 @@
     viewGeneration += 1;
     renderAll();
     const moved = node.offsetTop - before;
-    if (moved) window.scrollBy(0, moved);
+    if (openId === id) revealCard(id, moved);
+    else if (moved) window.scrollBy(0, moved);
     requestSnapshot({ selectedId: id, userInitiated: true });
+  }
+
+  function revealCard(id, moved) {
+    const { node } = cards.get(id);
+    const viewTop = window.scrollY + document.getElementById("top-bars").offsetHeight;
+    const viewBottom = window.scrollY + window.innerHeight - document.getElementById("action-bar").offsetHeight;
+    const toTop = node.offsetTop - viewTop;
+    const toBottom = node.offsetTop + node.offsetHeight - viewBottom;
+    const distance = Math.min(toTop, Math.max(moved, toBottom));
+    if (distance) window.scrollBy(0, distance);
   }
 
   function syncArea() {
@@ -2335,6 +2347,20 @@
     return null;
   }
 
+  function withoutPath(title, path) {
+    const plain = title.replace(/[`'"]$/, "");
+    const folded = normalizeSeparators(plain).toLowerCase();
+    const parts = normalizeSeparators(path).toLowerCase().replace(/\/+$/, "").split("/");
+    for (let index = 0; index < parts.length; index += 1) {
+      const tail = parts.slice(index).join("/");
+      const start = plain.length - tail.length;
+      if (tail && folded.endsWith(tail) && /^$|[\s`'"]$/.test(plain.slice(0, start))) {
+        return plain.slice(0, start).replace(/[\s`'"]+$/, "");
+      }
+    }
+    return title;
+  }
+
   function describeTool(payload, updates, worker) {
     const updatePayloads = updates.map(eventPayload);
     const merged = mergeToolPayloads([payload, ...updatePayloads]);
@@ -2346,9 +2372,11 @@
       details: updates.length > 0 ? { call: payload, updates: updatePayloads } : payload,
     };
     if (target && target.path !== undefined) {
-      const shown = shortPath(relativeToolPath(target.path, worker), 64);
+      const relative = relativeToolPath(target.path, worker);
+      const shown = shortPath(relative, 64);
       const dirEnd = shown.lastIndexOf("/") + 1;
-      const prefix = name + " ";
+      const label = merged.title && relative !== "." ? shortText(withoutPath(merged.title, target.path), 60) : name;
+      const prefix = label && label + " ";
       described.summary = prefix + shown;
       described.summaryParts = { prefix, dir: shown.slice(0, dirEnd), file: shown.slice(dirEnd) };
       described.tooltip = target.path;
@@ -2509,20 +2537,22 @@
 
     function update({ evt }, worker) {
       const text = eventText(eventPayload(evt));
-      const speaker = speakerOf(evt, worker);
       node.classList.toggle("is-error", evt.type === "error");
       node.classList.toggle("is-quiet", evt.type === "thought");
       put(time, shortTime(evt.ts || evt.time));
       time.title = String(evt.ts || evt.time || "");
-      label.hidden = !speaker;
-      put(label, speaker);
       if (shownText === text) return;
       shownText = text;
       body.replaceChildren();
       setAnswerText(body, text);
     }
 
-    return { node, update };
+    function setSpeaker(speaker) {
+      label.hidden = !speaker;
+      put(label, speaker);
+    }
+
+    return { node, update, setSpeaker };
   }
 
   function rowKind({ evt }) {
@@ -2544,6 +2574,7 @@
       const keys = new Set();
       const changed = new Set();
       let hasChange = false;
+      let lastType = "";
       for (const item of buildFeedItems(events)) {
         let key = item.key || "evt:" + String(item.evt.id ?? item.evt.seq ?? item.index);
         while (keys.has(key)) key += "+";
@@ -2559,6 +2590,11 @@
           hasChange = true;
           if (isNew || kind === "text") changed.add(key);
         }
+        if (kind === "text") {
+          const isNewThought = item.evt.type === "thought" && lastType !== "thought";
+          row.setSpeaker([speakerOf(item.evt, worker), isNewThought && "Thinking"].filter(Boolean).join(" · "));
+        }
+        lastType = item.evt.type;
         nodes.push(row.node);
       }
       for (const key of [...rows.keys()]) {
@@ -2864,6 +2900,7 @@
         activeSwarmId = snapshot.swarm.id || null;
       }
     }
+    const revealId = askedId;
     if (askedId !== null) openId = askedId;
     askedId = null;
     if (!workers.some((w) => w.id === openId)) openId = null;
@@ -2877,6 +2914,7 @@
     }
     if (activeView === "swarm") renderTelemetry();
     else renderAll();
+    if (activeView === "workers" && revealId !== null && revealId === openId) revealCard(revealId, 0);
     for (const listen of snapshotListeners) listen(snapshot);
   }
 
