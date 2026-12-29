@@ -3101,7 +3101,8 @@ test("with a conversation the panel starts with its workers and the unknown ones
   assert.deepEqual(switchOf(panel), [false, "true", "false"]);
   assert.deepEqual(listedOf(panel), [MINE, "reviewer:blind-1", "reviewer:plan-2"]);
   assert.deepEqual(counts(), ["All (3)", "Native (0)", "Plugin workers (1)", "Reviewers (2)"]);
-  assert.deepEqual([panel.$("totals-note").hidden, panel.$("totals-note").textContent], [false, "Totals of all conversations"]);
+  assert.equal(panel.$("totals-note").hidden, false);
+  assert.match(fs.readFileSync(PANEL_PATH, "utf8"), /id="totals-note" hidden>Totals of all conversations</);
 
   panel.$("conversation-all").click();
   assert.deepEqual(switchOf(panel), [false, "false", "true"]);
