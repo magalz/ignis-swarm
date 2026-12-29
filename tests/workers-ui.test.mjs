@@ -912,7 +912,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:blind-1" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "reviewer:blind-1" }, selectedId: "reviewer:blind-1" }) },
   });
 
   const btnSend = document.getElementById("btn-send");
@@ -943,7 +943,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "native:worker-w2" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "native:worker-w2" }, selectedId: "native:worker-w2" }) },
   });
 
   assert.equal(btnSend.disabled, true, "Native worker must disable Send");
@@ -965,7 +965,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "w-ds-1" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "w-ds-1" }, selectedId: "w-ds-1" }) },
   });
 
   assert.equal(btnSend.disabled, false, "DeepSeek worker must enable Send");
@@ -978,7 +978,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
   deliverFromHost({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
-    params: { structuredContent: makeUnifiedSnapshot({ selectedId: "reviewer:plan-2" }) },
+    params: { structuredContent: makeUnifiedSnapshot({ asked: { id: "reviewer:plan-2" }, selectedId: "reviewer:plan-2" }) },
   });
 
   assert.equal(btnSend.disabled, true, "Finished Reviewer must disable Send");
