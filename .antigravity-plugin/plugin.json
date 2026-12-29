@@ -3,7 +3,7 @@
   "name": "ignis-swarm",
   "displayName": "Ignis Swarm",
   "version": "2.3.1",
-  "description": "Plan a change, build it in parallel /swarm waves, and review every diff blind: BDD+TDD checks, ADR/BDR decision records, and a resilient MCP broker.",
+  "description": "See and control what your /swarm is doing: live graph, board and replay, workers on your own Claude plan or API key, and an independent review of every diff.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/plan Plan the next feature slice using ignis-plan (YAGNI gate, frozen contracts, atomic waves, BDD criteria, and ADR/BDR flags)",

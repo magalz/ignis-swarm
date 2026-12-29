@@ -34,6 +34,14 @@ Please include:
 
 `ignis-swarm` bundles local lifecycle hooks, a localhost MCP broker daemon and a headless blind review runner. This section states what each protects, and where the protection stops.
 
+### What code scanners report
+Plugin registries scan the code and may show a risk level such as "elevated". A plugin with local hooks, a local MCP server or calls that start programs gets that level by its nature, and this one has all three. This is what the calls behind it do.
+
+- **Programs it starts.** `node` for its own scripts and the broker; `git`; `agy`, for workers, reviews, updates and the list of models; `claude` and `codex`, for the workers and review steps you choose; the MCP servers and code-intelligence tools you set up; `memtrace` when you turn it on; the checks you list for an acceptance review; and `taskkill`, `ps` or `powershell` to find or end a process of its own.
+- **How it starts them.** With a list of arguments and never with the `shell` option of Node.js. On Windows some `.cmd` and `.bat` files need `cmd.exe`: see **Shim execution** below.
+- **What it writes.** Its data folder (`~/.ignis-broker`), which also holds the working copies of isolated workers; `.ignis-swarm/` in your project; the project brief, in `.agents/rules/` when you choose to share it; and temporary folders that it removes. Workers change project files through `agy` or `claude`.
+- **What it talks to.** Its own broker on `127.0.0.1`; the HTTP MCP servers you set up; the providers whose key you save; and GitHub for the version check, only when you turn it on. It has no telemetry. The programs that it starts make their own connections.
+
 ### Broker daemon
 - **Localhost only.** `ignis-broker` binds to `127.0.0.1` on an ephemeral port, authenticates every HTTP request with a per-run random Bearer token compared with `crypto.timingSafeEqual`, and caps request bodies at 16 MiB.
 - **Folder and file permissions.** On POSIX the broker data directory, `audit/` and `spill/` are created with mode `0700`, and the files it writes (`servers.json`, `.env`, `onboarding.json`, trust records, audit logs, spill files, daemon info, the panel token) are created with mode `0600` (an existing `servers.json` that you made wider keeps its mode); the data directory is tightened to `0700` if it was wider. On Windows these mode bits have no effect: the folders rely on the access control lists inherited from your user profile, so keep `~/.ignis-broker` inside it.
