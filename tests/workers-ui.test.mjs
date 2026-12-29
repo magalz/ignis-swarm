@@ -3242,3 +3242,143 @@ test("back to this conversation closes the card of another one, and the bar goes
   await panel.answer(conversationSnapshot({ selectedId: MINE }));
   assert.deepEqual([openCards(panel), barOf(panel)], [[], "To: " + MINE]);
 });
+
+const refuseCall = (panel) =>
+  panel.deliverFromHost({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { isError: true, content: [{ type: "text", text: "refused" }] },
+  });
+const isMineOnly = (panel) =>
+  assert.deepEqual(
+    [openCards(panel), listedOf(panel).includes(FOREIGN), barOf(panel), stopTarget(panel)],
+    [[], false, "To: " + MINE, MINE],
+  );
+
+for (const [label, end] of [["with its result", refuseCall], ["and no result from the host", () => {}]]) {
+  test("393: a refused spawn of a worker of another conversation shows and targets nothing, " + label, async () => {
+    const panel = await bootClosedPanel(conversationSnapshot());
+    callAgent(panel, { id: FOREIGN, task: "Work" });
+    end(panel);
+    await panel.poll(conversationSnapshot());
+    isMineOnly(panel);
+    await panel.poll(conversationSnapshot());
+    isMineOnly(panel);
+  });
+
+  test("393: an id that was refused for the limit is not opened when another conversation starts it later, " + label, async () => {
+    const before = () => conversationSnapshot({ ids: [MINE, "reviewer:blind-1"] });
+    const panel = await bootClosedPanel(before());
+    callAgent(panel, { id: FOREIGN, task: "Work" });
+    end(panel);
+    await panel.poll(before());
+    await panel.poll(conversationSnapshot());
+    isMineOnly(panel);
+  });
+}
+
+test("393: a refused call changes neither the filter nor the swarm", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  callAgent(panel, { selectedId: FOREIGN, sourceFilter: "native", swarmId: "swarm-beta" });
+  refuseCall(panel);
+  panel.tickIntervals();
+  assert.deepEqual(panel.calls().at(-1).params.arguments, { sourceFilter: "all", selectedId: MINE });
+});
+
+test("393: the result of one call does not name the worker of another call", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  callAgent(panel, { id: FOREIGN, task: "Work" });
+  showSnapshot(panel, conversationSnapshot({ selectedId: MINE }));
+  await panel.poll(conversationSnapshot());
+  isMineOnly(panel);
+});
+
+test("393: a name of an earlier successful call stays after a refused one, which does not open its card", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  nameWorker(panel, FOREIGN);
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.deepEqual(openCards(panel), [FOREIGN]);
+  headOf(panel, FOREIGN).click();
+  await panel.answer(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  callAgent(panel, { id: FOREIGN, task: "Work" });
+  await panel.poll(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  refuseCall(panel);
+  await panel.poll(conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.deepEqual([openCards(panel), listedOf(panel).includes(FOREIGN)], [[], true]);
+});
+
+test("393: a named worker that left the snapshot is not listed when its id comes back", async () => {
+  const panel = await bootClosedPanel(conversationSnapshot());
+  nameWorker(panel, FOREIGN);
+  showSnapshot(panel, conversationSnapshot({ selectedId: FOREIGN, selected: null }));
+  assert.equal(listedOf(panel).includes(FOREIGN), true);
+  await panel.poll(conversationSnapshot({ ids: [MINE] }));
+  await panel.poll(conversationSnapshot());
+  assert.equal(listedOf(panel).includes(FOREIGN), false);
+});
+
+const onSwarm = (id, snapshot = conversationSnapshot()) => {
+  snapshot.swarm.id = id;
+  snapshot.swarm.availableSwarms = [{ id: "swarm-alpha" }, { id: "swarm-beta" }];
+  return snapshot;
+};
+
+test("393: a named native worker is forgotten when another swarm is shown", async () => {
+  const panel = await bootClosedPanel(onSwarm("swarm-alpha"));
+  nameWorker(panel, "native:worker-w2");
+  showSnapshot(panel, onSwarm("swarm-alpha", conversationSnapshot({ selectedId: "native:worker-w2", selected: null })));
+  assert.equal(listedOf(panel).includes("native:worker-w2"), true);
+  await panel.poll(onSwarm("swarm-beta"));
+  assert.equal(listedOf(panel).includes("native:worker-w2"), false);
+});
+
+const chooseByHand = async (panel, id, next) => {
+  const select = panel.$("swarm-select");
+  select.value = id;
+  select.dispatchEvent({ type: "change" });
+  await panel.answer(next);
+};
+const chooseByAgent = async (panel, swarmId, next) => {
+  callAgent(panel, { swarmId });
+  showSnapshot(panel, next);
+};
+
+for (const [label, choose] of [["the user", chooseByHand], ["a successful call of the agent", chooseByAgent]]) {
+  test("393: a swarm of another conversation that is chosen by " + label + " turns the switch to all conversations", async () => {
+    const panel = await bootClosedPanel(onSwarm("swarm-alpha"));
+    await choose(panel, "swarm-beta", onSwarm("swarm-beta"));
+    assert.deepEqual(switchOf(panel), [false, "false", "true"]);
+    assert.equal(listedOf(panel).includes("native:worker-w2"), true);
+    panel.$("conversation-this").click();
+    await panel.answer(onSwarm("swarm-beta"));
+    assert.deepEqual(switchOf(panel), [false, "true", "false"], "the user can go back");
+  });
+
+  test("393: the swarm of this conversation that is chosen by " + label + " leaves the switch", async () => {
+    const own = { "native:coordinator": true, "native:worker-w2": true };
+    const panel = await bootClosedPanel(onSwarm("swarm-alpha"));
+    await choose(panel, "swarm-beta", onSwarm("swarm-beta", conversationSnapshot({ own })));
+    assert.deepEqual(switchOf(panel), [false, "true", "false"]);
+  });
+}
+
+for (const [label, hide] of [["switch", "conversation-this"], ["source filter", "filter-reviewer"]]) {
+  test("393: the " + label + " does not move the bar away from the worker the user writes to", async () => {
+    const panel = await bootClosedPanel(conversationSnapshot());
+    const next = () => conversationSnapshot({ selectedId: FOREIGN, selected: null });
+    panel.$("conversation-all").click();
+    await panel.answer(conversationSnapshot());
+    headOf(panel, FOREIGN).click();
+    await panel.answer(next());
+    panel.$("steering-input").value = "for the far worker";
+    panel.$(hide).click();
+    assert.deepEqual([barOf(panel), stopTarget(panel)], ["To: " + FOREIGN, FOREIGN]);
+    assert.equal(listedOf(panel).includes(FOREIGN), label === "switch");
+    await panel.answer(next());
+    assert.deepEqual([barOf(panel), stopTarget(panel)], ["To: " + FOREIGN, FOREIGN]);
+    if (label !== "switch") return;
+    panel.$("steering-input").value = "";
+    await panel.poll(next());
+    assert.deepEqual([listedOf(panel).includes(FOREIGN), barOf(panel)], [false, "To: " + MINE]);
+  });
+}
