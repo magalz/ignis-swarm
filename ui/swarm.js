@@ -530,10 +530,23 @@
     return { update, reset, leave, open };
   }
 
+  function plainMarkdown(text) {
+    return text
+      .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "")
+      .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
+      .replace(/^[ \t]*>[ \t]?/gm, "")
+      .replace(/^[ \t]*[-*+][ \t]+/gm, "")
+      .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+      .replace(/`([^`\n]+)`/g, "$1")
+      .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+      .replace(/\*(?=\S)(.+?)(?<=\S)\*/g, "$1")
+      .replace(/(^|[^\w])_(?=\S)(.+?)(?<=\S)_(?!\w)/g, "$1$2");
+  }
+
   function workOf(member) {
     const task = view.posts.find((post) => (post.kind === "task" || post.kind === "review") && post.to.includes(member.id));
     const text = member.worker?.taskSummary || member.worker?.threadTitle || (task ? task.text : "");
-    return String(text).slice(0, WORK_CHARS).replace(/\s+/g, " ").trim();
+    return plainMarkdown(String(text)).slice(0, WORK_CHARS).replace(/\s+/g, " ").trim();
   }
 
   function providerOf(worker) {

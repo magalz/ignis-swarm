@@ -392,6 +392,22 @@ test("members are in their groups with counts, also those without a worker", asy
   assert.equal(textOf(helper, ".swarm-work"), "helper-task-text: write the docs");
 });
 
+test("the work of a member shows its Markdown as plain text, and the cut counts the visible text", async () => {
+  const base = makeSwarmSnapshot();
+  const summary = "## Fix **the** `parser` — see [docs](https://example.test/docs)\n```js\nconst a = 1;\n```\n- item *one* and _two_ snake_case_name";
+  const snapshot = {
+    ...base,
+    workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: summary }) : w)),
+  };
+  const panel = await openSwarm({ snapshot });
+  assert.equal(textOf(memberRow(panel.members, "builder"), ".swarm-work"), "Fix the parser — see docs const a = 1; item one and two snake_case_name");
+  const long = "`x` ".repeat(200);
+  const longPanel = await openSwarm({
+    snapshot: { ...base, workers: base.workers.map((w) => (w.id === "native:builder" ? nativeWorker("builder", { taskSummary: long }) : w)) },
+  });
+  assert.equal(textOf(memberRow(longPanel.members, "builder"), ".swarm-work"), "x ".repeat(80).trim());
+});
+
 test("every state has its group and its bee", async () => {
   const panel = await openSwarm();
   const expected = {
