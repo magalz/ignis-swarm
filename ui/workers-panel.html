@@ -18,6 +18,7 @@
     --text-primary: var(--color-text-primary, #F3F4F6);
     --text-secondary: var(--color-text-secondary, #A1A7B3);
     --text-tertiary: var(--color-text-tertiary, #6E7585);
+    --text-muted: #8A91A0;
     --border-primary: var(--color-border-primary, #262A34);
     --border-secondary: var(--color-border-secondary, #343946);
     --ring-primary: var(--color-ring-primary, #FF2A3D);
@@ -45,6 +46,7 @@
     --text-primary: var(--color-text-primary, #111827);
     --text-secondary: var(--color-text-secondary, #4B5563);
     --text-tertiary: var(--color-text-tertiary, #6B7280);
+    --text-muted: #646B79;
     --border-primary: var(--color-border-primary, #E5E7EB);
     --border-secondary: var(--color-border-secondary, #D1D5DB);
     --ignis-ember-soft: rgba(217, 4, 41, 0.08);
@@ -447,7 +449,7 @@
   .worker-area-body {
     display: flex;
     flex-direction: column;
-    height: max(240px, min(60vh, 520px, 100vh - 380px));
+    height: var(--area-height, 240px);
     border-top: 1px solid var(--border-primary);
   }
 
@@ -847,7 +849,7 @@
 
   .event-row.is-quiet .event-label,
   .event-row.is-quiet .event-body {
-    color: var(--text-tertiary);
+    color: var(--text-muted);
   }
 
   .event-row.is-error .event-label,
@@ -1126,12 +1128,6 @@
     gap: 6px;
   }
 
-  @media (max-width: 760px) {
-    .worker-area-body {
-      height: max(240px, min(60vh, 520px, 100vh - 460px));
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
     .worker-card,
     .worker-card-head,
@@ -1289,6 +1285,9 @@
   const VIEWS = ["workers", "swarm", "settings"];
   const AREA_TABS = ["feed", "diff"];
   const FEED_END_PX = 8;
+  const AREA_MIN_PX = 240;
+  const AREA_MAX_PX = 520;
+  const AREA_MAX_SHARE = 0.6;
   const UNNAMED_EVENTS = ["", "message", "thought", "stdout"];
   const LIMIT_NAMES = new Map([
     ["five_hour", "5-hour limit"],
@@ -1306,6 +1305,7 @@
   let selectedId = null;
   let openId = null;
   let askedId = null;
+  let isOpenedByUser = false;
   let area = null;
   let cardCount = 0;
   const cards = new Map();
@@ -1340,6 +1340,9 @@
   const elRosterList = document.getElementById("roster-list");
   const elSelectedWorkerLabel = document.getElementById("selected-worker-label");
   const elSteeringInput = document.getElementById("steering-input");
+  const elTopBars = document.getElementById("top-bars");
+  const elActionBar = document.getElementById("action-bar");
+  const barSizes = window.ResizeObserver ? new window.ResizeObserver(fitArea) : null;
   const elBtnSend = document.getElementById("btn-send");
   const elBtnCancel = document.getElementById("btn-cancel");
   const elBtnStop = document.getElementById("btn-stop");
@@ -1813,6 +1816,12 @@
     return snapshot.workers.filter((w) => w && typeof w === "object");
   }
 
+  function barNameOf(worker) {
+    const name = nameOf(worker);
+    const hasTwin = getAllWorkers().some((other) => other.id !== worker.id && nameOf(other) === name);
+    return hasTwin ? name + " (" + String(worker.id) + ")" : name;
+  }
+
   function getFilteredWorkers() {
     const all = getAllWorkers();
     if (activeSourceFilter === "all") return all;
@@ -1880,10 +1889,10 @@
     }
     if (elBtnStop) elBtnStop.disabled = !hasWorker || !caps.stop;
     if (elBtnSend) elBtnSend.disabled = !hasWorker || !caps.send || sendInFlight;
-    const name = hasWorker ? nameOf(worker) : "";
+    const name = hasWorker ? barNameOf(worker) : "";
     if (elSelectedWorkerLabel) {
       put(elSelectedWorkerLabel, hasWorker ? "To: " + name : "No worker selected");
-      elSelectedWorkerLabel.title = name;
+      elSelectedWorkerLabel.title = hasWorker ? String(worker.id) : "";
     }
     if (elSteeringInput) {
       elSteeringInput.disabled = !hasWorker || !caps.send;
@@ -2110,6 +2119,7 @@
     const { node } = cards.get(id);
     const before = node.offsetTop;
     openId = openId === id ? null : id;
+    isOpenedByUser = openId !== null;
     askedId = null;
     selectedId = id;
     viewGeneration += 1;
@@ -2120,10 +2130,18 @@
     requestSnapshot({ selectedId: id, userInitiated: true });
   }
 
+  function fitArea() {
+    if (!area || activeView !== "workers") return;
+    const cardRest = cards.get(area.id).node.offsetHeight - area.node.offsetHeight;
+    const room = window.innerHeight - elTopBars.offsetHeight - elActionBar.offsetHeight - cardRest;
+    const height = Math.max(AREA_MIN_PX, Math.min(window.innerHeight * AREA_MAX_SHARE, AREA_MAX_PX, room));
+    area.setHeight(String(Math.floor(height)) + "px");
+  }
+
   function revealCard(id, moved) {
     const { node } = cards.get(id);
-    const viewTop = window.scrollY + document.getElementById("top-bars").offsetHeight;
-    const viewBottom = window.scrollY + window.innerHeight - document.getElementById("action-bar").offsetHeight;
+    const viewTop = window.scrollY + elTopBars.offsetHeight;
+    const viewBottom = window.scrollY + window.innerHeight - elActionBar.offsetHeight;
     const toTop = node.offsetTop - viewTop;
     const toBottom = node.offsetTop + node.offsetHeight - viewBottom;
     const distance = Math.min(toTop, Math.max(moved, toBottom));
@@ -2135,12 +2153,15 @@
       const hadFocus = area.node.contains(document.activeElement);
       const card = cards.get(area.id);
       area.node.parentNode.removeChild(area.node);
+      if (barSizes) barSizes.unobserve(area.head);
       area = null;
       if (hadFocus) (card ? card.head : document.getElementById("workers-title")).focus({ preventScroll: true });
     }
     if (openId !== null && !area) {
-      area = workerArea(getAllWorkers().find((worker) => worker.id === openId));
-      cards.get(openId).holder.appendChild(area.node);
+      const { head, holder } = cards.get(openId);
+      area = { head, ...workerArea(getAllWorkers().find((worker) => worker.id === openId)) };
+      holder.appendChild(area.node);
+      if (barSizes) barSizes.observe(head);
     }
   }
 
@@ -2857,9 +2878,15 @@
       arrange(panes.diff, diffParts(keepDiff, next, shown));
     }
 
+    function setHeight(height) {
+      if (node.style.getPropertyValue("--area-height") === height) return;
+      node.style.setProperty("--area-height", height);
+      feed.settle(true);
+    }
+
     panes.diff.setAttribute("tabindex", "0");
     selectTab("feed");
-    return { id, node, update, keepScroll };
+    return { id, node, update, keepScroll, setHeight };
   }
 
   function renderDetails() {
@@ -2886,6 +2913,35 @@
     renderRoster();
     renderDetails();
     updateActionButtons();
+    fitArea();
+  }
+
+  function hasWorkerIn(next, id) {
+    return Array.isArray(next.workers) && next.workers.some((worker) => worker && worker.id === id);
+  }
+
+  function isHeldByUser() {
+    if (!getSelectedWorker()) return false;
+    return (openId !== null && isOpenedByUser) || elSteeringInput.value.trim() !== "";
+  }
+
+  function applyToolInput(args) {
+    if (isHeldByUser()) return;
+    const id = nonEmptyText(args.selectedId) || nonEmptyText(args.id);
+    const hasFilter = VALID_FILTERS.has(args.sourceFilter);
+    const swarmId = nonEmptyText(args.swarmId);
+    if (id) askedId = id;
+    if (hasFilter) activeSourceFilter = args.sourceFilter;
+    if (swarmId) activeSwarmId = swarmId;
+    if (id || hasFilter || swarmId) viewGeneration += 1;
+  }
+
+  function applyToolResult(next) {
+    const isOtherSwarm = snapshot !== null && snapshot.swarm?.id !== next.swarm?.id;
+    const isTargetGone = !hasWorkerIn(next, selectedId) || (isOtherSwarm && String(selectedId).startsWith("native:"));
+    if (isTargetGone && isHeldByUser()) requestSnapshot({ userInitiated: true });
+    else applySnapshot(next);
+    askedId = null;
   }
 
   function applySnapshot(nextSnapshot, expectedGeneration) {
@@ -2900,11 +2956,19 @@
         activeSwarmId = snapshot.swarm.id || null;
       }
     }
-    const revealId = askedId;
-    if (askedId !== null) openId = askedId;
-    askedId = null;
+    const isWaiting = askedId !== null && !hasWorkerIn(snapshot, askedId);
+    const isHeld = isHeldByUser();
+    const isOpening = askedId !== null && !isWaiting && !isHeld;
+    if (isOpening) {
+      openId = askedId;
+      isOpenedByUser = false;
+      askedId = null;
+      viewGeneration += 1;
+      if (!getFilteredWorkers().some((w) => w.id === openId)) activeSourceFilter = "all";
+    }
     if (!workers.some((w) => w.id === openId)) openId = null;
-    const incomingSelectedId = openId || snapshot.selectedId || getSelectedIdFromDetail(snapshot.selected);
+    const keptId = isWaiting || isHeld ? selectedId : null;
+    const incomingSelectedId = openId || keptId || snapshot.selectedId || getSelectedIdFromDetail(snapshot.selected);
     if (incomingSelectedId && workers.some((w) => w.id === incomingSelectedId)) {
       selectedId = incomingSelectedId;
     } else if (!selectedId || !workers.some((w) => w.id === selectedId)) {
@@ -2914,7 +2978,7 @@
     }
     if (activeView === "swarm") renderTelemetry();
     else renderAll();
-    if (activeView === "workers" && revealId !== null && revealId === openId) revealCard(revealId, 0);
+    if (isOpening && activeView === "workers") revealCard(openId, 0);
     for (const listen of snapshotListeners) listen(snapshot);
   }
 
@@ -3126,37 +3190,13 @@
 
     if (msg.method === "ui/notifications/tool-input") {
       const args = msg.params && msg.params.arguments;
-      if (args && typeof args === "object") {
-        let changed = false;
-        if (typeof args.selectedId === "string" && args.selectedId) {
-          selectedId = args.selectedId;
-          askedId = selectedId;
-          changed = true;
-        } else if (typeof args.id === "string" && args.id) {
-          selectedId = args.id;
-          askedId = selectedId;
-          changed = true;
-        }
-        if (typeof args.sourceFilter === "string" && VALID_FILTERS.has(args.sourceFilter)) {
-          activeSourceFilter = args.sourceFilter;
-          changed = true;
-        }
-        if (typeof args.swarmId === "string" && args.swarmId) {
-          activeSwarmId = args.swarmId;
-          changed = true;
-        }
-        if (changed) {
-          viewGeneration += 1;
-        }
-      }
+      if (args && typeof args === "object") applyToolInput(args);
       return;
     }
 
     if (msg.method === "ui/notifications/tool-result") {
       const params = msg.params;
-      if (params && params.structuredContent) {
-        applySnapshot(params.structuredContent);
-      }
+      if (params && params.structuredContent) applyToolResult(params.structuredContent);
     }
   }
 
@@ -3180,6 +3220,11 @@
 
   document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("message", handleIncomingMessage);
+  window.onresize = fitArea;
+  if (barSizes) {
+    barSizes.observe(elTopBars);
+    barSizes.observe(elActionBar);
+  }
 
   const hostAnswered = rpcRequest("ui/initialize", {
     protocolVersion: PROTOCOL_VERSION,

@@ -948,6 +948,7 @@ test("gates action controls strictly on worker.capabilities for DeepSeek, runnin
     .filter((m) => m.msg.method === "tools/call" && m.msg.params?.name === "worker_ui_action")
     .map((m) => m.msg.params.arguments);
   assert.deepEqual(reviewerActions, [{ action: "cancel", id: "reviewer:blind-1", sourceFilter: "all" }]);
+  input.value = "";
 
   deliverFromHost({
     jsonrpc: "2.0",
