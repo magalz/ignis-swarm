@@ -108,6 +108,69 @@ test("stop-gate accepts an ADR INDEX that lists every ADR file", (t) => {
   assert.deepEqual(runStopGate(box, repoDir, { continuationActive: false }).out, {});
 });
 
+const OLD_ADRS = { "docs/adr/ADR-001-money.md": "# ADR-001\n", "docs/adr/ADR-002-audit.md": "# ADR-002\n" };
+
+test("stop-gate lets the turn end when the ADR files without an INDEX are not part of the change", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS });
+  append(repo, "src/lib.js", "export const two = 2;\n");
+  assert.deepEqual(runStopGate(box, repo).out, {});
+});
+
+for (const [name, change] of [
+  ["new", (repo) => fs.writeFileSync(path.join(repo, "docs", "adr", "ADR-003-queue.md"), "# ADR-003\n")],
+  ["changed", (repo) => append(repo, "docs/adr/ADR-003-queue.md", "Superseded.\n")],
+  ["renamed", (repo) => fs.renameSync(path.join(repo, "docs", "adr", "ADR-009-old.md"), path.join(repo, "docs", "adr", "ADR-003-queue.md"))],
+]) {
+  test(`stop-gate names only the ${name} ADR file when old ones have no INDEX either`, (t) => {
+    const box = sandbox(t);
+    const own = { new: {}, changed: { "docs/adr/ADR-003-queue.md": "# ADR-003\n" }, renamed: { "docs/adr/ADR-009-old.md": "# ADR-009\n" } }[name];
+    const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS, ...own });
+    change(repo);
+    const { out } = runStopGate(box, repo);
+    assert.equal(out.decision, "continue");
+    assert.match(out.reason, /Missing docs\/adr\/INDEX\.md while decision files exist: ADR-003-queue\.md$/m);
+  });
+}
+
+test("stop-gate names an ADR file that is committed but not pushed and has no row in the INDEX", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS, "docs/adr/INDEX.md": "| ID |\n|---|\n" });
+  runGit(repo, ["branch", "other"], { env: box.env });
+  runGit(repo, ["branch", "--set-upstream-to=other"], { env: box.env });
+  fs.writeFileSync(path.join(repo, "docs", "adr", "ADR-003-queue.md"), "# ADR-003\n");
+  runGit(repo, ["add", "-A"], { env: box.env });
+  runGit(repo, ["commit", "-qm", "queue"], { env: box.env });
+  const { out } = runStopGate(box, repo);
+  assert.match(out.reason, /Unindexed decision file: ADR-003-queue\.md/);
+  assert.doesNotMatch(out.reason, /ADR-00[12]/);
+});
+
+test("stop-gate names an old ADR file whose row the change removed from the INDEX, and no other", (t) => {
+  const box = sandbox(t);
+  const index = "| ID | File |\n|---|---|\n| ADR-001 | ADR-001-money.md |\n";
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS, "docs/adr/INDEX.md": index });
+  const file = path.join(repo, "docs", "adr", "INDEX.md");
+
+  fs.appendFileSync(file, "| ADR-010 | ADR-010-later.md |\n");
+  assert.deepEqual(runStopGate(box, repo).out, {});
+
+  fs.writeFileSync(file, "| ID | File |\n|---|---|\n");
+  const emptied = runStopGate(box, repo).out.reason;
+  assert.match(emptied, /Unindexed decision file: ADR-001-money\.md/);
+  assert.doesNotMatch(emptied, /ADR-002/);
+
+  fs.rmSync(file);
+  assert.match(runStopGate(box, repo).out.reason, /while decision files exist: ADR-001-money\.md$/m);
+});
+
+test("stop-gate checks every ADR file when git is late with the change", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS });
+  const { out } = runStopGate(withLateGit(box, "diff").box, repo);
+  assert.match(out.reason, /while decision files exist: ADR-001-money\.md, ADR-002-audit\.md$/m);
+});
+
 test("stop-gate catches a skipped test added to a tracked file", (t) => {
   const box = sandbox(t);
   const repoDir = repoIn(box);
