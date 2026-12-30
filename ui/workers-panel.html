@@ -1063,6 +1063,7 @@
   }
 
   .diff-removed,
+  .diff-note,
   .diff-removal-help {
     font-size: 11px;
     color: var(--text-secondary);
@@ -2877,14 +2878,19 @@
     const diff = selected.diff || null;
     const files = (diff && Array.isArray(diff.files) ? diff.files : []).filter((file) => file && file.path);
     const nestedText = diff ? nestedReposText(diff) : "";
-    if (!diff || (files.length === 0 && !diff.patch && !diff.stat && !nestedText)) {
-      return removal.length > 0 ? removal : [keep("no-diff", "none", () => emptyState("No file changes yet."))];
+    const note = diff ? nonEmptyText(diff.note) : "";
+    const isCutShort = note !== "" && diff.truncated;
+    if (!diff || (files.length === 0 && !diff.patch && !diff.stat && !nestedText && !isCutShort)) {
+      const none = note
+        ? "No file edits by this worker yet. Changes made through the terminal are not shown here."
+        : "No file changes yet.";
+      return removal.length > 0 ? removal : [keep("no-diff", none, () => emptyState(none))];
     }
     const list = keep("files", null, () => el("div", { className: "diff-files" }));
     const { cwd, repoRoot } = worker;
     const isRemoved = diff.worktreeRemoved === true && !worker.worktreeError;
     const rows = files.map((file) =>
-      keep("file:" + String(file.path), [file, cwd, repoRoot, isRemoved], () => diffFile(file, worker, isRemoved)),
+      keep("file:" + String(file.path), [file, cwd, repoRoot, isRemoved], () => diffFile(file, worker, isRemoved || note !== "")),
     );
     arrange(list, [...new Set(rows)]);
     const changedFiles = String(files.length) + (files.length === 1 ? " file" : " files");
@@ -2894,6 +2900,7 @@
     return [
       ...removal,
       isRemoved && keep("removed", removed, () => el("div", { className: "diff-removed", text: removed })),
+      note && keep("note", note, () => el("div", { className: "diff-note", text: note })),
       files.length > 0 && list,
       diff.truncated && keep("truncated", truncated, () => el("div", { className: "diff-truncated", text: truncated })),
       nestedText && keep("nested", nestedText, () => el("div", { className: "diff-nested-repos", text: nestedText })),

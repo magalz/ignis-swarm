@@ -47,6 +47,10 @@ export const MAX_REVIEW_EVENTS = 100;
 export const MAX_REVIEW_EVENT_BYTES = 4096;
 export const MAX_REVIEW_OUTPUT_PREVIEW_CHARS = 8000;
 export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+export const MAX_NATIVE_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
+export const NATIVE_TRANSCRIPT_SLACK_BYTES = 4 * 1024 * 1024;
+export const MAX_NATIVE_TEXT_BYTES = 4096;
+export const MAX_NATIVE_TOOL_BYTES = 1024;
 export const MAX_POSTS_PER_WORKER = 40;
 export const MAX_POST_BYTES = 16 * 1024;
 export const MASKED_HELD_CHARS = 8;
@@ -557,11 +561,11 @@ export function boundSnapshotPayload(payload, maxBytes = MAX_SNAPSHOT_BYTES) {
     return payload;
   }
 
-  if (trimArrayTailToFit(payload, payload.selected, "events", limit)) {
+  if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
     return payload;
   }
 
-  if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
+  if (trimArrayTailToFit(payload, payload.selected, "events", limit)) {
     return payload;
   }
 
