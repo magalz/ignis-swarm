@@ -6,7 +6,7 @@ description: Use for Level 1 per-task @verifier checks and Level 2 slice-end 3-l
 # Ignis Review (Per-Task & 3-Lens Final Slice Audit)
 
 ## Level 1: Per-Task `@verifier`
-Run it for native workers once per wave, when the last one has reported on the `/swarm` board, and for a plugin worker after each `worker_apply_diff`. The scope is the range and the briefs that the coordinator gives:
+Run it for native workers once per wave, when the last one has reported on the `/swarm` board, and for a plugin worker after the first `worker_apply_diff` of its task. After a correction, [Size of a Fix](#size-of-a-fix) decides. The scope is the range and the briefs that the coordinator gives:
 1. **Scope check:** Verify `git diff --name-only` touches **only** the files assigned in those briefs.
 2. **BDD + TDD proof:** Confirm Red → Green evidence and that every `Given / When / Then` criterion has a real behavioral test.
 3. **Anti-cheat / Anti-mock:** Flag over-mocked internal units, weak/tautological assertions, skipped tests, or weakened pre-existing assertions.
@@ -26,7 +26,7 @@ A fix gets the check of its size, not a whole new cycle. This applies to correct
 
 - Judge by what the diff touches, not by its number of lines: `<` changed to `<=` is code. In doubt, take the larger size.
 - A lint, compiler or build directive in a comment, an instruction file that an agent reads, a document that a test checks, and indentation in a language where it has meaning are not **Text only**.
-- When the worker that owns the file has ended, start a new one for a **Small** or **Full** fix. The coordinator writes no production code.
+- In `/swarm`, the coordinator writes no production code: when the worker that owns the file has ended, start a new one for a **Small** or **Full** fix. In the other modes, the session that wrote the code makes the fix.
 - No size asks for a second Level 2 audit.
 - When a fix that is not **Text only** came after the last complete test run, run the whole test suite once before the slice closes.
 

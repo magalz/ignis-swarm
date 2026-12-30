@@ -34,7 +34,7 @@ function decisionChanges(diffText) {
       const oldKind = line.match(OLD_INDEX_PATH)?.[1].toLowerCase();
       if (oldKind && changes[oldKind] !== index) changes[oldKind].unknown = true;
     } else if (index && line.startsWith("-")) {
-      const id = line.match(/(?:ADR|BDR)-\d+/i)?.[0];
+      const id = line.match(/^-\W*((?:ADR|BDR)-\d+)/i)?.[1];
       if (id) index.removedIds.add(id.toLowerCase());
     } else if (index && line.startsWith("Binary files ")) {
       index.unknown = true;

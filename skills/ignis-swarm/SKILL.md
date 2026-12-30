@@ -32,7 +32,7 @@ When `brief.location` is `"local"`, workers do not see the brief because their w
 
 ## Phase 2: Per-Task Verification & Escalation
 1. Use one `@verifier` (named `verifier-N`, with its `model`) for up to 4 coding workers, following `ignis-review` Level 1. In a larger wave, split the commits and briefs among more verifiers.
-2. A task is **not** done until `@verifier` posts `PASS`, or a **Small** fix closed its last finding, with real command outputs, BDD compliance, anti-mock check, zero narrative comments, and observed coverage %. After a correction, check again only what its size asks for ("Size of a Fix" in `ignis-review`).
+2. A task is **not** done until `@verifier` posts `PASS` with real command outputs, BDD compliance, anti-mock check, zero narrative comments, and observed coverage %. When a **Small** fix closes its last finding, that counts as the `PASS`. After a correction, check again only what its size asks for ("Size of a Fix" in `ignis-review`).
 3. **Escalation rules:**
    - A native mechanical worker returns logic `ISSUES` → respawn/switch task to the standard coding tier. A preset worker has no other tier: send it the correction.
    - A coding worker fails the same verification gate twice → invoke **`attack-the-premise`**: stop patching, write down the shared premise, and spawn a **Cache-Preserving Escalation Subagent** (see [model-routing.md](./references/model-routing.md)) with only the tight failure bundle instead of pausing the user to switch Coordinator effort. Fix the plan/contract before retrying; reserve human pause for slice-level **Replans** that require scope approval.
