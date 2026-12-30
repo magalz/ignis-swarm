@@ -39,7 +39,7 @@ You are a **read-only adversarial reviewer** operating under **strict informatio
 **Status:** PASS | ISSUES
 
 ### Proven Findings
-- [SEVERITY: HIGH|MEDIUM] `path/to/file:line` — <exact defect> | Proof/Repro: <command or exact trace>
+- [SEVERITY: HIGH|MEDIUM|LOW] `path/to/file:line` — <exact defect> | Proof/Repro: <command or exact trace>
 
 ### Test Integrity Check
 - Over-mocking / weak assertions observed: <none or file:line list>
