@@ -263,10 +263,6 @@ function parseJsonSafe(raw) {
   }
 }
 
-function failureStatus(status, { error }) {
-  return Number.isInteger(error.code) ? error.code : status;
-}
-
 function isTokenCount(value) {
   return Number.isFinite(value) && value >= 0;
 }
@@ -505,20 +501,15 @@ export class DeepSeekGateway {
     return sentence === null ? null : this.#redact(sentence);
   }
 
-  async #readPlanUsage({ entry, spec, baseUrl, apiKey, sessionId }, status, json, signal) {
-    if (!spec?.plan || !entry.planCheck?.mayBeLimit({ status, json })) return null;
+  async #readPlanUsage({ entry, spec, baseUrl, apiKey, sessionId }, status, signal) {
+    if (!spec?.plan || status === 401) return null;
     return readPlanUsage({ entry, baseUrl, apiKey, sessionId, fetchImpl: this.#fetchImpl, signal });
-  }
-
-  async #planFailure(route, status, answer, signal) {
-    const planUsage = await this.#readPlanUsage(route, failureStatus(status, answer), answer, signal);
-    return this.#safeFailure(route, status, answer, planUsage);
   }
 
   #safeFailure(route, status, answer, planUsage = null) {
     const { id, object, created, model, choices, error } = answer;
     const { code } = error;
-    const sentence = this.#explain(route, failureStatus(status, answer), answer, planUsage);
+    const sentence = this.#explain(route, Number.isInteger(code) ? code : status, answer, planUsage);
     if (sentence === null) return this.#redact(JSON.stringify(answer));
     const shownChoices = Array.isArray(choices)
       ? choices.map((choice) => ({
@@ -677,7 +668,7 @@ export class DeepSeekGateway {
       if (!upstreamRes.ok) {
         const errText = await upstreamRes.text();
         const errJson = parseJsonSafe(errText);
-        const planUsage = await this.#readPlanUsage(route, upstreamRes.status, errJson, controller.signal);
+        const planUsage = await this.#readPlanUsage(route, upstreamRes.status, controller.signal);
         const sentence = this.#explain(route, upstreamRes.status, errJson, planUsage);
         if (sentence !== null) {
           sendJson(res, upstreamRes.status, { error: { message: sentence, type: "upstream_error" } });
@@ -732,6 +723,7 @@ export class DeepSeekGateway {
     const answer = { reasoning_content: "", content: "", tool_calls: [] };
     let pending = Buffer.alloc(0);
     let failed = false;
+    let planUsage = null;
     let lastUsage = null;
     let responseModel = requestedModel;
 
@@ -778,7 +770,8 @@ export class DeepSeekGateway {
         const failure = data ? handleSsePayload(data) : null;
         if (failure === null) continue;
         replaced = true;
-        lines[i] = `data: ${await this.#planFailure(route, upstreamRes.status, failure, signal)}`;
+        planUsage ??= await this.#readPlanUsage(route, upstreamRes.status, signal);
+        lines[i] = `data: ${this.#safeFailure(route, upstreamRes.status, failure, planUsage)}`;
       }
       if (!res.writableEnded && !res.destroyed) {
         res.write(replaced ? lines.join("\n") : bytes);
@@ -824,7 +817,8 @@ export class DeepSeekGateway {
       this.#emitUsage(responseModel, parsed.usage);
     }
 
-    const text = parsed?.error ? await this.#planFailure(route, upstreamRes.status, parsed, signal) : rawText;
+    const planUsage = parsed?.error ? await this.#readPlanUsage(route, upstreamRes.status, signal) : null;
+    const text = parsed?.error ? this.#safeFailure(route, upstreamRes.status, parsed, planUsage) : rawText;
     sendText(res, upstreamRes.status, contentType || "application/json", text);
   }
 

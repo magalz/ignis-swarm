@@ -12,7 +12,6 @@ const GO_LIMITS = Object.freeze([
   ["weekly", "weekly"],
   ["monthly", "monthly"],
 ]);
-const LIMIT_STATUSES = new Set([402, 403, 429]);
 
 function positiveInt(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
@@ -143,10 +142,6 @@ function readPlan(answer) {
   return status === 403 && json?.error?.type === "EntitlementError" ? "none" : "unknown";
 }
 
-function mayBePlanLimit({ status, json }) {
-  return LIMIT_STATUSES.has(status) || isEmptyBalance(json);
-}
-
 function explainLimit(usageAnswer) {
   const usage = readUsage(usageAnswer);
   const [last] = GO_LIMITS.filter(([name]) => usage?.[name]?.status === "rate-limited")
@@ -190,7 +185,6 @@ export const provider = Object.freeze({
     listRequests: Object.freeze([Object.freeze({ name: "planModels", path: GO_LIST_PATH })]),
     read: readPlan,
     unknownMessage: "OpenCode did not say whether this key has the Go plan; try again later.",
-    mayBeLimit: mayBePlanLimit,
   }),
   readModels,
   chatPath: CHAT_PATH,
