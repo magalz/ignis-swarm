@@ -1464,7 +1464,7 @@ for (const [label, plan] of [["with Go", { id: "opencode-go", label: "OpenCode G
     press(panel, "Next");
     press(panel, "Next");
     await answerCode(panel);
-    assert.match(textOf(panel), /The provider bills your own key, or counts the use against the plan of that key\./);
+    assert.match(textOf(panel), /Your own key pays, under the terms of its provider\./);
     answer(panel, "Provider workers", "Yes");
     onStep(panel, "Provider");
     pick(panel, "OpenCode");

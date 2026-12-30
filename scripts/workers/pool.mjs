@@ -338,7 +338,8 @@ export class WorkerPool {
         model: spec.id,
         effort,
         sandbox,
-        billing: "key",
+        billing: spec.plan ? "plan" : "key",
+        planLabel: spec.plan?.label ?? null,
         costs,
         routeToken,
         message: firstMessage(task, permissionMode, sandbox),
@@ -360,6 +361,7 @@ export class WorkerPool {
         effort,
         sandbox: false,
         billing: "plan",
+        planLabel: null,
         costs: { read: () => PLAN_COSTS },
         routeToken: null,
         message: `${task}\n\n${PLAN_NOTE}`,
@@ -491,6 +493,7 @@ export class WorkerPool {
       worktreeError: worker.worktreeError,
       lastResponsePreview: worker.lastResponsePreview,
       billing: worker.billing,
+      planLabel: worker.planLabel,
       planQuota: worker.planQuota,
     };
   }
@@ -532,7 +535,7 @@ export class WorkerPool {
       cachedReadTokens += usage.cachedReadTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
-      costs.push({ billing: worker.billing, usage });
+      costs.push({ billing: worker.billing, planLabel: worker.planLabel, usage });
     }
 
     return {
@@ -750,6 +753,7 @@ export class WorkerPool {
         model: prepared.model,
         effort: prepared.effort,
         billing: prepared.billing,
+        planLabel: prepared.planLabel,
         planQuota: null,
         state: "starting",
         isolation,

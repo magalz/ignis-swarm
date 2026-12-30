@@ -5,7 +5,7 @@ status: accepted
 date: 2026-12-30
 superseded_by: null
 issues: [AGYSWM-353]
-scope: [scripts/workers/providers/opencode.mjs, scripts/workers/provider-models.mjs, scripts/workers/provider-keys.mjs, scripts/workers/deepseek-gateway.mjs]
+scope: [scripts/workers/providers/opencode.mjs, scripts/workers/provider-models.mjs, scripts/workers/provider-keys.mjs, scripts/workers/deepseek-gateway.mjs, scripts/workers/constants.mjs, scripts/workers/pool.mjs, scripts/workers/review-runs.mjs, scripts/workers/settings-service.mjs, ui/settings.js, ui/setup.js, ui/workers-panel.html]
 ---
 
 # ADR-078: OpenCode Go Is Found From the Key
@@ -23,6 +23,8 @@ OpenCode has one key for two addresses: pay-as-you-go and the OpenCode Go plan. 
 - **Limits are read when a request fails.** After 402, 403, 429 or an empty-balance text on a Go route, the gateway reads the usage again and names the reached limit that resets last. It never tries the pay-as-you-go address, and never says that the balance is empty for a Go route.
 - **Key check:** 200 of the usage is good, without a paid request. Without Go, the small chat request stays. Without a model to ask, the key is "not checked": the model list may be public and proves nothing.
 - Every request to OpenCode names the plugin and its version, and carries one session id per worker or review.
+- **People see which plan pays.** A worker or review on Go has the label of the plan (`planLabel`), counts its tokens, shows no price and stays out of the paid totals. The words are "on your OpenCode Go plan", never "included": see "Use balance" below. The address and `outsidePlan` stay inside the plugin.
+- **Settings asks when it opens.** With an OpenCode key, it reads the model list (free, kept for 10 minutes) to say whether the key has Go.
 
 ## Rejected
 - A second provider `opencode-go`, or a setting: the user would have to know which address the key belongs to.
@@ -34,4 +36,4 @@ OpenCode has one key for two addresses: pay-as-you-go and the OpenCode Go plan. 
 - OpenCode does not document its answer past a limit. Another status or text is shown as before.
 
 ## Verification
-`tests/workers-opencode-go.test.mjs`, `tests/workers-provider-opencode.test.mjs`. Local servers only; no real Go turn was run.
+`tests/workers-opencode-go.test.mjs`, `tests/workers-opencode-plan.test.mjs`, `tests/workers-provider-opencode.test.mjs`, and the tests of the panel and the review runners. Local servers only; no real Go turn was run.

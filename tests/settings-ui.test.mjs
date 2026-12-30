@@ -2123,6 +2123,7 @@ test("what Settings says of the bill of a key is true with a plan and without on
   const panel = await openSettings({ answers: openCodeAnswers(listAnswer(MIXED_MODELS)) });
   assert.match(section(panel, "keys").textContent, /Each provider bills its key, or counts the use against the plan of that key\./);
   const review = section(panel, "review");
+  button(review, "Edit the steps").click();
   button(review, "Add a step").click();
   const added = steps(review).at(-1);
   pick(added.querySelector("select"), "opencode");

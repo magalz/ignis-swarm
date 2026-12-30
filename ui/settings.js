@@ -250,6 +250,15 @@
       }
       return modelLists.get(providerId);
     },
+    mayHavePlan(id) {
+      return store.data.providers.some((provider) => provider.id === id && provider.mayHavePlan);
+    },
+    async planSentence(id) {
+      const { key } = store.data.providers.find((provider) => provider.id === id);
+      if (!store.mayHavePlan(id) || key === "none") return "";
+      const answer = await store.models(id).catch(() => null);
+      return answer ? planSentenceOf(answer.models) : "";
+    },
     async save(patch) {
       const path = keyLikePath(patch, "");
       if (path) {
@@ -504,10 +513,16 @@
     return prices ? formatUsd(prices.inputUsdPer1M) + " in, " + formatUsd(prices.outputUsdPer1M) + " out per 1M" : "price not known";
   }
 
-  function describeModel({ contextWindow, prices, efforts, needsCredits }, usesPlan) {
+  function planSentenceOf(models) {
+    const plan = models.find((spec) => spec.plan)?.plan;
+    return plan ? "Your key has the " + plan.label + " plan." : "";
+  }
+
+  function describeModel({ contextWindow, prices, efforts, needsCredits, plan }, usesPlan) {
+    const price = plan ? "on your plan" : formatPrices(prices);
     return [
       formatContext(contextWindow),
-      usesPlan ? needsCredits && "needs usage credits" : formatPrices(prices),
+      usesPlan ? needsCredits && "needs usage credits" : price,
       efforts ? "effort " + efforts.join(", ") : null,
     ]
       .filter(Boolean)
@@ -620,7 +635,13 @@
       function renderRows(typed) {
         const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
         const found = ids.filter((id) => words.every((word) => id.toLowerCase().includes(word)));
-        const shown = modelGroups(found, older).map((group) => ({ ...group, ids: group.ids.slice(0, MAX_MODEL_ROWS) }));
+        const inPlan = found.filter((id) => specs.get(id).plan);
+        const others = modelGroups(found.filter((id) => !specs.get(id).plan), older);
+        const groups =
+          inPlan.length > 0
+            ? [{ title: "On your plan", ids: inPlan }, ...others.map((group) => ({ ...group, title: group.title || "Other models" }))]
+            : others;
+        const shown = groups.map((group) => ({ ...group, ids: group.ids.slice(0, MAX_MODEL_ROWS) }));
         rows.hidden = found.length === 0;
         rows.replaceChildren(
           ...shown.flatMap((group) => [groupTitle(group.title), ...group.ids.map((id) => renderRow(specs.get(id)))]).filter(Boolean),
@@ -705,7 +726,7 @@
         }
         models = offered(answer.models);
         const part = answer.incomplete && "A part of the list could not be read: " + answer.incomplete;
-        say(status, [answer.error, part], true);
+        say(status, [planSentenceOf(models), answer.error, part], Boolean(answer.error || part));
         renderList();
         renderEfforts();
       } catch (err) {
@@ -849,7 +870,11 @@
       }
       const missing = withoutEffort;
       return [
-        hintLine("The provider bills each review to your key."),
+        hintLine(
+          store.mayHavePlan(step.provider)
+            ? "Each review uses your key: its plan, when the model is on it, or its balance."
+            : "The provider bills each review to your key.",
+        ),
         modelPicker({
           providerId: step.provider,
           model: step.model,
@@ -1169,8 +1194,19 @@
     const environment = hintLine("The environment wins over a key that is saved here. Change the key where it is set.");
     const area = el("div", { className: "settings-stack" });
     const result = live();
+    const plan = hintLine("");
+    let planRequest = 0;
     let isOpen = false;
     let isAsking = false;
+
+    async function showPlan() {
+      const mine = ++planRequest;
+      plan.hidden = true;
+      const sentence = await store.planSentence(id);
+      if (mine !== planRequest) return;
+      plan.textContent = sentence;
+      plan.hidden = !sentence;
+    }
 
     function showForm() {
       isOpen = !isOpen;
@@ -1228,12 +1264,17 @@
     }
 
     update();
-    keyRows.push(update);
+    showPlan();
+    keyRows.push(() => {
+      update();
+      showPlan();
+    });
     return el("div", { className: "settings-row", attrs: { "data-provider": id } }, [
       el("div", { className: "settings-row-head" }, [
         el("div", { className: "settings-choice-text" }, [el("span", { text: label }), state]),
         actions,
       ]),
+      plan,
       environment,
       area,
       result,
@@ -1679,7 +1720,7 @@
         !settings.completed &&
           el("div", { className: "settings-notice" }, [el("p", { text: "Ignis Swarm is not set up yet." }), setupButton("Start setup")]),
         warnings.length > 0 && el("div", { className: "settings-notice" }, [el("div", {}, warnings.map((text) => el("p", { text })))]),
-        card("keys", "Provider keys", "Your own keys for the model providers. Each provider bills its key.", providers.map(keyRow)),
+        card("keys", "Provider keys", "Your own keys for the model providers. Each provider bills its key, or counts the use against the plan of that key.", providers.map(keyRow)),
         card("workers", "Workers", "Extra agents that work on a provider of your choice.", []),
         card("review", "Code review", "Who reviews finished code. The next step runs when a step fails.", []),
         card("plan", "Plan review", "Who reviews a plan before you see it.", []),

@@ -122,6 +122,7 @@ function modelOf(model, usesPlan) {
     needsCredits: model.needsCredits === true,
     review: !usesPlan && !isDisallowedReviewModel(model.id),
     prices: model.prices ? pick(model.prices, ["inputUsdPer1M", "cachedReadUsdPer1M", "outputUsdPer1M"]) : null,
+    ...(model.plan && { plan: pick(model.plan, ["id", "label"]) }),
   };
 }
 
@@ -175,7 +176,11 @@ export function createSettingsService({
   };
 
   const providers = () =>
-    providerKeyStates({ home, env }).map((state) => ({ ...state, keyCommand: workersCommand(`key set ${state.id}`) }));
+    providerKeyStates({ home, env }).map((state) => ({
+      ...state,
+      keyCommand: workersCommand(`key set ${state.id}`),
+      ...(workerProviderOf(state.id).planCheck && { mayHavePlan: true }),
+    }));
 
   const probe = () =>
     new Promise((resolve, reject) => {

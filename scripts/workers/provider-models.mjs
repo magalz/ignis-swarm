@@ -262,6 +262,10 @@ function planReport({ available, message, models }) {
   return { id, label, source: "live", error: null, models: usable };
 }
 
+function withoutRoute({ chatPath: _path, outsidePlan: _mark, ...spec }) {
+  return spec;
+}
+
 export async function readProviderModels({
   home,
   env,
@@ -283,7 +287,7 @@ export async function readProviderModels({
     const { label } = providerOf(id);
     try {
       const { models, source, error, incomplete } = await listModels(id, { apiKey, env });
-      return { id, label, source, error, ...(incomplete && { incomplete }), models };
+      return { id, label, source, error, ...(incomplete && { incomplete }), models: models.map(withoutRoute) };
     } catch (err) {
       return { id, label, source: null, error: err.message, models: [] };
     }
@@ -296,13 +300,14 @@ export async function readProviderModels({
   return reports;
 }
 
-function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices, needsCredits }, usesPlan) {
+function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices, needsCredits, plan }, usesPlan) {
   const levels = efforts ? `effort ${efforts.join(", ")}${defaultEffort ? ` (default ${defaultEffort})` : ""}` : "no known effort levels";
   if (usesPlan) return `  ${id}: ${levels}; included in your plan${needsCredits ? "; needs usage credits" : ""}`;
   const cached = prices && prices.cachedReadUsdPer1M !== null ? `, cached ${prices.cachedReadUsdPer1M}` : "";
-  const price = prices
+  const known = prices
     ? `USD per 1M tokens: input ${prices.inputUsdPer1M}${cached}, output ${prices.outputUsdPer1M}`
     : "no estimate of the cost";
+  const price = plan ? `on your ${plan.label} plan` : known;
   return `  ${id}: context ${contextWindow ?? "unknown"}, output ${maxOutputTokens ?? "unknown"}; ${levels}; ${price}`;
 }
 
