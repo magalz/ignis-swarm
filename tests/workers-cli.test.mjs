@@ -444,6 +444,7 @@ describe("ignis-workers CLI — daemon subcommands", () => {
   }
 
   for (const [label, worker, shown] of [
+    ["on a plan with a name", { planLabel: "OpenCode Go", planQuota: null }, "tokens=1500 (on your OpenCode Go plan)"],
     ["without a quota yet", { planQuota: null }, "tokens=1500 (included in your plan)"],
     ["with an empty quota", { planQuota: { windows: [], extraUsage: false } }, "tokens=1500 (included in your plan)"],
     [

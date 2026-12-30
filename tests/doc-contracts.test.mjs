@@ -263,7 +263,7 @@ test("skills/ignis-onboarding asks for the worker provider, model and effort, an
     'ignis-workers.mjs" key set <id>',
     "no worker can start",
     "Never ask for the key in the chat",
-    "not tested with a real account",
+    "not tested with real workers",
     "API access",
   ]) {
     assert.ok(question.includes(anchor), `Q7 of skills/ignis-onboarding/SKILL.md must contain: ${anchor}`);
@@ -992,6 +992,24 @@ test("skills/ignis-plan checks the languages of the approved stack in Phase 0.5 
     "never wait for an installation",
   ]) {
     assert.ok(phase.includes(text), `Step 5 must contain: ${text}`);
+  }
+});
+
+test("the swarm skill sends coding to worker_spawn on the saved preset, and names no other way when it fails", () => {
+  const skill = readRepoFile("skills", "ignis-swarm", "SKILL.md");
+  const routing = readRepoFile("skills", "ignis-swarm", "references", "model-routing.md");
+  const phase1 = skill.slice(skill.indexOf("## Phase 1"), skill.indexOf("## Phase 2"));
+  for (const anchor of ["`worker_spawn` first", "turned off", "`HEAD`", "`worker_apply_diff`", "`removeWorktree: true`", "`maxWorkers`"]) {
+    assert.ok(phase1.includes(anchor), `skills/ignis-swarm/SKILL.md Phase 1 must mention: ${anchor}`);
+  }
+  assert.match(skill, /preset fails.*stop.*tell the user/i);
+  assert.match(phase1, /one worker at a time/i);
+  assert.match(phase1, /git status --porcelain.*old path of a rename/);
+  assert.match(routing, /`permissionMode: "full"` with `isolation: "shared"` is rejected/);
+  assert.match(readRepoFile("skills", "ignis-investigate", "SKILL.md"), /plugin workers on.*`invoke_subagent`/);
+  assert.match(readRepoFile("skills", "ignis-plan", "references", "mode-adaptation.md"), /`task` of `worker_spawn`/);
+  for (const content of [skill, routing]) {
+    assert.doesNotMatch(content, /may also dispatch|Prefer `isolation|takes `provider`|unless (?:you name a provider|a provider is named)/);
   }
 });
 

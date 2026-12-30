@@ -4,13 +4,15 @@ import path from "node:path";
 import {
   MAX_BOARD_MESSAGES,
   MAX_DIFF_PREVIEW_BYTES,
+  MAX_EVENTS_PER_WORKER,
   MAX_TRANSCRIPT_TAIL_BYTES,
   NATIVE_MEMBER_ID_RE,
   SWARM_ID_RE,
   normalizeHostPath,
   redactSecretValues,
 } from "./constants.mjs";
-import { capNestedRepos, diffWorktree } from "./worktree.mjs";
+import { readNativeTranscript } from "./native-transcript.mjs";
+import { capNestedRepos, diffWorktree, mergeBaseWithMain } from "./worktree.mjs";
 import { gitEnv, gitToplevel } from "../lib/git-changes.mjs";
 
 const HOST_DATA_DIRS = ["antigravity", "antigravity-cli"];
@@ -600,6 +602,41 @@ function readTranscriptUsage(canonicalBrainDir, conversationId) {
   }
 }
 
+function readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, platform, isStopped }) {
+  const conversationId = nonEmptyString(member.conversation_id ?? member.conversationId);
+  if (!SWARM_ID_RE.test(conversationId)) return null;
+  const isHostFile = (filePath) => {
+    const named = path.resolve(normalizeHostPath(filePath, platform));
+    return brainDirs.some((dir) => isStrictlyInside(path.resolve(dir), named) || isSameOrInsidePath(dir, filePath, platform));
+  };
+  const file = [conversationId, ".system_generated", "logs", "transcript_full.jsonl"];
+  const safe = resolveSafeBrainPath(canonicalBrainDir, file, "file");
+  if (!safe) return null;
+  try {
+    return readNativeTranscript(safe.realPath, { secrets, isHostFile, isStopped });
+  } catch {
+    return null;
+  }
+}
+
+function withTimes(events, timeOf) {
+  let last = 0;
+  return events.map((event) => {
+    const ms = Date.parse(timeOf(event));
+    if (Number.isFinite(ms)) last = ms;
+    return { event, ms: last };
+  });
+}
+
+function mergeEvents(posts, steps) {
+  const newest = [...withTimes(posts, (post) => boardTimeToUtc(post.time)), ...withTimes(steps, (step) => step.ts)]
+    .sort((a, b) => a.ms - b.ms)
+    .map(({ event }) => event)
+    .slice(-MAX_EVENTS_PER_WORKER);
+  const calls = new Set(newest.filter((event) => event.type === "tool_call").map((event) => event.data.toolCallId));
+  return newest.filter((event) => event.type !== "tool_update" || calls.has(event.data.toolCallId));
+}
+
 function resolveWorktreeMainRepo(worktreePath, platform) {
   try {
     const dotGitPath = path.join(worktreePath, ".git");
@@ -682,13 +719,14 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
     return null;
   }
 
+  const secretsKey = JSON.stringify(secrets);
   const cached = lruGet(diffCache, cacheKey);
-  if (cached && nowMs < cached.expiresAt) {
+  if (cached && nowMs < cached.expiresAt && cached.secretsKey === secretsKey) {
     return redactDiff(cached.diff, secrets);
   }
 
   const remember = (diff) =>
-    lruSet(diffCache, cacheKey, { expiresAt: nowMs + DIFF_CACHE_TTL_MS, diff }, MAX_DIFF_CACHE_ENTRIES);
+    lruSet(diffCache, cacheKey, { expiresAt: nowMs + DIFF_CACHE_TTL_MS, secretsKey, diff }, MAX_DIFF_CACHE_ENTRIES);
   const cleanEnv = resolveGitEnv(env);
   const top = gitToplevel(worktreePath, { env: cleanEnv });
   if (top.notGit) remember(null);
@@ -699,7 +737,9 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
   try {
     const rawDiff = diffWorktree({
       worktreePath,
+      baseSha: mergeBaseWithMain({ worktreePath, env: cleanEnv }),
       maxBytes: MAX_DIFF_PREVIEW_BYTES,
+      redact: (text) => redactSecretValues(text, secrets),
       env: cleanEnv,
     });
     remember(rawDiff);
@@ -852,7 +892,8 @@ export function readNativeSwarmSnapshot({
   posts = false,
 } = {}) {
   const emptyResult = { swarm: null, workers: [], selected: null, ...(posts ? { posts: [] } : {}) };
-  const candidates = discoverAllCandidates(resolveBrainDirs({ brainDir, env }), secrets);
+  const brainDirs = resolveBrainDirs({ brainDir, env });
+  const candidates = discoverAllCandidates(brainDirs, secrets);
   const active = selectActiveCandidate(candidates, { swarmId, cwd, platform });
   if (!active) return emptyResult;
   const { canonicalBrainDir } = active;
@@ -936,12 +977,17 @@ export function readNativeSwarmSnapshot({
     if (NATIVE_MEMBER_ID_RE.test(targetName)) {
       const worker = workers.find((w) => w.id === requestedSelected) ?? null;
       if (worker) {
-        const events = board.allMessages
+        const [, member] = active.rawMembers.find(([name]) => name === targetName);
+        const isStopped = worker.state === "stopped";
+        const transcript = readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, platform, isStopped });
+        const messages = board.allMessages
           .filter((msg) => msg.agent === targetName || mentionsMember(msg.text, targetName))
           .slice(-MAX_BOARD_MESSAGES);
+        const events = transcript ? mergeEvents(messages, transcript.events) : messages;
         const wtPath = worktreeByWorkerId.get(worker.id) ?? null;
         const nowMs = typeof now === "function" ? now() : Date.now();
-        const diff = wtPath ? readCachedWorktreeDiff(wtPath, { env, secrets, nowMs }) : null;
+        const ownEdits = worker.workspaceMode === "inherit" && transcript ? transcript.diff : null;
+        const diff = wtPath ? readCachedWorktreeDiff(wtPath, { env, secrets, nowMs }) : ownEdits;
         selected = { worker, events, diff };
       }
     }

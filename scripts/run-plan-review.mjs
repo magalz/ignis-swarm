@@ -41,7 +41,7 @@ import {
   resolveEffectiveChain,
 } from "./lib/review-chain.mjs";
 import { EFFORT_RE, MODEL_ID_RE, READY_PROVIDER_IDS } from "./workers/providers/index.mjs";
-import { createReviewRunRecorder, removeOldReviewRuns } from "./workers/review-runs.mjs";
+import { createReviewRunRecorder, planNotice, removeOldReviewRuns } from "./workers/review-runs.mjs";
 
 export const DEFAULT_MAX_PLAN_BYTES = 512 * 1024;
 
@@ -692,7 +692,7 @@ async function main() {
   } finally {
     process.off("SIGTERM", onSigterm);
   }
-  if (!opts.json) process.stderr.write(keyNotices(result.attempts));
+  if (!opts.json) process.stderr.write(keyNotices(result.attempts) + planNotice(result.usage));
   process.stdout.write(formatPlanCliOutput(opts, result));
 }
 

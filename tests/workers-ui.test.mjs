@@ -1843,6 +1843,46 @@ for (const [label, planQuota, shown] of [
   });
 }
 
+const ON_GO = { provider: "opencode", providerLabel: "OpenCode", billing: "plan", planLabel: "OpenCode Go", planQuota: null };
+
+test("a mixed board names each plan on its card and keeps the cost of the paid worker alone", async () => {
+  const board = await showBoard((snapshot) => {
+    const [paid] = snapshot.workers;
+    const usage = { ...paid.usage, estimatedCostUsd: null, costIncomplete: false };
+    snapshot.workers.push({ ...paid, id: "w-go", ...ON_GO, usage }, { ...paid, id: "w-cc", provider: "claude-code", billing: "plan", usage });
+  });
+  const meta = (id) => board.card(id).querySelector(".worker-meta").textContent;
+  assert.match(meta("w-go"), / tok · on your OpenCode Go plan$/);
+  assert.match(meta("w-cc"), / tok · included in your plan$/);
+  assert.match(meta("w-ds-1"), / tok · Est\. \$0\.0042$/);
+  assert.equal(board.text("metric-cost"), "Est. $0.0042");
+});
+
+for (const [label, planLabels, shown] of [
+  ["one plan with a name", ["OpenCode Go"], "On your OpenCode Go plan"],
+  ["that plan and Claude Code", ["OpenCode Go", null], "On your plans"],
+]) {
+  test(`the total cost of workers on ${label} does not say that it is included`, async () => {
+    const board = await showBoard(({ totals }) => Object.assign(totals, { estimatedCostUsd: null, costIncomplete: false, planLabels }));
+    assert.equal(board.text("metric-cost"), shown);
+    assert.equal(board.byId.get("metric-cost").classList.contains("plan-only"), true);
+  });
+}
+
+for (const [label, usage, shown] of [
+  ["alone", { estimatedCostUsd: null, costIncomplete: false }, " · on your OpenCode Go plan"],
+  ["beside a paid step", { estimatedCostUsd: 0.0238, costIncomplete: false }, " · Est. $0.0238 · a part on your OpenCode Go plan"],
+]) {
+  test(`the card of a reviewer says the plan ${label}`, async () => {
+    const board = await showBoard(({ workers }) => {
+      const review = workers.find((w) => w.id === "reviewer:plan-2");
+      review.planLabel = "OpenCode Go";
+      Object.assign(review.usage, usage);
+    });
+    assert.equal(board.card("reviewer:plan-2").querySelector(".worker-meta").textContent, "plan · verdict:PASS · 8.4s · 6.2k tok" + shown);
+  });
+}
+
 for (const zone of ["America/Fortaleza", "Asia/Kolkata"]) {
   test("the detail of a plan worker shows the use of each limit and its reset in local time: " + zone, async (t) => {
     withTimeZone(t, zone);
@@ -3724,3 +3764,36 @@ for (const generatedAt of [undefined, null, "", "yesterday", { at: 1 }]) {
     assert.equal(panel.calls().length, 0);
   });
 }
+
+const NATIVE_NOTE = "From the file edits of this worker. Changes made through the terminal are not included.";
+
+test("424: shows a tool call of a native worker with its path, its badge and its result", async () => {
+  const panel = await bootClosedPanel();
+  const call = { toolCallId: "step-4-0", title: "edit_file", kind: "edit", locations: [{ path: "/repo/src/parser.js" }] };
+  const running = { id: "step-4-0:call", ts: FEED_TS, type: "tool_call", data: { ...call, status: "in_progress", rawInput: { Path: "/repo/src/parser.js" } } };
+  const done = { id: "step-4-0:result", ts: FEED_TS, type: "tool_update", data: { ...call, status: "completed", content: "Made 1 replacement" } };
+  const post = { seq: 4, agent: "worker-w2", text: "a board post", time: "2026-12-09 21:34:00" };
+  const rows = () => panel.document.getElementById("pane-feed").querySelectorAll(".event-row");
+  showSnapshot(panel, detailOf("native:worker-w2", [post, running]), { id: "native:worker-w2" });
+  assert.equal(rows().length, 2);
+  assert.deepEqual(lineOf(rows()[1]), { summary: "edit_file /repo/src/parser.js", badge: "running" });
+  await panel.poll(detailOf("native:worker-w2", [post, running, done]));
+  assert.equal(rows().length, 2);
+  assert.deepEqual(lineOf(rows()[1]), { summary: "edit_file /repo/src/parser.js", badge: "ok" });
+  assert.match(rows()[1].querySelector(".event-details").textContent, /Made 1 replacement/);
+});
+
+test("424: shows where the changes of a native worker come from, above its files", async () => {
+  const panel = await bootClosedPanel();
+  const diff = { files: [{ path: "/repo/a.js", status: "M" }], stat: "", patch: "@@ edit @@\n-a\n+b\n", truncated: false, bytes: 20, note: NATIVE_NOTE };
+  const text = () => panel.document.getElementById("pane-diff").textContent;
+  showSnapshot(panel, detailOf("native:worker-w2", [], diff), { id: "native:worker-w2" });
+  assert.ok(text().startsWith(NATIVE_NOTE), text());
+  assert.ok(text().includes("/repo/a.js"));
+  assert.equal(panel.document.querySelector("[data-diff-file]"), null, "a file with no known base folder is not a button");
+  const none = { ...diff, files: [], patch: "", bytes: 0 };
+  await panel.poll(detailOf("native:worker-w2", [], none));
+  assert.equal(text(), "No file edits by this worker yet. Changes made through the terminal are not shown here.");
+  await panel.poll(detailOf("native:worker-w2", [], { ...none, truncated: true }));
+  assert.match(text(), /^From the file edits.*truncated/);
+});

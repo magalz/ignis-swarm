@@ -386,6 +386,7 @@ describe("a snapshot without posts", () => {
       worktreeError: null,
       lastResponsePreview: "Ready",
       billing: "key",
+      planLabel: null,
       planQuota: null,
       inConversation: null,
     };

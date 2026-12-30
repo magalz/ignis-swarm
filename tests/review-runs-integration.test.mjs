@@ -11,6 +11,7 @@ import { runPlanReview, runPlanReviewAsync } from "../scripts/run-plan-review.mj
 import { BoardAggregator } from "../scripts/workers/board-aggregator.mjs";
 import { MAX_REVIEW_RUNS, REVIEW_RUN_TTL_MS } from "../scripts/workers/constants.mjs";
 import { cancelReviewRun, readReviewRunsSnapshot } from "../scripts/workers/review-runs.mjs";
+import { GO_CHAT, KEY as GO_KEY, NO_GO, USAGE_PATH, openCode, reached, redirectedEnv, usageOf } from "./helpers/opencode-server.mjs";
 import { initGitRepo, isolatedEnv, providerStandIn, runGit, runNode, runNodeAsync, waitUntil, writeOnboardingState } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -412,6 +413,78 @@ describe("review runners: Level 2 live telemetry lifecycle via CLI", () => {
       assert.deepEqual(worker.usage, usage);
       assert.deepEqual([snap.totals.totalTokens, snap.totals.estimatedCostUsd, snap.totals.costIncomplete], [0, 0, false]);
     });
+  });
+});
+
+describe("review runners: a step on the OpenCode Go plan", () => {
+  const PASSED = {
+    json: {
+      choices: [{ index: 0, message: { role: "assistant", content: "Looks fine.\nStatus: PASS" } }],
+      usage: { prompt_tokens: 1000, completion_tokens: 200 },
+    },
+  };
+  const STEP = { provider: "opencode", model: "in-both", effort: null };
+
+  async function reviewOn(t, runner, answers, args, chain = [STEP]) {
+    const server = await openCode(t, answers);
+    const standIn = await providerStandIn(t);
+    return withEnv(async ({ iso, dataDir, repo, planPath }) => {
+      writeOnboardingState(dataDir, {
+        reviewRouting: { strategy: "chain", fallbackChain: chain },
+        planReview: { strategy: "chain", fallbackChain: chain },
+      });
+      const env = { ...iso.env, ...standIn.env, ...redirectedEnv(t, server) };
+      const input = runner === PLAN_RUNNER ? ["--plan", planPath] : ["--base", "base-ref"];
+      const res = await runNodeAsync(runner, [...input, "--cwd", repo, ...args], { env });
+      const record = readOnlyRunRecord(dataDir);
+      const brainDir = path.join(iso.dirs.root, "no-brain");
+      const snap = await new BoardAggregator({ home: iso.dirs.brokerHome, dataDir, brainDir, env }).snapshot({});
+      assert.equal([res.stdout, res.stderr, JSON.stringify(record), JSON.stringify(snap)].join("").includes(GO_KEY), false);
+      return { res, record, snap, server };
+    });
+  }
+
+  for (const [role, runner] of [["plan", PLAN_RUNNER], ["blind", BLIND_RUNNER], ["acceptance", ACCEPTANCE_RUNNER]]) {
+    it(`the ${role} runner says the plan and no estimate, and so does the board`, async (t) => {
+      const { res, record, snap } = await reviewOn(t, runner, { [GO_CHAT]: PASSED }, []);
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stderr, /^This review ran on your OpenCode Go plan\.$/m);
+      const { totalTokens, estimatedCostUsd, costIncomplete, planLabel } = record.usage;
+      assert.deepEqual([totalTokens, estimatedCostUsd, costIncomplete, planLabel], [1200, null, false, "OpenCode Go"]);
+      const [worker] = snap.workers;
+      assert.deepEqual([worker.planLabel, worker.usage.estimatedCostUsd, worker.usage.costIncomplete], ["OpenCode Go", null, false]);
+    });
+  }
+
+  it("a review that also paid a step says that only a part ran on the plan, and keeps the cost", async (t) => {
+    const chain = [STEP, { provider: "opencode", model: "only-paid", effort: null }];
+    const noVerdict = { json: { ...PASSED.json, choices: [{ index: 0, message: { role: "assistant", content: "nothing" } }] } };
+    const { res, record } = await reviewOn(t, PLAN_RUNNER, { [GO_CHAT]: noVerdict, "/inference/openai/v1/chat/completions": PASSED }, [], chain);
+    assert.match(res.stderr, /^A part of this review ran on your OpenCode Go plan\.$/m);
+    assert.deepEqual([record.usage.estimatedCostUsd, record.usage.costIncomplete, record.usage.totalTokens], [0.0014, false, 2400]);
+  });
+
+  for (const [label, answers, said] of [
+    ["a refused key", { [USAGE_PATH]: { status: 401, json: {} } }, "The model list of OpenCode could not be read: the provider refused the key"],
+    ["a failed detection", { [USAGE_PATH]: { status: 500 } }, "OpenCode did not say whether this key has the Go plan; try again later."],
+  ]) {
+    it(`gives the message of ${label} unchanged`, async (t) => {
+      const { record } = await reviewOn(t, PLAN_RUNNER, answers, ["--json"]);
+      assert.ok(record.attempts[0].reason.includes(said), record.attempts[0].reason);
+    });
+  }
+
+  it("gives the message of a limit unchanged", async (t) => {
+    const server = await openCode(t, { [GO_CHAT]: { status: 429, json: {} }, [USAGE_PATH]: usageOf({ weekly: reached("2026-11-23T00:00:00.000Z") }) });
+    const { record } = await reviewOn(t, PLAN_RUNNER, server.current, ["--json"]);
+    const said = "The weekly limit of your OpenCode Go plan is reached; it resets at 2026-11-23T00:00:00.000Z. Wait, or choose another model or provider in Settings.";
+    assert.ok(record.attempts[0].reason.includes(said), record.attempts[0].reason);
+  });
+
+  it("says nothing of a plan for a key without Go", async (t) => {
+    const { res, record } = await reviewOn(t, PLAN_RUNNER, { [USAGE_PATH]: NO_GO, "/inference/openai/v1/chat/completions": PASSED }, []);
+    assert.doesNotMatch(res.stderr, /plan\./);
+    assert.deepEqual([record.usage.estimatedCostUsd, "planLabel" in record.usage], [0.0014, false]);
   });
 });
 

@@ -1,6 +1,6 @@
 # Nuclear Worker Brief Template (Mandatory 5 Fields)
 
-Every coding or mechanical worker brief posted on the `/swarm` board MUST follow this exact 5-field structure:
+Every coding or mechanical worker brief (in `task` of `worker_spawn`, or on the `/swarm` board for a native worker) MUST follow this exact 5-field structure:
 
 ```markdown
 @<worker-name>
@@ -47,7 +47,7 @@ The planner pre-bakes one file per task. It holds **only the fields that vary pe
 - BDD criteria and edge cases
 - Audit flags (`none`, `[ADR] …`, `[BDR] …`)
 - Exact test or check command
-- Model tier (`coding` or `mechanical`)
+- Model tier (`coding` or `mechanical`; only a native worker uses it)
 
 Short example:
 
@@ -63,6 +63,6 @@ Check: `node --test tests/refresh.test.ts`
 Model tier: coding
 ```
 
-**Rule:** the Coordinator builds the board post by filling the template above with the fields of the pre-baked file, the code-intelligence server with its kind and the real absolute path for `<plugin-root>`, and a worker always receives the full five-field brief. A planner never copies the fixed text into brief files.
+**Rule:** the Coordinator builds the brief by filling the template above with the fields of the pre-baked file, the code-intelligence server with its kind and the real absolute path for `<plugin-root>`, and a worker always receives the full five-field brief. A planner never copies the fixed text into brief files.
 
 **Code intelligence for plugin workers:** write `none` and leave out the rest of that line for a worker started with `worker_spawn`. It has no broker tool, and a refused read outside its worktree can end its turn.

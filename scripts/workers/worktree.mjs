@@ -106,7 +106,7 @@ function pathspecsWithout(names, worktreePath, env) {
   return names.map((name) => `:(top,exclude,literal${ignoresCase ? ",icase" : ""})${name}`);
 }
 
-function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, leaveOutSubmodules = false, env }) {
+function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DIFF_PREVIEW_BYTES, leaveOutSubmodules = false, redact, env }) {
   if (typeof worktreePath !== "string" || !worktreePath.trim()) {
     throw new WorkerError("validation", "worktreePath must be a non-empty string");
   }
@@ -170,9 +170,10 @@ function collectWorktreeDiff({ worktreePath, baseRef = "HEAD", maxBytes = MAX_DI
     if (diffErr) throw new Error(diffErr);
 
     const patchBuf = diffRes.stdout;
-    const bytes = patchBuf.length;
+    const shownBuf = redact ? Buffer.from(redact(patchBuf.toString("utf8"))) : patchBuf;
+    const bytes = shownBuf.length;
     const truncated = Number.isFinite(maxBytes) && bytes > maxBytes;
-    const patch = truncated ? truncateUtf8Buffer(patchBuf, maxBytes) : patchBuf.toString("utf8");
+    const patch = truncated ? truncateUtf8Buffer(shownBuf, maxBytes) : shownBuf.toString("utf8");
 
     return { files, submodules, nestedRepos, stat, patch, patchBuf, truncated, bytes };
   } finally {
@@ -225,11 +226,24 @@ export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
   return { worktreePath, repoRoot: resolvedRepoRoot, baseSha };
 }
 
-export function diffWorktree({ worktreePath, baseSha, maxBytes = MAX_DIFF_PREVIEW_BYTES, env } = {}) {
+export function mergeBaseWithMain({ worktreePath, env }) {
+  const listed = runGit(worktreePath, ["worktree", "list", "--porcelain"], { env });
+  const listErr = gitError(listed, "worktree list");
+  if (listErr) throw new Error(listErr);
+  const [main] = listed.stdout.toString("utf8").split("\n\n");
+  const mainHead = /^HEAD ([0-9a-f]+)$/m.exec(main)?.[1];
+  if (!mainHead) return "HEAD";
+  const base = runGit(worktreePath, ["merge-base", "HEAD", mainHead], { env });
+  if (base.error) throw new Error(gitError(base, "merge-base"));
+  return base.status === 0 ? firstLine(base) : "HEAD";
+}
+
+export function diffWorktree({ worktreePath, baseSha, maxBytes = MAX_DIFF_PREVIEW_BYTES, redact, env } = {}) {
   const { files, stat, patch, truncated, bytes, nestedRepos } = collectWorktreeDiff({
     worktreePath,
     baseRef: baseSha || "HEAD",
     maxBytes,
+    redact,
     env,
   });
   return { files, stat, patch, truncated, bytes, ...nestedReposField({ nestedRepos }) };
@@ -241,13 +255,13 @@ export function capNestedRepos(diff) {
   return { ...diff, nestedRepos: diff.nestedRepos.slice(0, MAX_SNAPSHOT_NESTED_REPOS), nestedReposMore: more };
 }
 
-export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", env } = {}) {
+export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", redact, env } = {}) {
   if (typeof mode !== "string" || !VALID_DIFF_MODES.has(mode)) {
     throw new WorkerError("validation", `Invalid diff mode: ${String(mode)}`);
   }
 
   if (mode === "diff") {
-    const diffResult = diffWorktree({ worktreePath, baseSha, env });
+    const diffResult = diffWorktree({ worktreePath, baseSha, redact, env });
     return { ok: true, mode: "diff", ...diffResult };
   }
 

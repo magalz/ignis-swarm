@@ -10,13 +10,15 @@ import {
   resolveProviderKey,
   validateWorkerProvider,
 } from "./constants.mjs";
-import { normalizeUpstreamBaseUrl } from "./deepseek-gateway.mjs";
+import { normalizeUpstreamBaseUrl, readPlanUsage } from "./deepseek-gateway.mjs";
 import { CLAUDE_CODE, READY_PROVIDER_IDS, WORKER_PROVIDER_IDS, providerOf, workerProviderOf } from "./providers/index.mjs";
 
 const LIST_TIMEOUT_MS = 15_000;
 const LIST_TTL_MS = 10 * 60_000;
 const MAX_LIST_BYTES = 8 * 1024 * 1024;
 const MAX_LINES_PER_PROVIDER = 200;
+
+const CHOOSE_PRESET = "Choose the worker preset in Settings of the Ignis Workers panel or with /ignis-onboarding.";
 
 const keptLists = new Map();
 
@@ -78,6 +80,18 @@ function readUsableModels(entry, lists) {
   }
 }
 
+function listProblem(entry, problem) {
+  return `The model list of ${entry.label} could not be read: ${problem}`;
+}
+
+async function hasPlan(entry, options) {
+  if (!entry.planCheck) return false;
+  const state = entry.planCheck.read(await readPlanUsage({ entry, ...options }));
+  if (state === "unknown") throw new WorkerError("config", entry.planCheck.unknownMessage);
+  if (state === "refused") throw new WorkerError("config", listProblem(entry, "the provider refused the key"));
+  return state === "active";
+}
+
 export async function listProviderModels(
   providerId,
   { apiKey, env = process.env, fetchImpl = fetch, now = () => new Date(), entryOf = providerOf },
@@ -88,15 +102,19 @@ export async function listProviderModels(
   const kept = keptLists.get(keptAs);
   if (kept && Number(now()) < kept.expiresAt) return kept.list;
 
-  const headers = { ...entry.headers({ sessionId: crypto.randomUUID() }), ...entry.authHeaders(apiKey) };
+  const sessionId = crypto.randomUUID();
+  const withPlan = await hasPlan(entry, { baseUrl, apiKey, sessionId, fetchImpl });
+  const listRequests = withPlan ? [...entry.listRequests, ...entry.planCheck.listRequests] : entry.listRequests;
+  const headers = { ...entry.headers({ sessionId }), ...entry.authHeaders(apiKey) };
   const answers = await Promise.all(
-    entry.listRequests.map(async ({ name, path }) => ({ name, ...(await requestList(`${baseUrl}${path}`, headers, fetchImpl)) })),
+    listRequests.map(async ({ name, path }) => ({ name, ...(await requestList(`${baseUrl}${path}`, headers, fetchImpl)) })),
   );
   const models = readUsableModels(entry, Object.fromEntries(answers.map(({ name, json }) => [name, json])));
-  const problem = answers.find((answer) => answer.problem)?.problem;
+  const planProblem = withPlan && !models.some(({ plan }) => plan) ? "the list of the plan has no usable model" : null;
+  const problem = answers.find((answer) => answer.problem)?.problem ?? planProblem;
 
   if (models.length === 0) {
-    const error = `The model list of ${entry.label} could not be read: ${problem ?? "it has no usable model"}`;
+    const error = listProblem(entry, problem ?? "it has no usable model");
     if (entry.builtinModels.length === 0) throw new WorkerError("config", error);
     return { models: entry.builtinModels, source: "builtin", error };
   }
@@ -123,14 +141,14 @@ export function chooseWorkerModel({ provider, model, effort }, saved) {
   if (chosenProvider === null) {
     throw new WorkerError(
       "validation",
-      `The model "${chosenModel}" needs a provider, and none is saved; give the provider (one of: ${WORKER_PROVIDER_IDS.join(", ")})`,
+      `The model "${chosenModel}" needs a provider, and none is saved. ${CHOOSE_PRESET} On the command line, --provider names one (${WORKER_PROVIDER_IDS.join(", ")})`,
     );
   }
   validateWorkerProvider(chosenProvider);
   if (!chosenModel) {
     throw new WorkerError(
       "validation",
-      `No model is saved for ${workerProviderOf(chosenProvider).label}; give the model, and ${listHint(chosenProvider)}`,
+      `No model is saved for ${workerProviderOf(chosenProvider).label}. ${CHOOSE_PRESET} On the command line, --model names one; ${listHint(chosenProvider)}`,
     );
   }
   return { provider: chosenProvider, model: chosenModel, effort: effort ?? (usesSaved ? saved.defaultEffort : undefined) };
@@ -143,6 +161,10 @@ function missingPart(label, problem) {
 async function findListedModel({ provider, model, effort }, listModels, options) {
   const { models, error, incomplete } = await listModels(provider, options);
   const spec = models.find(({ id }) => id === model);
+  if (incomplete && spec && !spec.plan && providerOf(provider).planCheck) {
+    const problem = missingPart(providerOf(provider).label, incomplete);
+    throw new WorkerError("config", `${problem}. So whether the plan has the model "${model}" cannot be checked; try again later`);
+  }
   if (incomplete && (!spec || (effort !== undefined && !spec.efforts))) {
     const unknown = spec ? `the effort "${effort}" of the model "${model}"` : `the model "${model}"`;
     const advice = spec ? "try again later, or leave the effort out" : "try again later";
@@ -242,6 +264,10 @@ function planReport({ available, message, models }) {
   return { id, label, source: "live", error: null, models: usable };
 }
 
+function withoutRoute({ chatPath: _path, outsidePlan: _mark, ...spec }) {
+  return spec;
+}
+
 export async function readProviderModels({
   home,
   env,
@@ -263,7 +289,7 @@ export async function readProviderModels({
     const { label } = providerOf(id);
     try {
       const { models, source, error, incomplete } = await listModels(id, { apiKey, env });
-      return { id, label, source, error, ...(incomplete && { incomplete }), models };
+      return { id, label, source, error, ...(incomplete && { incomplete }), models: models.map(withoutRoute) };
     } catch (err) {
       return { id, label, source: null, error: err.message, models: [] };
     }
@@ -276,13 +302,14 @@ export async function readProviderModels({
   return reports;
 }
 
-function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices, needsCredits }, usesPlan) {
+function modelLine({ id, contextWindow, maxOutputTokens, efforts, defaultEffort, prices, needsCredits, plan }, usesPlan) {
   const levels = efforts ? `effort ${efforts.join(", ")}${defaultEffort ? ` (default ${defaultEffort})` : ""}` : "no known effort levels";
   if (usesPlan) return `  ${id}: ${levels}; included in your plan${needsCredits ? "; needs usage credits" : ""}`;
   const cached = prices && prices.cachedReadUsdPer1M !== null ? `, cached ${prices.cachedReadUsdPer1M}` : "";
-  const price = prices
+  const known = prices
     ? `USD per 1M tokens: input ${prices.inputUsdPer1M}${cached}, output ${prices.outputUsdPer1M}`
     : "no estimate of the cost";
+  const price = plan ? `on your ${plan.label} plan` : known;
   return `  ${id}: context ${contextWindow ?? "unknown"}, output ${maxOutputTokens ?? "unknown"}; ${levels}; ${price}`;
 }
 

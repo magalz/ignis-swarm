@@ -1,6 +1,6 @@
 ---
 name: ignis-investigate
-description: On-demand read-only playbook for parallel codebase investigations, root-cause forensics, and whole-repository or large-change read-only audits using targeted symbol lookup and read-only /swarm workers. Never modifies code; separates verified facts from inferences.
+description: On-demand read-only playbook for parallel codebase investigations, root-cause forensics, and whole-repository or large-change read-only audits using targeted symbol lookup and read-only subagents or /swarm workers. Never modifies code; separates verified facts from inferences.
 ---
 
 # Ignis Investigate (On-Demand Read-Only Playbook)
@@ -10,8 +10,8 @@ Use for read-only architectural questions, incident forensics, pre-planning deep
 ## Steps
 1. **Targeted Map:** Use symbol/code search and read `docs/adr/INDEX.md` / `docs/bdr/INDEX.md` to partition the question cleanly before broad file reads. For callers and implementations, follow `ignis-broker/references/code-intelligence.md`.
 2. **Parallel Read-Only Tracks (when broad):**
-   - Spawn 2–4 read-only `/swarm` workers (mechanical model for log/import collection, coding model for semantic tracing; slugs in `ignis-swarm/references/model-routing.md`).
-   - Every worker brief explicitly states: **read-only — do not edit any files**.
+   - With plugin workers on, start 2–4 read-only `invoke_subagent` calls: the hook refuses native `/swarm` workers that are not verifiers or reviewers. With them off, spawn 2–4 read-only `/swarm` workers (mechanical model for log/import collection, coding model for semantic tracing; slugs in `ignis-swarm/references/model-routing.md`).
+   - Every brief explicitly states: **read-only — do not edit any files**.
 3. **Evidence Discipline:**
    - Every claim must cite `file:line`, command output, or git commit/ADR record.
    - Explicitly label each statement as **Observed**, **Inferred**, or **Unknown**.

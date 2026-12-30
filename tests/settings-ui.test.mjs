@@ -2040,3 +2040,95 @@ test("Discard ends the doubt about extra usage when what was sent is read", asyn
   assert.equal(extra().checked, true);
   assert.equal(labelled(section(panel, "workers"), "Workers at once").value, "4");
 });
+
+const GO_PLAN = { id: "opencode-go", label: "OpenCode Go" };
+const GO_SENTENCE = "Your key has the OpenCode Go plan.";
+const MIXED_MODELS = [
+  model("kimi-4", { plan: GO_PLAN, prices: null }),
+  model("kimi-3", { plan: GO_PLAN, prices: null }),
+  model("kimi-5"),
+  model("glm-6"),
+  model("glm-5"),
+];
+const openCodeAnswers = (models, { key = "file" } = {}) => ({
+  read: (_, state) => ({
+    version: 1,
+    settings: { ...state.settings, workers: { ...state.settings.workers, provider: "opencode", defaultModel: null, defaultEffort: null } },
+    warnings: [],
+    damaged: null,
+    providers: [
+      ...state.providers,
+      { id: "opencode", label: "OpenCode", keyName: "OPENCODE_API_KEY", key, keyCommand: "workers key set opencode", mayHavePlan: true },
+    ],
+    limits: { maxWorkers: 8, chainSteps: 5, reviewEfforts: ["low", "medium", "high"] },
+  }),
+  models,
+});
+const listAnswer = (models, changes = {}) => () => ({ id: "opencode", label: "OpenCode", source: "live", error: null, incomplete: null, models, ...changes });
+
+test("with a key that has Go, OpenCode says the plan, and its models come first without a price", async () => {
+  const panel = await openSettings({ answers: openCodeAnswers(listAnswer(MIXED_MODELS)) });
+  const workers = section(panel, "workers");
+  await until("the list is open", () => workers.querySelectorAll(".model-row").length === 5);
+  await until("the row of the key says the plan", () => row(panel, "opencode").textContent.includes(GO_SENTENCE));
+  assert.ok(workers.textContent.includes(GO_SENTENCE));
+  const rows = workers.querySelectorAll(".model-row");
+  assert.deepEqual(rows.map((node) => node.querySelector("code").textContent), ["kimi-4", "kimi-3", "kimi-5", "glm-6", "glm-5"]);
+  for (const node of rows.slice(0, 2)) {
+    assert.match(node.textContent, /on your plan/);
+    assert.doesNotMatch(node.textContent, /[$]|price|included/);
+  }
+  for (const node of rows.slice(2)) {
+    assert.match(node.textContent, /[$]0\.14 in/);
+    assert.doesNotMatch(node.textContent, /plan/);
+  }
+  assert.equal(panel.calls("models").length, 1, "the list is asked for once");
+  assert.doesNotMatch(row(panel, "deepseek").textContent, /plan/);
+});
+
+test("with a key without Go, OpenCode says nothing of a plan", async () => {
+  const panel = await openSettings({ answers: openCodeAnswers(listAnswer(MIXED_MODELS.slice(2))) });
+  const workers = section(panel, "workers");
+  await until("the list is open", () => workers.querySelectorAll(".model-row").length === 3);
+  assert.doesNotMatch(row(panel, "opencode").textContent + workers.querySelector(".model-picker").textContent, /plan/i);
+});
+
+test("without a key the row of OpenCode asks for no list, and a removed key takes its plan away", async () => {
+  const none = await openSettings({ answers: openCodeAnswers(listAnswer(MIXED_MODELS), { key: "none" }) });
+  assert.doesNotMatch(row(none, "opencode").textContent, /plan/);
+
+  const answers = openCodeAnswers(listAnswer(MIXED_MODELS));
+  const removed = (_, state) => ({ removed: true, message: "The key is removed.", warnings: [], providers: answers.read(_, state).providers.map((entry) => ({ ...entry, key: "none" })) });
+  const panel = await openSettings({ answers: { ...answers, key_remove: removed } });
+  await until("the plan is there", () => row(panel, "opencode").textContent.includes(GO_SENTENCE));
+  button(row(panel, "opencode"), "Remove the key of OpenCode").click();
+  button(row(panel, "opencode"), "Remove").click();
+  await until("the key is gone", () => /The key is removed/.test(row(panel, "opencode").textContent));
+  const shown = row(panel, "opencode").querySelectorAll("span, p").filter(isShown).map((node) => node.textContent).join(" ");
+  assert.equal(shown.includes(GO_SENTENCE), false);
+});
+
+for (const said of [
+  "OpenCode did not say whether this key has the Go plan; try again later.",
+  "The model list of OpenCode could not be read: the provider refused the key",
+]) {
+  test(`Settings shows the message of OpenCode unchanged: ${said}`, async () => {
+    const panel = await openSettings({ answers: openCodeAnswers(listAnswer([], { source: null, error: said })) });
+    await until("the message is there", () => section(panel, "workers").textContent.includes(said));
+    assert.equal(row(panel, "opencode").textContent.includes(GO_SENTENCE), false);
+  });
+}
+
+test("what Settings says of the bill of a key is true with a plan and without one", async () => {
+  const panel = await openSettings({ answers: openCodeAnswers(listAnswer(MIXED_MODELS)) });
+  assert.match(section(panel, "keys").textContent, /Each provider bills its key, or counts the use against the plan of that key\./);
+  const review = section(panel, "review");
+  button(review, "Edit the steps").click();
+  button(review, "Add a step").click();
+  const added = steps(review).at(-1);
+  pick(added.querySelector("select"), "opencode");
+  await until("the models are listed", () => steps(review).at(-1).querySelectorAll(".model-row").length > 0);
+  const text = steps(review).at(-1).textContent;
+  assert.match(text, /Each review uses your key: its plan, when the model is on it, or its balance\./);
+  assert.doesNotMatch(text, /bills each review/);
+});

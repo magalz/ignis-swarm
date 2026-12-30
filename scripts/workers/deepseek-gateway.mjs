@@ -10,6 +10,7 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_REASONING_ENTRIES = 8192;
 const DEFAULT_REASONING_TTL_MS = 7_200_000;
 const SIDE_CALL_MAX_TOKENS = 1024;
+const PLAN_CHECK_TIMEOUT_MS = 15_000;
 const LINE_END = 0x0a;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"]);
@@ -168,6 +169,20 @@ function requireKey(apiKey) {
 
 function endpointUrl(baseUrl, path) {
   return `${baseUrl}${baseUrl.endsWith("/v1") && path.startsWith("/v1/") ? path.slice(3) : path}`;
+}
+
+export async function readPlanUsage({ entry, baseUrl, apiKey, sessionId, fetchImpl = fetch, signal = null }) {
+  const timeout = AbortSignal.timeout(PLAN_CHECK_TIMEOUT_MS);
+  try {
+    const resp = await fetchImpl(endpointUrl(baseUrl, entry.planCheck.path), {
+      headers: { ...entry.headers({ sessionId }), ...entry.authHeaders(apiKey) },
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    return { status: resp.status, json: parseJsonSafe(await resp.text()) };
+  } catch {
+    return { status: null, json: null };
+  }
 }
 
 function isAuthorized(authHeader, token) {
@@ -384,7 +399,8 @@ export class DeepSeekGateway {
       sessionId,
       onUsage,
       usesMessages,
-      url: endpointUrl(baseUrl, usesMessages ? entry.messagesPath : entry.chatPath),
+      baseUrl,
+      url: endpointUrl(baseUrl, usesMessages ? entry.messagesPath : (spec?.chatPath ?? entry.chatPath)),
       apiKey: this.#useKey(apiKey),
       reasoning: usesMessages || entry.keepsReasoning
         ? new ReasoningCache({ ...this.#reasoningLimits, counters: this.#reasoningCounters })
@@ -479,15 +495,21 @@ export class DeepSeekGateway {
     return redactSecretValues(String(text ?? ""), this.#usedSecrets);
   }
 
-  #explain(route, status, json) {
-    const sentence = route.spec ? route.entry.explainError({ status, json }) : null;
+  #explain(route, status, json, planUsage = null) {
+    const { entry, spec } = route;
+    const sentence = spec ? entry.explainError({ status, json, spec, planUsage }) : null;
     return sentence === null ? null : this.#redact(sentence);
   }
 
-  #safeFailure(route, status, answer) {
+  async #readPlanUsage({ entry, spec, baseUrl, apiKey, sessionId }, status, signal) {
+    if (!spec?.plan || status === 401) return null;
+    return readPlanUsage({ entry, baseUrl, apiKey, sessionId, fetchImpl: this.#fetchImpl, signal });
+  }
+
+  #safeFailure(route, status, answer, planUsage = null) {
     const { id, object, created, model, choices, error } = answer;
     const { code } = error;
-    const sentence = this.#explain(route, Number.isInteger(code) ? code : status, answer);
+    const sentence = this.#explain(route, Number.isInteger(code) ? code : status, answer, planUsage);
     if (sentence === null) return this.#redact(JSON.stringify(answer));
     const shownChoices = Array.isArray(choices)
       ? choices.map((choice) => ({
@@ -645,7 +667,9 @@ export class DeepSeekGateway {
 
       if (!upstreamRes.ok) {
         const errText = await upstreamRes.text();
-        const sentence = this.#explain(route, upstreamRes.status, parseJsonSafe(errText));
+        const errJson = parseJsonSafe(errText);
+        const planUsage = await this.#readPlanUsage(route, upstreamRes.status, controller.signal);
+        const sentence = this.#explain(route, upstreamRes.status, errJson, planUsage);
         if (sentence !== null) {
           sendJson(res, upstreamRes.status, { error: { message: sentence, type: "upstream_error" } });
           return;
@@ -667,11 +691,11 @@ export class DeepSeekGateway {
         }
 
         if (isStream) {
-          await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
+          await this.#streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage, controller.signal);
           return;
         }
 
-        await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage);
+        await this.#forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage, controller.signal);
       } finally {
         routeUsage.report();
       }
@@ -693,12 +717,13 @@ export class DeepSeekGateway {
     }
   }
 
-  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
+  async #streamSseResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage, signal) {
     startEventStream(res, upstreamRes.status, contentType);
 
     const answer = { reasoning_content: "", content: "", tool_calls: [] };
     let pending = Buffer.alloc(0);
     let failed = false;
+    let planUsage = null;
     let lastUsage = null;
     let responseModel = requestedModel;
 
@@ -733,19 +758,21 @@ export class DeepSeekGateway {
       }
       if (!parsed.error) return null;
       failed = true;
-      return this.#safeFailure(route, upstreamRes.status, parsed);
+      return parsed;
     };
 
-    const forwardLines = (bytes) => {
+    const forwardLines = async (bytes) => {
       if (bytes.length === 0) return;
       let replaced = false;
-      const lines = bytes.toString("utf8").split("\n").map((line) => {
+      const lines = bytes.toString("utf8").split("\n");
+      for (const [i, line] of lines.entries()) {
         const data = line.startsWith("data:") ? line.slice(5).trim() : "";
         const failure = data ? handleSsePayload(data) : null;
-        if (failure === null) return line;
+        if (failure === null) continue;
         replaced = true;
-        return `data: ${failure}`;
-      });
+        planUsage ??= await this.#readPlanUsage(route, upstreamRes.status, signal);
+        lines[i] = `data: ${this.#safeFailure(route, upstreamRes.status, failure, planUsage)}`;
+      }
       if (!res.writableEnded && !res.destroyed) {
         res.write(replaced ? lines.join("\n") : bytes);
       }
@@ -758,10 +785,10 @@ export class DeepSeekGateway {
         if (done) break;
         pending = Buffer.concat([pending, value]);
         const end = pending.lastIndexOf(LINE_END) + 1;
-        forwardLines(pending.subarray(0, end));
+        await forwardLines(pending.subarray(0, end));
         pending = pending.subarray(end);
       }
-      forwardLines(pending);
+      await forwardLines(pending);
     } finally {
       reader.releaseLock();
       routeUsage.report();
@@ -774,7 +801,7 @@ export class DeepSeekGateway {
     }
   }
 
-  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage) {
+  async #forwardJsonResponse(route, upstreamRes, res, contentType, requestedModel, routeUsage, signal) {
     const rawText = await upstreamRes.text();
     const parsed = parseJsonSafe(rawText);
     routeUsage.keep(readChatUsage(parsed?.usage));
@@ -790,7 +817,8 @@ export class DeepSeekGateway {
       this.#emitUsage(responseModel, parsed.usage);
     }
 
-    const text = parsed?.error ? this.#safeFailure(route, upstreamRes.status, parsed) : rawText;
+    const planUsage = parsed?.error ? await this.#readPlanUsage(route, upstreamRes.status, signal) : null;
+    const text = parsed?.error ? this.#safeFailure(route, upstreamRes.status, parsed, planUsage) : rawText;
     sendText(res, upstreamRes.status, contentType || "application/json", text);
   }
 

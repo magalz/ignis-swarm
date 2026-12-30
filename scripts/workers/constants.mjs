@@ -47,6 +47,10 @@ export const MAX_REVIEW_EVENTS = 100;
 export const MAX_REVIEW_EVENT_BYTES = 4096;
 export const MAX_REVIEW_OUTPUT_PREVIEW_CHARS = 8000;
 export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+export const MAX_NATIVE_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
+export const NATIVE_TRANSCRIPT_SLACK_BYTES = 4 * 1024 * 1024;
+export const MAX_NATIVE_TEXT_BYTES = 4096;
+export const MAX_NATIVE_TOOL_BYTES = 1024;
 export const MAX_POSTS_PER_WORKER = 40;
 export const MAX_POST_BYTES = 16 * 1024;
 export const MASKED_HELD_CHARS = 8;
@@ -281,7 +285,10 @@ function addCostUsd(a, b) {
   return a === null || b === null ? null : roundUsd(a + b);
 }
 
+export const PLAN_COSTS = Object.freeze({ estimatedCostUsd: null, costIncomplete: false });
+
 export function openRequestCosts({ provider, spec, now }) {
+  if (spec.plan) return { add() {}, read: () => ({ ...PLAN_COSTS, planLabel: spec.plan.label }) };
   const { priceFactor } = providerOf(provider);
   const sum = { estimatedCostUsd: estimateCostUsd(spec, null), costIncomplete: false };
   return {
@@ -297,7 +304,7 @@ export function openRequestCosts({ provider, spec, now }) {
   };
 }
 
-export function sumWorkerCosts(usages) {
+function sumPaidCosts(usages) {
   const known = usages.map((usage) => usage.estimatedCostUsd).filter((cost) => cost !== null);
   return {
     estimatedCostUsd: known.length === 0 && usages.length > 0 ? null : known.reduce(addCostUsd, 0),
@@ -305,11 +312,18 @@ export function sumWorkerCosts(usages) {
   };
 }
 
-export const PLAN_COSTS = Object.freeze({ estimatedCostUsd: null, costIncomplete: false });
+export function sumWorkerCosts(usages) {
+  const planLabel = usages.find((usage) => usage.planLabel)?.planLabel;
+  if (!planLabel) return sumPaidCosts(usages);
+  const paid = usages.filter((usage) => !usage.planLabel);
+  return { ...(paid.length > 0 ? sumPaidCosts(paid) : PLAN_COSTS), planLabel };
+}
 
 export function sumPaidWorkerCosts(workers) {
   const paid = workers.filter((worker) => worker.billing !== "plan");
-  return paid.length === 0 && workers.length > 0 ? PLAN_COSTS : sumWorkerCosts(paid.map((worker) => worker.usage));
+  if (paid.length > 0 || workers.length === 0) return sumPaidCosts(paid.map((worker) => worker.usage));
+  const planLabels = [...new Set(workers.map((worker) => worker.planLabel ?? null))];
+  return planLabels.some(Boolean) ? { ...PLAN_COSTS, planLabels } : PLAN_COSTS;
 }
 
 export function resolveProviderKey(providerId, home = brokerHome(), env = process.env) {
@@ -547,11 +561,11 @@ export function boundSnapshotPayload(payload, maxBytes = MAX_SNAPSHOT_BYTES) {
     return payload;
   }
 
-  if (trimArrayTailToFit(payload, payload.selected, "events", limit)) {
+  if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
     return payload;
   }
 
-  if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
+  if (trimArrayTailToFit(payload, payload.selected, "events", limit)) {
     return payload;
   }
 

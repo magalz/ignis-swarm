@@ -6,7 +6,7 @@ description: Use for Level 1 per-task @verifier checks and Level 2 slice-end 3-l
 # Ignis Review (Per-Task & 3-Lens Final Slice Audit)
 
 ## Level 1: Per-Task `@verifier`
-Run after each nuclear worker reports completion on the `/swarm` board:
+Run after each nuclear worker reports completion, on the `/swarm` board or, for a plugin worker, through `worker_wait`:
 1. **Scope check:** Verify `git diff --name-only` touches **only** the worker's assigned files.
 2. **BDD + TDD proof:** Confirm Red → Green evidence and that every `Given / When / Then` criterion has a real behavioral test.
 3. **Anti-cheat / Anti-mock:** Flag over-mocked internal units, weak/tautological assertions, skipped tests, or weakened pre-existing assertions.

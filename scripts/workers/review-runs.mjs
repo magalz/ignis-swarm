@@ -39,6 +39,7 @@ const EVENT_TRUNCATION_MARKER = "...[truncated]";
 const EVENT_TRUNCATION_MARKER_BYTES = Buffer.byteLength(EVENT_TRUNCATION_MARKER, "utf8");
 const REDACTABLE_EVENT_DATA_KEYS = ["text", "reason", "verdict", "message", "detail", "output", "error"];
 
+const MAX_PLAN_LABEL_CHARS = 60;
 const ROLE_DISPLAY_NAMES = Object.freeze({
   plan: "plan-reviewer",
   blind: "blind-edge-hunter",
@@ -269,6 +270,16 @@ function normalizeChain(chain) {
   return chain.map((step) => normalizeStep(step));
 }
 
+function planLabelField(value) {
+  return typeof value === "string" && value && value.length <= MAX_PLAN_LABEL_CHARS ? { planLabel: value } : {};
+}
+
+export function planNotice(usage) {
+  if (!usage?.planLabel) return "";
+  const isPart = usage.estimatedCostUsd !== null || usage.costIncomplete;
+  return `${isPart ? "A part of this review" : "This review"} ran on your ${usage.planLabel} plan.\n`;
+}
+
 export function knownUsd(value) {
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
@@ -289,6 +300,7 @@ export function normalizeReviewUsage(raw, chain = []) {
     totalTokens,
     estimatedCostUsd: isPaid ? knownUsd(usage.estimatedCostUsd) : null,
     costIncomplete: isPaid && usage.costIncomplete === true,
+    ...(isPaid && planLabelField(usage.planLabel)),
   };
 }
 
@@ -397,6 +409,7 @@ function toWorkerSummary(record) {
     model,
     effort: normalizeStep(currentAttempt).effort ?? currentStep?.effort ?? null,
     ...keyVariableField(lastAttempt),
+    ...planLabelField(record.usage.planLabel),
     state,
     repoRoot: typeof record.repoRoot === "string" ? record.repoRoot : null,
     headSha: typeof record.headSha === "string" ? record.headSha : null,

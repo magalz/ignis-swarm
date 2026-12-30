@@ -1,7 +1,17 @@
+import { BROKER_VERSION } from "../../broker/config.mjs";
 import { provider as deepseek } from "./deepseek.mjs";
 
 const LIST_PATH = "/inference/v1/models";
 const CHAT_PATH = "/inference/openai/v1/chat/completions";
+const GO_USAGE_PATH = "/inference/go/v1/usage";
+const GO_LIST_PATH = "/inference/go/v1/models";
+const GO_CHAT_PATH = "/inference/go/openai/v1/chat/completions";
+const GO_PLAN = Object.freeze({ id: "opencode-go", label: "OpenCode Go" });
+const GO_LIMITS = Object.freeze([
+  ["rolling", "5-hour"],
+  ["weekly", "weekly"],
+  ["monthly", "monthly"],
+]);
 
 function positiveInt(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
@@ -67,9 +77,15 @@ function readModel(entry) {
   });
 }
 
-function readModels({ models }) {
-  const entries = Array.isArray(models?.data) ? models.data : [];
-  const specs = entries.filter(isOffered).map(readModel);
+function readList(list) {
+  return (Array.isArray(list?.data) ? list.data : []).filter(isOffered).map(readModel);
+}
+
+function readModels({ models, planModels }) {
+  const inPlan = readList(planModels).map((spec) => Object.freeze({ ...spec, prices: null, plan: GO_PLAN, chatPath: GO_CHAT_PATH }));
+  const planIds = new Set(inPlan.map(({ id }) => id));
+  const others = readList(models).filter(({ id }) => !planIds.has(id));
+  const specs = inPlan.length > 0 ? [...inPlan, ...others.map((spec) => Object.freeze({ ...spec, outsidePlan: true }))] : others;
   if (specs.length === 0) {
     throw new Error("OpenCode gave no usable model list");
   }
@@ -89,7 +105,7 @@ function turnPrice({ prices }) {
 }
 
 function keyCheck({ models }) {
-  if (!models?.length) return { method: "GET", path: LIST_PATH, body: null };
+  if (!models?.length) return null;
   const cheapest = models.reduce((best, spec) => (turnPrice(spec) < turnPrice(best) ? spec : best));
   return {
     method: "POST",
@@ -114,9 +130,39 @@ function readKeyCheck({ status, json }) {
   return status === 200 && isAnswer ? "ok" : "unavailable";
 }
 
-function explainError({ status, json }) {
+function readUsage({ status, json }) {
+  const usage = status === 200 ? json?.usage : null;
+  return usage && typeof usage === "object" && !Array.isArray(usage) ? usage : null;
+}
+
+function readPlan(answer) {
+  const { status, json } = answer;
+  if (readUsage(answer)) return "active";
+  if (status === 401) return "refused";
+  return status === 403 && json?.error?.type === "EntitlementError" ? "none" : "unknown";
+}
+
+function explainLimit(usageAnswer) {
+  const usage = readUsage(usageAnswer);
+  const [last] = GO_LIMITS.filter(([name]) => usage?.[name]?.status === "rate-limited")
+    .map(([name, label]) => ({ label, resetsAt: Date.parse(usage[name].resetsAt) || 0 }))
+    .sort((a, b) => b.resetsAt - a.resetsAt);
+  if (!last) return null;
+  const reset = last.resetsAt ? `; it resets at ${new Date(last.resetsAt).toISOString()}` : "";
+  return `The ${last.label} limit of your OpenCode Go plan is reached${reset}. Wait, or choose another model or provider in Settings.`;
+}
+
+function explainError({ status, json, spec, planUsage }) {
+  const limit = planUsage ? explainLimit(planUsage) : null;
+  if (limit) return limit;
   if (isFreeLimit(json)) return "The free models of OpenCode work only inside OpenCode; choose a paid model.";
   if (status === 402 || isEmptyBalance(json)) {
+    if (spec?.plan) {
+      return "OpenCode did not accept this request on your OpenCode Go plan; check the plan in the OpenCode console, or choose another model or provider in Settings.";
+    }
+    if (spec?.outsidePlan) {
+      return "The OpenCode balance is empty, and this model is not part of your OpenCode Go plan; add balance in the OpenCode console, or choose another model or provider.";
+    }
     return "The OpenCode balance is empty; add balance in the OpenCode console, or choose another provider.";
   }
   if (status === 401) return "OpenCode refused the key; check OPENCODE_API_KEY.";
@@ -134,9 +180,15 @@ export const provider = Object.freeze({
   ready: true,
   builtinModels: Object.freeze([]),
   listRequests: Object.freeze([Object.freeze({ name: "models", path: LIST_PATH })]),
+  planCheck: Object.freeze({
+    path: GO_USAGE_PATH,
+    listRequests: Object.freeze([Object.freeze({ name: "planModels", path: GO_LIST_PATH })]),
+    read: readPlan,
+    unknownMessage: "OpenCode did not say whether this key has the Go plan; try again later.",
+  }),
   readModels,
   chatPath: CHAT_PATH,
-  headers: () => ({}),
+  headers: ({ sessionId }) => ({ "x-opencode-session": sessionId, "User-Agent": `ignis-swarm/${BROKER_VERSION}` }),
   authHeaders: (key) => ({ Authorization: `Bearer ${key}` }),
   adaptRequest,
   retryRequest: () => null,

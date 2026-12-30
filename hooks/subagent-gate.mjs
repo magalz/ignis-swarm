@@ -24,6 +24,13 @@ const UNREADABLE_TYPE = "could not read the subagent type; refusing un-routed Ph
 const UNREADABLE_ONBOARDING =
   "Blocked by ignis-swarm: onboarding.json is unreadable, so the Phase 4 review chain is unknown. Run /ignis-onboarding.";
 const ACCEPTED_MODELS = "Phase 4 review accepts Gemini Neon or Carbon, or another family.";
+const USE_PRESET_WORKER = [
+  "Blocked by ignis-swarm: plugin workers are on, so coding runs on the preset that the user saved.",
+  "Call `worker_spawn` with `id`, `task` (the full brief) and `cwd` (the main checkout).",
+  "If it fails, stop and tell the user; add no native worker in its place.",
+  "If the user asked for another model for this task, use `invoke_subagent`.",
+  "A worker that only verifies or reviews needs a name such as `verifier-1`.",
+].join(" ");
 const RUN_FROM_FOLDER = "Run a command that has no `--cwd` from the repository folder.";
 
 export function matchSubagentRole(typeName) {
@@ -57,9 +64,9 @@ function deny(reason) {
   return { decision: "deny", reason };
 }
 
-function loadReviewRouting(dataDir) {
+function loadSettings(dataDir) {
   try {
-    return loadOnboardingState(dataDir).reviewRouting;
+    return loadOnboardingState(dataDir);
   } catch {
     return null;
   }
@@ -118,7 +125,7 @@ export function evaluateSubagent(payload) {
   }
 
   const dataDir = brokerDataDir(brokerHome());
-  const routing = loadReviewRouting(dataDir);
+  const routing = loadSettings(dataDir)?.reviewRouting;
   if (!routing) return deny(UNREADABLE_ONBOARDING);
   const resolved = resolveEffectiveChain(routing, { phase: "phase4" });
 
@@ -150,6 +157,10 @@ function evaluateWorkerModel(action, args, requestedModel) {
   const name = typeof args.name === "string" ? args.name.trim() : "";
   const { coding, mechanical, verifier, fallback } = DEFAULT_WORKER_MODELS;
   const verifies = isVerifierName(name);
+  if (action === "add" && !verifies && !MONITOR_RE.test(name)) {
+    const settings = loadSettings(brokerDataDir(brokerHome()));
+    if (settings?.workers?.enabled === true) return deny(USE_PRESET_WORKER);
+  }
   const noForkHint = isForked(args.fork) ? " Add it again without `fork`." : "";
   const namesModel = requestedModel !== "" && requestedModel.toLowerCase() !== "inherit";
   if (action === "add" && !namesModel && !MONITOR_RE.test(name)) {
@@ -196,7 +207,7 @@ export function evaluateSwarm(payload) {
   if (isDisallowedReviewModel(requestedModel)) return denyRefusedModel(requestedModel);
 
   const dataDir = brokerDataDir(brokerHome());
-  const routing = loadReviewRouting(dataDir);
+  const routing = loadSettings(dataDir)?.reviewRouting;
   if (!routing) return deny(UNREADABLE_ONBOARDING);
   const resolved = resolveEffectiveChain(routing, { phase: "phase4" });
 

@@ -234,6 +234,13 @@ test("a non-reviewer swarm worker prints exactly the no-opinion string", () => {
   assert.equal(runHook(worker, { state: CHAIN_ROUTING }).raw, NO_OPINION_STDOUT);
 });
 
+test("with plugin workers on, a JSON-encoded add of a coding worker is sent to worker_spawn", () => {
+  const args = { action: JSON.stringify("add"), name: JSON.stringify("worker-auth"), model: JSON.stringify("claude-opus-5-5-medium") };
+  const { out } = runHook(toolPayload("Swarm", args), { state: { ...CHAIN_ROUTING, workers: { enabled: true } } });
+  assert.equal(out.decision, "deny");
+  assert.match(out.reason, /worker_spawn/);
+});
+
 const FAILING_GATES = {
   "throws while evaluating": [
     'export function evaluateSubagent() { throw new Error("gate exploded"); }',

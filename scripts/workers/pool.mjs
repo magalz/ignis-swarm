@@ -17,6 +17,7 @@ import {
   VALID_DIFF_MODES,
   WorkerError,
   boundSnapshotPayload,
+  collectBrokerSecrets,
   endHeldText,
   openRequestCosts,
   redactSecretValues,
@@ -215,6 +216,11 @@ export class WorkerPool {
     return shown + endHeldText(held, this.#usedSecrets);
   }
 
+  #readShownDiff(read) {
+    const secrets = collectBrokerSecrets(this.#home, this.#env, this.#usedSecrets);
+    return sanitizeValue(read((text) => redactSecretValues(text, secrets)), secrets);
+  }
+
   #activeCount() {
     const activeIds = new Set(this.#pendingSpawns);
     for (const worker of this.#workers.values()) {
@@ -338,7 +344,8 @@ export class WorkerPool {
         model: spec.id,
         effort,
         sandbox,
-        billing: "key",
+        billing: spec.plan ? "plan" : "key",
+        planLabel: spec.plan?.label ?? null,
         costs,
         routeToken,
         message: firstMessage(task, permissionMode, sandbox),
@@ -360,6 +367,7 @@ export class WorkerPool {
         effort,
         sandbox: false,
         billing: "plan",
+        planLabel: null,
         costs: { read: () => PLAN_COSTS },
         routeToken: null,
         message: `${task}\n\n${PLAN_NOTE}`,
@@ -491,6 +499,7 @@ export class WorkerPool {
       worktreeError: worker.worktreeError,
       lastResponsePreview: worker.lastResponsePreview,
       billing: worker.billing,
+      planLabel: worker.planLabel,
       planQuota: worker.planQuota,
     };
   }
@@ -532,7 +541,7 @@ export class WorkerPool {
       cachedReadTokens += usage.cachedReadTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
-      costs.push({ billing: worker.billing, usage });
+      costs.push({ billing: worker.billing, planLabel: worker.planLabel, usage });
     }
 
     return {
@@ -554,7 +563,7 @@ export class WorkerPool {
 
   #getWorkerDiff(worker, maxBytes = MAX_DIFF_PREVIEW_BYTES) {
     if (worker.worktreeRemoved) {
-      return worker.lastDiff && { ...worker.lastDiff, worktreeRemoved: true };
+      return worker.lastDiff && this.#readShownDiff(() => ({ ...worker.lastDiff, worktreeRemoved: true }));
     }
     if (
       worker.isolation !== "worktree" ||
@@ -564,11 +573,14 @@ export class WorkerPool {
       return null;
     }
     try {
-      const diff = this.#worktreeOps.diffWorktree({
-        worktreePath: worker.worktreePath,
-        baseSha: worker.baseSha,
-        maxBytes,
-      });
+      const diff = this.#readShownDiff((redact) =>
+        this.#worktreeOps.diffWorktree({
+          worktreePath: worker.worktreePath,
+          baseSha: worker.baseSha,
+          maxBytes,
+          redact,
+        }),
+      );
       if (diff && Array.isArray(diff.files)) {
         worker.filesChanged = diff.files.length;
       }
@@ -584,7 +596,7 @@ export class WorkerPool {
       const diff = capNestedRepos(this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES));
       worker.shownDiff = diff ? { diff, expiresAt: nowMs + DIFF_CACHE_TTL_MS } : null;
     }
-    return worker.shownDiff ? { ...worker.shownDiff.diff } : null;
+    return worker.shownDiff && this.#readShownDiff(() => worker.shownDiff.diff);
   }
 
   #requireWorker(id) {
@@ -750,6 +762,7 @@ export class WorkerPool {
         model: prepared.model,
         effort: prepared.effort,
         billing: prepared.billing,
+        planLabel: prepared.planLabel,
         planQuota: null,
         state: "starting",
         isolation,
@@ -993,12 +1006,15 @@ export class WorkerPool {
     }
 
     if (mode === "apply") worker.shownDiff = null;
-    const result = this.#worktreeOps.applyWorktreeDiff({
-      repoRoot: worker.repoRoot,
-      worktreePath: worker.worktreePath,
-      baseSha: worker.baseSha,
-      mode,
-    });
+    const result = this.#readShownDiff((redact) =>
+      this.#worktreeOps.applyWorktreeDiff({
+        repoRoot: worker.repoRoot,
+        worktreePath: worker.worktreePath,
+        baseSha: worker.baseSha,
+        mode,
+        redact,
+      }),
+    );
     if (result && Array.isArray(result.files)) {
       worker.filesChanged = result.files.length;
     }
