@@ -111,7 +111,7 @@ flowchart LR
    ```
 
    `command` is the program and then each argument, not a shell command line. `timeoutMs` is optional (default 120000, at most 1800000). A `claude` step may last 180 s plus the limits of all checks: 900 s in this example. A relative `--checks` path is read from `--cwd`. Keep the file outside the repository, or in `.ignis-swarm/active/` once Phase 0.5 has created it (git ignores that folder). Git must not track it, or the runner refuses it. A check runs the code under review with your rights: see [SECURITY.md](../SECURITY.md). Hook messages show `--checks <checks-file>` as a placeholder: put your file there, or remove the option when you have none.
-5. **Phase 5 (Closure):** Fixes proven `HIGH`/`MEDIUM` findings, archives `.ignis-swarm/active/` from the main checkout via `scripts/ignis-workspace.mjs archive --reason completed`, reports observed coverage and audit verdicts, and emits a pre-filled post-slice `/compact` checkpoint.
+5. **Phase 5 (Closure):** Fixes proven `HIGH`/`MEDIUM` findings and every `LOW` that is a real defect, with the check that each fix needs by its size, archives `.ignis-swarm/active/` from the main checkout via `scripts/ignis-workspace.mjs archive --reason completed`, reports observed coverage and audit verdicts, and emits a pre-filled post-slice `/compact` checkpoint.
 
 > Detailed walkthrough, brief templates, model routing, and compaction checkpoints: **[Five-Phase Swarm Workflow](https://github.com/magalz/ignis-swarm/wiki/Five-Phase-Swarm-Workflow)**.
 

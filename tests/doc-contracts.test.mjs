@@ -1023,7 +1023,7 @@ function sectionOf(file, start, end) {
 
 test("a fix gets the check of its size, and the swarm and the verifier follow the same table", () => {
   const sizes = sectionOf("skills/ignis-review/SKILL.md", "## Size of a Fix", "\n## ");
-  for (const anchor of ["**Text only**", "**Small**", "**Full**", "money, permissions, concurrency, persistence", "take the larger size", "whole test suite once"]) {
+  for (const anchor of ["**Text only**", "**Small**", "**Full**", "Money, permissions, concurrency, persistence", "take the larger size", "whole test suite once"]) {
     assert.ok(sizes.includes(anchor), `Size of a Fix must contain: ${anchor}`);
   }
   for (const [file, start, end] of [

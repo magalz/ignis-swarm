@@ -10,8 +10,24 @@ Run after each nuclear worker reports completion, on the `/swarm` board or, for 
 1. **Scope check:** Verify `git diff --name-only` touches **only** the worker's assigned files.
 2. **BDD + TDD proof:** Confirm Red → Green evidence and that every `Given / When / Then` criterion has a real behavioral test.
 3. **Anti-cheat / Anti-mock:** Flag over-mocked internal units, weak/tautological assertions, skipped tests, or weakened pre-existing assertions.
-4. **Code hygiene:** Confirm zero narrative inline comments and no YAGNI bloat.
+4. **Code hygiene:** Confirm zero narrative inline comments and no YAGNI bloat. When the only problem is **Text only** (see [Size of a Fix](#size-of-a-fix)), report `PASS` and list it as `LOW`: the coordinator corrects it.
 5. **Run verification:** Execute the real test/build command yourself and report `PASS | ISSUES | BLOCKED` + observed coverage %.
+
+---
+
+## Size of a Fix
+A fix gets the check of its size, not a whole new cycle. This applies to corrections after Level 1 and after Level 2.
+
+| Size | When | Check |
+| :--- | :--- | :--- |
+| **Text only** | The diff changes only comments that no tool reads, formatting, or the text of documents that people read | The coordinator makes it and reads the diff. No new verification and no test run |
+| **Small** | Code of one task, with no effect outside the function or test it is in | The affected tests, run by whoever makes the fix. No new verification |
+| **Full** | Money, permissions, concurrency, persistence or a contract between modules; a changed or removed assertion; everything else | The correction goes to the worker and back through `@verifier` |
+
+- Judge by what the diff touches, not by its number of lines: `<` changed to `<=` is code. In doubt, take the larger size.
+- A comment that a tool reads (a lint, compiler or build directive), and an instruction file that an agent reads, are code.
+- No size asks for a second Level 2 audit.
+- When a fix changed code after the last complete test run, run the whole test suite once before the slice closes.
 
 ---
 
@@ -70,4 +86,6 @@ Runs via `scripts/run-acceptance-review.mjs` (or its authorized swarm handoff wo
   4. If UI/web files changed, run `/browser` verification on the live flow.
   5. In **Critical Mode** (auth, concurrency, persistence/billing), run incremental mutation testing on the diff (`ignis-tdd-bdd`).
 
-The coordinator sends unfixed findings — `LOW`, or any finding the user defers — to the backlog: `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source review --cwd "<main checkout>"` for a local destination, or the confirmed batch from `skills/ignis-audit-docs/references/tracker-profiles.md` for a tracker destination.
+A `LOW` finding is a real defect when it names a concrete input or state that gives a wrong result, or that breaks a rule of the project. The coordinator has it fixed before the slice closes, with a failing test first, by [Size of a Fix](#size-of-a-fix). A `PASS` verdict does not change this. When the fix needs a decision of the user or work outside the slice, ask the user.
+
+The coordinator sends the other findings that stay unfixed (style, ideas, risks without a concrete case, and any finding the user defers) to the backlog: `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source review --cwd "<main checkout>"` for a local destination, or the confirmed batch from `skills/ignis-audit-docs/references/tracker-profiles.md` for a tracker destination.
