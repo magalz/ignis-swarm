@@ -225,12 +225,47 @@ for (const [label, usage] of [["shows no reached limit", HAS_GO], ["says that th
   });
 }
 
-test("the usage is not read for another error, nor for a model outside the plan", async (t) => {
-  const server = await openCode(t, { [GO_CHAT]: { status: 500 }, [PAID_CHAT]: { status: 429 } });
+const usageReads = (server) => server.urls().filter((url) => url === USAGE_PATH).length;
+const LIMIT_ERROR = { error: { message: "Rate limit exceeded" } };
+const sse = (...events) => events.map((json) => `data: ${JSON.stringify(json)}
+
+`).join("");
+
+for (const [label, answer] of [
+  ["a 400", { status: 400, json: LIMIT_ERROR }],
+  ["a 404", { status: 404, json: LIMIT_ERROR }],
+  ["a 500 that is not JSON", { status: 500, raw: "down" }],
+  ["a 503", { status: 503, json: LIMIT_ERROR }],
+  ["an error inside a JSON answer of 200", { json: LIMIT_ERROR }],
+  ["an error with the code 401 inside a JSON answer of 200", { json: { error: { code: 401, message: "no" } } }],
+  ["an error inside a stream of 200", { type: "text/event-stream", raw: sse(LIMIT_ERROR) }],
+  ["two errors inside a stream of 200", { type: "text/event-stream", raw: sse(LIMIT_ERROR, LIMIT_ERROR) }],
+]) {
+  test(`${label} on Go names a reached limit, and stays as it is without one, after one read of the usage`, async (t) => {
+    const server = await openCode(t);
+    const { start } = await openWorkers(t, server);
+    const send = await start("in-both");
+    server.current[GO_CHAT] = answer;
+    const before = usageReads(server);
+    const plain = await send();
+    assert.doesNotMatch(plain.text, /limit of your/);
+    if (answer.json === LIMIT_ERROR && answer.status !== 404) assert.match(plain.text, /Rate limit exceeded/);
+    assert.equal(usageReads(server) - before, 1);
+    server.current[USAGE_PATH] = usageOf({ weekly: reached(MONDAY) });
+    const limited = await send();
+    assert.ok(limited.text.includes(limitText("weekly", MONDAY)), limited.text);
+    assert.doesNotMatch(limited.text, /Rate limit exceeded/);
+    assert.equal(usageReads(server) - before, 2);
+    assert.deepEqual(server.chats(), [GO_CHAT, GO_CHAT]);
+  });
+}
+
+test("the usage is not read for a refused key, nor for a model outside the plan", async (t) => {
+  const server = await openCode(t, { [GO_CHAT]: { status: 401 }, [PAID_CHAT]: { status: 429 } });
   const { start } = await openWorkers(t, server);
   await (await start("in-both"))();
   await (await start("only-paid"))();
-  assert.equal(server.urls().filter((url) => url === USAGE_PATH).length, 1);
+  assert.equal(usageReads(server), 1);
 });
 
 test("an empty balance says that the model is not part of the plan only when the key has Go", async (t) => {

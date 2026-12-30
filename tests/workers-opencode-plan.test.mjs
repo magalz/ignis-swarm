@@ -110,6 +110,17 @@ test("a mixed board: the worker on Go and the one on Claude Code stay out of the
   }
 });
 
+test("two workers of the pool have two sessions at OpenCode, and each keeps its own", async (t) => {
+  const { spawn, pool, server } = await setup(t);
+  for (const id of ["w1", "w2"]) await spawn(id, { provider: "opencode", model: "in-both" });
+  for (const id of ["w1", "w2"]) await pool.send({ id, message: "Go on", wait: true });
+  const sessions = server.requests.filter(({ url }) => url === GO_CHAT).map(({ headers }) => headers["x-opencode-session"]);
+  assert.equal(sessions.length, 4);
+  assert.ok(sessions[0]);
+  assert.notEqual(sessions[0], sessions[1]);
+  assert.deepEqual(sessions.slice(2), sessions.slice(0, 2));
+});
+
 test("a worker on a key without Go is billed as before", async (t) => {
   const { spawn } = await setup(t, { [USAGE_PATH]: NO_GO });
   const worker = await spawn("w1", { provider: "opencode", model: "in-both" });
