@@ -16,14 +16,14 @@ For a native `/swarm` worker the panel showed only the posts of the board, and n
 ## Decision
 - **Feed.** The selected worker shows its text, thinking, tool calls and results together with its board posts, in order of time. The full file is read first, the short one when it is missing. Calls that repeat a post or only update the plan of the host are left out.
 - **Pairing.** Calls have no id. The Nth call of step S has its result at step S+1+N. After a rewind the last line of a step counts, and a result written before its call does not.
-- **Background.** A result that says `RUNNING` is shown as `background`. Its end comes later in a message of the host that names the task id; the call then gets a second result, `completed`, with that text. Other messages of the host stay hidden.
+- **Background.** A result that says `RUNNING` is shown as `background`. Its end comes later in a message of the host that names the task id; the call then gets a second result, `completed`, with that text, and a successful edit goes into the diff. Other messages of the host stay hidden.
 - **Stopped worker.** Its calls without a result are shown as `cancelled`.
-- **Only what is new is parsed.** The state of the last 8 files is kept. A read starts at the last whole line. It starts again when the file shrank, when the last bytes read are no longer there, or when the secrets changed. Above 16 MB only the last 16 MB are read, and the diff is marked as truncated.
+- **Only what is new is parsed.** The state of the last 8 files is kept. A read starts at the last whole line. It starts again when the file shrank, when the last bytes read are no longer there, or when the secrets changed. Above 16 MB only the last 16 MB are read, and the diff is marked as truncated. A file that grows past that is read again in the same way, and then after each further 4 MB, not at every poll. Without a new line the last result is used again.
 - **Diff in `inherit`.** It is made of the successful `edit_file` and `write_file` calls. The folder is shared, so git cannot tell who changed what. A note says that changes made through the terminal are not in it. No line numbers are shown, because the transcript has none that stay true.
 - **`A` or `M` in `inherit` is a judgement.** The host answers `Created file.` for every write, and nearly every write asks to overwrite. A file is `A` when a `write_file` that does not append is the first call that names its path, and the transcript was read from its start; else `M`. So a file that was overwritten without being read before shows as `A`.
 - **Room in the snapshot.** When it is too large, the board messages, which the panel does not read, are cut before the events of the selected worker.
 - **Diff in `share` and `branch`.** It starts at the merge base with the `HEAD` of the main checkout, so commits of the worker stay visible.
-- **Secrets** are redacted in each decoded value before it is cut or stored.
+- **Secrets** are redacted in each decoded value before it is cut or stored, and in the whole patch of git before its cut. Where the host cut a value, an end that could be the start of a secret is masked, whatever its length. A cut JSON string is decoded first; a cut list or object is only marked as cut.
 
 ## Rejected
 - `git diff` of the shared folder: it mixes the work of all workers and of the user.

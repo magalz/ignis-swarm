@@ -1,16 +1,18 @@
 import fs from "node:fs";
 import {
   MAX_DIFF_PREVIEW_BYTES,
+  MAX_EVENTS_PER_WORKER,
   MAX_NATIVE_TEXT_BYTES,
   MAX_NATIVE_TOOL_BYTES,
   MAX_NATIVE_TRANSCRIPT_BYTES,
-  endHeldText,
+  NATIVE_TRANSCRIPT_SLACK_BYTES,
   redactSecretValues,
   splitRedactedText,
   truncateUtf8,
 } from "./constants.mjs";
 
 const NOTE = "From the file edits of this worker. Changes made through the terminal are not included.";
+const CUT_MARK = "[cut by the host]";
 const MAX_STATES = 8;
 const TAIL_BYTES = 256;
 const NEWLINE = 0x0a;
@@ -23,6 +25,7 @@ const RESULT_STATUS = new Map([
   ["CANCELED", "cancelled"],
 ]);
 const RESULT_TIMES_RE = /^(?:\s*(?:Created|Completed) At:[^\n]*(?:\n|$))+/;
+const EDIT_DONE_RE = /^\s*(?:Made \d+ replacement|Applied \d+ edit|Created file)/m;
 const TASK_START_RE = /running as a background task with task id: ([^\s"]+\/task-\d+)/;
 const TASK_END_RE = /Task id "([^"\n]+)" finished with result:\n?/g;
 const AFTER_TASK_RE = /\n\[Message\] timestamp=|\n?<\/SYSTEM_MESSAGE>\s*$/;
@@ -42,15 +45,17 @@ function cutText(text, maxBytes) {
   return kept.length < text.length ? `${kept}...` : text;
 }
 
-function redactorOf(entry, secrets) {
+function redactorsOf(entry, secrets) {
   const values = secrets.flatMap((secret) =>
     typeof secret === "string" ? [secret, JSON.stringify(secret).slice(1, -1)] : [secret],
   );
-  if (!(entry.truncated_fields?.length > 0)) return (text) => redactSecretValues(text, values);
-  return (text) => {
+  const whole = (text) => redactSecretValues(text, values);
+  const cut = (text) => {
     const { shown, held } = splitRedactedText(text, values);
-    return shown + endHeldText(held, values);
+    return held ? `${shown}***` : shown;
   };
+  const isCut = entry.truncated_fields?.length > 0;
+  return { whole, cut, isCut, stored: isCut ? cut : whole };
 }
 
 function redactDeep(value, redact) {
@@ -63,15 +68,33 @@ function redactDeep(value, redact) {
   return redact(text) === text ? value : redact(text);
 }
 
-function decodeArg(raw, redact) {
-  if (typeof raw !== "string") return redactDeep(raw, redact);
+function decodeCutString(raw) {
+  const tail = /(\\+)(?:u[0-9a-f]{0,3})?$/i.exec(raw);
+  const end = tail && tail[1].length % 2 === 1 ? tail.index + tail[1].length - 1 : raw.length;
+  try {
+    return JSON.parse(`${raw.slice(0, end)}"`);
+  } catch {
+    return null;
+  }
+}
+
+function decodeCutArg(raw, { cut, stored }) {
+  if (/^\s*[[{]/.test(raw)) return CUT_MARK;
+  if (!raw.startsWith('"')) return stored(raw);
+  const text = decodeCutString(raw);
+  return text === null ? CUT_MARK : cut(text);
+}
+
+function decodeArg(raw, redactors) {
+  if (typeof raw !== "string") return redactDeep(raw, redactors.stored);
   let value;
   try {
     value = JSON.parse(raw);
   } catch {
-    return redact(raw);
+    return decodeCutArg(raw, redactors);
   }
-  return typeof value === "string" || (value !== null && typeof value === "object") ? redactDeep(value, redact) : redact(raw);
+  const isScalar = typeof value !== "string" && (value === null || typeof value !== "object");
+  return isScalar ? redactors.stored(raw) : redactDeep(value, redactors.whole);
 }
 
 function cutArgs(args) {
@@ -127,11 +150,12 @@ function editOf(name, args, isCut, isHostFile) {
   };
 }
 
-function callOf(call, isCut, redact, isHostFile) {
-  const name = redact(textOf(call?.name));
+function callOf(call, redactors, isHostFile) {
+  const { whole, isCut } = redactors;
+  const name = whole(textOf(call?.name));
   if (!name || HIDDEN_TOOLS.has(name)) return null;
   const args = isRecord(call.args)
-    ? Object.fromEntries(Object.entries(call.args).map(([key, raw]) => [redact(key), decodeArg(raw, redact)]))
+    ? Object.fromEntries(Object.entries(call.args).map(([key, raw]) => [whole(key), decodeArg(raw, redactors)]))
     : {};
   const filePath = textOf(args.Path).trim();
   const target = filePath ? "" : textOf(args.CommandLine) || textOf(args.Query);
@@ -164,12 +188,14 @@ function taskEndsOf(content) {
   return starts.map((start, i) => {
     const text = content.slice(start.index + start[0].length, starts[i + 1]?.index);
     const end = text.search(AFTER_TASK_RE);
-    return { taskId: start[1], content: cutText(end === -1 ? text : text.slice(0, end), MAX_NATIVE_TOOL_BYTES) };
+    const result = end === -1 ? text : text.slice(0, end);
+    return { taskId: start[1], content: cutText(result, MAX_NATIVE_TOOL_BYTES), isEditDone: EDIT_DONE_RE.test(result) };
   });
 }
 
 function stepOf(entry, { secrets, isHostFile }) {
-  const redact = redactorOf(entry, secrets);
+  const redactors = redactorsOf(entry, secrets);
+  const redact = redactors.stored;
   const ms = Date.parse(entry.created_at);
   const step = { ms: Number.isFinite(ms) ? ms : null, texts: [], calls: null, result: null, taskEnds: [] };
   const addText = (type, value, more = {}) => {
@@ -182,9 +208,8 @@ function stepOf(entry, { secrets, isHostFile }) {
   if (entry.type === "PLANNER_RESPONSE") {
     addText("thought", entry.thinking);
     addText("message", entry.content);
-    const isCut = entry.truncated_fields?.length > 0;
     const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
-    step.calls = calls.map((call) => callOf(call, isCut, redact, isHostFile));
+    step.calls = calls.map((call) => callOf(call, redactors, isHostFile));
   }
   return step;
 }
@@ -214,12 +239,14 @@ function takeLines(state, chunk, context) {
     state.steps.delete(entry.step_index);
     state.steps.set(entry.step_index, { ...stepOf(entry, context), order: state.lines++ });
   }
+  state.built = null;
   state.offset += end;
   state.tail = Buffer.from(chunk.subarray(Math.max(0, end - TAIL_BYTES), end));
 }
 
 function readAppended(fd, state, size, context) {
-  if (size < state.offset || size - state.offset > MAX_NATIVE_TRANSCRIPT_BYTES) return false;
+  const limit = MAX_NATIVE_TRANSCRIPT_BYTES + (state.isIncomplete ? NATIVE_TRANSCRIPT_SLACK_BYTES : 0);
+  if (size < state.offset || size - state.start > limit) return false;
   const { length } = state.tail;
   const chunk = readRange(fd, state.offset - length, size);
   if (!chunk.subarray(0, length).equals(state.tail)) return false;
@@ -236,9 +263,10 @@ function readState(filePath, context) {
     const { size, ino } = fs.fstatSync(fd);
     let state = known;
     if (known?.ino !== ino || known.secretsKey !== secretsKey || !readAppended(fd, known, size, context)) {
-      const offset = Math.max(0, size - MAX_NATIVE_TRANSCRIPT_BYTES);
-      state = { ino, secretsKey, offset, isIncomplete: offset > 0, tail: Buffer.alloc(0), steps: new Map(), lines: 0 };
-      takeLines(state, readRange(fd, offset, size), context);
+      const start = Math.max(0, size - MAX_NATIVE_TRANSCRIPT_BYTES);
+      const tail = Buffer.alloc(0);
+      state = { ino, secretsKey, start, offset: start, isIncomplete: start > 0, tail, steps: new Map(), lines: 0, built: null };
+      takeLines(state, readRange(fd, start, size), context);
     }
     states.set(filePath, state);
     if (states.size > MAX_STATES) states.delete(states.keys().next().value);
@@ -265,14 +293,13 @@ function addEdit(diff, files, { edit, pathKey }, isNew) {
   diff.truncated ||= edit.isCut;
 }
 
-export function readNativeTranscript(filePath, { secrets, isHostFile, isStopped }) {
-  const { steps, isIncomplete } = readState(filePath, { secrets: [secrets ?? []].flat(), isHostFile });
+function build({ steps, isIncomplete }, isStopped) {
   const events = [];
   const files = new Map();
   const namedPaths = new Set();
   const taskEnds = new Map();
   for (const { taskEnds: ends, ms, order } of steps.values()) {
-    for (const { taskId, content } of ends) taskEnds.set(taskId, { content, ms, order });
+    for (const end of ends) taskEnds.set(end.taskId, { ...end, ms, order });
   }
   const diff = { files: [], stat: "", patch: "", truncated: isIncomplete, bytes: 0, note: NOTE };
   let lastMs = 0;
@@ -296,13 +323,22 @@ export function readNativeTranscript(filePath, { secrets, isHostFile, isStopped 
       const { status, content, taskId } = results[n].result;
       const resultMs = Math.max(ms, results[n].ms ?? ms);
       addUpdate("result", resultMs, status, content);
-      const end = taskEnds.get(taskId);
-      if (end?.order > results[n].order) addUpdate("end", Math.max(resultMs, end.ms ?? resultMs), "completed", end.content);
-      if (call.edit && status === "completed") addEdit(diff, files, call, isNew);
+      const lastEnd = taskEnds.get(taskId);
+      const end = lastEnd?.order > results[n].order ? lastEnd : null;
+      if (end) addUpdate("end", Math.max(resultMs, end.ms ?? resultMs), "completed", end.content);
+      if (call.edit && (status === "completed" || end?.isEditDone)) addEdit(diff, files, call, isNew);
     });
   }
   diff.files = [...files.values()];
   diff.truncated ||= diff.bytes > MAX_DIFF_PREVIEW_BYTES;
   diff.patch = truncateUtf8(diff.patch, MAX_DIFF_PREVIEW_BYTES);
-  return { events, diff };
+  events.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  return { events: events.slice(-MAX_EVENTS_PER_WORKER), diff };
+}
+
+export function readNativeTranscript(filePath, { secrets, isHostFile, isStopped }) {
+  const state = readState(filePath, { secrets: [secrets ?? []].flat(), isHostFile });
+  if (!state.built || state.built.isStopped !== isStopped) state.built = { isStopped, ...build(state, isStopped) };
+  const { events, diff } = state.built;
+  return { events, diff: { ...diff } };
 }

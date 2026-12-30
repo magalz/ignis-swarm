@@ -630,10 +630,12 @@ function withTimes(events, timeOf) {
 }
 
 function mergeEvents(posts, steps) {
-  return [...withTimes(posts, (post) => boardTimeToUtc(post.time)), ...withTimes(steps, (step) => step.ts)]
+  const newest = [...withTimes(posts, (post) => boardTimeToUtc(post.time)), ...withTimes(steps, (step) => step.ts)]
     .sort((a, b) => a.ms - b.ms)
     .map(({ event }) => event)
     .slice(-MAX_EVENTS_PER_WORKER);
+  const calls = new Set(newest.filter((event) => event.type === "tool_call").map((event) => event.data.toolCallId));
+  return newest.filter((event) => event.type !== "tool_update" || calls.has(event.data.toolCallId));
 }
 
 function resolveWorktreeMainRepo(worktreePath, platform) {
@@ -718,13 +720,14 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
     return null;
   }
 
+  const secretsKey = JSON.stringify(secrets);
   const cached = lruGet(diffCache, cacheKey);
-  if (cached && nowMs < cached.expiresAt) {
+  if (cached && nowMs < cached.expiresAt && cached.secretsKey === secretsKey) {
     return redactDiff(cached.diff, secrets);
   }
 
   const remember = (diff) =>
-    lruSet(diffCache, cacheKey, { expiresAt: nowMs + DIFF_CACHE_TTL_MS, diff }, MAX_DIFF_CACHE_ENTRIES);
+    lruSet(diffCache, cacheKey, { expiresAt: nowMs + DIFF_CACHE_TTL_MS, secretsKey, diff }, MAX_DIFF_CACHE_ENTRIES);
   const cleanEnv = resolveGitEnv(env);
   const top = gitToplevel(worktreePath, { env: cleanEnv });
   if (top.notGit) remember(null);
@@ -737,6 +740,7 @@ function readCachedWorktreeDiff(worktreePath, { env, secrets, nowMs }) {
       worktreePath,
       baseSha: mergeBaseWithMain({ worktreePath, env: cleanEnv }),
       maxBytes: MAX_DIFF_PREVIEW_BYTES,
+      redact: (text) => redactSecretValues(text, secrets),
       env: cleanEnv,
     });
     remember(rawDiff);
