@@ -1629,11 +1629,17 @@
     });
   }
 
+  function planTotalText(planLabels) {
+    if (!Array.isArray(planLabels)) return "Included in your plan";
+    return planLabels.length === 1 ? "On your " + String(planLabels[0]) + " plan" : "On your plans";
+  }
+
   function planParts(worker, withResets) {
     if (!worker || worker.billing !== "plan") return [];
     const quota = worker.planQuota || {};
     const extraUsage = quota.extraUsage ? "using extra usage, which your Claude account pays" : "";
-    return ["included in your plan", ...limitParts(quota.windows, withResets), extraUsage].filter(Boolean);
+    const plan = worker.planLabel ? "on your " + String(worker.planLabel) + " plan" : "included in your plan";
+    return [plan, ...limitParts(quota.windows, withResets), extraUsage].filter(Boolean);
   }
 
   function formatDuration(ms) {
@@ -2016,7 +2022,7 @@
     const isPartial = Boolean(totals && totals.costIncomplete) && Number.isFinite(totalCost);
     const isPlanOnly = Boolean(totals) && totalCost === null && totals.costIncomplete === false;
     if (elMetricCost) {
-      elMetricCost.textContent = isPlanOnly ? "Included in your plan" : formatEstUsd(totalCost, isPartial);
+      elMetricCost.textContent = isPlanOnly ? planTotalText(totals.planLabels) : formatEstUsd(totalCost, isPartial);
       elMetricCost.classList.toggle("plan-only", isPlanOnly);
     }
     if (elMetricCostSub) {
@@ -2120,6 +2126,7 @@
       formatDuration(worker.durationMs),
       tokens,
       hasCost ? formatEstUsd(usage.estimatedCostUsd, usage.costIncomplete) : "",
+      worker.planLabel ? (hasCost ? "a part on your " : "on your ") + String(worker.planLabel) + " plan" : "",
       mayBillText(worker),
     ];
   }

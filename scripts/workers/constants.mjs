@@ -281,7 +281,10 @@ function addCostUsd(a, b) {
   return a === null || b === null ? null : roundUsd(a + b);
 }
 
+export const PLAN_COSTS = Object.freeze({ estimatedCostUsd: null, costIncomplete: false });
+
 export function openRequestCosts({ provider, spec, now }) {
+  if (spec.plan) return { add() {}, read: () => ({ ...PLAN_COSTS, planLabel: spec.plan.label }) };
   const { priceFactor } = providerOf(provider);
   const sum = { estimatedCostUsd: estimateCostUsd(spec, null), costIncomplete: false };
   return {
@@ -297,7 +300,7 @@ export function openRequestCosts({ provider, spec, now }) {
   };
 }
 
-export function sumWorkerCosts(usages) {
+function sumPaidCosts(usages) {
   const known = usages.map((usage) => usage.estimatedCostUsd).filter((cost) => cost !== null);
   return {
     estimatedCostUsd: known.length === 0 && usages.length > 0 ? null : known.reduce(addCostUsd, 0),
@@ -305,11 +308,18 @@ export function sumWorkerCosts(usages) {
   };
 }
 
-export const PLAN_COSTS = Object.freeze({ estimatedCostUsd: null, costIncomplete: false });
+export function sumWorkerCosts(usages) {
+  const planLabel = usages.find((usage) => usage.planLabel)?.planLabel;
+  if (!planLabel) return sumPaidCosts(usages);
+  const paid = usages.filter((usage) => !usage.planLabel);
+  return { ...(paid.length > 0 ? sumPaidCosts(paid) : PLAN_COSTS), planLabel };
+}
 
 export function sumPaidWorkerCosts(workers) {
   const paid = workers.filter((worker) => worker.billing !== "plan");
-  return paid.length === 0 && workers.length > 0 ? PLAN_COSTS : sumWorkerCosts(paid.map((worker) => worker.usage));
+  if (paid.length > 0 || workers.length === 0) return sumPaidCosts(paid.map((worker) => worker.usage));
+  const planLabels = [...new Set(workers.map((worker) => worker.planLabel ?? null))];
+  return planLabels.some(Boolean) ? { ...PLAN_COSTS, planLabels } : PLAN_COSTS;
 }
 
 export function resolveProviderKey(providerId, home = brokerHome(), env = process.env) {

@@ -442,7 +442,17 @@
       return { nodes: [yesNo("workers", "Use provider workers?", options), node], onFound: fill };
     }
 
+    function readKeyPlans() {
+      for (const { id } of store.data.providers.filter(({ mayHavePlan }) => mayHavePlan)) {
+        store.planSentence(id).then((sentence) => {
+          keyPlans[id] = sentence;
+          refresh();
+        });
+      }
+    }
+
     function providerBody() {
+      readKeyPlans();
       const options = store.workerProviders().map(({ id, label, key }) => ({
         value: id,
         label,
@@ -609,9 +619,19 @@
       saved.workers.allowExtraUsage === true
         ? "Extra usage is on, as you saved it: a worker goes on past the limits of your plan, and your Claude account pays for it. You can change it in Settings."
         : "Extra usage is off: a worker stops when the limits of your plan are reached. You can change it in Settings.";
+    const keyPlans = {};
+    const payLine = (id) => {
+      if (store.usesPlan(id)) return "The usage counts against your Claude plan.";
+      return store.mayHavePlan(id)
+        ? "It uses your own key, under its own terms: the plan of the key, when the model is on it, or its balance."
+        : "It bills your own key, under its own terms.";
+    };
     const effortLine = () => {
       if (store.usesPlan(answers.provider)) return "A higher effort thinks longer and uses more of your plan.";
-      return lacksKey(answers.provider) ? "With a key you can also choose an effort level, in Settings." : "A higher effort thinks longer and costs more.";
+      if (lacksKey(answers.provider)) return "With a key you can also choose an effort level, in Settings.";
+      return store.mayHavePlan(answers.provider)
+        ? "A higher effort thinks longer, and costs more or uses more of your plan."
+        : "A higher effort thinks longer and costs more.";
     };
     const STEPS = [
       {
@@ -653,7 +673,7 @@
         title: "Provider workers",
         lines: () => [
           "Extra agents that run Antigravity (agy) with a model of another provider.",
-          "The provider bills your own key. The panel shows an estimated cost when the prices are known.",
+          "Your own key pays, under the terms of its provider. The panel shows an estimated cost when the prices are known.",
           "Ignis does not read your Antigravity sign-in.",
           offersPlan() && "They can also run Claude Code on your Claude plan, without a key.",
         ],
@@ -667,7 +687,8 @@
         title: "Provider",
         lines: () => [
           "The workers use the models of this provider.",
-          store.usesPlan(answers.provider) ? "The usage counts against your Claude plan." : "It bills your own key, under its own terms.",
+          payLine(answers.provider),
+          keyPlans[answers.provider],
         ],
         applies: usesWorkers,
         body: providerBody,

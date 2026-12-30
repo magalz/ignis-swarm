@@ -119,8 +119,8 @@ async function postWorkerDaemon(home, dataDir, endpoint, body) {
   return resp.json();
 }
 
-function costText({ billing, usage }) {
-  if (billing === "plan") return " (included in your plan)";
+function costText({ billing, planLabel, usage }) {
+  if (billing === "plan") return planLabel ? ` (on your ${planLabel} plan)` : " (included in your plan)";
   if (typeof usage.estimatedCostUsd !== "number") return "";
   return ` (${usage.costIncomplete ? "at least " : "~"}$${usage.estimatedCostUsd.toFixed(4)})`;
 }
@@ -367,7 +367,9 @@ function cmdKey({ home, dataDir, positional, flags }) {
 async function cmdModels({ home, flags, asJson }) {
   const provider = flags.provider !== undefined ? requireStringFlag(flags, "provider") : undefined;
   const providers = await readProviderModels({ home, env: process.env, provider });
-  printOutput({ providers }, asJson, modelLines(providers));
+  const planIdOf = (model) => (model.plan ? { ...model, plan: model.plan.id } : model);
+  const shown = providers.map((entry) => ({ ...entry, models: entry.models.map(planIdOf) }));
+  printOutput({ providers: shown }, asJson, modelLines(providers));
   if (providers.every(({ models }) => models.length === 0)) process.exitCode = 1;
 }
 

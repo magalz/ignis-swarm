@@ -4,6 +4,7 @@ import { removeDotenvSecret, writeDotenvSecrets } from "../broker/config.mjs";
 import { loadOnboardingState } from "../broker/onboarding.mjs";
 import { workersCommand } from "../lib/common.mjs";
 import { resolveProviderKey } from "./constants.mjs";
+import { readPlanUsage } from "./deepseek-gateway.mjs";
 import { listProviderModels, providerBaseUrl } from "./provider-models.mjs";
 import { CLAUDE_CODE, PROVIDER_IDS, READY_PROVIDER_IDS, providerOf } from "./providers/index.mjs";
 
@@ -16,6 +17,7 @@ const KEY_RE = /^[\x21\x23-\x26\x28-\x5f\x61-\x7e]+$/;
 const USAGE = "usage: ignis-workers key set <provider> | key status [<provider>] [--check] [--json] | key remove <provider>";
 const ALLOWED_FLAGS = { set: [], status: ["check", "json"], remove: [] };
 
+const CHECK_OF_PLAN = { active: "ok", refused: "refused", unknown: "unavailable" };
 const CHECK_TEXT = {
   ok: "the key works",
   refused: "the provider refused the key",
@@ -117,14 +119,21 @@ async function listedModels(entry, key, env) {
 }
 
 async function checkProviderKey(entry, key, baseUrl, env) {
-  const { method, path, body } = entry.keyCheck({ models: await listedModels(entry, key, env) });
+  const sessionId = crypto.randomUUID();
+  if (entry.planCheck) {
+    const state = entry.planCheck.read(await readPlanUsage({ entry, baseUrl, apiKey: key, sessionId }));
+    if (state !== "none") return CHECK_OF_PLAN[state];
+  }
+  const request = entry.keyCheck({ models: await listedModels(entry, key, env) });
+  if (!request) return "unavailable";
+  const { method, path, body } = request;
   let status;
   let json;
   try {
     const resp = await fetch(`${baseUrl}${path}`, {
       method,
       headers: {
-        ...entry.headers({ sessionId: crypto.randomUUID() }),
+        ...entry.headers({ sessionId }),
         ...(body ? { "Content-Type": "application/json" } : {}),
         ...entry.authHeaders(key),
       },

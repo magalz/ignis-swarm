@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { describe, it } from "node:test";
 import { READY_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
 import { provider as opencode } from "../scripts/workers/providers/opencode.mjs";
 
+const { version } = JSON.parse(fs.readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
 const LISTED_ADDRESS = "https://opencode.ai/inference/openai/v1";
 const LIST_PATH = "/inference/v1/models";
 const CHAT_PATH = "/inference/openai/v1/chat/completions";
@@ -76,12 +78,12 @@ const idsOf = (specs) => specs.map((spec) => spec.id);
 const withText = (text, cost = {}) => ({ ...FLASH, cost: { text, ...cost } });
 
 describe("OpenCode entry", () => {
-  it("is ready, with fixed paths and no extra headers", () => {
+  it("is ready, with fixed paths, and names the session and the plugin", () => {
     assert.equal(opencode.ready, true);
     assert.ok(READY_PROVIDER_IDS.includes("opencode"));
     assert.deepEqual(opencode.listRequests, [{ name: "models", path: LIST_PATH }]);
     assert.equal(opencode.chatPath, CHAT_PATH);
-    assert.deepEqual(opencode.headers({ sessionId: "s" }), {});
+    assert.deepEqual(opencode.headers({ sessionId: "s" }), { "x-opencode-session": "s", "User-Agent": `ignis-swarm/${version}` });
     assert.equal(opencode.priceFactor(new Date("2026-12-21T02:00:00Z")), 1);
   });
 
@@ -247,9 +249,9 @@ describe("OpenCode key check", () => {
     assert.equal(opencode.keyCheck({ models: [unpriced] }).body.model, "unpriced");
   });
 
-  it("asks for the list when no model is known", () => {
+  it("has no check when no model is known, because the list may be public", () => {
     for (const models of [null, []]) {
-      assert.deepEqual(opencode.keyCheck({ models }), { method: "GET", path: LIST_PATH, body: null });
+      assert.equal(opencode.keyCheck({ models }), null);
     }
   });
 
