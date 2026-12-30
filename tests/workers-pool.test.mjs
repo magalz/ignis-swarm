@@ -2791,6 +2791,22 @@ describe("WorkerPool secrets in the diff of a worker", () => {
     await pool.shutdown();
   }));
 
+  it("masks a key that was saved after the diff was read, also in the diff kept after a removal", withDir(makeEnabledDir, async (tmp) => {
+    const laterKeys = ["sk-invented-later-one-0123456789", "sk-invented-later-two-0123456789"];
+    const { pool } = await startInRepo(tmp, `one=${laterKeys[0]}\ntwo=${laterKeys[1]}\n`);
+    const save = (key) => fs.writeFileSync(path.join(tmp, ".env"), `OPENROUTER_API_KEY=${key}\n`);
+    const shown = async () => (await pool.snapshot({ selectedId: "w1" })).selected.diff.patch;
+    assert.ok((await shown()).includes(laterKeys[0]));
+    save(laterKeys[0]);
+    assert.match(await shown(), /^\+one=\*\*\*$/m);
+
+    await pool.stop({ id: "w1", removeWorktree: true });
+    save(laterKeys[1]);
+    const kept = (await pool.status({ id: "w1", includeDiff: true })).diff;
+    for (const patch of [await shown(), kept.patch]) assert.match(patch, /^\+one=\*\*\*\n\+two=\*\*\*$/m);
+    await pool.shutdown();
+  }));
+
   it("shows no part of a key that lies across the cut of a long diff", withDir(makeEnabledDir, async (tmp) => {
     const { pool, write } = await startInRepo(tmp, `${"x".repeat(MAX_DIFF_PREVIEW_BYTES)}\n`);
     const { patch: plain } = await pool.diff({ id: "w1" });
