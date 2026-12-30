@@ -13,7 +13,6 @@ const NOTE = "From the file edits of this worker. Changes made through the termi
 const MB = 1024 * 1024;
 
 const at = (second) => new Date(Date.UTC(2026, 11, 30, 12, 0, second)).toISOString();
-const encodeArgs = (args) => Object.fromEntries(Object.entries(args).map(([key, value]) => [key, JSON.stringify(value)]));
 const planner = (step, { calls = [], second = step, ...fields } = {}) => ({
   step_index: step,
   source: "MODEL",
@@ -21,7 +20,7 @@ const planner = (step, { calls = [], second = step, ...fields } = {}) => ({
   status: "DONE",
   created_at: at(second),
   ...fields,
-  ...(calls.length > 0 ? { tool_calls: calls.map(([name, args]) => ({ name, args: encodeArgs(args) })) } : {}),
+  ...(calls.length > 0 ? { tool_calls: calls.map(([name, args]) => ({ name, args })) } : {}),
 });
 const generic = (step, content, { second = step, ...fields } = {}) => ({
   step_index: step,
@@ -104,7 +103,7 @@ describe("the feed of a native worker", () => {
     const [call] = callsOf(before);
     assert.equal(call.data.status, "in_progress");
     assert.deepEqual(call.data.locations, [{ path: "D:\\repo\\a.js" }]);
-    assert.deepEqual(call.data.rawInput, { Path: "D:\\repo\\a.js", WaitMsBeforeAsync: "5000" });
+    assert.deepEqual(call.data.rawInput, { Path: "D:\\repo\\a.js", WaitMsBeforeAsync: 5000 });
     assert.equal(call.ts, at(1));
 
     swarm.append([
@@ -269,15 +268,11 @@ describe("the transcript file of a native worker", () => {
     assert.deepEqual(feedOf(swarm.read()), ["message another file, and a longer one", "message end"]);
   });
 
-  it("reads the short transcript when the full one is missing, and only the board when both are", (t) => {
+  it("shows only the board when the full transcript is missing", (t) => {
     const swarm = openSwarm(t, { posts: [{ seq: 1, agent: "w1", text: "hello", time: "2026-12-30 12:00:00" }] });
-    const bare = swarm.read();
-    assert.deepEqual([feedOf(bare), bare.diff], [["post 1"], null]);
-    fs.writeFileSync(swarm.short, jsonl([planner(1, { content: "from the short file" })]));
-    assert.ok(feedOf(swarm.read()).includes("message from the short file"));
-    swarm.write([planner(1, { content: "from the full file" })]);
-    const both = feedOf(swarm.read());
-    assert.ok(both.includes("message from the full file") && !both.includes("message from the short file"));
+    fs.writeFileSync(swarm.short, jsonl([planner(1, { truncated_fields: ["content"], content: `a ${SECRET.slice(0, 9)}\n<truncated 900 bytes>\n${SECRET.slice(9)}` })]));
+    const { events, diff } = swarm.read();
+    assert.deepEqual([feedOf({ events }), diff], [["post 1"], null]);
   });
 
   it("does not follow a link out of the brain folder", (t) => {
@@ -450,15 +445,20 @@ describe("the diff of a native worker in the folder of the project", () => {
     assert.ok(diff.bytes > MAX_DIFF_PREVIEW_BYTES);
   });
 
-  it("is marked as incomplete when the host cut an edit in the short transcript", (t) => {
+  it("keeps text that looks like JSON as it is", (t) => {
     const swarm = openSwarm(t);
-    const cut = planner(1, { truncated_fields: ["tool_calls"], calls: [["write_file", { Path: "/repo/a.js" }]] });
-    cut.tool_calls[0].args.Content = `"const key = '${SECRET.slice(0, 20)}`;
-    fs.writeFileSync(swarm.short, jsonl([cut, generic(2, "Created file.")]));
+    const manifest = '{\n  "name": "demo"\n}\n';
+    const calls = [
+      ["write_file", { Path: "/repo/package.json", Content: manifest }],
+      ["edit_file", { Path: "/repo/a.json", Target: '"key": "a\\nb",', Replacement: '["x"]' }],
+      ["edit_file", { Path: "/repo/b.toml", Target: "[old", Replacement: '"quoted"' }],
+      ["run_command", { CommandLine: '"C:\\tools\\new.exe" --all' }],
+    ];
+    swarm.write([planner(1, { calls }), generic(2, "Created file."), generic(3, "Made 1 replacement"), generic(4, "Made 1 replacement")]);
     const selected = swarm.read();
-    assert.deepEqual(selected.diff.files, [{ path: "/repo/a.js", status: "A" }]);
-    assert.equal(selected.diff.truncated, true);
-    assert.equal(JSON.stringify(selected).includes(SECRET.slice(0, 12)), false);
+    assert.deepEqual(callsOf(selected).map((call) => call.data.rawInput), calls.map(([, args]) => args));
+    const changed = selected.diff.patch.split("\n").filter((line) => /^[+-](?![+-])/.test(line));
+    assert.deepEqual(changed, ["+{", '+  "name": "demo"', "+}", '-"key": "a\\nb",', '+["x"]', "-[old", '+"quoted"']);
   });
 });
 
@@ -570,44 +570,6 @@ describe("the snapshot with the transcript of a native worker", () => {
     assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_SNAPSHOT_BYTES);
     assert.equal(snapshot.selected.events.length, 40);
     assert.equal(snapshot.swarm.boardMessages.at(-1).seq, 100);
-  });
-
-  it("has no start of a secret that the host cut in the short transcript", (t) => {
-    for (const length of [1, 4, 7, 12]) {
-      const swarm = openSwarm(t);
-      const part = SECRET.slice(0, length);
-      const cut = planner(1, { truncated_fields: ["content"], content: `text: ${part}`, thinking: `think: ${part}`, calls: [["run_command", { Path: "/repo/as" }], ["edit_file", {}]] });
-      cut.tool_calls[0].args.CommandLine = `"curl: ${part}`;
-      cut.tool_calls[1].args.Edits = `[{"Target":"a","Replacement":"${part}`;
-      fs.writeFileSync(swarm.short, jsonl([cut, generic(2, `printed: ${part}`, { truncated_fields: ["content"] })]));
-      const { events } = swarm.read();
-      const [run, edit] = events.filter((event) => event.type === "tool_call");
-      const texts = events.filter((event) => event.data.text).map((event) => event.data.text);
-      assert.deepEqual(texts, ["think: ***", "text: ***"]);
-      assert.deepEqual(run.data.rawInput, { Path: "/repo/as", CommandLine: "curl: ***" });
-      assert.deepEqual(edit.data.rawInput, { Edits: "[cut by the host]" });
-      assert.equal(events.find((event) => event.type === "tool_update").data.content, "printed: ***");
-    }
-  });
-
-  it("finds a secret in every JSON escape of a cut argument", (t) => {
-    const secret = "k&y/<\u00e9>\"0123456789";
-    const escaped = "k\\u0026y\\/\\u003c\\u00e9>\\\"0123456789";
-    const shown = [
-      [`"a ${escaped} b`, "a *** b"],
-      [`"a ${escaped.slice(0, 5)}`, "a ***"],
-      [`"a ${escaped.slice(0, -4)}`, "a ***"],
-      [`"a C:\\\\u00`, "a C:\\u00"],
-      [`"a \\`, "a "],
-      [`{"deep":"${escaped}`, "[cut by the host]"],
-    ].map(([raw, expected]) => {
-      const swarm = openSwarm(t);
-      const cut = planner(1, { truncated_fields: ["tool_calls"], calls: [["run_command", {}]] });
-      cut.tool_calls[0].args.CommandLine = raw;
-      fs.writeFileSync(swarm.short, jsonl([cut]));
-      return [swarm.read({ secrets: [secret] }).events[0].data.rawInput.CommandLine, expected];
-    });
-    for (const [actual, expected] of shown) assert.equal(actual, expected);
   });
 
   it("stays below its limit with a very large transcript and has the newest events", async (t) => {
