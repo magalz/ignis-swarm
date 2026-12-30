@@ -7,8 +7,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePlatformCommand } from "../scripts/broker/adapters.mjs";
 import { HEADLESS_REVIEW_MARKER } from "../hooks/lib.mjs";
-import { buildWorkersNotice, CHECKS_DEADLINE_MS, END_GROUP_WITH_HOOK } from "../hooks/session-start.mjs";
-import { isQuotablePath, pluginScript } from "../scripts/lib/common.mjs";
+import { CHECKS_DEADLINE_MS, END_GROUP_WITH_HOOK } from "../hooks/session-start.mjs";
+import { isQuotablePath } from "../scripts/lib/common.mjs";
 import { PROVIDER_KEY_NAMES } from "../scripts/workers/providers/index.mjs";
 import {
   ensureWorkspaceStateDir,
@@ -21,7 +21,6 @@ import { addBacklogItem } from "../scripts/lib/backlog.mjs";
 import { computeFingerprint } from "../scripts/lib/project-detect.mjs";
 import { isPidAlive } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
-import { FAKE_CLAUDE, recordPath, writeConfig } from "./helpers/claude-setup.mjs";
 import {
   readInstalledVersion,
   readUpdateState,
@@ -864,7 +863,7 @@ for (const [label, completed, notice] of [
       assert.deepEqual(started(), [false, false, false]);
 
       const normal = run();
-      for (const text of [notice, "[ignis-swarm][Phase 4 Review Routing]", "[ignis-swarm][Workers]", ADR_HINT, BROKER_NOTICE]) {
+      for (const text of [notice, "[ignis-swarm][Phase 4 Review Routing]", ADR_HINT, BROKER_NOTICE]) {
         assert.equal(sessionMessage(normal).includes(text), true, text);
       }
       assert.deepEqual(started(), [completed, true, true]);
@@ -2342,13 +2341,6 @@ function envWithoutProviderKeys(baseEnv) {
   );
 }
 
-function workersNotice({ label = "DeepSeek", id = "deepseek", hasKey, model, maxWorkers }) {
-  const missing = hasKey
-    ? ""
-    : ` No worker can start until the ${label} key is set. Show the user this command for a terminal of their own, and never ask for the key in the chat: node "${pluginScript("ignis-workers.mjs")}" key set ${id}.`;
-  return `[ignis-swarm][Workers] enabled (provider=${label}, key=${hasKey ? "set" : "missing"}, defaultModel=${model}, maxWorkers=${maxWorkers}).${missing} Unified board tool: \`worker_board\`.`;
-}
-
 function runHookWithExactEnv(iso, payload, env, timeoutMs = 8000) {
   const res = runNode(HOOK, [], {
     input: JSON.stringify(payload),
@@ -2361,98 +2353,18 @@ function runHookWithExactEnv(iso, payload, env, timeoutMs = 8000) {
   return JSON.parse(res.stdout.trim());
 }
 
-test("session-start emits Workers discovery notice with key=set without leaking the key", () => {
-  withIso((iso) => {
-    const dir = projectDir(iso, { markers: [".git"] });
-    writeOnboardingState(iso.dirs.brokerData, {
-      workers: {
-        enabled: true,
-        provider: "deepseek",
-        defaultModel: "deepseek-v4-pro",
-        maxWorkers: 6,
-        sandbox: true,
-      },
-    });
-    const secretKey = "sk-deepseek-secret-sentinel-98765";
-    const env = { ...envWithoutProviderKeys(iso.env), DEEPSEEK_API_KEY: `  ${secretKey}  ` };
-    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
-    const msg = nonRoutingText(out);
-    assert.equal(
-      msg,
-      workersNotice({ hasKey: true, model: "deepseek-v4-pro", maxWorkers: 6 })
-    );
-    assert.equal(msg.includes(secretKey), false);
-    assert.equal(msg.includes("sk-deepseek"), false);
-  });
-});
-
-test("session-start Workers notice shows deepseek-flash when onboarding.json stores a retired model", () => {
-  withIso((iso) => {
-    const dir = projectDir(iso, { markers: [".git"] });
-    writeOnboardingState(iso.dirs.brokerData, {
-      workers: { enabled: true, defaultModel: "deepseek-chat" },
-    });
-    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, envWithoutProviderKeys(iso.env));
-    assert.equal(
-      nonRoutingText(out),
-      workersNotice({ hasKey: false, model: "deepseek-flash", maxWorkers: 4 })
-    );
-  });
-});
-
-for (const [label, keyValue] of [
-  ["unset", undefined],
-  ["empty", ""],
-  ["whitespace-only", "   \t  "],
+for (const [label, workers, key] of [
+  ["a preset and its key", { provider: "deepseek", defaultModel: "deepseek-v4-pro" }, { DEEPSEEK_API_KEY: "sk-invented-key" }],
+  ["a preset without its key", { provider: "deepseek", defaultModel: "deepseek-v4-pro" }, {}],
+  ["a model without a provider", { provider: null, defaultModel: "maker/any" }, {}],
+  ["Claude Code", { provider: "claude-code", defaultModel: "model-fast" }, {}],
 ]) {
-  test(`session-start emits Workers discovery notice with key=missing when DEEPSEEK_API_KEY is ${label}`, () => {
+  test(`session-start says nothing about workers when they are on with ${label}`, () => {
     withIso((iso) => {
       const dir = projectDir(iso, { markers: [".git"] });
-      writeOnboardingState(iso.dirs.brokerData, {
-        workers: {
-          enabled: true,
-        },
-      });
-      const env = envWithoutProviderKeys(iso.env);
-      if (keyValue !== undefined) env.DEEPSEEK_API_KEY = keyValue;
-      const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
-      const msg = nonRoutingText(out);
-      assert.equal(
-        msg,
-        workersNotice({ hasKey: false, model: "deepseek-flash", maxWorkers: 4 })
-      );
-    });
-  });
-}
-
-for (const [label, state] of [
-  ["workers.enabled is false", { workers: { enabled: false } }],
-  ["workers section is absent", {}],
-]) {
-  test(`session-start emits no Workers notice when ${label}`, () => {
-    withIso((iso) => {
-      const dir = projectDir(iso, { markers: [".git"] });
-      writeOnboardingState(iso.dirs.brokerData, state);
-      const env = { ...envWithoutProviderKeys(iso.env), DEEPSEEK_API_KEY: "sk-deepseek-unused-key" };
-      const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
-      assert.equal(nonRoutingText(out), "");
-      assert.equal(sessionText(out).includes("[ignis-swarm][Workers]"), false);
-    });
-  });
-}
-
-for (const [label, extra] of [
-  ["isSubagent", { lastUserInput: "audit", isSubagent: true }],
-  ["parentConversationId", { lastUserInput: "audit", parentConversationId: "parent-1" }],
-  ["missing user input", {}],
-]) {
-  test(`session-start emits no Workers notice for non-interactive payload (${label})`, () => {
-    withIso((iso) => {
-      const dir = projectDir(iso, { markers: [".git"] });
-      writeOnboardingState(iso.dirs.brokerData, { workers: { enabled: true } });
-      const env = { ...envWithoutProviderKeys(iso.env), DEEPSEEK_API_KEY: "sk-deepseek-subagent-key" };
-      const out = runHookWithExactEnv(iso, { cwd: dir, ...extra }, env);
-      assert.deepEqual(out, {});
+      writeOnboardingState(iso.dirs.brokerData, { workers: { enabled: true, ...workers } });
+      const env = { ...envWithoutProviderKeys(iso.env), ...key };
+      assert.equal(nonRoutingText(runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env)), "");
     });
   });
 }
@@ -2499,110 +2411,9 @@ test("session-start reads onboarding.json at most once when workers.enabled is t
     });
     assert.equal(res.status, 0, res.stderr);
     const out = JSON.parse(res.stdout.trim());
-    assert.ok(sessionText(out).includes("[ignis-swarm][Workers]"));
+    assert.ok(sessionText(out).includes("[ignis-swarm][Phase 4 Review Routing]"));
     const reads = Number(fs.readFileSync(countFile, "utf8").trim());
     assert.equal(reads, 1, `expected onboarding.json to be read once, got ${reads}`);
-  });
-});
-
-test("buildWorkersNotice returns null unless workers.enabled is strictly true and falls back cleanly on defaults", () => {
-  assert.equal(buildWorkersNotice(null, { DEEPSEEK_API_KEY: "sk-abc" }), null);
-  assert.equal(buildWorkersNotice(undefined, { DEEPSEEK_API_KEY: "sk-abc" }), null);
-  assert.equal(buildWorkersNotice({ enabled: false }, { DEEPSEEK_API_KEY: "sk-abc" }), null);
-  assert.equal(buildWorkersNotice({ enabled: "true" }, { DEEPSEEK_API_KEY: "sk-abc" }), null);
-  assert.equal(
-    buildWorkersNotice({ enabled: true, defaultModel: "", maxWorkers: 0 }, { DEEPSEEK_API_KEY: "sk-secret" }),
-    workersNotice({ hasKey: true, model: "deepseek-flash", maxWorkers: 4 })
-  );
-  assert.equal(
-    buildWorkersNotice({ enabled: true, defaultModel: "deepseek-v4-pro", maxWorkers: 2 }, {}, ""),
-    workersNotice({ hasKey: false, model: "deepseek-v4-pro", maxWorkers: 2 })
-  );
-});
-
-test("the Workers notice names the chosen provider, its model and whether its own key is set", () => {
-  const workers = { enabled: true, provider: "openrouter", defaultModel: "maker/any:free", maxWorkers: 4 };
-  const openrouter = { label: "OpenRouter", id: "openrouter", model: "maker/any:free", maxWorkers: 4 };
-  const otherKey = { DEEPSEEK_API_KEY: "sk-other-provider" };
-  assert.equal(buildWorkersNotice(workers, otherKey, ""), workersNotice({ ...openrouter, hasKey: false }));
-  assert.equal(buildWorkersNotice(workers, { OPENROUTER_API_KEY: "or-key" }, ""), workersNotice({ ...openrouter, hasKey: true }));
-  assert.equal(
-    buildWorkersNotice({ ...workers, defaultModel: null }, otherKey, ""),
-    workersNotice({ ...openrouter, model: "none", hasKey: false })
-  );
-  withIso((iso) => {
-    const dir = projectDir(iso, { markers: [".git"] });
-    writeOnboardingState(iso.dirs.brokerData, { workers });
-    const env = { ...envWithoutProviderKeys(iso.env), ...otherKey };
-    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
-    assert.equal(nonRoutingText(out), workersNotice({ ...openrouter, hasKey: false }));
-  });
-});
-
-test("the Workers notice of Claude Code says whether extra usage is on, asks for no key and starts no program", () => {
-  const workers = { enabled: true, provider: "claude-code", defaultModel: "model-fast", maxWorkers: 2 };
-  const notice = (extraUsage, model = "model-fast") =>
-    `[ignis-swarm][Workers] enabled (provider=Claude Code (your plan), extraUsage=${extraUsage}, defaultModel=${model}, maxWorkers=2). ` +
-    "These workers edit files in a worktree of their own and have no terminal: run the checks yourself. Unified board tool: `worker_board`.";
-  withIso((iso) => {
-    const dir = projectDir(iso, { markers: [".git"] });
-    const script = path.join(iso.dirs.root, "claude.mjs");
-    fs.copyFileSync(FAKE_CLAUDE, script);
-    writeConfig(iso.dirs.root, {});
-    writeOnboardingState(iso.dirs.brokerData, { workers });
-    const env = { ...envWithoutProviderKeys(iso.env), IGNIS_CLAUDE_CMD: script };
-    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
-    assert.equal(nonRoutingText(out), notice("off"));
-    assert.equal(fs.existsSync(recordPath(iso.dirs.root)), false);
-  });
-  assert.equal(buildWorkersNotice({ ...workers, allowExtraUsage: true }, {}, ""), notice("on"));
-  assert.equal(buildWorkersNotice({ ...workers, allowExtraUsage: "yes" }, {}, ""), notice("off"));
-  assert.equal(buildWorkersNotice({ ...workers, defaultModel: null }, {}, ""), notice("off", "none"));
-});
-
-test("the Workers notice sends a model without a saved provider to /ignis-onboarding", () => {
-  assert.equal(
-    buildWorkersNotice({ enabled: true, provider: null, defaultModel: "maker/any", maxWorkers: 4 }, { DEEPSEEK_API_KEY: "sk-x" }, ""),
-    "[ignis-swarm][Workers] enabled (provider=none, defaultModel=maker/any, maxWorkers=4). No provider is saved for this model; tell the user to choose one with /ignis-onboarding. Unified board tool: `worker_board`."
-  );
-});
-
-test("session-start and buildWorkersNotice resolve DEEPSEEK_API_KEY from .ignis-broker/.env", () => {
-  withIso((iso) => {
-    const dir = projectDir(iso, { markers: [".git"] });
-    writeOnboardingState(iso.dirs.brokerData, {
-      workers: {
-        enabled: true,
-        defaultModel: "deepseek-flash",
-        maxWorkers: 4,
-      },
-    });
-    const dotenvSecret = "sk-deepseek-dotenv-sentinel-771122";
-    fs.writeFileSync(
-      path.join(iso.dirs.brokerHome, ".env"),
-      `DEEPSEEK_API_KEY="${dotenvSecret}"\n`,
-      "utf8",
-    );
-
-    const directNotice = buildWorkersNotice(
-      { enabled: true, defaultModel: "deepseek-flash", maxWorkers: 4 },
-      {},
-      iso.dirs.brokerHome,
-    );
-    assert.equal(
-      directNotice,
-      workersNotice({ hasKey: true, model: "deepseek-flash", maxWorkers: 4 })
-    );
-    assert.equal(directNotice.includes(dotenvSecret), false);
-
-    const env = envWithoutProviderKeys(iso.env);
-    const out = runHookWithExactEnv(iso, { cwd: dir, lastUserInput: "hello" }, env);
-    const msg = nonRoutingText(out);
-    assert.equal(
-      msg,
-      workersNotice({ hasKey: true, model: "deepseek-flash", maxWorkers: 4 })
-    );
-    assert.equal(msg.includes(dotenvSecret), false);
   });
 });
 

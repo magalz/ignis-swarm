@@ -9,7 +9,7 @@ import { isPidAlive, readDaemonInfo } from "../scripts/broker/lifecycle.mjs";
 import { saveOnboardingState } from "../scripts/broker/onboarding.mjs";
 import { WORKERS_UI_MIME, WORKERS_UI_URI } from "../scripts/workers/constants.mjs";
 import { validateSpawnInput, workerToolsCatalog } from "../scripts/workers/mcp-tools.mjs";
-import { PROVIDER_KEY_NAMES, WORKER_PROVIDER_IDS } from "../scripts/workers/providers/index.mjs";
+import { PROVIDER_KEY_NAMES } from "../scripts/workers/providers/index.mjs";
 import { createReviewRunRecorder } from "../scripts/workers/review-runs.mjs";
 import { initGitRepo, isolatedEnv, mkTemp, removeTree, runNodeAsync } from "./helpers.mjs";
 import { FAKE_CLAUDE, readRecord, writeConfig } from "./helpers/claude-setup.mjs";
@@ -384,12 +384,9 @@ test("workers MCP tools, ui:// resource, /v1/workers/* routes, and idle shutdown
   assert.equal(nonGitRes.status, 400);
 
   for (const model of ["deepseek-chat", "deepseek-reasoner"]) {
-    const retiredResp = await mcpRpc(info, 52, "tools/call", {
-      name: "worker_spawn",
-      arguments: { id: "retired-model", task: "test", model, cwd: repoDir },
-    });
-    assert.equal(retiredResp.result.isError, true);
-    assert.match(retiredResp.result.content[0].text, new RegExp(`${model}.*deepseek-flash, deepseek-v4-pro`));
+    const retiredRes = await postRoute(info, "/v1/workers/spawn", { id: "retired-model", task: "test", model, cwd: repoDir });
+    assert.equal(retiredRes.status, 400);
+    assert.match((await retiredRes.json()).error, new RegExp(`${model}.*deepseek-flash, deepseek-v4-pro`));
   }
 
   const spawnResp = await mcpRpc(info, 6, "tools/call", {
@@ -631,7 +628,7 @@ test("/v1/workers/spawn returns 400 when DEEPSEEK_API_KEY is not configured", { 
     },
   });
   assert.equal(mcpResp.result.isError, true);
-  assert.match(mcpResp.result.content[0].text, /DEEPSEEK_API_KEY/);
+  assert.match(mcpResp.result.content[0].text, /DEEPSEEK_API_KEY.*key set deepseek/);
 
   await postRoute(info, "/admin/shutdown", {});
   await waitFor(() => daemonProc.exitCode !== null, 15_000);
@@ -840,7 +837,7 @@ test("worker_board and worker_spawn open the same tab beside the conversation, a
   ]);
 });
 
-test("validateSpawnInput passes model and sandbox only when the caller gave them, and worker_spawn says where the defaults come from", () => {
+test("validateSpawnInput passes model and sandbox only when the caller gave them", () => {
   const base = { id: "w1", task: "x", cwd: ROOT, isolation: "shared" };
   const omitted = validateSpawnInput(base);
   assert.equal(omitted.model, undefined);
@@ -862,18 +859,12 @@ test("validateSpawnInput passes model and sandbox only when the caller gave them
     assert.throws(() => validateSpawnInput({ ...base, effort }), /Invalid effort/);
   }
 
-  const { properties } = workerToolsCatalog().find((tool) => tool.name === "worker_spawn").inputSchema;
-  assert.match(properties.model.description, /\/ignis-onboarding/);
-  assert.equal(properties.model.enum, undefined);
-  assert.deepEqual(properties.provider?.enum, [...WORKER_PROVIDER_IDS]);
-  assert.equal(properties.effort?.type, "string");
   for (const name of ["worker_spawn", "worker_send", "worker_cancel"]) {
     assert.doesNotMatch(workerToolsCatalog().find((tool) => tool.name === name).description, /DeepSeek/);
   }
-  assert.match(properties.sandbox.description, /\/ignis-onboarding/);
 });
 
-test("worker_spawn says what claude-code cannot do, and gives no way to allow extra usage", () => {
+test("worker_spawn says that the saved preset runs and what claude-code cannot do, and gives no way to allow extra usage", () => {
   const base = { id: "w1", task: "x", cwd: ROOT, isolation: "shared", provider: "claude-code" };
   assert.deepEqual(validateSpawnInput({ ...base, allowExtraUsage: true }), validateSpawnInput(base));
 
@@ -882,20 +873,16 @@ test("worker_spawn says what claude-code cannot do, and gives no way to allow ex
   assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
   assert.deepEqual(Object.keys(properties).sort(), [
     "cwd",
-    "effort",
     "id",
     "isolation",
-    "model",
     "permissionMode",
-    "provider",
-    "sandbox",
     "task",
     "wait",
   ]);
   assert.doesNotMatch(JSON.stringify(tool), /extra|credit/i);
   assert.match(tool.description, /claude-code.*Claude plan.*accept-edits.*worktree.*no terminal.*run the checks/);
-  assert.match(properties.provider.description, /claude-code.*Claude plan/);
-  for (const name of ["isolation", "permissionMode", "sandbox"]) assert.match(properties[name].description, /claude-code/);
+  assert.match(tool.description, /preset.*saved.*each call/);
+  for (const name of ["isolation", "permissionMode"]) assert.match(properties[name].description, /claude-code/);
 });
 
 const PLAN_RESET_SECONDS = 1_800_000_000;
@@ -963,6 +950,7 @@ async function startPlanDaemon(t, files = {}) {
     repo,
     configure,
     saveWorkers,
+    post: (routePath, body) => postRoute(info, routePath, body),
     record: () => readRecord(workDir),
     cli: (...args) => runNodeAsync(WORKERS_CLI, args, { env: iso.env }),
     async tool(name, args) {
@@ -996,10 +984,10 @@ test("a Claude Code worker edits a file through the CLI and the MCP tool, and th
     assert.match(JSON.parse(diff.text).patch, /-one\n\+two/);
   };
 
-  await byTool("tool-asked", { provider: "claude-code", model: "model-fast" });
   await byCli("cli-asked", "--provider", "claude-code", "--model", "model-fast");
   h.saveWorkers({ provider: "claude-code", defaultModel: "model-fast" });
   await byTool("tool-saved", {});
+  await byTool("tool-old-client", { provider: "deepseek", model: "deepseek-v4-pro", effort: "high", sandbox: true });
   await byCli("cli-saved");
 
   assert.equal(JSON.parse((await h.tool("worker_status", {})).text).gateway.running, false);
@@ -1007,6 +995,44 @@ test("a Claude Code worker edits a file through the CLI and the MCP tool, and th
   const { pid } = h.record();
   await h.shutdown();
   assert.equal(await waitFor(() => !isPidAlive(pid), 10_000), true, "Claude Code still runs");
+});
+
+const OTHER_PLAN_MODEL = { value: "other", resolvedModel: "model-other", displayName: "Other", description: "Other model" };
+
+test("worker_spawn runs on the preset saved at that moment, also in a session that is already open", { timeout: 120_000 }, async (t) => {
+  const h = await startPlanDaemon(t);
+  h.configure({ models: [...PLAN_MODELS, OTHER_PLAN_MODEL] });
+  for (const defaultModel of ["model-fast", "model-other"]) {
+    h.saveWorkers({ provider: "claude-code", defaultModel });
+    const spawned = await h.tool("worker_spawn", { id: `on-${defaultModel}`, task: "x", cwd: h.repo, wait: true });
+    assert.equal(spawned.isError, false, spawned.text);
+    assert.equal(JSON.parse(spawned.text).model, defaultModel);
+  }
+  await h.shutdown();
+});
+
+test("worker_spawn drops the provider, model, effort and sandbox of an old client and says so, and the HTTP route uses them", { timeout: 120_000 }, async (t) => {
+  const h = await startPlanDaemon(t);
+  h.configure({ models: [...PLAN_MODELS, OTHER_PLAN_MODEL] });
+  h.saveWorkers({ provider: "claude-code", defaultModel: "model-fast", maxWorkers: 8 });
+  const request = { task: "x", cwd: h.repo, wait: true };
+  for (const [i, [sent, named]] of [
+    [{}, null],
+    [{ provider: "deepseek", model: "deepseek-v4-pro", effort: "high", sandbox: true }, "provider, model, effort, sandbox"],
+    [{ provider: "nobody", model: 7, effort: null, sandbox: "yes" }, "provider, model, effort, sandbox"],
+    [{ model: "model-other" }, "model"],
+  ].entries()) {
+    const spawned = await h.tool("worker_spawn", { ...request, id: `w${i}`, ...sent });
+    assert.equal(spawned.isError, false, spawned.text);
+    const { provider, model, note } = JSON.parse(spawned.text);
+    assert.deepEqual([provider, model], ["claude-code", "model-fast"]);
+    assert.equal(note, named ? `Ignored: ${named}. The worker runs on the preset that the user saved.` : undefined);
+  }
+
+  const res = await h.post("/v1/workers/spawn", { ...request, id: "by-http", provider: "claude-code", model: "model-other" });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).model, "model-other");
+  await h.shutdown();
 });
 
 test("the user of the CLI and of the MCP tool reads why Claude Code cannot run, and an argument cannot allow extra usage", { timeout: 120_000 }, async (t) => {
@@ -1042,7 +1068,8 @@ test("the user of the CLI and of the MCP tool reads why Claude Code cannot run, 
     assert.deepEqual([cli.status, cli.stdout], [1, ""]);
     assert.equal(cli.stderr.trim(), `error: HTTP 400: ${JSON.stringify({ error: message })}`);
 
-    const request = { id: `tool-${i}`, task: "x", provider: "claude-code", model, permissionMode, cwd: h.repo, wait: true };
+    h.saveWorkers({ provider: "claude-code", defaultModel: model });
+    const request = { id: `tool-${i}`, task: "x", permissionMode, cwd: h.repo, wait: true };
     const tool = await h.tool("worker_spawn", { ...request, allowExtraUsage: true });
     assert.equal(tool.isError, true);
     assert.ok(tool.text.includes(message), tool.text);
