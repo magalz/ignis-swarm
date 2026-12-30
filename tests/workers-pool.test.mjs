@@ -16,7 +16,7 @@ import { handleWorkerToolCall } from "../scripts/workers/mcp-tools.mjs";
 import { WorkerPool } from "../scripts/workers/pool.mjs";
 import { listProviderModels } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
-import { capNestedRepos, removeWorktree } from "../scripts/workers/worktree.mjs";
+import { capNestedRepos, createWorktree, removeWorktree } from "../scripts/workers/worktree.mjs";
 import { describeRun, killIfOwn, listServer, removeTree, runNode, waitUntil } from "./helpers.mjs";
 
 function makeTempDir(prefix = "ignis-pool-test-") {
@@ -2733,6 +2733,73 @@ describe("WorkerPool snapshot with nested repositories", () => {
     }
     assert.equal((await h.pool.diff({ id: "w1" })).nestedRepos.length, 5000);
     await h.pool.shutdown();
+  }));
+});
+
+describe("WorkerPool secrets in the diff of a worker", () => {
+  const OWN_KEY = "sk-invented-own-0123456789abcdef";
+  const OTHER_KEY = "sk-invented-other-0123456789abcdef";
+
+  async function startInRepo(home, content) {
+    const repo = path.join(home, "repo");
+    fs.mkdirSync(repo);
+    const git = (...args) =>
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false", ...args], { cwd: repo, windowsHide: true });
+    git("init", "-q");
+    git("config", "core.autocrlf", "false");
+    fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "first");
+    fs.writeFileSync(path.join(home, ".env"), `OPENROUTER_API_KEY=${OTHER_KEY}\n`);
+    let worktree;
+    const pool = new WorkerPool({
+      home,
+      dataDir: home,
+      env: { DEEPSEEK_API_KEY: OWN_KEY },
+      gatewayFactory: makeFakeGatewayFactory({}),
+      listModels: noList,
+      acpFactory: makeFakeAcpFactory({}),
+      worktreeOps: { createWorktree: (options) => (worktree = createWorktree(options)) },
+    });
+    await pool.spawn({ id: "w1", task: "Work", cwd: repo, isolation: "worktree" });
+    const write = (text) => fs.writeFileSync(path.join(worktree.worktreePath, "config.txt"), text);
+    write(content);
+    return { pool, repo, write };
+  }
+
+  const shownDiffs = async (pool) => [
+    (await pool.snapshot({ selectedId: "w1" })).selected.diff,
+    (await pool.status({ id: "w1", includeDiff: true })).diff,
+    (await pool.status({ includeDiff: true })).workers[0].diff,
+    await pool.diff({ id: "w1" }),
+  ];
+
+  it("masks saved keys wherever the diff is shown, and applies the file as it is", withDir(makeEnabledDir, async (tmp) => {
+    const content = `own=${OWN_KEY}\nother=${OTHER_KEY}\n`;
+    const { pool, repo } = await startInRepo(tmp, content);
+    for (const { files, patch } of await shownDiffs(pool)) {
+      assert.deepEqual(files, [{ path: "config.txt", status: "A" }]);
+      assert.match(patch, /^\+own=\*\*\*\n\+other=\*\*\*$/m);
+    }
+    assert.equal((await pool.diff({ id: "w1", mode: "apply" })).ok, true);
+    assert.equal(fs.readFileSync(path.join(repo, "config.txt"), "utf8"), content);
+
+    await pool.stop({ id: "w1", removeWorktree: true });
+    const kept = (await pool.status({ id: "w1", includeDiff: true })).diff;
+    assert.equal(kept.worktreeRemoved, true);
+    assert.match(kept.patch, /^\+own=\*\*\*$/m);
+    await pool.shutdown();
+  }));
+
+  it("shows no part of a key that lies across the cut of a long diff", withDir(makeEnabledDir, async (tmp) => {
+    const { pool, write } = await startInRepo(tmp, `${"x".repeat(MAX_DIFF_PREVIEW_BYTES)}\n`);
+    const { patch: plain } = await pool.diff({ id: "w1" });
+    const before = /x*$/.exec(plain)[0].length - 10;
+    write(`${"x".repeat(before)}${OWN_KEY}\n${"y\n".repeat(200)}`);
+    const { patch } = await pool.diff({ id: "w1" });
+    assert.match(patch, /x\*\*\*/);
+    assert.equal(patch.includes(OWN_KEY.slice(0, 4)), false);
+    await pool.shutdown();
   }));
 });
 
