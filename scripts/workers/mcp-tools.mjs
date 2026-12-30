@@ -22,10 +22,10 @@ import {
   validateWorkerId,
   validateWorkerProvider,
 } from "./constants.mjs";
-import { WORKER_PROVIDER_IDS } from "./providers/index.mjs";
 import { cancelReviewRun } from "./review-runs.mjs";
 
 const MAX_WAIT_IDS = 20;
+const PRESET_FIELDS = ["provider", "model", "effort", "sandbox"];
 const CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const CONVERSATION_META_KEYS = ["antigravity.google/root_conversation_id", "antigravity.google/conversation_id"];
 const PANEL_BESIDE = { type: "aux_pane", title: "Ignis Workers", tabKey: "resourceUri" };
@@ -300,28 +300,12 @@ export function workerToolsCatalog() {
     {
       name: "worker_spawn",
       description:
-        "Spawn a new ACP worker on a model of the chosen provider, in an isolated git worktree or shared directory, and send its initial task. Use it to hand over a self-contained task that can run beside your own work. The provider claude-code runs Claude Code on the Claude plan of the user: only with accept-edits in a worktree, and with no terminal, so run the checks yourself. After it, call worker_wait with the id: the result arrives by itself.",
+        "Spawn a new worker in an isolated git worktree or shared directory, and send its initial task. Use it to hand over a self-contained task that can run beside your own work. The worker runs on the preset that the user saved in Settings (provider, model, effort and sandbox), read at each call. The provider claude-code runs Claude Code on the Claude plan of the user: only with accept-edits in a worktree, and with no terminal, so run the checks yourself. After it, call worker_wait with the id: the result arrives by itself.",
       inputSchema: {
         type: "object",
         properties: {
           id: { type: "string", description: "Unique worker identifier." },
           task: { type: "string", description: "Initial task prompt for the worker." },
-          provider: {
-            type: "string",
-            enum: [...WORKER_PROVIDER_IDS],
-            description:
-              "Provider of the model. Defaults to deepseek for deepseek-flash and deepseek-v4-pro, and to the provider saved in /ignis-onboarding for every other model. claude-code uses the Claude plan of the user and needs no key.",
-          },
-          model: {
-            type: "string",
-            description:
-              "Model ID as the provider writes it; the command \"models\" of scripts/ignis-workers.mjs in the plugin lists them. Defaults to the model saved in /ignis-onboarding.",
-          },
-          effort: {
-            type: "string",
-            description:
-              "Reasoning effort, one of the levels of the model. Without it, the saved effort goes with the saved model, and another model uses its own default.",
-          },
           cwd: { type: "string", description: "Workspace or repository directory path." },
           isolation: {
             type: "string",
@@ -332,10 +316,6 @@ export function workerToolsCatalog() {
             type: "string",
             enum: [...VALID_PERMISSION_MODES],
             description: "Permission mode. claude-code runs only with accept-edits.",
-          },
-          sandbox: {
-            type: "boolean",
-            description: "Enable OS sandbox for ACP worker. Defaults to the choice saved in /ignis-onboarding. Not for claude-code, which has no terminal.",
           },
           wait: { type: "boolean", description: "Wait for the initial turn to complete." },
         },
@@ -631,8 +611,13 @@ export async function handleWorkerToolCall(workerPool, toolName, args, context =
   }
 
   if (toolName === "worker_spawn") {
-    const validated = validateSpawnInput(args);
-    const out = await workerPool.spawn({ ...validated, conversation });
+    const given = { ...asObject(args) };
+    const ignored = PRESET_FIELDS.filter((field) => Object.hasOwn(given, field));
+    for (const field of ignored) delete given[field];
+    const validated = validateSpawnInput(given);
+    const spawned = await workerPool.spawn({ ...validated, conversation });
+    const note = `Ignored: ${ignored.join(", ")}. The worker runs on the preset that the user saved.`;
+    const out = ignored.length > 0 ? { ...spawned, note } : spawned;
     const snap = await snapshotProvider.snapshot({ selectedId: validated.id, conversation });
     return {
       content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
