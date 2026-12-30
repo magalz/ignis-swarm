@@ -10,8 +10,31 @@ const MAX_BLOCKS_PER_TURN = 2;
 const GIT_DEADLINE_MS = 6000;
 const TEST_CALLEE = "(?:it|test|describe|context|suite|specify)";
 
-function checkDecisionIndexes(cwd) {
+const DECISION_PATH = /^diff --git .* "?b\/(docs\/[ab]dr\/[^/]+?)"?$/i;
+
+function isListed(file, indexText) {
+  const id = file.match(/^(ADR|BDR)-\d+/i)[0];
+  return indexText.includes(file) || new RegExp(`(?<![A-Z0-9-])${id}(?![0-9])`, "i").test(indexText);
+}
+
+function decisionChanges(diffText) {
+  const files = new Set();
+  const removedRows = { "docs/adr/index.md": "", "docs/bdr/index.md": "" };
+  let current = "";
+  for (const line of diffText.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      current = line.match(DECISION_PATH)?.[1].toLowerCase() ?? "";
+      if (current) files.add(current);
+    } else if (line.startsWith("-") && current in removedRows) {
+      removedRows[current] += `${line}\n`;
+    }
+  }
+  return { files, removedRows };
+}
+
+function checkDecisionIndexes(cwd, diffText) {
   const issues = [];
+  const changed = diffText === null ? null : decisionChanges(diffText);
   const pairs = [
     { dir: path.join(cwd, "docs", "adr"), prefix: /^ADR-\d+.*\.md$/i, label: "docs/adr/INDEX.md" },
     { dir: path.join(cwd, "docs", "bdr"), prefix: /^BDR-\d+.*\.md$/i, label: "docs/bdr/INDEX.md" },
@@ -19,7 +42,11 @@ function checkDecisionIndexes(cwd) {
 
   for (const { dir, prefix, label } of pairs) {
     if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir).filter((f) => prefix.test(f));
+    const isAffected = (file) =>
+      !changed ||
+      changed.files.has(`${path.posix.dirname(label)}/${file}`.toLowerCase()) ||
+      isListed(file, changed.removedRows[label.toLowerCase()]);
+    const files = fs.readdirSync(dir).filter((f) => prefix.test(f) && isAffected(f));
     if (files.length === 0) continue;
 
     const indexPath = path.join(dir, "INDEX.md");
@@ -30,11 +57,7 @@ function checkDecisionIndexes(cwd) {
 
     const indexContent = fs.readFileSync(indexPath, "utf8");
     for (const file of files) {
-      const idMatch = file.match(/^(ADR|BDR)-\d+/i);
-      const id = idMatch ? idMatch[0] : file;
-      const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const idBoundaryRe = new RegExp(`(?<![A-Z0-9-])${escapedId}(?![0-9])`, "i");
-      if (!indexContent.includes(file) && !idBoundaryRe.test(indexContent)) {
+      if (!isListed(file, indexContent)) {
         issues.push(`Unindexed decision file: ${file} is not listed in ${label}`);
       }
     }
@@ -128,7 +151,8 @@ function main() {
 
   const env = gitEnv();
   const top = gitToplevel(cwd, { env, timeoutMs: 1500, deadline: GIT_DEADLINE_MS });
-  const issues = checkDecisionIndexes(top.root ?? cwd);
+  const findings = [];
+  let diffText = null;
   let tooLarge = false;
 
   if (top.root) {
@@ -144,12 +168,14 @@ function main() {
     } else if (changes.error) {
       process.stderr.write(`ignis-swarm stop-gate: ${changes.error.message}\n`);
     } else {
-      issues.push(...scanDiff(changes.diff));
+      diffText = changes.diff;
+      findings.push(...scanDiff(diffText));
     }
   } else if (top.error) {
     process.stderr.write(`ignis-swarm stop-gate: ${top.error.message}\n`);
   }
 
+  const issues = [...checkDecisionIndexes(top.root ?? cwd, diffText), ...findings];
   const sections = [];
   if (issues.length > 0) {
     sections.push(
