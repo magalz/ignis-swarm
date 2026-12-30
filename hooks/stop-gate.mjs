@@ -10,7 +10,8 @@ const MAX_BLOCKS_PER_TURN = 2;
 const GIT_DEADLINE_MS = 6000;
 const TEST_CALLEE = "(?:it|test|describe|context|suite|specify)";
 
-const DECISION_PATH = /^diff --git .* "?b\/(docs\/[ab]dr\/[^/]+?)"?$/i;
+const DECISION_PATH = /^diff --git .* "?b\/docs\/([ab]dr)\/([^/]+?)"?$/i;
+const OLD_INDEX_PATH = /^diff --git "?a\/docs\/([ab]dr)\/INDEX\.md"? /i;
 
 function isListed(file, indexText) {
   const id = file.match(/^(ADR|BDR)-\d+/i)[0];
@@ -18,23 +19,38 @@ function isListed(file, indexText) {
 }
 
 function decisionChanges(diffText) {
-  const files = new Set();
-  const removedRows = { "docs/adr/index.md": "", "docs/bdr/index.md": "" };
-  let current = "";
+  const changes = {
+    adr: { files: new Set(), removedIds: new Set(), unknown: false },
+    bdr: { files: new Set(), removedIds: new Set(), unknown: false },
+  };
+  let index = null;
   for (const line of diffText.split(/\r?\n/)) {
     if (line.startsWith("diff --git ")) {
-      current = line.match(DECISION_PATH)?.[1].toLowerCase() ?? "";
-      if (current) files.add(current);
-    } else if (line.startsWith("-") && current in removedRows) {
-      removedRows[current] += `${line}\n`;
+      const [, kind, name] = line.match(DECISION_PATH) ?? [];
+      const change = changes[kind?.toLowerCase()];
+      change?.files.add(name.toLowerCase());
+      if (name?.includes("\\")) change.unknown = true;
+      index = name?.toLowerCase() === "index.md" ? change : null;
+      const oldKind = line.match(OLD_INDEX_PATH)?.[1].toLowerCase();
+      if (oldKind && changes[oldKind] !== index) changes[oldKind].unknown = true;
+    } else if (index && line.startsWith("-")) {
+      const id = line.match(/(?:ADR|BDR)-\d+/i)?.[0];
+      if (id) index.removedIds.add(id.toLowerCase());
+    } else if (index && line.startsWith("Binary files ")) {
+      index.unknown = true;
     }
   }
-  return { files, removedRows };
+  return changes;
+}
+
+function isAffected(file, change) {
+  if (!change || change.unknown) return true;
+  return change.files.has(file.toLowerCase()) || change.removedIds.has(file.match(/^(ADR|BDR)-\d+/i)[0].toLowerCase());
 }
 
 function checkDecisionIndexes(cwd, diffText) {
   const issues = [];
-  const changed = diffText === null ? null : decisionChanges(diffText);
+  const changes = diffText === null ? null : decisionChanges(diffText);
   const pairs = [
     { dir: path.join(cwd, "docs", "adr"), prefix: /^ADR-\d+.*\.md$/i, label: "docs/adr/INDEX.md" },
     { dir: path.join(cwd, "docs", "bdr"), prefix: /^BDR-\d+.*\.md$/i, label: "docs/bdr/INDEX.md" },
@@ -42,11 +58,7 @@ function checkDecisionIndexes(cwd, diffText) {
 
   for (const { dir, prefix, label } of pairs) {
     if (!fs.existsSync(dir)) continue;
-    const isAffected = (file) =>
-      !changed ||
-      changed.files.has(`${path.posix.dirname(label)}/${file}`.toLowerCase()) ||
-      isListed(file, changed.removedRows[label.toLowerCase()]);
-    const files = fs.readdirSync(dir).filter((f) => prefix.test(f) && isAffected(f));
+    const files = fs.readdirSync(dir).filter((f) => prefix.test(f) && isAffected(f, changes?.[path.basename(dir)]));
     if (files.length === 0) continue;
 
     const indexPath = path.join(dir, "INDEX.md");
@@ -84,12 +96,12 @@ function resolveBase(root, env) {
   for (const target of ["@{upstream}", "origin/HEAD"]) {
     const options = { cwd: root, env, encoding: "utf8", timeoutMs: 1000, deadline: GIT_DEADLINE_MS };
     const res = spawnGit(["merge-base", "HEAD", target], options);
-    if (!res.error && res.status === 0) return res.stdout.trim() || "HEAD";
+    if (!res.error && res.status === 0) return { base: res.stdout.trim() || "HEAD", late: false };
     if (res.error) unanswered ??= `git merge-base HEAD ${target}: ${res.error.message}`;
     else if (res.status !== UNKNOWN_REVISION) break;
   }
   if (unanswered) process.stderr.write(`ignis-swarm stop-gate: ${unanswered}\n`);
-  return "HEAD";
+  return { base: "HEAD", late: unanswered !== null };
 }
 
 function scanDiff(diffText) {
@@ -156,8 +168,9 @@ function main() {
   let tooLarge = false;
 
   if (top.root) {
+    const { base, late } = resolveBase(top.root, env);
     const changes = collectChanges(top.root, {
-      base: resolveBase(top.root, env),
+      base,
       unified: 0,
       timeoutMs: 2500,
       deadline: GIT_DEADLINE_MS,
@@ -168,8 +181,8 @@ function main() {
     } else if (changes.error) {
       process.stderr.write(`ignis-swarm stop-gate: ${changes.error.message}\n`);
     } else {
-      diffText = changes.diff;
-      findings.push(...scanDiff(diffText));
+      if (!late) diffText = changes.diff;
+      findings.push(...scanDiff(changes.diff));
     }
   } else if (top.error) {
     process.stderr.write(`ignis-swarm stop-gate: ${top.error.message}\n`);
