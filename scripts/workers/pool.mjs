@@ -563,7 +563,7 @@ export class WorkerPool {
 
   #getWorkerDiff(worker, maxBytes = MAX_DIFF_PREVIEW_BYTES) {
     if (worker.worktreeRemoved) {
-      return worker.lastDiff && { ...worker.lastDiff, worktreeRemoved: true };
+      return worker.lastDiff && this.#readShownDiff(() => ({ ...worker.lastDiff, worktreeRemoved: true }));
     }
     if (
       worker.isolation !== "worktree" ||
@@ -596,7 +596,7 @@ export class WorkerPool {
       const diff = capNestedRepos(this.#getWorkerDiff(worker, MAX_DIFF_PREVIEW_BYTES));
       worker.shownDiff = diff ? { diff, expiresAt: nowMs + DIFF_CACHE_TTL_MS } : null;
     }
-    return worker.shownDiff ? { ...worker.shownDiff.diff } : null;
+    return worker.shownDiff && this.#readShownDiff(() => worker.shownDiff.diff);
   }
 
   #requireWorker(id) {
