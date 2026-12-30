@@ -112,7 +112,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
      - `"No, keep update alerts off"` → `updateAlerts.enabled: false`
 
 7. **Q7 — Opt-In Provider Workers (`is_multi_select: false`)**
-   - Question: *"Enable opt-in plugin workers, with your own key or on your Claude plan?"* (say whether `--probe` found `agy`; neutrally explain that with a key workers run unmodified `agy acp` through a localhost gateway (zero OAuth extraction), the provider bills it (`Est. USD` when known), or an OpenCode Go plan covers it; `claude-code` runs the user's `claude` on their plan; say that no worker starts before "Yes"; then the coding tasks of a `/swarm` always run on this preset, a change applies to the next worker, also in open sessions, and only the CLI can name another provider)
+   - Question: *"Enable opt-in plugin workers, with your own key or on your Claude plan?"* (say whether `--probe` found `agy`; neutrally explain that with a key workers run unmodified `agy acp` through a localhost gateway (zero OAuth extraction), the provider bills it (`Est. USD` when known), or OpenCode Go covers it; `claude-code` runs the user's `claude` on their plan; say that no worker starts before "Yes"; then the coding tasks of a `/swarm` always run on this preset, a change applies to the next worker, also in open sessions, and only the CLI can name another provider)
    - Options:
      - `"No — use Antigravity native workers only"` → `workers.enabled: false`; save no other `workers` key, so a saved provider and model stay
      - `"Yes — enable opt-in provider workers"` → `workers.enabled: true`, then the steps below
@@ -135,7 +135,7 @@ Ask in 2 stages: Batch 1 = Q1–Q7, then Batch 2 = Q8–Q9, only when its headin
    - Question: *"Which external CLI should run the external step in the fallback chain?"* Options: `claude` (Claude Code CLI — Opus, `effort: "medium"` for Phase 4 and Phase 0 unless overridden; valid `low|medium|high|xhigh|max`) vs `codex` (Codex CLI — Sol / config default; `null` or a level), noting which CLIs `--probe` detected.
    - Reuse the chosen external CLI backend (and model) for whichever of `reviewRouting` and `planReview` includes an external CLI step unless the user requested different chains.
    - If `codex` is chosen, follow with a dynamic model question (`is_multi_select: false`): the probed `codex.solModels` **plus** `"Use Codex config default (omit -m)"` (showing `configDefaultModel` if detected).
-   - Offer a smoke test to verify auth and entitlement of any configured step. `agy` needs `--model <slug>`. A worker provider needs `--model <id>`, and `--effort <level>` when the model has levels; its test can cost a little:
+   - Offer a smoke test to verify auth and entitlement of any configured step. `agy` needs `--model <slug>`. A worker provider needs `--model <id>`, and `--effort <level>` when the model has levels; its test costs the user a little:
      ```bash
      node "<broker-cli-dir>/run-blind-review.mjs" --smoke-test --backend <claude|codex|agy|provider id> [--model <model>] [--effort <level>]
      ```
