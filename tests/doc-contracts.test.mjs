@@ -1021,6 +1021,37 @@ function sectionOf(file, start, end) {
   return content.slice(from, to === -1 ? content.length : to);
 }
 
+test("a fix gets the check of its size, and the swarm and the verifier follow the same table", () => {
+  const sizes = sectionOf("skills/ignis-review/SKILL.md", "## Size of a Fix", "\n## ");
+  for (const anchor of ["**Text only**", "**Small**", "**Full**", "money, permissions, concurrency, persistence", "take the larger size", "whole test suite once"]) {
+    assert.ok(sizes.includes(anchor), `Size of a Fix must contain: ${anchor}`);
+  }
+  for (const [file, start, end] of [
+    ["skills/ignis-swarm/SKILL.md", "## Phase 2", "\n## "],
+    ["skills/ignis-swarm/SKILL.md", "## Phase 5", "\n## "],
+    ["skills/ignis-review/SKILL.md", "## Level 1", "\n---"],
+    ["agents/verifier.md", "## Hard Constraints", "\n## "],
+  ]) {
+    assert.ok(sectionOf(file, start, end).includes("Size of a Fix"), `${file}, from "${start}", must point to Size of a Fix`);
+  }
+});
+
+test("a LOW finding that is a real defect is fixed before the slice closes, and never only sent to the backlog", () => {
+  const review = readRepoFile("skills", "ignis-review", "SKILL.md");
+  assert.match(review, /`LOW` finding is a real defect when/);
+  assert.doesNotMatch(review, /unfixed findings — `LOW`, or any finding the user defers/);
+  assert.match(sectionOf("skills/ignis-swarm/SKILL.md", "## Phase 5", "\n## "), /every `LOW` that is a real defect/);
+  assert.match(readRepoFile("docs", "REFERENCE.md"), /Phase 5 \(Closure\):\*\* Fixes proven `HIGH`\/`MEDIUM` findings and every `LOW` that is a real defect/);
+});
+
+test("native workers are integrated and verified once per wave, plugin workers one at a time", () => {
+  const phase1 = sectionOf("skills/ignis-swarm/SKILL.md", "## Phase 1", "\n## ");
+  for (const anchor of ["once per wave", "integrate nothing yet", "`swarm_wait`", "with one command", "`BLOCKED`", "before the next wave starts"]) {
+    assert.ok(phase1.includes(anchor), `Phase 1 must contain: ${anchor}`);
+  }
+  assert.match(phase1, /one worker at a time/i);
+});
+
 test("every list of worker providers names every id, and says who may allow extra usage", () => {
   for (const [file, start, end] of [
     ["README.md", "## Worker Providers", "\n## "],
