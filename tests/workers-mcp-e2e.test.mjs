@@ -950,6 +950,8 @@ async function startPlanDaemon(t, files = {}) {
     repo,
     configure,
     saveWorkers,
+    writeWorkers: (workers) =>
+      fs.writeFileSync(path.join(iso.dirs.brokerData, "onboarding.json"), JSON.stringify({ version: 1, workers: { enabled: true, ...workers } })),
     post: (routePath, body) => postRoute(info, routePath, body),
     record: () => readRecord(workDir),
     cli: (...args) => runNodeAsync(WORKERS_CLI, args, { env: iso.env }),
@@ -1032,6 +1034,27 @@ test("worker_spawn drops the provider, model, effort and sandbox of an old clien
   const res = await h.post("/v1/workers/spawn", { ...request, id: "by-http", provider: "claude-code", model: "model-other" });
   assert.equal(res.status, 200);
   assert.equal((await res.json()).model, "model-other");
+  await h.shutdown();
+});
+
+test("without a saved provider or model, the MCP tool and the CLI say where the user chooses the preset", { timeout: 120_000 }, async (t) => {
+  const h = await startPlanDaemon(t);
+  for (const [workers, problem, flag] of [
+    [{ defaultModel: "maker/any" }, /^The model "maker\/any" needs a provider, and none is saved\./, "--provider"],
+    [{ provider: "openrouter" }, /^No model is saved for OpenRouter\./, "--model"],
+  ]) {
+    h.writeWorkers(workers);
+    const tool = await h.tool("worker_spawn", { id: "w1", task: "x", cwd: h.repo });
+    assert.equal(tool.isError, true, tool.text);
+    const cli = await h.cli("spawn", "--id", "w1", "--task", "x", "--cwd", h.repo);
+    assert.equal(cli.status, 1, cli.stdout);
+    const message = JSON.parse(cli.stderr.replace(/^error: HTTP 400: /, "")).error;
+    assert.ok(tool.text.includes(message), tool.text);
+    assert.match(message, problem);
+    assert.match(message, /Choose the worker preset in Settings of the Ignis Workers panel or with \/ignis-onboarding\./);
+    assert.match(message, new RegExp(`On the command line, ${flag} `));
+    assert.doesNotMatch(message, /give the/);
+  }
   await h.shutdown();
 });
 

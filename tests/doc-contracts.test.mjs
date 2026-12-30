@@ -1003,6 +1003,11 @@ test("the swarm skill sends coding to worker_spawn on the saved preset, and name
     assert.ok(phase1.includes(anchor), `skills/ignis-swarm/SKILL.md Phase 1 must mention: ${anchor}`);
   }
   assert.match(skill, /preset fails.*stop.*tell the user/i);
+  assert.match(phase1, /one worker at a time/i);
+  assert.match(phase1, /git status --porcelain.*old path of a rename/);
+  assert.match(routing, /`permissionMode: "full"` with `isolation: "shared"` is rejected/);
+  assert.match(readRepoFile("skills", "ignis-investigate", "SKILL.md"), /plugin workers on.*`invoke_subagent`/);
+  assert.match(readRepoFile("skills", "ignis-plan", "references", "mode-adaptation.md"), /`task` of `worker_spawn`/);
   for (const content of [skill, routing]) {
     assert.doesNotMatch(content, /may also dispatch|Prefer `isolation|takes `provider`|unless (?:you name a provider|a provider is named)/);
   }
