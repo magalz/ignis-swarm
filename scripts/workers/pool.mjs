@@ -17,6 +17,7 @@ import {
   VALID_DIFF_MODES,
   WorkerError,
   boundSnapshotPayload,
+  collectBrokerSecrets,
   endHeldText,
   openRequestCosts,
   redactSecretValues,
@@ -213,6 +214,11 @@ export class WorkerPool {
   #redactEnded(text) {
     const { shown, held } = splitRedactedText(String(text ?? ""), this.#usedSecrets);
     return shown + endHeldText(held, this.#usedSecrets);
+  }
+
+  #readShownDiff(read) {
+    const secrets = collectBrokerSecrets(this.#home, this.#env, this.#usedSecrets);
+    return sanitizeValue(read((text) => redactSecretValues(text, secrets)), secrets);
   }
 
   #activeCount() {
@@ -567,11 +573,14 @@ export class WorkerPool {
       return null;
     }
     try {
-      const diff = this.#worktreeOps.diffWorktree({
-        worktreePath: worker.worktreePath,
-        baseSha: worker.baseSha,
-        maxBytes,
-      });
+      const diff = this.#readShownDiff((redact) =>
+        this.#worktreeOps.diffWorktree({
+          worktreePath: worker.worktreePath,
+          baseSha: worker.baseSha,
+          maxBytes,
+          redact,
+        }),
+      );
       if (diff && Array.isArray(diff.files)) {
         worker.filesChanged = diff.files.length;
       }
@@ -997,12 +1006,15 @@ export class WorkerPool {
     }
 
     if (mode === "apply") worker.shownDiff = null;
-    const result = this.#worktreeOps.applyWorktreeDiff({
-      repoRoot: worker.repoRoot,
-      worktreePath: worker.worktreePath,
-      baseSha: worker.baseSha,
-      mode,
-    });
+    const result = this.#readShownDiff((redact) =>
+      this.#worktreeOps.applyWorktreeDiff({
+        repoRoot: worker.repoRoot,
+        worktreePath: worker.worktreePath,
+        baseSha: worker.baseSha,
+        mode,
+        redact,
+      }),
+    );
     if (result && Array.isArray(result.files)) {
       worker.filesChanged = result.files.length;
     }

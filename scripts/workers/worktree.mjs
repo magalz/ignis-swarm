@@ -255,13 +255,13 @@ export function capNestedRepos(diff) {
   return { ...diff, nestedRepos: diff.nestedRepos.slice(0, MAX_SNAPSHOT_NESTED_REPOS), nestedReposMore: more };
 }
 
-export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", env } = {}) {
+export function applyWorktreeDiff({ repoRoot, worktreePath, baseSha, mode = "diff", redact, env } = {}) {
   if (typeof mode !== "string" || !VALID_DIFF_MODES.has(mode)) {
     throw new WorkerError("validation", `Invalid diff mode: ${String(mode)}`);
   }
 
   if (mode === "diff") {
-    const diffResult = diffWorktree({ worktreePath, baseSha, env });
+    const diffResult = diffWorktree({ worktreePath, baseSha, redact, env });
     return { ok: true, mode: "diff", ...diffResult };
   }
 
