@@ -1023,7 +1023,7 @@ function sectionOf(file, start, end) {
 
 test("a fix gets the check of its size, and the swarm and the verifier follow the same table", () => {
   const sizes = sectionOf("skills/ignis-review/SKILL.md", "## Size of a Fix", "\n## ");
-  for (const anchor of ["**Text only**", "**Small**", "**Full**", "Money, permissions, concurrency, persistence", "take the larger size", "whole test suite once"]) {
+  for (const anchor of ["**Text only**", "**Small**", "**Full**", "Money, permissions, concurrency, persistence", "take the larger size", "whole test suite once", "count as the `PASS`", "no test or tool reads"]) {
     assert.ok(sizes.includes(anchor), `Size of a Fix must contain: ${anchor}`);
   }
   for (const [file, start, end] of [
@@ -1042,6 +1042,7 @@ test("a LOW finding that is a real defect is fixed before the slice closes, and 
   assert.doesNotMatch(review, /unfixed findings — `LOW`, or any finding the user defers/);
   assert.match(sectionOf("skills/ignis-swarm/SKILL.md", "## Phase 5", "\n## "), /every `LOW` that is a real defect/);
   assert.match(readRepoFile("docs", "REFERENCE.md"), /Phase 5 \(Closure\):\*\* Fixes proven `HIGH`\/`MEDIUM` findings and every `LOW` that is a real defect/);
+  assert.match(readRepoFile("agents", "blind-edge-hunter.md"), /\[SEVERITY: HIGH\|MEDIUM\|LOW\]/);
 });
 
 test("native workers are integrated and verified once per wave, plugin workers one at a time", () => {
@@ -1050,6 +1051,10 @@ test("native workers are integrated and verified once per wave, plugin workers o
     assert.ok(phase1.includes(anchor), `Phase 1 must contain: ${anchor}`);
   }
   assert.match(phase1, /one worker at a time/i);
+  const level1 = sectionOf("skills/ignis-review/SKILL.md", "## Level 1", "\n---");
+  assert.doesNotMatch(level1, /after each nuclear worker/);
+  assert.match(level1, /native workers.*once per wave/i);
+  assert.match(readRepoFile("agents", "verifier.md"), /files assigned in the briefs you were given/);
 });
 
 test("every list of worker providers names every id, and says who may allow extra usage", () => {

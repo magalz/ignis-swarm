@@ -164,6 +164,55 @@ test("stop-gate names an old ADR file whose row the change removed from the INDE
   assert.match(runStopGate(box, repo).out.reason, /while decision files exist: ADR-001-money\.md$/m);
 });
 
+const LISTED = "| ID | File |\n|---|---|\n| ADR-001 | ADR-001-money.md |\n| ADR-002 | ADR-002-audit.md |\n";
+
+for (const [name, files, change] of [
+  ["moved inside its folder", {}, (repo) => fs.renameSync(path.join(repo, "docs", "adr", "INDEX.md"), path.join(repo, "docs", "adr", "README.md"))],
+  ["moved to another folder", {}, (repo) => fs.renameSync(path.join(repo, "docs", "adr", "INDEX.md"), path.join(repo, "docs", "decisions.md"))],
+  ["emptied while git shows it as binary", { ".gitattributes": "*.md -diff\n" }, (repo) => fs.writeFileSync(path.join(repo, "docs", "adr", "INDEX.md"), "| ID |\n")],
+]) {
+  test(`stop-gate checks every ADR file when the INDEX was ${name}`, (t) => {
+    const box = sandbox(t);
+    const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS, "docs/adr/INDEX.md": LISTED, ...files });
+    change(repo);
+    const { out } = runStopGate(box, repo);
+    assert.equal(out.decision, "continue");
+    assert.match(out.reason, /ADR-001-money\.md/);
+    assert.match(out.reason, /ADR-002-audit\.md/);
+  });
+}
+
+test("stop-gate does not ask for an old ADR file that only the row of another record named", (t) => {
+  const box = sandbox(t);
+  const index = (note) => `| ID | Title |\n|---|---|\n| ADR-010 | ${note} |\n`;
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS, "docs/adr/INDEX.md": index("Supersedes ADR-002-audit.md") });
+  fs.writeFileSync(path.join(repo, "docs", "adr", "INDEX.md"), index("Later"));
+  assert.deepEqual(runStopGate(box, repo).out, {});
+});
+
+test("stop-gate names only the new BDR file when an old one has no INDEX either", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, "docs/bdr/BDR-001-rule.md": "# BDR-001\n" });
+  fs.writeFileSync(path.join(repo, "docs", "bdr", "BDR-002-limit.md"), "# BDR-002\n");
+  assert.match(runStopGate(box, repo).out.reason, /Missing docs\/bdr\/INDEX\.md while decision files exist: BDR-002-limit\.md$/m);
+});
+
+test("stop-gate checks every ADR file when git is late with the base of the change", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS });
+  const { out } = runStopGate(withLateGit(box, "merge-base").box, repo);
+  assert.match(out.reason, /while decision files exist: ADR-001-money\.md, ADR-002-audit\.md$/m);
+});
+
+test("stop-gate checks every ADR file when the diff is too large to read", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS });
+  fs.writeFileSync(path.join(repo, "big.txt"), `${"x".repeat(1023)}\n`.repeat(65 * 1024));
+  const { out } = runStopGate(box, repo);
+  assert.match(out.reason, /while decision files exist: ADR-001-money\.md, ADR-002-audit\.md$/m);
+  assert.match(out.reason, /larger than 64 MB/);
+});
+
 test("stop-gate checks every ADR file when git is late with the change", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS });
