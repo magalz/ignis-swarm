@@ -263,7 +263,7 @@ test("skills/ignis-onboarding asks for the worker provider, model and effort, an
     'ignis-workers.mjs" key set <id>',
     "no worker can start",
     "Never ask for the key in the chat",
-    "not tested with a real account",
+    "not tested with real workers",
     "API access",
   ]) {
     assert.ok(question.includes(anchor), `Q7 of skills/ignis-onboarding/SKILL.md must contain: ${anchor}`);
