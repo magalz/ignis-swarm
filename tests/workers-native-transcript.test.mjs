@@ -32,6 +32,26 @@ const generic = (step, content, { second = step, ...fields } = {}) => ({
   content: `Created At: ${at(second)}\nCompleted At: ${at(second)}\n${content}`,
   ...fields,
 });
+const TASKS = "conv-w1/task-";
+const inBackground = (step, task) =>
+  generic(step, `Tool is running as a background task with task id: ${TASKS}${task}\nYou will be told when it ends.`, { status: "RUNNING" });
+const messageOf = (sender, content) =>
+  `[Message] timestamp=2026-12-30T12:00:30Z sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=${content}`;
+const endOf = (task, text) => messageOf(`${TASKS}${task}`, `Task id "${TASKS}${task}" finished with result:\n${text}`);
+const hostMessage = (step, ...messages) => ({
+  step_index: step,
+  source: "SYSTEM",
+  type: "SYSTEM_MESSAGE",
+  status: "DONE",
+  created_at: at(step),
+  content: [
+    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.",
+    "",
+    "<SYSTEM_MESSAGE>",
+    ...messages,
+    "</SYSTEM_MESSAGE>",
+  ].join("\n"),
+});
 const jsonl = (lines) => lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line)) + "\n").join("");
 
 function openSwarm(t, { posts = [], member = {} } = {}) {
@@ -142,6 +162,45 @@ describe("the feed of a native worker", () => {
     ]);
   });
 
+  it("ends a background call at the time of the message that tells its end", (t) => {
+    const swarm = openSwarm(t);
+    const calls = ["npm test", "npm start", "npm run lint"].map((CommandLine) => ["run_command", { CommandLine }]);
+    swarm.write([planner(1, { calls }), inBackground(2, 3), inBackground(3, 34), inBackground(4, 5)]);
+    const statusesOf = (selected) =>
+      callsOf(selected).map((call) =>
+        selected.events.filter((event) => event.type === "tool_update" && event.data.toolCallId === call.data.toolCallId).map((event) => event.data.status),
+      );
+    assert.deepEqual(statusesOf(swarm.read()), [["background"], ["background"], ["background"]]);
+
+    swarm.append([
+      hostMessage(
+        20,
+        endOf(34, `Command exited with code 1.\n\nCommand output:\nfailed near ${SECRET}`),
+        endOf(3, "The tool's output was truncated.\nHere is a preview:\n12 passed"),
+        messageOf("conv-coordinator", "a post of the board"),
+      ),
+      hostMessage(21, messageOf("conv-coordinator", "another post")),
+    ]);
+    const selected = swarm.read();
+    assert.deepEqual(statusesOf(selected), [["background", "completed"], ["background", "completed"], ["background"]]);
+    const ends = selected.events.filter((event) => event.data.status === "completed");
+    assert.deepEqual(ends.map((event) => [event.ts, event.data.content]), [
+      [at(20), "The tool's output was truncated.\nHere is a preview:\n12 passed"],
+      [at(20), "Command exited with code 1.\n\nCommand output:\nfailed near ***"],
+    ]);
+    assert.equal(new Set(selected.events.map((event) => event.id)).size, selected.events.length);
+    assert.doesNotMatch(JSON.stringify(selected.events), /post/);
+  });
+
+  it("shows a call without a result as cancelled when the worker is stopped", (t) => {
+    const swarm = openSwarm(t, { member: { phase: "KILLED" } });
+    swarm.write([planner(1, { calls: [["view_file", { Path: "/repo/a.js" }], ["view_file", { Path: "/repo/b.js" }]] }), generic(2, "text")]);
+    const selected = swarm.read();
+    const [done, open] = callsOf(selected);
+    assert.equal(resultOf(selected, done).data.status, "completed");
+    assert.deepEqual([open.data.status, resultOf(selected, open)], ["cancelled", undefined]);
+  });
+
   it("keeps the newest events", (t) => {
     const swarm = openSwarm(t);
     swarm.write(Array.from({ length: MAX_EVENTS_PER_WORKER + 30 }, (_, i) => planner(i, { content: `text ${i}` })));
@@ -246,9 +305,32 @@ describe("the transcript file of a native worker", () => {
     assert.deepEqual(diff.files, [{ path: "/repo/kept.js", status: "M" }]);
     assert.equal(diff.truncated, true);
   });
+
+  it("calls no file new when the start of the transcript was not read", (t) => {
+    const swarm = openSwarm(t);
+    const calls = [["write_file", { Path: "/repo/late.js", Content: "x", Overwrite: true }]];
+    swarm.write([generic(1, "x".repeat(17 * MB)), planner(2, { calls }), generic(3, "Created file.")]);
+    assert.deepEqual(swarm.read().diff.files, [{ path: "/repo/late.js", status: "M" }]);
+  });
 });
 
 describe("the diff of a native worker in the folder of the project", () => {
+  it("calls a written file new only when no earlier call names it", (t) => {
+    const swarm = openSwarm(t);
+    const write = (name, more = {}) => ["write_file", { Path: `D:\\repo\\${name}`, Content: "x", Overwrite: true, ...more }];
+    swarm.write([
+      planner(1, { calls: [["view_file", { Path: "d:/repo/read.js" }], write("new.js"), write("added.js", { Append: true })] }),
+      generic(2, "old text"),
+      generic(3, "Created file."),
+      generic(4, "Created file."),
+      planner(5, { calls: [write("read.js"), write("new.js")] }),
+      generic(6, "Created file."),
+      generic(7, "Created file."),
+    ]);
+    const statuses = swarm.read().diff.files.map((file) => [path.win32.basename(file.path), file.status]);
+    assert.deepEqual(statuses, [["new.js", "A"], ["added.js", "M"], ["read.js", "M"]]);
+  });
+
   it("shows the files and the lines of the successful edits", (t) => {
     const swarm = openSwarm(t);
     const artifact = path.join(swarm.brainDir, "conv-w1", "plan.md");
@@ -281,7 +363,7 @@ describe("the diff of a native worker in the folder of the project", () => {
       { path: "/repo/a.js", status: "M" },
       { path: "/repo/b.js", status: "M" },
       { path: "/repo/new.js", status: "A" },
-      { path: "/repo/over.js", status: "M" },
+      { path: "/repo/over.js", status: "A" },
     ]);
     assert.equal(diff.note, NOTE);
     assert.equal(diff.truncated, false);
@@ -402,6 +484,16 @@ describe("the snapshot with the transcript of a native worker", () => {
     const text = JSON.stringify(snapshot);
     assert.equal(text.includes(SECRET.slice(0, 6)), false);
     assert.ok(text.includes("***"));
+  });
+
+  it("keeps the events of the worker when the posts of the board are very long", async (t) => {
+    const posts = Array.from({ length: 100 }, (_, i) => ({ seq: i + 1, agent: "w2", text: "p".repeat(8000), time: "2026-12-30 12:00:00Z" }));
+    const swarm = openSwarm(t, { posts });
+    swarm.write(Array.from({ length: 40 }, (_, i) => planner(i, { content: `text ${i}` })));
+    const snapshot = await snapshotOf(t, swarm);
+    assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_SNAPSHOT_BYTES);
+    assert.equal(snapshot.selected.events.length, 40);
+    assert.equal(snapshot.swarm.boardMessages.at(-1).seq, 100);
   });
 
   it("stays below its limit with a very large transcript and has the newest events", async (t) => {

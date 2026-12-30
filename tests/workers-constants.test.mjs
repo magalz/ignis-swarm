@@ -835,7 +835,7 @@ describe("boundSnapshotPayload", () => {
     assert.equal(result.workers[0].lastResponsePreview, "ok");
   });
 
-  it("trims oversized payloads in strict priority order: events -> boardMessages -> review.outputPreview -> diff -> workers", () => {
+  it("trims oversized payloads in strict priority order: boardMessages -> events -> review.outputPreview -> diff -> workers", () => {
     const events = Array.from({ length: 20 }, (_, i) => ({ seq: i + 1, data: "e".repeat(120) }));
     const boardMessages = Array.from({ length: 15 }, (_, i) => ({ seq: i + 1, text: "m".repeat(120) }));
     const reviewPreview = "r".repeat(600);
@@ -864,22 +864,22 @@ describe("boundSnapshotPayload", () => {
     const stage1Budget = byteLen(stage1) - 1200;
     boundSnapshotPayload(stage1, stage1Budget);
     assert.ok(byteLen(stage1) <= stage1Budget);
-    assert.ok(stage1.selected.events.length > 0 && stage1.selected.events.length < 20);
-    assert.equal(stage1.selected.events[stage1.selected.events.length - 1].seq, 20);
-    assert.equal(stage1.swarm.boardMessages.length, 15);
+    assert.ok(stage1.swarm.boardMessages.length > 0 && stage1.swarm.boardMessages.length < 15);
+    assert.equal(stage1.swarm.boardMessages[stage1.swarm.boardMessages.length - 1].seq, 15);
+    assert.equal(stage1.selected.events.length, 20);
     assert.equal(stage1.selected.review.outputPreview, reviewPreview);
     assert.equal(stage1.selected.diff.patch, diffPatch);
     assert.equal(stage1.workers[0].lastResponsePreview, respPreview);
 
     const stage2 = makePayload();
-    const withoutEvents = makePayload();
-    withoutEvents.selected.events = [];
-    const stage2Budget = byteLen(withoutEvents) - 900;
+    const withoutBoard = makePayload();
+    withoutBoard.swarm.boardMessages = [];
+    const stage2Budget = byteLen(withoutBoard) - 900;
     boundSnapshotPayload(stage2, stage2Budget);
     assert.ok(byteLen(stage2) <= stage2Budget);
-    assert.equal(stage2.selected.events.length, 0);
-    assert.ok(stage2.swarm.boardMessages.length > 0 && stage2.swarm.boardMessages.length < 15);
-    assert.equal(stage2.swarm.boardMessages[stage2.swarm.boardMessages.length - 1].seq, 15);
+    assert.equal(stage2.swarm.boardMessages.length, 0);
+    assert.ok(stage2.selected.events.length > 0 && stage2.selected.events.length < 20);
+    assert.equal(stage2.selected.events[stage2.selected.events.length - 1].seq, 20);
     assert.equal(stage2.selected.review.outputPreview, reviewPreview);
     assert.equal(stage2.selected.diff.patch, diffPatch);
     assert.equal(stage2.workers[0].lastResponsePreview, respPreview);
