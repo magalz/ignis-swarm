@@ -14,7 +14,7 @@ scope: [scripts/workers/native-transcript.mjs, scripts/workers/native-swarm.mjs,
 For a native `/swarm` worker the panel showed only the posts of the board, and no change at all in the workspace mode `inherit`, the default. The host writes each step of a worker to `transcript_full.jsonl`, and a copy with long fields cut to `transcript.jsonl`.
 
 ## Decision
-- **Feed.** The selected worker shows its text, thinking, tool calls and results together with its board posts, in order of time. The full file is read first, the short one when it is missing. Calls that repeat a post or only update the plan of the host are left out.
+- **Feed.** The selected worker shows its text, thinking, tool calls and results together with its board posts, in order of time. Only the full file is read; without it the panel shows the board posts. Its arguments are plain values, so text that looks like JSON is kept as it is. Calls that repeat a post or only update the plan of the host are left out.
 - **Pairing.** Calls have no id. The Nth call of step S has its result at step S+1+N. After a rewind the last line of a step counts, and a result written before its call does not.
 - **Background.** A result that says `RUNNING` is shown as `background`. Its end comes later in a message of the host that names the task id; the call then gets a second result, `completed`, with that text, and a successful edit goes into the diff. Other messages of the host stay hidden.
 - **Stopped worker.** Its calls without a result are shown as `cancelled`.
@@ -23,11 +23,11 @@ For a native `/swarm` worker the panel showed only the posts of the board, and n
 - **`A` or `M` in `inherit` is a judgement.** The host answers `Created file.` for every write, and nearly every write asks to overwrite. A file is `A` when a `write_file` that does not append is the first call that names its path, and the transcript was read from its start; else `M`. So a file that was overwritten without being read before shows as `A`.
 - **Room in the snapshot.** When it is too large, the board messages, which the panel does not read, are cut before the events of the selected worker.
 - **Diff in `share` and `branch`.** It starts at the merge base with the `HEAD` of the main checkout, so commits of the worker stay visible.
-- **Secrets** are redacted in each decoded value before it is cut or stored, and in the whole patch of git before its cut. Where the host cut a value, an end that could be the start of a secret is masked, whatever its length. A cut JSON string is decoded first; a cut list or object is only marked as cut.
+- **Secrets** are redacted in each value before it is cut or stored, and in the whole patch of git before its cut.
 
 ## Rejected
 - `git diff` of the shared folder: it mixes the work of all workers and of the user.
-- Only the short transcript: it cuts edits, so the diff would have holes.
+- The short transcript, alone or when the full one is missing: it cuts edits, so the diff would have holes, and a cut can go through a secret. All 495 conversations on the development machine had the full one.
 - A file watcher: the panel asks every 3 seconds anyway.
 
 ## Consequences

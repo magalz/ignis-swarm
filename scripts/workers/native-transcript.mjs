@@ -7,12 +7,10 @@ import {
   MAX_NATIVE_TRANSCRIPT_BYTES,
   NATIVE_TRANSCRIPT_SLACK_BYTES,
   redactSecretValues,
-  splitRedactedText,
   truncateUtf8,
 } from "./constants.mjs";
 
 const NOTE = "From the file edits of this worker. Changes made through the terminal are not included.";
-const CUT_MARK = "[cut by the host]";
 const MAX_STATES = 8;
 const TAIL_BYTES = 256;
 const NEWLINE = 0x0a;
@@ -45,17 +43,11 @@ function cutText(text, maxBytes) {
   return kept.length < text.length ? `${kept}...` : text;
 }
 
-function redactorsOf(entry, secrets) {
+function redactorOf(secrets) {
   const values = secrets.flatMap((secret) =>
     typeof secret === "string" ? [secret, JSON.stringify(secret).slice(1, -1)] : [secret],
   );
-  const whole = (text) => redactSecretValues(text, values);
-  const cut = (text) => {
-    const { shown, held } = splitRedactedText(text, values);
-    return held ? `${shown}***` : shown;
-  };
-  const isCut = entry.truncated_fields?.length > 0;
-  return { whole, cut, isCut, stored: isCut ? cut : whole };
+  return (text) => redactSecretValues(text, values);
 }
 
 function redactDeep(value, redact) {
@@ -66,35 +58,6 @@ function redactDeep(value, redact) {
   }
   const text = String(value);
   return redact(text) === text ? value : redact(text);
-}
-
-function decodeCutString(raw) {
-  const tail = /(\\+)(?:u[0-9a-f]{0,3})?$/i.exec(raw);
-  const end = tail && tail[1].length % 2 === 1 ? tail.index + tail[1].length - 1 : raw.length;
-  try {
-    return JSON.parse(`${raw.slice(0, end)}"`);
-  } catch {
-    return null;
-  }
-}
-
-function decodeCutArg(raw, { cut, stored }) {
-  if (/^\s*[[{]/.test(raw)) return CUT_MARK;
-  if (!raw.startsWith('"')) return stored(raw);
-  const text = decodeCutString(raw);
-  return text === null ? CUT_MARK : cut(text);
-}
-
-function decodeArg(raw, redactors) {
-  if (typeof raw !== "string") return redactDeep(raw, redactors.stored);
-  let value;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return decodeCutArg(raw, redactors);
-  }
-  const isScalar = typeof value !== "string" && (value === null || typeof value !== "object");
-  return isScalar ? redactors.stored(raw) : redactDeep(value, redactors.whole);
 }
 
 function cutArgs(args) {
@@ -137,7 +100,7 @@ function pathKeyOf(filePath) {
   return /^\/?[a-z]:\//i.test(slashed) ? slashed.replace(/^\//, "").toLowerCase() : slashed;
 }
 
-function editOf(name, args, isCut, isHostFile) {
+function editOf(name, args, isHostFile) {
   const filePath = textOf(args.Path).trim();
   if (!EDIT_TOOLS.has(name) || !filePath || args.ArtifactMetadata !== undefined || isHostFile(filePath)) return null;
   const patch = [`--- ${filePath}`, `+++ ${filePath}`, ...patchLines(name, args), ""].join("\n");
@@ -146,17 +109,13 @@ function editOf(name, args, isCut, isHostFile) {
     canCreate: name === "write_file" && !isTrue(args.Append),
     patch: truncateUtf8(patch, MAX_DIFF_PREVIEW_BYTES),
     bytes: Buffer.byteLength(patch),
-    isCut,
   };
 }
 
-function callOf(call, redactors, isHostFile) {
-  const { whole, isCut } = redactors;
-  const name = whole(textOf(call?.name));
+function callOf(call, redact, isHostFile) {
+  const name = redact(textOf(call?.name));
   if (!name || HIDDEN_TOOLS.has(name)) return null;
-  const args = isRecord(call.args)
-    ? Object.fromEntries(Object.entries(call.args).map(([key, raw]) => [whole(key), decodeArg(raw, redactors)]))
-    : {};
+  const args = isRecord(call.args) ? redactDeep(call.args, redact) : {};
   const filePath = textOf(args.Path).trim();
   const target = filePath ? "" : textOf(args.CommandLine) || textOf(args.Query);
   return {
@@ -167,7 +126,7 @@ function callOf(call, redactors, isHostFile) {
     },
     pathKey: filePath && pathKeyOf(filePath),
     rawInput: cutArgs(args),
-    edit: editOf(name, args, isCut, isHostFile),
+    edit: editOf(name, args, isHostFile),
   };
 }
 
@@ -194,8 +153,7 @@ function taskEndsOf(content) {
 }
 
 function stepOf(entry, { secrets, isHostFile }) {
-  const redactors = redactorsOf(entry, secrets);
-  const redact = redactors.stored;
+  const redact = redactorOf(secrets);
   const ms = Date.parse(entry.created_at);
   const step = { ms: Number.isFinite(ms) ? ms : null, texts: [], calls: null, result: null, taskEnds: [] };
   const addText = (type, value, more = {}) => {
@@ -209,7 +167,7 @@ function stepOf(entry, { secrets, isHostFile }) {
     addText("thought", entry.thinking);
     addText("message", entry.content);
     const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
-    step.calls = calls.map((call) => callOf(call, redactors, isHostFile));
+    step.calls = calls.map((call) => callOf(call, redact, isHostFile));
   }
   return step;
 }
@@ -290,7 +248,6 @@ function addEdit(diff, files, { edit, pathKey }, isNew) {
   if (!files.has(pathKey)) files.set(pathKey, { path: edit.path, status: edit.canCreate && isNew ? "A" : "M" });
   if (diff.bytes < MAX_DIFF_PREVIEW_BYTES) diff.patch += edit.patch;
   diff.bytes += edit.bytes;
-  diff.truncated ||= edit.isCut;
 }
 
 function build({ steps, isIncomplete }, isStopped) {
@@ -332,7 +289,7 @@ function build({ steps, isIncomplete }, isStopped) {
   diff.files = [...files.values()];
   diff.truncated ||= diff.bytes > MAX_DIFF_PREVIEW_BYTES;
   diff.patch = truncateUtf8(diff.patch, MAX_DIFF_PREVIEW_BYTES);
-  events.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  events.sort((a, b) => (a.ts > b.ts) - (a.ts < b.ts));
   return { events: events.slice(-MAX_EVENTS_PER_WORKER), diff };
 }
 

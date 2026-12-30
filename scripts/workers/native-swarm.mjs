@@ -33,7 +33,6 @@ const ANNOTATION_ESCAPES = new Map([
   ["\\", "\\"],
 ]);
 const BOARD_TIME_RE = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(Z|[+-]\d\d:?\d\d)?$/i;
-const TRANSCRIPT_FILES = ["transcript_full.jsonl", "transcript.jsonl"];
 const SHARE_WORKSPACE_MODES = new Set(["share", "branch"]);
 const STOPPED_TOKENS = new Set(["KILLED", "STOPPED", "DEAD", "EXITED", "TERMINATED"]);
 const WORKING_TOKENS = new Set(["WORKING", "BUSY"]);
@@ -610,14 +609,14 @@ function readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, p
     const named = path.resolve(normalizeHostPath(filePath, platform));
     return brainDirs.some((dir) => isStrictlyInside(path.resolve(dir), named) || isSameOrInsidePath(dir, filePath, platform));
   };
-  for (const name of TRANSCRIPT_FILES) {
-    const safe = resolveSafeBrainPath(canonicalBrainDir, [conversationId, ".system_generated", "logs", name], "file");
-    if (!safe) continue;
-    try {
-      return readNativeTranscript(safe.realPath, { secrets, isHostFile, isStopped });
-    } catch {}
+  const file = [conversationId, ".system_generated", "logs", "transcript_full.jsonl"];
+  const safe = resolveSafeBrainPath(canonicalBrainDir, file, "file");
+  if (!safe) return null;
+  try {
+    return readNativeTranscript(safe.realPath, { secrets, isHostFile, isStopped });
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function withTimes(events, timeOf) {
