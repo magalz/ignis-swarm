@@ -1448,3 +1448,36 @@ test("the summary is silent about extra usage when Claude Code is saved but work
   onStep(panel, "Check your answers");
   assert.doesNotMatch(textOf(panel), /[Ee]xtra usage/);
 });
+
+for (const [label, plan] of [["with Go", { id: "opencode-go", label: "OpenCode Go" }], ["without Go", null]]) {
+  test(`the setup is true for an OpenCode key ${label}`, async () => {
+    const listed = MODELS.map((spec) => (plan ? { ...spec, plan, prices: null } : spec));
+    const answers = planAnswers({
+      models: ({ provider }) => ({ id: provider, label: provider, source: "live", error: null, incomplete: null, models: listed }),
+    });
+    const read = (_, state) => {
+      const answer = answers.read(_, state);
+      const entry = { id: "opencode", label: "OpenCode", keyName: "OPENCODE_API_KEY", key: "file", keyCommand: "workers key set opencode", mayHavePlan: true };
+      return { ...answer, providers: [...answer.providers, entry] };
+    };
+    const panel = await startFound({ answers: { ...answers, read } });
+    press(panel, "Next");
+    press(panel, "Next");
+    await answerCode(panel);
+    assert.match(textOf(panel), /The provider bills your own key, or counts the use against the plan of that key\./);
+    answer(panel, "Provider workers", "Yes");
+    onStep(panel, "Provider");
+    pick(panel, "OpenCode");
+    const lines = () => rootOf(panel).querySelector(".setup-lines").textContent;
+    if (plan) await until("the plan is said", () => lines().includes("Your key has the OpenCode Go plan."));
+    assert.match(lines(), /It uses your own key, under its own terms: the plan of the key, when the model is on it, or its balance\./);
+    assert.equal(/OpenCode Go/.test(lines()), Boolean(plan));
+    press(panel, "Next");
+    onStep(panel, "Model and effort");
+    await until("the models are listed", () => rootOf(panel).querySelectorAll(".model-row").length === 1);
+    assert.match(textOf(panel), /A higher effort thinks longer, and costs more or uses more of your plan\./);
+    const shown = rootOf(panel).querySelector(".model-row").textContent;
+    assert.match(shown, plan ? /on your plan/ : /[$]0\.14 in/);
+    assert.equal(textOf(panel).includes("Your key has the OpenCode Go plan."), Boolean(plan));
+  });
+}

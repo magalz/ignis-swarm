@@ -1,46 +1,36 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { mk, writeOnboardingState } from "./helpers.mjs";
+import {
+  CHAT_OK,
+  GO_CHAT,
+  GO_LIST,
+  HAS_GO,
+  KEY,
+  MONDAY,
+  NEXT_MONTH,
+  NO_BALANCE,
+  NO_GO,
+  PAID_CHAT,
+  PAID_LIST,
+  PLAN,
+  SOON,
+  USAGE_PATH,
+  listOf,
+  openCode,
+  reached,
+  usageOf,
+} from "./helpers/opencode-server.mjs";
 import { DeepSeekGateway } from "../scripts/workers/deepseek-gateway.mjs";
 import { saveProviderKey } from "../scripts/workers/provider-keys.mjs";
-import { findWorkerModel, listProviderModels } from "../scripts/workers/provider-models.mjs";
+import { findWorkerModel } from "../scripts/workers/provider-models.mjs";
 import { providerOf } from "../scripts/workers/providers/index.mjs";
 import { openReviewGateway } from "../scripts/workers/review-gateway.mjs";
 
-const KEY = "sk-invented-go-key-0123456789";
 const { version } = JSON.parse(fs.readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
-const USAGE_PATH = "/inference/go/v1/usage";
-const GO_LIST = "/inference/go/v1/models";
-const PAID_LIST = "/inference/v1/models";
-const GO_CHAT = "/inference/go/openai/v1/chat/completions";
-const PAID_CHAT = "/inference/openai/v1/chat/completions";
-const PLAN = { id: "opencode-go", label: "OpenCode Go" };
 const PRICES = { inputUsdPer1M: 1, cachedReadUsdPer1M: null, outputUsdPer1M: 2 };
-
-const listed = (id) => ({
-  id,
-  name: id,
-  type: "chat",
-  modalities: { output: ["text"] },
-  capabilities: { tools: { supported: true } },
-  cost: { text: { input: { price: 1 }, output: { price: 2 } } },
-  api: { "chat-completions": {} },
-});
-const listOf = (...ids) => ({ json: { object: "list", data: ids.map(listed) } });
-
-const ok = (resetsAt) => ({ status: "ok", percent: 30, resetsAt });
-const reached = (resetsAt) => ({ status: "rate-limited", percent: 100, resetsAt });
-const SOON = "2026-11-21T15:00:00.000Z";
-const MONDAY = "2026-11-23T00:00:00.000Z";
-const NEXT_MONTH = "2026-12-01T00:00:00.000Z";
-const usageOf = (patch) => ({ json: { usage: { rolling: ok(SOON), weekly: ok(MONDAY), monthly: ok(NEXT_MONTH), ...patch } } });
-const HAS_GO = usageOf();
-const NO_GO = { status: 403, json: { type: "error", error: { type: "EntitlementError", message: "OpenCode Go subscription required." } } };
-const NO_BALANCE = { error: { type: "invalid_request_error", message: "Your balance is empty. Add balance at https://opencode.ai/console/org_EXAMPLE" } };
-const CHAT_OK = { json: { choices: [{ index: 0, message: { role: "assistant", content: "ok" } }] } };
 
 const UNCLEAR = [
   ["a 500", { status: 500, json: { error: { message: `SECRET ${KEY}` } } }],
@@ -50,47 +40,6 @@ const UNCLEAR = [
   ["a 200 that is not JSON", { raw: `SECRET ${KEY}` }],
   ["a 200 without the usage", { json: { ok: true } }],
 ];
-
-async function openCode(t, answers = {}) {
-  const requests = [];
-  const current = {
-    [USAGE_PATH]: HAS_GO,
-    [GO_LIST]: listOf("only-go", "in-both"),
-    [PAID_LIST]: listOf("in-both", "only-paid"),
-    [GO_CHAT]: CHAT_OK,
-    [PAID_CHAT]: CHAT_OK,
-    ...answers,
-  };
-  const server = http.createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    requests.push({ method: req.method, url: req.url, headers: req.headers });
-    const answer = current[req.url] ?? { status: 404 };
-    if (answer === "hang") return;
-    if (answer === "drop") {
-      req.socket.destroy();
-      return;
-    }
-    res.writeHead(answer.status ?? 200, { "Content-Type": answer.type ?? "application/json" });
-    res.end(answer.raw ?? JSON.stringify(answer.json ?? {}));
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
-    server.closeAllConnections();
-    return new Promise((resolve) => server.close(resolve));
-  });
-  const entry = { ...providerOf("opencode"), baseUrl: `http://127.0.0.1:${server.address().port}` };
-  const entryOf = () => entry;
-  return {
-    current,
-    entry,
-    entryOf,
-    requests,
-    urls: () => requests.map(({ url }) => url),
-    chats: () => requests.map(({ url }) => url).filter((url) => url.endsWith("/chat/completions")),
-    list: (options = {}) => listProviderModels("opencode", { apiKey: KEY, env: {}, entryOf, ...options }),
-  };
-}
 
 function shortTimeouts(t) {
   const { timeout } = AbortSignal;

@@ -1843,6 +1843,46 @@ for (const [label, planQuota, shown] of [
   });
 }
 
+const ON_GO = { provider: "opencode", providerLabel: "OpenCode", billing: "plan", planLabel: "OpenCode Go", planQuota: null };
+
+test("a mixed board names each plan on its card and keeps the cost of the paid worker alone", async () => {
+  const board = await showBoard((snapshot) => {
+    const [paid] = snapshot.workers;
+    const usage = { ...paid.usage, estimatedCostUsd: null, costIncomplete: false };
+    snapshot.workers.push({ ...paid, id: "w-go", ...ON_GO, usage }, { ...paid, id: "w-cc", provider: "claude-code", billing: "plan", usage });
+  });
+  const meta = (id) => board.card(id).querySelector(".worker-meta").textContent;
+  assert.match(meta("w-go"), / tok · on your OpenCode Go plan$/);
+  assert.match(meta("w-cc"), / tok · included in your plan$/);
+  assert.match(meta("w-ds-1"), / tok · Est\. \$0\.0042$/);
+  assert.equal(board.text("metric-cost"), "Est. $0.0042");
+});
+
+for (const [label, planLabels, shown] of [
+  ["one plan with a name", ["OpenCode Go"], "On your OpenCode Go plan"],
+  ["that plan and Claude Code", ["OpenCode Go", null], "On your plans"],
+]) {
+  test(`the total cost of workers on ${label} does not say that it is included`, async () => {
+    const board = await showBoard(({ totals }) => Object.assign(totals, { estimatedCostUsd: null, costIncomplete: false, planLabels }));
+    assert.equal(board.text("metric-cost"), shown);
+    assert.equal(board.byId.get("metric-cost").classList.contains("plan-only"), true);
+  });
+}
+
+for (const [label, usage, shown] of [
+  ["alone", { estimatedCostUsd: null, costIncomplete: false }, " · on your OpenCode Go plan"],
+  ["beside a paid step", { estimatedCostUsd: 0.0238, costIncomplete: false }, " · Est. $0.0238 · a part on your OpenCode Go plan"],
+]) {
+  test(`the card of a reviewer says the plan ${label}`, async () => {
+    const board = await showBoard(({ workers }) => {
+      const review = workers.find((w) => w.id === "reviewer:plan-2");
+      review.planLabel = "OpenCode Go";
+      Object.assign(review.usage, usage);
+    });
+    assert.equal(board.card("reviewer:plan-2").querySelector(".worker-meta").textContent, "plan · verdict:PASS · 8.4s · 6.2k tok" + shown);
+  });
+}
+
 for (const zone of ["America/Fortaleza", "Asia/Kolkata"]) {
   test("the detail of a plan worker shows the use of each limit and its reset in local time: " + zone, async (t) => {
     withTimeZone(t, zone);
