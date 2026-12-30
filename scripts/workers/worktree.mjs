@@ -225,6 +225,18 @@ export function createWorktree({ dataDir, repoRoot, workerId, env } = {}) {
   return { worktreePath, repoRoot: resolvedRepoRoot, baseSha };
 }
 
+export function mergeBaseWithMain({ worktreePath, env }) {
+  const listed = runGit(worktreePath, ["worktree", "list", "--porcelain"], { env });
+  const listErr = gitError(listed, "worktree list");
+  if (listErr) throw new Error(listErr);
+  const [main] = listed.stdout.toString("utf8").split("\n\n");
+  const mainHead = /^HEAD ([0-9a-f]+)$/m.exec(main)?.[1];
+  if (!mainHead) return "HEAD";
+  const base = runGit(worktreePath, ["merge-base", "HEAD", mainHead], { env });
+  if (base.error) throw new Error(gitError(base, "merge-base"));
+  return base.status === 0 ? firstLine(base) : "HEAD";
+}
+
 export function diffWorktree({ worktreePath, baseSha, maxBytes = MAX_DIFF_PREVIEW_BYTES, env } = {}) {
   const { files, stat, patch, truncated, bytes, nestedRepos } = collectWorktreeDiff({
     worktreePath,
