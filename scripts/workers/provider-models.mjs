@@ -18,6 +18,8 @@ const LIST_TTL_MS = 10 * 60_000;
 const MAX_LIST_BYTES = 8 * 1024 * 1024;
 const MAX_LINES_PER_PROVIDER = 200;
 
+const CHOOSE_PRESET = "Choose the worker preset in Settings of the Ignis Workers panel or with /ignis-onboarding.";
+
 const keptLists = new Map();
 
 export function providerBaseUrl(entry, env) {
@@ -139,14 +141,14 @@ export function chooseWorkerModel({ provider, model, effort }, saved) {
   if (chosenProvider === null) {
     throw new WorkerError(
       "validation",
-      `The model "${chosenModel}" needs a provider, and none is saved; give the provider (one of: ${WORKER_PROVIDER_IDS.join(", ")})`,
+      `The model "${chosenModel}" needs a provider, and none is saved. ${CHOOSE_PRESET} On the command line, --provider names one (${WORKER_PROVIDER_IDS.join(", ")})`,
     );
   }
   validateWorkerProvider(chosenProvider);
   if (!chosenModel) {
     throw new WorkerError(
       "validation",
-      `No model is saved for ${workerProviderOf(chosenProvider).label}; give the model, and ${listHint(chosenProvider)}`,
+      `No model is saved for ${workerProviderOf(chosenProvider).label}. ${CHOOSE_PRESET} On the command line, --model names one; ${listHint(chosenProvider)}`,
     );
   }
   return { provider: chosenProvider, model: chosenModel, effort: effort ?? (usesSaved ? saved.defaultEffort : undefined) };

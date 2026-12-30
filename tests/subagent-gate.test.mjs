@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,6 +16,9 @@ const HOOK = path.join(PLUGIN_ROOT, "hooks", "pre-tool-use.mjs");
 const BLIND_RUNNER = path.join(PLUGIN_ROOT, "scripts", "run-blind-review.mjs");
 const ACCEPTANCE_RUNNER = path.join(PLUGIN_ROOT, "scripts", "run-acceptance-review.mjs");
 const HOOK_TIMEOUT_MS = 60_000;
+const ownHome = isolatedEnv();
+for (const name of ["IGNIS_BROKER_HOME", "IGNIS_BROKER_DATA"]) process.env[name] = ownHome.env[name];
+after(() => ownHome.cleanup());
 const NO_OPINION_STDOUT = '{"decision":"allow"}';
 const UNREADABLE_TYPE = "could not read the subagent type";
 
@@ -79,10 +82,11 @@ function setup(t, { git = false } = {}) {
     cwd = repo,
     workspacePaths,
     reviewRouting = CHAIN_CLAUDE_THEN_AGY,
+    workers,
     hookEnv = env,
   } = {}) => {
     if (reviewRouting !== null) {
-      writeOnboardingState(dirs.brokerData, { reviewRouting });
+      writeOnboardingState(dirs.brokerData, { reviewRouting, ...(workers && { workers }) });
     }
     const payload = { cwd, toolCall: { name: toolName, args } };
     if (workspacePaths !== undefined) payload.workspacePaths = workspacePaths;
@@ -1064,6 +1068,62 @@ for (const action of ["status", "models", "kill", "title", "send", undefined]) {
   });
 }
 
+const WORKERS_ON = { enabled: true };
+const CODING_MODEL = DEFAULT_WORKER_MODELS.coding;
+
+for (const args of [
+  { name: "worker-1", model: CODING_MODEL },
+  { name: "worker-1" },
+  { name: "worker-1", model: CODING_MODEL, fork: "coordinator" },
+  { name: "worker-1", fork: true },
+  { name: "auth-refresh", model: CODING_MODEL },
+  { name: "worker-security-auditor", model: "gemini-4-neon-high" },
+  { name: "monitor-ui", model: CODING_MODEL },
+  { model: CODING_MODEL },
+]) {
+  test(`with plugin workers on, swarm add of ${JSON.stringify(args)} is sent to worker_spawn`, (t) => {
+    const { out } = setup(t).swarmGate({ workers: WORKERS_ON, args: { action: "add", ...args } });
+    assert.equal(out.decision, "deny");
+    assert.match(out.reason, /worker_spawn.*`id`.*`task`.*`cwd`.*main checkout/);
+    assert.match(out.reason, /fails.*tell the user/);
+    assert.match(out.reason, /invoke_subagent/);
+    assert.match(out.reason, /verifier-1/);
+    assert.doesNotMatch(out.reason, /explicit `model`/);
+  });
+}
+
+const NATIVE_WITH_WORKERS_ON = [
+  ["swarm", { action: "add", name: "verifier-1", model: DEFAULT_WORKER_MODELS.verifier }],
+  ["swarm", { action: "add", name: "verifier-1" }],
+  ["swarm", { action: "add", name: "doc-auditor", model: DEFAULT_WORKER_MODELS.verifier }],
+  ["swarm", { action: "add", name: "monitor" }],
+  ["swarm", { action: "add", name: "blind-edge-hunter", model: "pro" }],
+  ["swarm", { action: "model", name: "worker-1", model: CODING_MODEL }],
+  ["invoke_subagent", { TypeName: "general-purpose" }],
+];
+for (const [toolName, args] of NATIVE_WITH_WORKERS_ON) {
+  test(`${toolName} ${JSON.stringify(args)} gets the same answer with plugin workers on and off`, (t) => {
+    const { invoke } = setup(t);
+    const { raw } = invoke({ toolName, args, workers: WORKERS_ON });
+    assert.equal(raw, invoke({ toolName, args, workers: { enabled: false } }).raw);
+    assert.doesNotMatch(raw, /worker_spawn/);
+  });
+}
+
+for (const [label, prepare] of [
+  ["off", (dataDir) => writeOnboardingState(dataDir, { workers: { enabled: false } })],
+  ["absent", () => {}],
+  ["unreadable", (dataDir) => fs.writeFileSync(path.join(dataDir, "onboarding.json"), "{ broken")],
+]) {
+  test(`with the worker settings ${label}, a coding swarm worker only needs its model`, (t) => {
+    const { dirs, swarmGate } = setup(t);
+    prepare(dirs.brokerData);
+    const add = (args) => swarmGate({ reviewRouting: null, args: { action: "add", name: "worker-1", ...args } });
+    assert.equal(add({ model: CODING_MODEL }).raw, NO_OPINION_STDOUT);
+    assertNamesDefaultModels(add({}).out.reason);
+  });
+}
+
 const IMPORT_RE = /\bfrom\s*["']([^"']+)["']|\bimport\s*["']([^"']+)["']|\bimport\(\s*(?:["']([^"']+)["']|[^)]*)/g;
 
 function importGraph(entry) {
@@ -1101,7 +1161,7 @@ const LIGHT_WORKER_MODULES = [
 
 for (const [entry, constantsImporters] of [
   ["hooks/subagent-gate.mjs", ["scripts/broker/onboarding.mjs"]],
-  ["hooks/session-start.mjs", ["hooks/session-start.mjs", "scripts/broker/onboarding.mjs"]],
+  ["hooks/session-start.mjs", ["scripts/broker/onboarding.mjs"]],
 ]) {
   test(`${entry} reaches no gateway and no network module, and no chain module leads it to constants.mjs`, () => {
     const graph = importGraph(entry);
