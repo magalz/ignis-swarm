@@ -222,7 +222,7 @@ node "<plugin-root>/scripts/ignis-workers.mjs" spawn --id <id> --task "<text>" -
 | DeepSeek (`deepseek`) | A key and balance | Real workers ran two turns (`deepseek-flash`, effort `low`). |
 | Command Code (`commandcode`) | A key and a plan with API access. Claude models with effort levels think (adaptive thinking). | Real workers ran two turns (`deepseek/deepseek-v4-flash-fast`; `gpt-6-luna` with effort `low`; `z-ai/glm-5.3-flash` without effort; `claude-haiku-5-5` with effort `low`; `claude-sonnet-5-6` with effort `medium`). Real blind, plan and acceptance reviews ran on `deepseek/deepseek-v4.1-flash` with effort `max` (about 5 to 30 seconds and less than one US cent each); a chain with a wrong key went on to its next step. |
 | OpenRouter (`openrouter`) | A key and credit | Not tested with a real account: only its public model list and the refusal of a wrong key. |
-| OpenCode (`opencode`) | A key with the OpenCode Go plan, or with balance | No whole turn was tested: only the address, the model lists, the key check and, with a real Go key, the detection of the plan. |
+| OpenCode (`opencode`) | A key with the OpenCode Go plan, or with balance | No real worker was tested: only the model lists, the key check and, with a real Go key, the detection of the plan and one short chat on it. |
 | Anthropic (`anthropic`) | A key and credit. Models show `no estimate`. | Not tested with a real account. |
 
 - **Command Code** needs a plan with API access. A model above your plan is refused with a message that says so. Its model list answers also without a right key, so a wrong key shows when a worker or a review runs, or at `key set` and `key status --check`.

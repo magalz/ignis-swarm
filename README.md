@@ -172,7 +172,7 @@ Plugin workers run beside the native `/swarm` workers, on a model that you pay f
 | DeepSeek (`deepseek`) | A key and balance | Real workers |
 | Command Code (`commandcode`) | A key and a plan with API access | Real workers and reviews |
 | OpenRouter (`openrouter`) | A key and credit | The model list and the refusal of a wrong key only |
-| OpenCode (`opencode`) | A key with the OpenCode Go plan, or with balance | The address, the model list and the key check only |
+| OpenCode (`opencode`) | A key with the OpenCode Go plan, or with balance | The model list, the key check and one short chat on the Go plan; no real worker |
 | Anthropic (`anthropic`) | A key and credit | Not tested with a real account |
 
 Type a key in the panel or in a terminal of your own, never in a chat. Then choose the provider and the model in **Settings**: with workers on, the coding tasks of a `/swarm` always run on that choice, and a change applies to the next worker, also in open conversations. Outside `/swarm`, ask for one: "Start a plugin worker for this task". A provider with a key can also review the plan, the diff and the result. For Claude Code workers, paid use beyond the limits of your plan (`workers.allowExtraUsage`) is off by default.
