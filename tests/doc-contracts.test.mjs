@@ -1026,6 +1026,7 @@ test("a fix gets the check of its size, and the swarm and the verifier follow th
   for (const anchor of ["**Text only**", "**Small**", "**Full**", "Money, permissions, concurrency, persistence", "take the larger size", "whole test suite once", "count as the `PASS`", "no test or tool reads"]) {
     assert.ok(sizes.includes(anchor), `Size of a Fix must contain: ${anchor}`);
   }
+  assert.match(sizes, /In `\/swarm`, the coordinator writes no production code.*In the other modes, the session that wrote the code makes the fix/);
   for (const [file, start, end] of [
     ["skills/ignis-swarm/SKILL.md", "## Phase 2", "\n## "],
     ["skills/ignis-swarm/SKILL.md", "## Phase 5", "\n## "],
@@ -1054,6 +1055,7 @@ test("native workers are integrated and verified once per wave, plugin workers o
   const level1 = sectionOf("skills/ignis-review/SKILL.md", "## Level 1", "\n---");
   assert.doesNotMatch(level1, /after each nuclear worker/);
   assert.match(level1, /native workers.*once per wave/i);
+  assert.match(level1, /first `worker_apply_diff` of its task/);
   assert.match(readRepoFile("agents", "verifier.md"), /files assigned in the briefs you were given/);
 });
 

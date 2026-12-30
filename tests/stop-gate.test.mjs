@@ -190,6 +190,20 @@ test("stop-gate does not ask for an old ADR file that only the row of another re
   assert.deepEqual(runStopGate(box, repo).out, {});
 });
 
+test("stop-gate does not ask for an old ADR file that only a sentence of the INDEX named", (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS, "docs/adr/INDEX.md": "See ADR-002 for the old way.\n" });
+  fs.writeFileSync(path.join(repo, "docs", "adr", "INDEX.md"), "See the archive.\n");
+  assert.deepEqual(runStopGate(box, repo).out, {});
+});
+
+test("stop-gate checks a new ADR file whose name git quotes", { skip: process.platform === "win32" && "Windows has no such names" }, (t) => {
+  const box = sandbox(t);
+  const repo = repoIn(box, { "src/lib.js": LIB, ...OLD_ADRS });
+  fs.writeFileSync(path.join(repo, "docs", "adr", 'ADR-003-a"b.md'), "# ADR-003\n");
+  assert.match(runStopGate(box, repo).out.reason, /ADR-003-a"b\.md/);
+});
+
 test("stop-gate names only the new BDR file when an old one has no INDEX either", (t) => {
   const box = sandbox(t);
   const repo = repoIn(box, { "src/lib.js": LIB, "docs/bdr/BDR-001-rule.md": "# BDR-001\n" });
