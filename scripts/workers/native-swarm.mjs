@@ -603,7 +603,7 @@ function readTranscriptUsage(canonicalBrainDir, conversationId) {
   }
 }
 
-function readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, platform }) {
+function readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, platform, isStopped }) {
   const conversationId = nonEmptyString(member.conversation_id ?? member.conversationId);
   if (!SWARM_ID_RE.test(conversationId)) return null;
   const isHostFile = (filePath) => {
@@ -614,7 +614,7 @@ function readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, p
     const safe = resolveSafeBrainPath(canonicalBrainDir, [conversationId, ".system_generated", "logs", name], "file");
     if (!safe) continue;
     try {
-      return readNativeTranscript(safe.realPath, { secrets, isHostFile });
+      return readNativeTranscript(safe.realPath, { secrets, isHostFile, isStopped });
     } catch {}
   }
   return null;
@@ -975,7 +975,8 @@ export function readNativeSwarmSnapshot({
       const worker = workers.find((w) => w.id === requestedSelected) ?? null;
       if (worker) {
         const [, member] = active.rawMembers.find(([name]) => name === targetName);
-        const transcript = readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, platform });
+        const isStopped = worker.state === "stopped";
+        const transcript = readMemberTranscript(canonicalBrainDir, member, { brainDirs, secrets, platform, isStopped });
         const messages = board.allMessages
           .filter((msg) => msg.agent === targetName || mentionsMember(msg.text, targetName))
           .slice(-MAX_BOARD_MESSAGES);

@@ -23,6 +23,9 @@ const RESULT_STATUS = new Map([
   ["CANCELED", "cancelled"],
 ]);
 const RESULT_TIMES_RE = /^(?:\s*(?:Created|Completed) At:[^\n]*(?:\n|$))+/;
+const TASK_START_RE = /running as a background task with task id: ([^\s"]+\/task-\d+)/;
+const TASK_END_RE = /Task id "([^"\n]+)" finished with result:\n?/g;
+const AFTER_TASK_RE = /\n\[Message\] timestamp=|\n?<\/SYSTEM_MESSAGE>\s*$/;
 
 const states = new Map();
 
@@ -106,13 +109,18 @@ function isTrue(value) {
   return String(value) === "true";
 }
 
+function pathKeyOf(filePath) {
+  const slashed = filePath.replace(/\\/g, "/");
+  return /^\/?[a-z]:\//i.test(slashed) ? slashed.replace(/^\//, "").toLowerCase() : slashed;
+}
+
 function editOf(name, args, isCut, isHostFile) {
   const filePath = textOf(args.Path).trim();
   if (!EDIT_TOOLS.has(name) || !filePath || args.ArtifactMetadata !== undefined || isHostFile(filePath)) return null;
   const patch = [`--- ${filePath}`, `+++ ${filePath}`, ...patchLines(name, args), ""].join("\n");
   return {
     path: filePath,
-    canCreate: name === "write_file" && !isTrue(args.Overwrite),
+    canCreate: name === "write_file" && !isTrue(args.Append),
     patch: truncateUtf8(patch, MAX_DIFF_PREVIEW_BYTES),
     bytes: Buffer.byteLength(patch),
     isCut,
@@ -133,6 +141,7 @@ function callOf(call, isCut, redact, isHostFile) {
       kind: EDIT_TOOLS.has(name) ? "edit" : null,
       locations: filePath ? [{ path: cutText(filePath, MAX_NATIVE_TOOL_BYTES) }] : [],
     },
+    pathKey: filePath && pathKeyOf(filePath),
     rawInput: cutArgs(args),
     edit: editOf(name, args, isCut, isHostFile),
   };
@@ -146,19 +155,29 @@ function resultOf(entry, redact) {
   return {
     status: RESULT_STATUS.get(status) ?? redact(status).toLowerCase(),
     content: cutText(text, MAX_NATIVE_TOOL_BYTES),
-    isCreated: /^\s*Created file\b/.test(content),
+    taskId: status === "RUNNING" ? (TASK_START_RE.exec(content)?.[1] ?? null) : null,
   };
+}
+
+function taskEndsOf(content) {
+  const starts = [...content.matchAll(TASK_END_RE)];
+  return starts.map((start, i) => {
+    const text = content.slice(start.index + start[0].length, starts[i + 1]?.index);
+    const end = text.search(AFTER_TASK_RE);
+    return { taskId: start[1], content: cutText(end === -1 ? text : text.slice(0, end), MAX_NATIVE_TOOL_BYTES) };
+  });
 }
 
 function stepOf(entry, { secrets, isHostFile }) {
   const redact = redactorOf(entry, secrets);
   const ms = Date.parse(entry.created_at);
-  const step = { ms: Number.isFinite(ms) ? ms : null, texts: [], calls: null, result: null };
+  const step = { ms: Number.isFinite(ms) ? ms : null, texts: [], calls: null, result: null, taskEnds: [] };
   const addText = (type, value, more = {}) => {
     const text = textOf(value);
     if (text.trim()) step.texts.push({ type, ...more, data: { text: cutText(redact(text), MAX_NATIVE_TEXT_BYTES) } });
   };
   if (entry.type === "USER_INPUT") addText("message", entry.content, { agent: "user" });
+  if (entry.type === "SYSTEM_MESSAGE") step.taskEnds = taskEndsOf(redact(textOf(entry.content)));
   if (entry.type === "GENERIC") step.result = resultOf(entry, redact);
   if (entry.type === "PLANNER_RESPONSE") {
     addText("thought", entry.thinking);
@@ -239,18 +258,22 @@ function resultsOf(steps, index, step) {
   return results;
 }
 
-function addEdit(diff, files, edit, isCreated) {
-  const key = edit.path.replace(/\\/g, "/").replace(/^\/?[a-z]:\/.*/i, (whole) => whole.replace(/^\//, "").toLowerCase());
-  if (!files.has(key)) files.set(key, { path: edit.path, status: edit.canCreate && isCreated ? "A" : "M" });
+function addEdit(diff, files, { edit, pathKey }, isNew) {
+  if (!files.has(pathKey)) files.set(pathKey, { path: edit.path, status: edit.canCreate && isNew ? "A" : "M" });
   if (diff.bytes < MAX_DIFF_PREVIEW_BYTES) diff.patch += edit.patch;
   diff.bytes += edit.bytes;
   diff.truncated ||= edit.isCut;
 }
 
-export function readNativeTranscript(filePath, { secrets, isHostFile }) {
+export function readNativeTranscript(filePath, { secrets, isHostFile, isStopped }) {
   const { steps, isIncomplete } = readState(filePath, { secrets: [secrets ?? []].flat(), isHostFile });
   const events = [];
   const files = new Map();
+  const namedPaths = new Set();
+  const taskEnds = new Map();
+  for (const { taskEnds: ends, ms, order } of steps.values()) {
+    for (const { taskId, content } of ends) taskEnds.set(taskId, { content, ms, order });
+  }
   const diff = { files: [], stat: "", patch: "", truncated: isIncomplete, bytes: 0, note: NOTE };
   let lastMs = 0;
   for (const [index, step] of steps) {
@@ -263,11 +286,19 @@ export function readNativeTranscript(filePath, { secrets, isHostFile }) {
     step.calls.forEach((call, n) => {
       if (!call) return;
       const toolCallId = `step-${index}-${n}`;
-      add(`${n}-call`, ms, { type: "tool_call", data: { toolCallId, ...call.shown, status: "in_progress", rawInput: call.rawInput } });
+      const isNew = !isIncomplete && !namedPaths.has(call.pathKey);
+      namedPaths.add(call.pathKey);
+      const openStatus = isStopped && !results[n] ? "cancelled" : "in_progress";
+      const addUpdate = (id, atMs, status, content) =>
+        add(`${n}-${id}`, atMs, { type: "tool_update", data: { toolCallId, ...call.shown, status, content } });
+      add(`${n}-call`, ms, { type: "tool_call", data: { toolCallId, ...call.shown, status: openStatus, rawInput: call.rawInput } });
       if (!results[n]) return;
-      const { status, content, isCreated } = results[n].result;
-      add(`${n}-result`, Math.max(ms, results[n].ms ?? ms), { type: "tool_update", data: { toolCallId, ...call.shown, status, content } });
-      if (call.edit && status === "completed") addEdit(diff, files, call.edit, isCreated);
+      const { status, content, taskId } = results[n].result;
+      const resultMs = Math.max(ms, results[n].ms ?? ms);
+      addUpdate("result", resultMs, status, content);
+      const end = taskEnds.get(taskId);
+      if (end?.order > results[n].order) addUpdate("end", Math.max(resultMs, end.ms ?? resultMs), "completed", end.content);
+      if (call.edit && status === "completed") addEdit(diff, files, call, isNew);
     });
   }
   diff.files = [...files.values()];

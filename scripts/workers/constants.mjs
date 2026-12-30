@@ -560,11 +560,11 @@ export function boundSnapshotPayload(payload, maxBytes = MAX_SNAPSHOT_BYTES) {
     return payload;
   }
 
-  if (trimArrayTailToFit(payload, payload.selected, "events", limit)) {
+  if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
     return payload;
   }
 
-  if (trimArrayTailToFit(payload, payload.swarm, "boardMessages", limit)) {
+  if (trimArrayTailToFit(payload, payload.selected, "events", limit)) {
     return payload;
   }
 
