@@ -201,6 +201,15 @@ describe("the feed of a native worker", () => {
     assert.deepEqual([open.data.status, resultOf(selected, open)], ["cancelled", undefined]);
   });
 
+  it("shows no result whose call is older than the newest events", (t) => {
+    const swarm = openSwarm(t);
+    const texts = Array.from({ length: MAX_EVENTS_PER_WORKER }, (_, i) => planner(i + 10, { content: `text ${i}`, second: 5 }));
+    swarm.write([planner(1, { calls: [["view_file", { Path: "/repo/slow.js" }]] }), ...texts, generic(2, "late", { second: 59 })]);
+    const { events } = swarm.read();
+    assert.equal(events.at(-1).data.text, `text ${MAX_EVENTS_PER_WORKER - 1}`);
+    assert.ok(events.every((event) => event.type === "message"));
+  });
+
   it("keeps the newest events", (t) => {
     const swarm = openSwarm(t);
     swarm.write(Array.from({ length: MAX_EVENTS_PER_WORKER + 30 }, (_, i) => planner(i, { content: `text ${i}` })));
@@ -306,6 +315,44 @@ describe("the transcript file of a native worker", () => {
     assert.equal(diff.truncated, true);
   });
 
+  it("reads the last 16 MB again when a file grows past that, and not at every poll", (t) => {
+    const swarm = openSwarm(t);
+    const edit = (step, file) => [planner(step, { calls: [["edit_file", { Path: file, Target: "a", Replacement: "b" }]] }), generic(step + 1, "Made 1 replacement")];
+    swarm.write([...edit(1, "/repo/first.js"), generic(3, "x".repeat(15 * MB))]);
+    assert.equal(swarm.read().diff.truncated, false);
+    swarm.append([generic(4, "x".repeat(2 * MB)), ...edit(5, "/repo/second.js")]);
+    const { diff } = swarm.read();
+    assert.deepEqual([diff.files, diff.truncated], [[{ path: "/repo/second.js", status: "M" }], true]);
+
+    let bytes = 0;
+    const readSync = fs.readSync;
+    t.mock.method(fs, "readSync", (...args) => {
+      const count = readSync(...args);
+      bytes += count;
+      return count;
+    });
+    swarm.append(edit(7, "/repo/third.js"));
+    assert.equal(swarm.read().diff.files.length, 2);
+    assert.ok(bytes < 4096, `${bytes} bytes were read`);
+  });
+
+  it("builds the events again only after a new line or a new state of the worker", (t) => {
+    const swarm = openSwarm(t);
+    swarm.write([planner(1, { calls: [["view_file", { Path: "/repo/a.js" }], ["edit_file", { Path: "/repo/b.js", Target: "a", Replacement: "b" }]] }), generic(3, "Made 1 replacement")]);
+    const first = swarm.read();
+    first.diff.patch = "";
+    const second = swarm.read();
+    assert.equal(second.events[0], first.events[0], "the same object, not a copy");
+    assert.match(second.diff.patch, /\+b/, "a cut of one snapshot is not in the next");
+
+    const members = path.join(swarm.brainDir, "swarm-a", ".system_generated", "swarm", "members.json");
+    fs.writeFileSync(members, fs.readFileSync(members, "utf8").replace("RUNNING", "KILLED"));
+    assert.equal(swarm.read().events[0].data.status, "cancelled");
+    assert.equal(swarm.read({ secrets: ["/repo/a"] }).events[0].data.locations[0].path, "***.js");
+    swarm.append([generic(2, "text of a")]);
+    assert.ok(swarm.read().events.some((event) => event.data.content === "text of a"));
+  });
+
   it("calls no file new when the start of the transcript was not read", (t) => {
     const swarm = openSwarm(t);
     const calls = [["write_file", { Path: "/repo/late.js", Content: "x", Overwrite: true }]];
@@ -375,6 +422,17 @@ describe("the diff of a native worker in the folder of the project", () => {
     assert.doesNotMatch(diff.patch, /@@ -\d|line 3/);
   });
 
+  it("has an edit that ended in the background, once its end tells of success", (t) => {
+    const swarm = openSwarm(t);
+    const calls = ["good", "bad"].map((name) => ["edit_file", { Path: `/repo/${name}.js`, Target: "a", Replacement: name }]);
+    swarm.write([planner(1, { calls }), inBackground(2, 1), inBackground(3, 2)]);
+    assert.deepEqual(swarm.read().diff.files, []);
+    swarm.append([hostMessage(9, endOf(1, "Made 1 replacement in /repo/good.js starting at line 3 (+1/-1 lines)."), endOf(2, "Target not found"))]);
+    const { diff } = swarm.read();
+    assert.deepEqual(diff.files, [{ path: "/repo/good.js", status: "M" }]);
+    assert.match(diff.patch, /\+good/);
+  });
+
   it("is empty, with the note, while no file was edited", (t) => {
     const swarm = openSwarm(t);
     swarm.write([planner(1, { content: "reading" })]);
@@ -441,6 +499,24 @@ describe("the diff of a native worker in a worktree of its own", () => {
     assert.equal(diff.note, undefined);
   });
 
+  it("has no part of a secret that lies across the cut of the patch", (t) => {
+    const { worktree } = openWorktree(t);
+    fs.writeFileSync(path.join(worktree, "one.txt"), `${SECRET.repeat(4800)}\n${"y".repeat(200_000)}\n`);
+    const { diff } = openSwarm(t, { member: { workspace_mode: "share", workspace: worktree } }).read();
+    assert.equal(diff.truncated, true);
+    assert.ok(Buffer.byteLength(diff.patch) <= MAX_DIFF_PREVIEW_BYTES);
+    assert.equal(diff.patch.includes(SECRET.slice(0, 2)), false);
+    assert.match(diff.patch, /\*\*\*\ny|\+y/);
+  });
+
+  it("reads the patch again when the secrets changed", (t) => {
+    const { worktree } = openWorktree(t);
+    fs.writeFileSync(path.join(worktree, "one.txt"), `${SECRET.repeat(6000)}\n`);
+    const swarm = openSwarm(t, { member: { workspace_mode: "share", workspace: worktree } });
+    assert.ok(swarm.read({ secrets: [] }).diff.patch.includes(SECRET));
+    assert.equal(swarm.read().diff.patch.includes(SECRET.slice(0, 2)), false);
+  });
+
   it("starts at HEAD when the two share no commit", (t) => {
     const { repo, worktree } = openWorktree(t);
     git(repo, "checkout", "--orphan", "fresh");
@@ -494,6 +570,44 @@ describe("the snapshot with the transcript of a native worker", () => {
     assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_SNAPSHOT_BYTES);
     assert.equal(snapshot.selected.events.length, 40);
     assert.equal(snapshot.swarm.boardMessages.at(-1).seq, 100);
+  });
+
+  it("has no start of a secret that the host cut in the short transcript", (t) => {
+    for (const length of [1, 4, 7, 12]) {
+      const swarm = openSwarm(t);
+      const part = SECRET.slice(0, length);
+      const cut = planner(1, { truncated_fields: ["content"], content: `text: ${part}`, thinking: `think: ${part}`, calls: [["run_command", { Path: "/repo/as" }], ["edit_file", {}]] });
+      cut.tool_calls[0].args.CommandLine = `"curl: ${part}`;
+      cut.tool_calls[1].args.Edits = `[{"Target":"a","Replacement":"${part}`;
+      fs.writeFileSync(swarm.short, jsonl([cut, generic(2, `printed: ${part}`, { truncated_fields: ["content"] })]));
+      const { events } = swarm.read();
+      const [run, edit] = events.filter((event) => event.type === "tool_call");
+      const texts = events.filter((event) => event.data.text).map((event) => event.data.text);
+      assert.deepEqual(texts, ["think: ***", "text: ***"]);
+      assert.deepEqual(run.data.rawInput, { Path: "/repo/as", CommandLine: "curl: ***" });
+      assert.deepEqual(edit.data.rawInput, { Edits: "[cut by the host]" });
+      assert.equal(events.find((event) => event.type === "tool_update").data.content, "printed: ***");
+    }
+  });
+
+  it("finds a secret in every JSON escape of a cut argument", (t) => {
+    const secret = "k&y/<\u00e9>\"0123456789";
+    const escaped = "k\\u0026y\\/\\u003c\\u00e9>\\\"0123456789";
+    const shown = [
+      [`"a ${escaped} b`, "a *** b"],
+      [`"a ${escaped.slice(0, 5)}`, "a ***"],
+      [`"a ${escaped.slice(0, -4)}`, "a ***"],
+      [`"a C:\\\\u00`, "a C:\\u00"],
+      [`"a \\`, "a "],
+      [`{"deep":"${escaped}`, "[cut by the host]"],
+    ].map(([raw, expected]) => {
+      const swarm = openSwarm(t);
+      const cut = planner(1, { truncated_fields: ["tool_calls"], calls: [["run_command", {}]] });
+      cut.tool_calls[0].args.CommandLine = raw;
+      fs.writeFileSync(swarm.short, jsonl([cut]));
+      return [swarm.read({ secrets: [secret] }).events[0].data.rawInput.CommandLine, expected];
+    });
+    for (const [actual, expected] of shown) assert.equal(actual, expected);
   });
 
   it("stays below its limit with a very large transcript and has the newest events", async (t) => {
