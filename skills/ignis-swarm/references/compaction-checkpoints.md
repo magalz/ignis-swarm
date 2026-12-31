@@ -40,6 +40,7 @@ Run `/compact` (via the slash menu) with:
 ```text
 Preserve: active plan at .ignis-swarm/active/manifest.json, issues=[real epic/issue IDs], baseSha=[real baseSha] vs HEAD for full slice diff, created ADR/BDR paths, and observed coverage summary. Now run Phase 4 Final 3-Lens Audit.
 ```
+When the audit has already started, write instead which round ended, the commit it reviewed, its open findings and the next step, so that round 1 does not start again.
 
 #### Post-Slice / Post-PR Merge
 Run `/compact` (via the slash menu) with:
