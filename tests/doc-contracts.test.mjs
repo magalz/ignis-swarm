@@ -1037,6 +1037,30 @@ test("a fix gets the check of its size, and the swarm and the verifier follow th
   }
 });
 
+test("the final audit ends: one full review, one look at the diff of the fixes, a third only for an open HIGH", () => {
+  const rounds = sectionOf("skills/ignis-review/SKILL.md", "### Rounds of the Final Audit", "\n### ");
+  for (const anchor of [
+    "| **1. Full** |",
+    "| **2. Fixes** |",
+    "| **3. Last** |",
+    "`--base <pre-fix-sha>`",
+    "at least one fix was **Full**",
+    "never again on the whole slice",
+    "only when round 2 leaves a proven `HIGH`",
+    "There is no fourth round",
+    "does not need a `PASS`",
+    "Commit the slice before round 1",
+  ]) {
+    assert.ok(rounds.includes(anchor), `Rounds of the Final Audit must contain: ${anchor}`);
+  }
+  assert.match(rounds, /`MEDIUM` and `LOW` findings of rounds 2 and 3.*report.*backlog/);
+  const swarm = sectionOf("skills/ignis-swarm/SKILL.md", "## Phase 5", "\n## ");
+  assert.match(swarm, /findings from round 1 of Phase 4/);
+  assert.match(swarm, /"Rounds of the Final Audit" in `ignis-review`/);
+  assert.match(readRepoFile("docs", "REFERENCE.md"), /Phase 4 \(3-Lens Final Audit\):.*reviews only the diff of the fixes.*third round only for an open `HIGH`/);
+  assert.doesNotMatch(readRepoFile("skills", "ignis-review", "SKILL.md"), /No size asks for a second Level 2 audit/);
+});
+
 test("a LOW finding that is a real defect is fixed before the slice closes, and never only sent to the backlog", () => {
   const review = readRepoFile("skills", "ignis-review", "SKILL.md");
   assert.match(review, /`LOW` finding is a real defect when/);
