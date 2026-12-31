@@ -10,8 +10,47 @@ const MAX_BLOCKS_PER_TURN = 2;
 const GIT_DEADLINE_MS = 6000;
 const TEST_CALLEE = "(?:it|test|describe|context|suite|specify)";
 
-function checkDecisionIndexes(cwd) {
+const DECISION_PATH = /^diff --git .* "?b\/docs\/([ab]dr)\/([^/]+?)"?$/i;
+const OLD_INDEX_PATH = /^diff --git "?a\/docs\/([ab]dr)\/INDEX\.md"? /i;
+
+function isListed(file, indexText) {
+  const id = file.match(/^(ADR|BDR)-\d+/i)[0];
+  return indexText.includes(file) || new RegExp(`(?<![A-Z0-9-])${id}(?![0-9])`, "i").test(indexText);
+}
+
+function decisionChanges(diffText) {
+  const changes = {
+    adr: { files: new Set(), removedIds: new Set(), unknown: false },
+    bdr: { files: new Set(), removedIds: new Set(), unknown: false },
+  };
+  let index = null;
+  for (const line of diffText.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      const [, kind, name] = line.match(DECISION_PATH) ?? [];
+      const change = changes[kind?.toLowerCase()];
+      change?.files.add(name.toLowerCase());
+      if (name?.includes("\\")) change.unknown = true;
+      index = name?.toLowerCase() === "index.md" ? change : null;
+      const oldKind = line.match(OLD_INDEX_PATH)?.[1].toLowerCase();
+      if (oldKind && changes[oldKind] !== index) changes[oldKind].unknown = true;
+    } else if (index && line.startsWith("-")) {
+      const id = line.match(/^-\W*((?:ADR|BDR)-\d+)/i)?.[1];
+      if (id) index.removedIds.add(id.toLowerCase());
+    } else if (index && line.startsWith("Binary files ")) {
+      index.unknown = true;
+    }
+  }
+  return changes;
+}
+
+function isAffected(file, change) {
+  if (!change || change.unknown) return true;
+  return change.files.has(file.toLowerCase()) || change.removedIds.has(file.match(/^(ADR|BDR)-\d+/i)[0].toLowerCase());
+}
+
+function checkDecisionIndexes(cwd, diffText) {
   const issues = [];
+  const changes = diffText === null ? null : decisionChanges(diffText);
   const pairs = [
     { dir: path.join(cwd, "docs", "adr"), prefix: /^ADR-\d+.*\.md$/i, label: "docs/adr/INDEX.md" },
     { dir: path.join(cwd, "docs", "bdr"), prefix: /^BDR-\d+.*\.md$/i, label: "docs/bdr/INDEX.md" },
@@ -19,7 +58,7 @@ function checkDecisionIndexes(cwd) {
 
   for (const { dir, prefix, label } of pairs) {
     if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir).filter((f) => prefix.test(f));
+    const files = fs.readdirSync(dir).filter((f) => prefix.test(f) && isAffected(f, changes?.[path.basename(dir)]));
     if (files.length === 0) continue;
 
     const indexPath = path.join(dir, "INDEX.md");
@@ -30,11 +69,7 @@ function checkDecisionIndexes(cwd) {
 
     const indexContent = fs.readFileSync(indexPath, "utf8");
     for (const file of files) {
-      const idMatch = file.match(/^(ADR|BDR)-\d+/i);
-      const id = idMatch ? idMatch[0] : file;
-      const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const idBoundaryRe = new RegExp(`(?<![A-Z0-9-])${escapedId}(?![0-9])`, "i");
-      if (!indexContent.includes(file) && !idBoundaryRe.test(indexContent)) {
+      if (!isListed(file, indexContent)) {
         issues.push(`Unindexed decision file: ${file} is not listed in ${label}`);
       }
     }
@@ -61,12 +96,12 @@ function resolveBase(root, env) {
   for (const target of ["@{upstream}", "origin/HEAD"]) {
     const options = { cwd: root, env, encoding: "utf8", timeoutMs: 1000, deadline: GIT_DEADLINE_MS };
     const res = spawnGit(["merge-base", "HEAD", target], options);
-    if (!res.error && res.status === 0) return res.stdout.trim() || "HEAD";
+    if (!res.error && res.status === 0) return { base: res.stdout.trim() || "HEAD", late: false };
     if (res.error) unanswered ??= `git merge-base HEAD ${target}: ${res.error.message}`;
     else if (res.status !== UNKNOWN_REVISION) break;
   }
   if (unanswered) process.stderr.write(`ignis-swarm stop-gate: ${unanswered}\n`);
-  return "HEAD";
+  return { base: "HEAD", late: unanswered !== null };
 }
 
 function scanDiff(diffText) {
@@ -128,12 +163,14 @@ function main() {
 
   const env = gitEnv();
   const top = gitToplevel(cwd, { env, timeoutMs: 1500, deadline: GIT_DEADLINE_MS });
-  const issues = checkDecisionIndexes(top.root ?? cwd);
+  const findings = [];
+  let diffText = null;
   let tooLarge = false;
 
   if (top.root) {
+    const { base, late } = resolveBase(top.root, env);
     const changes = collectChanges(top.root, {
-      base: resolveBase(top.root, env),
+      base,
       unified: 0,
       timeoutMs: 2500,
       deadline: GIT_DEADLINE_MS,
@@ -144,12 +181,14 @@ function main() {
     } else if (changes.error) {
       process.stderr.write(`ignis-swarm stop-gate: ${changes.error.message}\n`);
     } else {
-      issues.push(...scanDiff(changes.diff));
+      if (!late) diffText = changes.diff;
+      findings.push(...scanDiff(changes.diff));
     }
   } else if (top.error) {
     process.stderr.write(`ignis-swarm stop-gate: ${top.error.message}\n`);
   }
 
+  const issues = [...checkDecisionIndexes(top.root ?? cwd, diffText), ...findings];
   const sections = [];
   if (issues.length > 0) {
     sections.push(

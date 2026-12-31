@@ -98,7 +98,7 @@ Skills tell the agent how to do each step. Hooks run each time and check some of
 
 - **Plan.** `/plan` classifies the request, chooses how to run it (`Solo`, `/swarm`, `/boost` or `/teamwork`) and writes the acceptance criteria. For a `/swarm`, it freezes the shared contracts and gives each task its own files.
 - **Build.** Each worker gets a brief and starts with a failing test. A verifier checks each task.
-- **Record.** Each technical decision or business rule gets one file in `docs/adr/` or `docs/bdr/`. A hook stops the turn when one is missing from the index.
+- **Record.** Each technical decision or business rule gets one file in `docs/adr/` or `docs/bdr/`. A hook stops the turn when a new or changed one is missing from the index.
 - **Review.** One reviewer is given only the diff. Another compares the result with the plan, the tests and the decisions. You choose the models and what runs when one fails.
 - **Close.** The plan is archived, and the agent offers a summary to continue from.
 
@@ -202,7 +202,7 @@ The plugin is free (MIT). What you pay depends on where the work runs:
 
 - **[MCP broker](docs/REFERENCE.md#resilient-mcp-broker-ignis-swarm_broker).** Your MCP servers behind four small tools, with automatic reconnection. It keeps long outputs out of the conversation.
 - **[Code intelligence](docs/REFERENCE.md#code-intelligence).** Agents can ask a language server where a function is defined and used. Off by default; the plugin installs nothing.
-- **[Five lifecycle hooks](docs/REFERENCE.md#automatic-lifecycle-hooks-hooksjson).** They keep the reviews on the chain you chose, log file edits and commands, suggest `/compact` in time, and stop a turn that leaves skipped tests or unindexed decisions.
+- **[Five lifecycle hooks](docs/REFERENCE.md#automatic-lifecycle-hooks-hooksjson).** They keep the reviews on the chain you chose, log file edits and commands, suggest `/compact` in time, and stop a turn that leaves skipped tests or new decisions that are not in the index.
 
 ---
 
