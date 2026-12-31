@@ -50,7 +50,8 @@ const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
 const AGY_MESSAGE_MAX_BYTES = 180_000;
 const AGY_PART_BYTES = 175_000;
-const AGY_MAX_PARTS = 3;
+const AGY_LINE_END_BYTES = 10_000;
+const AGY_MAX_MESSAGES = 3;
 const AGY_TECHNICAL_LINE = /^AGY_ERROR: .*$/gm;
 export const SMOKE_BACKENDS = ["claude", "codex", "agy", ...READY_PROVIDER_IDS];
 const MASKED_HELD_CHARS = 8;
@@ -197,7 +198,7 @@ function splitUtf8(text, maxBytes) {
     let end = Math.min(start + maxBytes, bytes.length);
     if (end < bytes.length) {
       const lineEnd = bytes.lastIndexOf(0x0a, end - 1);
-      if (lineEnd >= start) end = lineEnd + 1;
+      if (lineEnd >= end - AGY_LINE_END_BYTES) end = lineEnd + 1;
       else while ((bytes[end] & 0xc0) === 0x80) end -= 1;
     }
     parts.push(bytes.toString("utf8", start, end));
@@ -212,12 +213,7 @@ function agyPromptMessages(prompt, input) {
 
   const parts = splitUtf8(input ?? "", AGY_PART_BYTES);
   const total = parts.length;
-  if (total === 0 || total > AGY_MAX_PARTS) {
-    throw new Error(
-      `the input of ${Buffer.byteLength(input ?? "")} bytes is too large for an agy review, which reads at most ${AGY_MAX_PARTS * AGY_PART_BYTES}; review a smaller change, or use a claude or codex step`
-    );
-  }
-  return parts.map((part, index) => {
+  const messages = parts.map((part, index) => {
     const number = index + 1;
     const note =
       number < total
@@ -225,6 +221,13 @@ function agyPromptMessages(prompt, input) {
         : `This message has the last part, ${number} of ${total}. The parts are one input, cut only for its size. Now do the review of all ${total} parts, as the first message asks.`;
     return formatAgyPromptMessage(index === 0 ? `${prompt}\n\n${note}` : note, part);
   });
+  const fits = total > 0 && total <= AGY_MAX_MESSAGES && messages.every((text) => Buffer.byteLength(text) <= AGY_MESSAGE_MAX_BYTES);
+  if (!fits) {
+    throw new Error(
+      `the review text of ${Buffer.byteLength(whole)} bytes is too large for an agy review: it does not fit in ${AGY_MAX_MESSAGES} messages of ${AGY_MESSAGE_MAX_BYTES} bytes; review a smaller change, or use a claude or codex step`
+    );
+  }
+  return messages;
 }
 
 function formatCodexStdin(prompt, input) {

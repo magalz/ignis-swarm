@@ -16,10 +16,10 @@ scope: [scripts/lib/headless-cli.mjs, skills/ignis-review/SKILL.md, docs/REFEREN
 - The limit of 180 s for a step was too short for large diffs: two of three reviews of that diff by DeepSeek V4.1 Flash High ran out of time. Those that ended took from 169 to 437 s.
 
 ## Decision
-- A message of more than 180,000 bytes is sent in parts of at most 175,000 bytes of input. The rest is room for the prompt and for the text that the host adds. A part ends at the end of a line, or between two characters when a line is longer than a part.
+- A message of more than 180,000 bytes is sent in parts of at most 175,000 bytes of input. The rest is room for the prompt and for the text that the host adds. A part ends at a line end when there is one in its last 10,000 bytes, otherwise between two characters. So long lines do not leave a part half empty.
 - Every part has the headless review marker and its own token around the data (ADR-030). All but the last ask only for a short answer; the last asks for the review.
 - An answer counts only when `agy` gave one successful result for each message. Only the last result has the verdict.
-- At most three parts, 525,000 bytes. Above that the step fails before `agy` starts, with the reason, and the chain goes on.
+- At most three messages, which hold from 505,000 to 525,000 bytes of input. When the review text does not fit, the step fails before `agy` starts, with the reason, and the chain goes on.
 - A review step may last 600 s by default. A `claude` acceptance step still gets the limits of its checks on top.
 
 ## Rejected

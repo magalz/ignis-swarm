@@ -773,15 +773,15 @@ messages.forEach((_, i) => {
     return { token, data };
   }
 
-  const askAgy = (dir, stub, input) =>
+  const askAgy = (dir, stub, input, prompt = "Review.") =>
     withEnv({ IGNIS_AGY_CMD: stub }, () =>
-      invokeBackend("agy", "Review.", "gemini-4-neon-high", null, { cwd: dir, input, timeoutMs: 15_000 })
+      invokeBackend("agy", prompt, "gemini-4-neon-high", null, { cwd: dir, input, timeoutMs: 15_000 })
     );
 
   for (const [label, line] of [
     ["ASCII lines", `+${"a".repeat(80)}\n`],
     ["lines of accents and emoji", `+${"é😀".repeat(20)}\n`],
-    ["one line without an end", "é😀a"],
+    ["one line without an end", "é😀"],
   ]) {
     it(`a diff above the message limit of agy reaches the reviewer whole, in several messages: ${label}`, () => {
       withTempDir((dir) => {
@@ -793,12 +793,15 @@ messages.forEach((_, i) => {
         assert.equal(messages.length, 3);
         for (const message of messages) {
           assert.ok(message.startsWith(`${HEADLESS_REVIEW_MARKER}\n`));
-          assert.ok(Buffer.byteLength(message) < AGY_CUT_BYTES - 4_000, `${Buffer.byteLength(message)} bytes`);
+          assert.ok(Buffer.byteLength(message) <= AGY_CUT_BYTES - 12_000, `${Buffer.byteLength(message)} bytes`);
         }
         const parts = messages.map(dataOf);
         assert.equal(parts.map(({ data }) => data).join(""), input);
         assert.equal(new Set(parts.map(({ token }) => token)).size, 3);
         assert.ok(messages[0].startsWith(`${HEADLESS_REVIEW_MARKER}\nReview.\n\n`));
+        assert.deepEqual(messages.map((message) => /Do not review yet/.test(message)), [true, true, false]);
+        assert.deepEqual(messages.map((message) => /Now do the review of all 3 parts/.test(message)), [false, false, true]);
+        if (line.endsWith("\n")) assert.ok(parts.every(({ data }) => data.endsWith("\n")));
       });
     });
   }
@@ -813,15 +816,30 @@ messages.forEach((_, i) => {
     });
   });
 
-  it("input that no agy review can read whole fails before agy starts", () => {
+  it("long lines do not leave the parts half empty", () => {
     withTempDir((dir) => {
       const { stub, seen } = createTurnStub(dir);
-      const res = askAgy(dir, stub, "a".repeat(700_000));
-      assert.equal(res.parsedAgyResult.ok, false);
-      assert.match(res.error.message, /input of 700000 bytes is too large for an agy review/);
-      assert.equal(seen(), null);
+      const input = `${"a".repeat(120_000)}\n`.repeat(4);
+      assert.equal(askAgy(dir, stub, input).parsedAgyResult.ok, true);
+      assert.equal(seen().map((message) => dataOf(message).data).join(""), input);
     });
   });
+
+  for (const [label, prompt, input] of [
+    ["the input needs a fourth message", "Review.", "a".repeat(700_000)],
+    ["the prompt leaves no room for a part", "P".repeat(20_000), "a".repeat(175_000)],
+    ["the prompt alone is too long", "P".repeat(200_000), ""],
+  ]) {
+    it(`fails before agy starts when ${label}`, () => {
+      withTempDir((dir) => {
+        const { stub, seen } = createTurnStub(dir);
+        const res = askAgy(dir, stub, input, prompt);
+        assert.equal(res.parsedAgyResult.ok, false);
+        assert.match(res.error.message, /is too large for an agy review: it does not fit in 3 messages/);
+        assert.equal(seen(), null);
+      });
+    });
+  }
 
   for (const [label, answerOf, error] of [
     ["a part has no answer", "(i) => i === 1 ? null : { status: 'SUCCESS', response: 'Status: PASS' }", /agy answered 2 of 3 messages/],
