@@ -55,11 +55,12 @@ Run **once** after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non
   2. Keep it outside the repository, or in `.ignis-swarm/active/` after `prepare`. Git must not track it.
   3. Add `--checks <file>` to every Reviewer B command, including resumed and repeated runs. A relative path is read from `--cwd`. Use the file of that repository when there are several. Hook messages show `--checks <checks-file>` as a placeholder: put the file there, or remove the option when there is no checks file.
   4. Each check runs the code under review with the user's rights. List only commands that leave the working tree unchanged, or the review is aborted.
-  5. Make the host's command time limit longer than the step limit: 180 s plus all check limits for a `claude` step, for every chain step that may run.
+  5. Make the host's command time limit longer than the step limit, for every chain step that may run: 600 s, plus all check limits for a `claude` step.
   6. Read `checks` in the result (`name`, `exitCode`, `timedOut`, `durationMs`). A check without an exit code (`exitCode: null`) did not finish, so it proves nothing. A failed check does not change the verdict by itself.
 
   Without `--checks`, the Claude reviewer cannot run tests and says so.
 - **Steps on a worker provider** (`deepseek`, `openrouter`, `opencode`, `commandcode`, `anthropic`): the runner runs them itself, in `/swarm` too, with the user's own key. They never become swarm workers. When the key is missing or refused, or the step fails in another way, the runner goes on to the next step; `attempts` has the reason. `--backend <provider id>` runs only such a step; without `--model <id>`, the chain must have exactly one step of that provider.
+- **Large input:** an `agy` or worker provider step gets a large diff in up to three messages. A diff that does not fit, from about 500,000 bytes, fails with `too large for an agy review`, and the chain goes on. When no other step is left, the review is `BLOCKED`: review a smaller change, or use a `claude` or `codex` step.
 - **Hybrid `/swarm` execution (`--execution-context swarm`):**
   1. Run the runner with `--execution-context swarm`. External CLI steps (`claude`, `codex`) and steps on a worker provider execute headlessly inside the runner.
   2. When the chain reaches one or more consecutive `agy` steps, the runner stops before invoking `agy` headlessly, records a `swarm_handoff` state with `allowedSwarmModels`, and returns JSON with `swarmHandoff: true`, `swarmSteps` (ordered `{ provider: "agy", model: "<slug>" }` steps), and `nextResumeIndex`.

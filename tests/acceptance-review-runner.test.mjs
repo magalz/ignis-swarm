@@ -1692,8 +1692,8 @@ describe("acceptance-review runner: --checks", () => {
   });
 
   for (const [label, withChecks, extra, expected] of [
-    ["checks of 5 s and 7 s add 12 s to the claude step only", true, [], [192_000, 180_000]],
-    ["no checks leave the default for both steps", false, [], [180_000, 180_000]],
+    ["checks of 5 s and 7 s add 12 s to the claude step only", true, [], [612_000, 600_000]],
+    ["no checks leave the default for both steps", false, [], [600_000, 600_000]],
     ["--timeout-ms is used as it is", true, ["--timeout-ms", "170000"], [170_000, 170_000]],
   ]) {
     it(`time limit of a step: ${label}`, async (t) => {
