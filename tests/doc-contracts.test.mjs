@@ -1037,12 +1037,42 @@ test("a fix gets the check of its size, and the swarm and the verifier follow th
   }
 });
 
-test("a LOW finding that is a real defect is fixed before the slice closes, and never only sent to the backlog", () => {
+test("the final audit ends: one full review, one look at the diff of the fixes, a third only for a HIGH of the second", () => {
+  const rounds = sectionOf("skills/ignis-review/SKILL.md", "### Rounds of the Final Audit", "\n### ");
+  for (const rule of [
+    /^\| \*\*1\. Full\*\* \| Always \| Both reviewers, on the whole slice \(`--base <base-sha>`\) \|$/m,
+    /^\| \*\*2\. Fixes\*\* \| Only when at least one fix was \*\*Full\*\* .*\| `@blind-edge-hunter` only, on the fixes: `--base <pre-fix-sha>`, the commit that holds the slice as round 1 reviewed it \|$/m,
+    /^\| \*\*3\. Last\*\* \| Only when round 2 reports a proven `HIGH` \| `@blind-edge-hunter` only, on the fix of that `HIGH`: `--base` is the `HEAD` that round 2 reviewed \|$/m,
+    /does not need a `PASS` to end/,
+    /committed before its first fix/,
+    /Never amend, squash or rebase a reviewed commit/,
+    /Outside `\/swarm`, commit only when the user asked for commits or agrees/,
+    /each one has its own `<pre-fix-sha>`/,
+    /run no review on the whole slice again/,
+    /`@acceptance-auditor` runs in round 1 only/,
+    /After round 2, fix only a proven `HIGH`/,
+    /`MEDIUM` and `LOW` findings of rounds 2 and 3 go to the report and to the backlog, unfixed/,
+    /There is no fourth round\. When round 3 reports a proven `HIGH`, stop and ask the user/,
+  ]) {
+    assert.match(rounds, rule);
+  }
+  const review = readRepoFile("skills", "ignis-review", "SKILL.md");
+  assert.match(review, /scope in the brief starts at the `base` of the result, which in round 2 is `<pre-fix-sha>`/);
+  assert.match(review, /inspect only `<base>\.\.\.HEAD`, where `<base>` is the `base` of the runner's result/);
+  assert.doesNotMatch(review, /`<base-sha>\.\.\.HEAD`|No size asks for a second Level 2 audit/);
+  assert.match(sectionOf("skills/ignis-swarm/SKILL.md", "## Phase 4", "\n## "), /Commit the whole slice first/);
+  const closure = sectionOf("skills/ignis-swarm/SKILL.md", "## Phase 5", "\n## ");
+  assert.match(closure, /From round 1 of Phase 4, fix .*"Rounds of the Final Audit" in `ignis-review`: at most one look at the diff of the fixes/);
+  assert.match(closure, /Never review the whole slice again to get a `PASS`/);
+  assert.match(readRepoFile("docs", "REFERENCE.md"), /Phase 4 \(3-Lens Final Audit\):.*reviews only the diff of the fixes.*third round only for an open `HIGH`/);
+});
+
+test("a LOW finding of the first review that is a real defect is fixed before the slice closes, and never only sent to the backlog", () => {
   const review = readRepoFile("skills", "ignis-review", "SKILL.md");
   assert.match(review, /`LOW` finding is a real defect when/);
   assert.doesNotMatch(review, /unfixed findings — `LOW`, or any finding the user defers/);
   assert.match(sectionOf("skills/ignis-swarm/SKILL.md", "## Phase 5", "\n## "), /every `LOW` that is a real defect/);
-  assert.match(readRepoFile("docs", "REFERENCE.md"), /Phase 5 \(Closure\):\*\* Fixes proven `HIGH`\/`MEDIUM` findings and every `LOW` that is a real defect/);
+  assert.match(readRepoFile("docs", "REFERENCE.md"), /Phase 5 \(Closure\):\*\* Fixes proven `HIGH`\/`MEDIUM` findings and every `LOW` that is a real defect from the first review/);
   assert.match(readRepoFile("agents", "blind-edge-hunter.md"), /\[SEVERITY: HIGH\|MEDIUM\|LOW\]/);
 });
 

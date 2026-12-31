@@ -11,7 +11,7 @@ Ask the user to run a clean `/compact` at every natural phase boundary:
    - **Optional effort tip (prose only, when contracts & briefs are pre-baked):** offer `/effort medium` (CLI) or Balanced / `medium` (App) next to this `/compact` step: changing effort in the middle of a conversation discards the prompt cache, and a `/compact` rebuilds the context anyway.
    - **Step 2 (Mode Launch):** launch the chosen execution mode with the payload defined in [mode-adaptation.md](../../ignis-plan/references/mode-adaptation.md#mode-specific-launch-payloads) ("Mode-Specific Launch Payloads"), the only place that defines them.
 2. **Pre-Phase 4:** Right after all coding waves and `@doc-auditor` (Phase 3) complete, before running the Phase 4 Final 3-Lens Audit.
-3. **Post-Slice / Post-PR Merge:** Right after Phase 4 Final Audit passes, `.ignis-swarm/active/` is archived, and the slice is closed/merged, before starting the next slice.
+3. **Post-Slice / Post-PR Merge:** Right after the Phase 4 Final Audit ends, `.ignis-swarm/active/` is archived, and the slice is closed/merged, before starting the next slice.
 
 ## 2. Deterministic Watcher & Active Threshold Checkpoints
 - **Deterministic `PostInvocation` watcher (`hooks/compaction-watch.mjs`):** On interactive sessions, counts transcript bytes since the last `CHECKPOINT` line; once that passes `compaction.transcriptThresholdKb` in `onboarding.json` (default 550 KB), it injects a `[ignis-swarm][Compaction Checkpoint]` message asking you to pause and have the user compact, then stays quiet until the transcript has grown another 150 KB.
@@ -40,6 +40,7 @@ Run `/compact` (via the slash menu) with:
 ```text
 Preserve: active plan at .ignis-swarm/active/manifest.json, issues=[real epic/issue IDs], baseSha=[real baseSha] vs HEAD for full slice diff, created ADR/BDR paths, and observed coverage summary. Now run Phase 4 Final 3-Lens Audit.
 ```
+When the audit has already started, write instead which round ended, the commit it reviewed, its open findings and the next step, so that round 1 does not start again.
 
 #### Post-Slice / Post-PR Merge
 Run `/compact` (via the slash menu) with:
