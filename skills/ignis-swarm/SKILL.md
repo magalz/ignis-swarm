@@ -55,12 +55,12 @@ Spawn the final audit per `ignis-review` Level 2, routing **both** reviewers thr
 2. **`@acceptance-auditor`** — run via `scripts/run-acceptance-review.mjs --base <base-sha> --backend auto --execution-context swarm --json` (plus `--checks <file>` when the chain may run a `claude` step, as `ignis-review` says; and any authorized `swarm` handoff worker) with full read-only access to the plan, `status --json` `trackers` (none when `trackerSource` is `"refused"`), and `docs/{adr,bdr}/`. Abort and report `BLOCKED` if `mutatedWorkingTree: true`.
 
 ## Phase 5: Closure & Hard Compaction Checkpoint
-1. Fix any proven `HIGH`/`MEDIUM` findings from Phase 4, and every `LOW` that is a real defect, and check each fix by "Size of a Fix" in `ignis-review`.
+1. Fix any proven `HIGH`/`MEDIUM` findings from round 1 of Phase 4, and every `LOW` that is a real defect, and check each fix by "Size of a Fix" in `ignis-review`. Then follow "Rounds of the Final Audit" in `ignis-review`: at most one look at the diff of the fixes, and a third round only for an open `HIGH`. Never review the whole slice again to get a `PASS`.
 2. Send worker follow-ups to the backlog. When `backlog.destination` is `local`, run `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title "<title>" --source swarm --cwd "<main-checkout>"`. For a tracker, create one batch after the user confirms, naming `backlog.tracker`, the tracker kind and its `ref`, as `skills/ignis-audit-docs/references/tracker-profiles.md` describes. Unfixed Phase 4 findings go to the backlog once, as `ignis-review` says (`--source review`). Only the coordinator writes the backlog, because a worktree's `.ignis-swarm/` is deleted with it.
 3. If `.ignis-swarm/active/manifest.json` exists, archive the active plan from the main checkout:
    `node "<plugin-root>/scripts/ignis-workspace.mjs" archive --reason completed --cwd "<main-checkout>"`
    (`--cwd` **must** target the main checkout, never a worker's linked worktree, because `.ignis-swarm/` is git-ignored and lives only in the main checkout.)
-4. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict).
+4. Present a concise **Audit Summary** (waves completed, issues closed, ADRs/BDRs created, observed coverage by module, Phase 4 verdict of each round, findings left unfixed).
 5. Tell the user to run `/compact` manually via the slash menu, and emit a complete, pre-filled `Preserve: ...` payload reflecting the real closed-slice state (never `<placeholder>` text).
 
 ## Unified Mission Control & Opt-In ACP Workers

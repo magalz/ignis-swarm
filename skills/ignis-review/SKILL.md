@@ -27,13 +27,29 @@ A fix gets the check of its size, not a whole new cycle. This applies to correct
 - Judge by what the diff touches, not by its number of lines: `<` changed to `<=` is code. In doubt, take the larger size.
 - A lint, compiler or build directive in a comment, an instruction file that an agent reads, a document that a test checks, and indentation in a language where it has meaning are not **Text only**.
 - In `/swarm`, the coordinator writes no production code: when the worker that owns the file has ended, start a new one for a **Small** or **Full** fix. In the other modes, the session that wrote the code makes the fix.
-- No size asks for a second Level 2 audit.
+- After Level 2, [Rounds of the Final Audit](#rounds-of-the-final-audit) says whether the fixes get one more review.
 - When a fix that is not **Text only** came after the last complete test run, run the whole test suite once before the slice closes.
 
 ---
 
 ## Level 2: Slice-End 3-Lens Final Audit
-Run **once** after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non-overlapping lenses across 2 isolated reviewers — **Reviewer A (`@blind-edge-hunter`)** and **Reviewer B (`@acceptance-auditor`)** — both routed through `reviewRouting.fallbackChain` in `~/.ignis-broker/onboarding.json` (default: `agy/gemini-4-neon-high` (Gemini Neon High), configurable via `/ignis-onboarding`, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High).
+Run it on the whole slice **once**, after all waves and `@doc-auditor` (Phase 3) finish. Combines 3 non-overlapping lenses across 2 isolated reviewers — **Reviewer A (`@blind-edge-hunter`)** and **Reviewer B (`@acceptance-auditor`)** — both routed through `reviewRouting.fallbackChain` in `~/.ignis-broker/onboarding.json` (default: `agy/gemini-4-neon-high` (Gemini Neon High), configurable via `/ignis-onboarding`, e.g. `agy/claude-opus-5-5-medium` → `agy/gemini-4-neon-high` or external CLI → internal Claude → Gemini Neon High).
+
+### Rounds of the Final Audit
+A reviewer that gets the whole slice again always finds something rarer, so the audit does not need a `PASS` to end. It ends by this table:
+
+| Round | When | Who and what |
+| :--- | :--- | :--- |
+| **1. Full** | Always | Both reviewers, on the whole slice (`--base <base-sha>`) |
+| **2. Fixes** | Only when at least one fix was **Full** ([Size of a Fix](#size-of-a-fix)) | `@blind-edge-hunter` only, on the fixes: `--base <pre-fix-sha>`, the `HEAD` that round 1 reviewed |
+| **3. Last** | Only when round 2 leaves a proven `HIGH` | `@blind-edge-hunter` only, on the fix of that `HIGH`: `--base` is the `HEAD` that round 2 reviewed |
+
+- Commit the slice before round 1, and the checked fixes before rounds 2 and 3. Without these commits the fixes cannot be separated: skip rounds 2 and 3, close the fixes with their own checks, and say so in the report.
+- After round 1, run no review on the whole slice again, also not to get a `PASS`. `@acceptance-auditor` runs in round 1 only: `@verifier` checks the fix of its finding against the criterion that failed.
+- A run without a verdict (`BLOCKED`, a step that failed) is not a round: go on as "Phase 4 Review Routing" says.
+- After round 1, fix the `HIGH` and `MEDIUM` findings that are proven and every `LOW` that is a real defect. After rounds 2 and 3, fix only a proven `HIGH`. The `MEDIUM` and `LOW` findings of rounds 2 and 3 go to the report and to the backlog, unfixed.
+- There is no fourth round. When a proven `HIGH` is still open after round 3, stop and ask the user.
+- Report the verdict of each round as it was. Never write `PASS` for a round that ended with `ISSUES`.
 
 ### Phase 4 Review Routing (Applies to BOTH `@blind-edge-hunter` and `@acceptance-auditor`)
 - **Reviewer models:** Phase 4 and Phase 0 reviews accept Gemini Neon or Carbon, or another family (such as Claude or Codex/GPT). Every other Gemini model is refused (Hydrogen and Helium included), and so are the bare aliases `pro` and `flash`. Never pass `Model: "pro"`, `model: pro` or another refused model to a reviewer, through `invoke_subagent`, `swarm`, or the runners. `PreToolUse` (`hooks/subagent-gate.mjs`) blocks un-routed `invoke_subagent` calls for `blind-edge-hunter` and `acceptance-auditor` and rejects refused models.
@@ -88,6 +104,6 @@ Runs via `scripts/run-acceptance-review.mjs` (or its authorized swarm handoff wo
   4. If UI/web files changed, run `/browser` verification on the live flow.
   5. In **Critical Mode** (auth, concurrency, persistence/billing), run incremental mutation testing on the diff (`ignis-tdd-bdd`).
 
-A `LOW` finding is a real defect when it names a concrete input or state that gives a wrong result, or that breaks a rule of the project. The coordinator has it fixed before the slice closes, by [Size of a Fix](#size-of-a-fix). A fix that changes behavior starts with a failing test. A `PASS` verdict does not change this. When the fix needs a decision of the user or work outside the slice, ask the user.
+In round 1, a `LOW` finding is a real defect when it names a concrete input or state that gives a wrong result, or that breaks a rule of the project. The coordinator has it fixed before the slice closes, by [Size of a Fix](#size-of-a-fix). A fix that changes behavior starts with a failing test. A `PASS` verdict does not change this. When the fix needs a decision of the user or work outside the slice, ask the user.
 
 The coordinator sends the other findings that stay unfixed (style, ideas, risks without a concrete case, and any finding the user defers) to the backlog: `node "<plugin-root>/scripts/ignis-project.mjs" backlog add --title <t> --source review --cwd "<main checkout>"` for a local destination, or the confirmed batch from `skills/ignis-audit-docs/references/tracker-profiles.md` for a tracker destination.
