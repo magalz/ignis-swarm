@@ -26,7 +26,7 @@ import { MODEL_ID_RE, READY_PROVIDER_IDS } from "../workers/providers/index.mjs"
 import { openReviewGateway } from "../workers/review-gateway.mjs";
 import { redactCliOutput } from "../workers/review-runs.mjs";
 
-export const DEFAULT_TIMEOUT_MS = 180_000;
+export const DEFAULT_TIMEOUT_MS = 600_000;
 export const DEFAULT_SMOKE_TIMEOUT_MS = 45_000;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 export const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
@@ -48,6 +48,9 @@ const NO_VERDICT_READ_CHARS = 65_536;
 const CANCELLED_CHAIN_REASON = "cancelled from Ignis Workers UI";
 const POST_KILL_CLOSE_GRACE_MS = 250;
 const CLAUDE_ACCEPTANCE_TOOLS = ["Read", "Grep", "Glob"];
+const AGY_MESSAGE_MAX_BYTES = 180_000;
+const AGY_PART_BYTES = 175_000;
+const AGY_MAX_PARTS = 3;
 const AGY_TECHNICAL_LINE = /^AGY_ERROR: .*$/gm;
 export const SMOKE_BACKENDS = ["claude", "codex", "agy", ...READY_PROVIDER_IDS];
 const MASKED_HELD_CHARS = 8;
@@ -187,16 +190,55 @@ export function formatAgyPromptMessage(prompt, input) {
   return `${HEADLESS_REVIEW_MARKER}\n${joinPromptAndInput(prompt, input)}`;
 }
 
+function splitUtf8(text, maxBytes) {
+  const bytes = Buffer.from(text, "utf8");
+  const parts = [];
+  for (let start = 0; start < bytes.length; ) {
+    let end = Math.min(start + maxBytes, bytes.length);
+    if (end < bytes.length) {
+      const lineEnd = bytes.lastIndexOf(0x0a, end - 1);
+      if (lineEnd >= start) end = lineEnd + 1;
+      else while ((bytes[end] & 0xc0) === 0x80) end -= 1;
+    }
+    parts.push(bytes.toString("utf8", start, end));
+    start = end;
+  }
+  return parts;
+}
+
+function agyPromptMessages(prompt, input) {
+  const whole = formatAgyPromptMessage(prompt, input);
+  if (Buffer.byteLength(whole) <= AGY_MESSAGE_MAX_BYTES) return [whole];
+
+  const parts = splitUtf8(input ?? "", AGY_PART_BYTES);
+  const total = parts.length;
+  if (total === 0 || total > AGY_MAX_PARTS) {
+    throw new Error(
+      `the input of ${Buffer.byteLength(input ?? "")} bytes is too large for an agy review, which reads at most ${AGY_MAX_PARTS * AGY_PART_BYTES}; review a smaller change, or use a claude or codex step`
+    );
+  }
+  return parts.map((part, index) => {
+    const number = index + 1;
+    const note =
+      number < total
+        ? `This message has part ${number} of ${total} of the input. Do not review yet, use no tools and write no Status line. Answer only: RECEIVED.`
+        : `This message has the last part, ${number} of ${total}. The parts are one input, cut only for its size. Now do the review of all ${total} parts, as the first message asks.`;
+    return formatAgyPromptMessage(index === 0 ? `${prompt}\n\n${note}` : note, part);
+  });
+}
+
 function formatCodexStdin(prompt, input) {
   const promptPrefix = `${prompt}\n\n`;
   const data = input?.startsWith(promptPrefix) ? input.slice(promptPrefix.length) : input;
   return joinPromptAndInput(prompt, data);
 }
 
-function createAgyStreamParser() {
+function createAgyStreamParser(messageCount = 1) {
   let hasNonWhitespace = false;
   let remainder = "";
   let lastResult = null;
+  let failedResult = null;
+  let resultCount = 0;
 
   function processLine(rawLine) {
     const line = rawLine.trim();
@@ -211,6 +253,8 @@ function createAgyStreamParser() {
     }
     if (isPlainObject(parsed) && parsed.event === "result" && isPlainObject(parsed.result)) {
       lastResult = parsed.result;
+      resultCount += 1;
+      if (messageCount > 1 && lastResult.status !== "SUCCESS") failedResult ??= lastResult;
     }
   }
 
@@ -235,6 +279,11 @@ function createAgyStreamParser() {
       if (!lastResult) {
         return { ok: false, error: "agy stream-json output contained no result event" };
       }
+      if (failedResult) {
+        lastResult = failedResult;
+      } else if (resultCount < messageCount) {
+        return { ok: false, error: `agy answered ${resultCount} of ${messageCount} messages, so a part of the input was not read` };
+      }
       if (lastResult.status === "SUCCESS" && typeof lastResult.response === "string") {
         return {
           ok: true,
@@ -253,11 +302,11 @@ function createAgyStreamParser() {
   };
 }
 
-export function parseAgyStreamResult(stdout) {
+export function parseAgyStreamResult(stdout, messageCount = 1) {
   if (typeof stdout !== "string" || stdout.trim() === "") {
     return { ok: false, error: "agy stream-json output was empty" };
   }
-  const parser = createAgyStreamParser();
+  const parser = createAgyStreamParser(messageCount);
   parser.push(stdout);
   return parser.finish();
 }
@@ -613,6 +662,7 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
   const isAcceptance = mode === "acceptance";
 
   if (backend === "agy") {
+    const messages = agyPromptMessages(prompt, invokeOptions?.input);
     const settingsDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-agy-settings-"));
     cleanupDirs.push(settingsDir);
     const settingsPath = path.join(settingsDir, "agy-settings.json");
@@ -625,10 +675,7 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
       isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), "ignis-agy-cwd-"));
       cleanupDirs.push(isolatedDir);
     }
-    const stdinPayload = jsonLine({
-      event: "user",
-      message: { content: formatAgyPromptMessage(prompt, invokeOptions?.input) },
-    });
+    const stdinPayload = messages.map((content) => jsonLine({ event: "user", message: { content } })).join("");
     return {
       cmd,
       args: buildAgyArgs(model, settingsPath, { sandbox: isAcceptance }),
@@ -637,6 +684,7 @@ function prepareBackendInvocation(backend, cmd, prompt, model, effort, invokeOpt
         cwd: isAcceptance ? invokeOptions?.cwd : isolatedDir,
         input: stdinPayload,
       },
+      messageCount: messages.length,
     };
   }
 
@@ -725,7 +773,7 @@ export function invokeBackend(backend, prompt, model, effort, invokeOptions) {
     if (backend === "agy") {
       return {
         ...res,
-        parsedAgyResult: parseAgyStreamResult(res.stdout),
+        parsedAgyResult: parseAgyStreamResult(res.stdout, prepared.messageCount),
       };
     }
     return withReviewTools(res, prepared.reportPath);
@@ -854,7 +902,7 @@ async function runBackendAsync(backend, prompt, model, effort, invokeOptions) {
     );
     if (backend === "agy") {
       const userOnChunk = invokeOptions?.onChunk;
-      const agyParser = createAgyStreamParser();
+      const agyParser = createAgyStreamParser(prepared.messageCount);
       const res = await invokeCliAsync(prepared.cmd, prepared.args, {
         ...prepared.cliOptions,
         onChunk(stream, text) {
