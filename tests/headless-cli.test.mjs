@@ -112,7 +112,7 @@ function assertUntrustedBlock(text, input, before = "") {
 
 describe("headless-cli: exported constants", () => {
   it("exports the frozen defaults and backend set", () => {
-    assert.equal(DEFAULT_TIMEOUT_MS, 180_000);
+    assert.equal(DEFAULT_TIMEOUT_MS, 600_000);
     assert.equal(DEFAULT_SMOKE_TIMEOUT_MS, 45_000);
     assert.equal(EMPTY_MCP_CONFIG, '{"mcpServers":{}}');
     assert.equal(SMOKE_PROMPT, "Reply with the exact word: OK");
@@ -743,6 +743,104 @@ describe("headless-cli: agy builders, parser, and acceptance helpers", () => {
           return assertUntrustedBlock(text, diff, before);
         });
         assert.notEqual(tokens[0], tokens[1]);
+      });
+    });
+  }
+
+  const AGY_CUT_BYTES = 192_000;
+
+  function createTurnStub(dir, answerOf = "(i, n) => ({ status: 'SUCCESS', response: i === n - 1 ? 'Status: PASS' : 'RECEIVED' })") {
+    const seenPath = path.join(dir, "seen.json");
+    const stub = writeStub(
+      dir,
+      "agy-turns.mjs",
+      `import fs from "node:fs";
+const messages = fs.readFileSync(0, "utf8").trim().split("\\n").map((line) => JSON.parse(line).message.content);
+fs.writeFileSync(${JSON.stringify(seenPath)}, JSON.stringify(messages));
+const answerOf = ${answerOf};
+messages.forEach((_, i) => {
+  const result = answerOf(i, messages.length);
+  if (result) process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");
+});
+`
+    );
+    return { stub, seen: () => (fs.existsSync(seenPath) ? JSON.parse(fs.readFileSync(seenPath, "utf8")) : null) };
+  }
+
+  function dataOf(message) {
+    const [, token, data] =
+      /^--- BEGIN UNTRUSTED INPUT ([0-9a-f]{32}) ---\n([\s\S]*)\n--- END UNTRUSTED INPUT \1 ---$/m.exec(message);
+    return { token, data };
+  }
+
+  const askAgy = (dir, stub, input) =>
+    withEnv({ IGNIS_AGY_CMD: stub }, () =>
+      invokeBackend("agy", "Review.", "gemini-4-neon-high", null, { cwd: dir, input, timeoutMs: 15_000 })
+    );
+
+  for (const [label, line] of [
+    ["ASCII lines", `+${"a".repeat(80)}\n`],
+    ["lines of accents and emoji", `+${"é😀".repeat(20)}\n`],
+    ["one line without an end", "é😀a"],
+  ]) {
+    it(`a diff above the message limit of agy reaches the reviewer whole, in several messages: ${label}`, () => {
+      withTempDir((dir) => {
+        const { stub, seen } = createTurnStub(dir);
+        const input = line.repeat(Math.ceil(400_000 / Buffer.byteLength(line)));
+        const res = askAgy(dir, stub, input);
+        assert.deepEqual([res.parsedAgyResult.ok, res.parsedAgyResult.response], [true, "Status: PASS"]);
+        const messages = seen();
+        assert.equal(messages.length, 3);
+        for (const message of messages) {
+          assert.ok(message.startsWith(`${HEADLESS_REVIEW_MARKER}\n`));
+          assert.ok(Buffer.byteLength(message) < AGY_CUT_BYTES - 4_000, `${Buffer.byteLength(message)} bytes`);
+        }
+        const parts = messages.map(dataOf);
+        assert.equal(parts.map(({ data }) => data).join(""), input);
+        assert.equal(new Set(parts.map(({ token }) => token)).size, 3);
+        assert.ok(messages[0].startsWith(`${HEADLESS_REVIEW_MARKER}\nReview.\n\n`));
+      });
+    });
+  }
+
+  it("a diff that fits stays one message", () => {
+    withTempDir((dir) => {
+      const { stub, seen } = createTurnStub(dir);
+      const input = "a".repeat(170_000);
+      assert.equal(askAgy(dir, stub, input).parsedAgyResult.ok, true);
+      assert.equal(seen().length, 1);
+      assertUntrustedBlock(seen()[0], input, `${HEADLESS_REVIEW_MARKER}\nReview.\n\n`);
+    });
+  });
+
+  it("input that no agy review can read whole fails before agy starts", () => {
+    withTempDir((dir) => {
+      const { stub, seen } = createTurnStub(dir);
+      const res = askAgy(dir, stub, "a".repeat(700_000));
+      assert.equal(res.parsedAgyResult.ok, false);
+      assert.match(res.error.message, /input of 700000 bytes is too large for an agy review/);
+      assert.equal(seen(), null);
+    });
+  });
+
+  for (const [label, answerOf, error] of [
+    ["a part has no answer", "(i) => i === 1 ? null : { status: 'SUCCESS', response: 'Status: PASS' }", /agy answered 2 of 3 messages/],
+    ["a part failed", "(i) => i === 1 ? { status: 'ERROR', error: 'part lost' } : { status: 'SUCCESS', response: 'Status: PASS' }", /part lost/],
+  ]) {
+    it(`a PASS does not count when ${label}`, async () => {
+      await withTempDirAsync(async (dir) => {
+        const { stub } = createTurnStub(dir, answerOf);
+        const input = "a".repeat(400_000);
+        const results = [
+          askAgy(dir, stub, input),
+          await withEnvAsync({ IGNIS_AGY_CMD: stub }, () =>
+            invokeBackendAsync("agy", "Review.", "gemini-4-neon-high", null, { cwd: dir, input, timeoutMs: 15_000 })
+          ),
+        ];
+        for (const { parsedAgyResult } of results) {
+          assert.equal(parsedAgyResult.ok, false);
+          assert.match(parsedAgyResult.error, error);
+        }
       });
     });
   }
